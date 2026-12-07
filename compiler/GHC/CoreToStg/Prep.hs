@@ -40,13 +40,14 @@ import GHC.Core.FVs (exprFreeVars)
 import GHC.Core.Dependent
 import GHC.Core.Subst
 import GHC.Core.Make
+import GHC.Core.Multiplicity ( scaledThing )
 import GHC.Core.Type
 import GHC.Core.Unfold.Make (mkCoreUnfolding)
 import GHC.Core.TyCo.Rep ( Type(..), Coercion(SubCo), UnivCoProvenance(PluginProv) )
 import GHC.Core.TyCo.Compare ( eqType )
 import GHC.Core.TyCo.Subst ( isEmptyTypeSubst )
 import GHC.Core.Coercion
-import GHC.Core.Predicate ( mkNomEqPred )
+import GHC.Core.Predicate ( mkNomEqPred, getEqPredTys_maybe )
 import GHC.Core.TyCon
 import GHC.Core.DataCon
 import GHC.Core.Opt.OccurAnal ( occurAnalyseExpr_Prep, occurAnalyseNativeExpr )
@@ -1397,6 +1398,11 @@ nameNativeIndexArg do_lint platform result_ty arg
       -- See Notes [Boxed character literal indices],
       -- [Boxed natural literal indices] and [Boxed Int literal indices] in GHC.Core.
       = name_value normal normal (mkNomReflCo index) id
+      | Just (con, tys, body_args, mb_worker) <- splitNativeRetainedConApp normal
+      = do { (scrut, field_co, wrap_fields) <-
+                 nameNativeRetainedConFields do_lint platform result_ty con tys body_args mb_worker
+           ; assertPpr (coercionRKind field_co `eqType` index) (ppr field_co $$ ppr arg) $
+                name_value normal scrut field_co wrap_fields }
       | Just (con, tys, build, fields) <- nativeConFields_maybe normal
       , not (null fields) || isNativeConstructedGadtIndex index
       = do { (scrut, field_co, wrap_fields) <-
@@ -1444,12 +1450,91 @@ nativeConFields_maybe expr
       = Just (con, tys)
       | otherwise = Nothing
 
+-- | Name fields of a retained late-evidence constructor and transport any
+-- interleaved post-field equality coercions and retained result equalities.
+-- See Note [Naming fields of a dependent case scrutinee].
+nameNativeRetainedConFields
+  :: Bool -> Platform -> Type -> DataCon -> [Type]
+  -> [Either Coercion CoreExpr] -> Maybe ([Type], [Coercion])
+  -> UniqSM (CoreExpr, CoercionN, CoreExpr -> CoreExpr)
+nameNativeRetainedConFields do_lint platform result_ty con user_tys body_args mb_worker = do
+  let inst = substTyWith (dataConUserTyVars con) user_tys
+      (_, _, specs, _, orig_arg_tys, orig_res_ty) = dataConFullSig con
+      name_body _ transport pairs left_pairs [] [] [] []
+        = return ([], [], [], transport, pairs, left_pairs)
+      name_body pos transport pairs left_pairs
+                (ConTeleBndr after cv _ : tl) bs tys (Left co_orig : rest)
+        | after <= pos = do
+            let pred_ty = inst (instRetainedFieldType pairs (varType cv))
+            (lhs, rhs) <- case getEqPredTys_maybe pred_ty of
+              Just (Nominal, l, r) -> return (l, r)
+              _ -> nativeIndexTransportError "a retained constructor equality"
+            eta1 <- liftNativeIndexTransport do_lint platform "a retained constructor equality" transport lhs
+            eta2 <- liftNativeIndexTransport do_lint platform "a retained constructor equality" transport rhs
+            let (co_prep, arg_co)
+                  | isReflCo eta1 && isReflCo eta2
+                  = (co_orig, mkNomReflCo (mkCoercionTy co_orig))
+                  | otherwise
+                  = let co' = eta1 `mkTransCo` co_orig `mkTransCo` mkSymCo eta2
+                        kco = mkTyConAppCo Nominal eqPrimTyCon [mkKindCo eta1, eta1, eta2]
+                    in (co', mkProofIrrelCo Nominal kco co' co_orig)
+            (as, cs, ws, tr, ps, lps) <- name_body pos transport pairs left_pairs tl bs tys rest
+            return (Coercion co_prep : as, arg_co : cs, id : ws, tr, ps, lps)
+      name_body pos transport pairs left_pairs tl (mb_bndr : bs) (ty : tys) (Right field : rest) = do
+        let field_ty = inst (instRetainedFieldType pairs ty)
+        domain_co <- liftNativeIndexTransport do_lint platform "a retained constructor field" transport field_ty
+        let prepared_field
+              | isReflCo domain_co = field
+              | otherwise = Cast field (SubCo (mkSymCo domain_co))
+        (atom, naming_co, wrap_field) <-
+          nameNativeIndexArg do_lint platform result_ty prepared_field
+        let field_co = mkTransCo naming_co
+              (mkGReflRightCo Nominal (coercionRKind naming_co) domain_co)
+        (transport', pairs', left_pairs') <- case mb_bndr of
+          Just binder -> do
+            marker <- mkSysLocalM (fsLit "retained_template") ManyTy field_ty
+            return ((marker, field_co) : transport,
+                    (binder, TermVarTy marker) : pairs,
+                    (binder, coercionLKind field_co) : left_pairs)
+          Nothing -> return (transport, pairs, left_pairs)
+        (as, cs, ws, tr, ps, lps) <-
+          name_body (pos + 1) transport' pairs' left_pairs' tl bs tys rest
+        return (atom : as, field_co : cs, wrap_field : ws, tr, ps, lps)
+      name_body _ _ _ _ _ _ _ _ =
+        nativeIndexTransportError "a misaligned retained constructor application"
+
+  (prep_args, arg_cos, wraps, final_transport, final_pairs, final_left_pairs) <-
+    name_body 0 [] [] [] (dataConTeleBndrs con) (dataConRepArgBinders con)
+              (map scaledThing orig_arg_tys) body_args
+
+  let res_ty_template = inst (instRetainedFieldType final_pairs orig_res_ty)
+  res_co <- liftNativeIndexTransport do_lint platform "a retained constructor result"
+              final_transport res_ty_template
+  let scrut_raw = case mb_worker of
+        Nothing ->
+          let builder = fromMaybe (dataConWorkId con) (dataConWrapId_maybe con)
+          in mkApps (Var builder) (map Type user_tys ++ prep_args)
+        Just _ ->
+          let inst_left = instRetainedFieldType final_left_pairs
+                        . substTyWith (dataConUserTyVars con) user_tys
+              univ_tys' = map inst_left (dataConResRepTyArgs con)
+              eq_cos' = [Coercion (mkNomReflCo (inst_left (eqSpecType spec))) | spec <- specs]
+          in mkConApp con (map Type univ_tys' ++ prep_args ++ eq_cos')
+      ma_cos = replicate (promotedDataConMatchabilityArity con) (mkNomReflCo unmatchableDataConTy)
+      raw_co = mkTyConAppCo Nominal (promoteDataCon con)
+                 (ma_cos ++ map mkNomReflCo user_tys ++ arg_cos)
+      (scrut, final_co)
+        | isReflCo res_co = (scrut_raw, raw_co)
+        | otherwise       = (Cast scrut_raw (SubCo res_co),
+                             mkCoherenceLeftCo Nominal (coercionLKind raw_co) res_co raw_co)
+  return (scrut, final_co, foldr (.) id wraps)
+
 -- | Name constructor fields and lift their equalities through the constructor.
 -- See Note [Naming fields of a dependent case scrutinee].
 nameNativeConFields :: Bool -> Platform -> Type -> DataCon -> [Type] -> ([CoreArg] -> CoreExpr) -> [CoreArg]
                     -> UniqSM (CoreExpr, CoercionN, CoreExpr -> CoreExpr)
 nameNativeConFields do_lint platform result_ty con tys build fields
-  | Just telescope <- promotedRetainedFields con
+  | Just telescope <- promotedRetainedConFields con
   , telescope `equalLength` fields
   = do { let inst = substTyWith (dataConUnivTyVars con) tys
              -- Each retained field gets a marker Id. Its naming coercion
@@ -1532,6 +1617,11 @@ prepareNativeCaseScrutinee do_lint platform ty (App (Var fun) arg)
 prepareNativeCaseScrutinee do_lint platform ty scrut
   | Just (True, prepare) <- prepare_call scrut
   = Just prepare
+  | Just (con, tys, body_args, mb_worker) <- splitNativeRetainedConApp scrut
+  , any (not . exprIsTrivial) [f | Right f <- body_args]
+  , Just index <- exprToNativeCaseIndex scrut
+  , not (isBoxedLiteralIndex index)
+  = Just (nameNativeRetainedConFields do_lint platform ty con tys body_args mb_worker)
   | Just (con, tys, build, fields) <- nativeConFields_maybe scrut
   , any (not . exprIsTrivial) fields
   , Just index <- exprToNativeCaseIndex scrut
@@ -1755,6 +1845,27 @@ liftNativeIndexTransport do_lint platform context transport ty
   -- reflexive case above keeps that whole index when it has no marker.
   | TyConApp tc args <- ty
   = mkTyConAppCo Nominal tc <$> mapM (liftNativeIndexTransport do_lint platform context transport) args
+  -- Lift a cast or coercion type structurally when its coercion mentions a
+  -- runtime marker (for example a promoted retained constructor carrying a
+  -- telescope proof or a family-cast field).
+  | CastTy body co <- ty
+  = do { body_co <- liftNativeIndexTransport do_lint platform context transport body
+       ; let co_left  = substCo (instantiateSubst coercionLKind) co
+             co_right = substCo (instantiateSubst coercionRKind) co
+       ; if coercionRole co_left == Nominal && coercionRole co_right == Nominal
+            && coercionLKind co_left `eqType` typeKind (coercionLKind body_co)
+            && coercionLKind co_right `eqType` typeKind (coercionRKind body_co)
+         then return (mkCoherenceRightCo Nominal (coercionRKind body_co) co_right
+                        (mkCoherenceLeftCo Nominal (coercionLKind body_co) co_left body_co))
+         else nativeIndexTransportError context }
+  | CoercionTy co <- ty
+  = do { kco <- liftNativeIndexTransport do_lint platform context transport (coercionType co)
+       ; let co_left  = substCo (instantiateSubst coercionLKind) co
+             co_right = substCo (instantiateSubst coercionRKind) co
+       ; if coercionLKind kco `eqType` coercionType co_left
+            && coercionRKind kco `eqType` coercionType co_right
+         then return (mkProofIrrelCo Nominal kco co_left co_right)
+         else nativeIndexTransportError context }
   | otherwise
   = do { bindings <- foldM template [] relevant
        ; let templates = map snd bindings
@@ -1779,8 +1890,9 @@ liftNativeIndexTransport do_lint platform context transport ty
     -- A marker is a retained Id, a TyVar for an erased type argument, or a
     -- CoVar for a dependent coercion argument.
     -- See Note [Naming later retained domains].
-    instantiate endpoint
-      = substTy (Subst in_scope id_bindings tv_bindings cv_bindings) ty
+    instantiate endpoint = substTy (instantiateSubst endpoint) ty
+    instantiateSubst endpoint
+      = Subst in_scope id_bindings tv_bindings cv_bindings
       where
         in_scope = mkInScopeSet (tyCoVarsOfType ty `unionVarSet`
                                 unionVarSets (map (tyCoVarsOfCo . snd) relevant))

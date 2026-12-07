@@ -67,7 +67,9 @@ import GHC.Types.Unique ( hasKey )
 import GHC.Types.Demand
 import GHC.Types.Cpr
 import GHC.Types.Name
-import GHC.Types.Totality (TotalityInfo (..), TotalityVerdict (..), totalityCallbackSummary)
+import GHC.Types.Totality
+  ( DFunFieldTotality (..), TotalityInfo (..), TotalityVerdict (..)
+  , assumptionNames, pprDictParamFootprint, totalityCallbackSummary, totalityDictFootprint )
 import GHC.Types.Name.Set
 import GHC.Types.Name.Reader
 import GHC.Types.CostCentre
@@ -80,14 +82,16 @@ import GHC.Types.InlinePragma
 import GHC.Types.Tickish
 import GHC.Types.SrcLoc
 import GHC.Types.SourceText
-import GHC.Types.Var( VarBndr(..), DepFunTyFlag(..), ForAllTyFlag(..), binderVar, binderFlag, visArgTypeLike, isSpecifiedForAllTyFlag )
+import GHC.Types.Var( VarBndr(..), DepFunTyFlag(..), ForAllTyFlag(..), binderVar, binderFlag, visArgTypeLike, invisArgTypeLike, isSpecifiedForAllTyFlag )
 
 import GHC.Unit.Module
 import GHC.Unit.Module.Warnings
 
 import GHC.Core.TyCon ( DataFixpoint (..), SizeVariance (..), Role (..), Injectivity(..), tyConBndrVisForAllTyFlag )
 import GHC.Core.DataCon (SrcStrictness(..), SrcUnpackedness(..), interleaveAt)
-import GHC.Core.PatSyn (foldPatSynArgs, splitPatSynUniversals)
+import GHC.Core.PatSyn
+  ( PatSynLateStep(..), foldPatSynSteps
+  , splitPatSynExistentials, splitPatSynProvided, splitPatSynUniversals )
 import GHC.Stg.EnforceEpt.TagSig
 import GHC.Parser.Annotation (noLocA, noAnn)
 import GHC.Hs.Extension ( GhcPass, GhcRn, GhcTc )
@@ -224,8 +228,9 @@ data IfaceDecl
                                                 -- GADT syntax
                 ifParent     :: IfaceTyConParent, -- The axiom, for a newtype,
                                                   -- or data/newtype family instance
-                ifFixpoint   :: !DataFixpoint,  -- Least or greatest fixed-point flavour
-                ifSizeVariances :: [SizeVariance] -- Polarized size variances (empty if unsized)
+                ifFixpoint   :: !DataFixpoint,    -- Least or greatest fixed-point flavour
+                ifSizeVariances :: [SizeVariance], -- Polarized size variances (empty if unsized)
+                ifAssumedTrusted :: Bool          -- True <=> carries a TRUSTED positivity assumption
     }
 
   | IfaceSynonym { ifName    :: IfaceTopBndr,      -- Type constructor
@@ -277,7 +282,7 @@ data IfaceDecl
                   ifPatArgs       :: [IfaceType],
                   ifPatTy         :: IfaceType,
                   ifFieldLabels   :: [FieldLabel],
-                  ifPatLateBndrGroups :: [(Int, Int)] }
+                  ifPatLateSteps  :: [PatSynLateStep] }
 
 -- See also 'ClassBody'
 data IfaceClassBody
@@ -1416,6 +1421,7 @@ pprIfaceDecl ss decl@(IfaceData { ifName = tycon, ifCType = ctype,
                                   ifParent = parent,
                                   ifGadtSyntax = gadt_syntax,
                                   ifFixpoint = fixpoint,
+                                  ifAssumedTrusted = assumed_trusted,
                                   ifBinders = binders })
 
   | gadt      = vcat [ pp_fixpoint
@@ -1497,7 +1503,9 @@ pprIfaceDecl ss decl@(IfaceData { ifName = tycon, ifCType = ctype,
               IfDataTyCon{}     -> text "data"
               IfNewTyCon{}      -> text "newtype"
 
-    pp_extra = vcat [pprCType ctype]
+    pp_extra = vcat [ pprCType ctype
+                    , ppWhen assumed_trusted (text "AssumedTrusted: True")
+                    ]
 
 pprIfaceDecl ss decl@(IfaceClass { ifName  = clas
                                  , ifKind = kind
@@ -1671,7 +1679,7 @@ pprIfaceDecl _ (IfacePatSyn { ifName = name,
                               ifPatUnivBndrs = univ_bndrs, ifPatExBndrs = ex_bndrs,
                               ifPatProvCtxt = prov_ctxt, ifPatReqCtxt = req_ctxt,
                               ifPatArgs = arg_tys, ifFieldLabels = pat_fldlbls,
-                              ifPatTy = pat_ty, ifPatLateBndrGroups = late_groups} )
+                              ifPatTy = pat_ty, ifPatLateSteps = late_steps} )
   = sdocWithContext mk_msg
   where
     pat_keywrd = text "pattern"
@@ -1687,20 +1695,24 @@ pprIfaceDecl _ (IfacePatSyn { ifName = name,
                               , pprIfaceContextArr req_ctxt
                               , ppWhen insert_empty_ctxt $ parens empty <+> darrow
                               , ex_msg
-                              , pprIfaceContextArr prov_ctxt
-                              , pprIfaceType $ foldPatSynArgs
+                              , pprIfaceContextArr early_prov
+                              , pprIfaceType $ foldPatSynSteps
                                   (flip (foldr (IfaceFunTy visArgTypeLike ifaceUnmatchable many_ty)))
                                   (flip (foldr (IfaceForAllTy ifaceUnmatchable)))
-                                  late_groups arg_tys late_bndrs pat_ty ])
+                                  (flip (foldr (IfaceForAllTy ifaceUnmatchable)))
+                                  (flip (foldr (IfaceFunTy invisArgTypeLike ifaceUnmatchable many_ty)))
+                                  late_steps arg_tys late_univs late_ex late_prov pat_ty ])
         pat_body = braces $ sep $ punctuate comma $ map ppr pat_fldlbls
-        (early_bndrs, late_bndrs) = splitPatSynUniversals late_groups univ_bndrs
+        (early_univs, late_univs) = splitPatSynUniversals   late_steps univ_bndrs
+        (early_ex,    late_ex)    = splitPatSynExistentials late_steps ex_bndrs
+        (early_prov,  late_prov)  = splitPatSynProvided     late_steps prov_ctxt
         univ_msg = pprUserIfaceForAllWithMatchability $
-                     map (ifaceUnmatchable,) early_bndrs
+                     map (ifaceUnmatchable,) early_univs
         ex_msg   = pprUserIfaceForAllWithMatchability $
-                     map (ifaceUnmatchable,) ex_bndrs
+                     map (ifaceUnmatchable,) early_ex
 
         insert_empty_ctxt = null req_ctxt
-            && not (null prov_ctxt && isEmpty sdocCtx ex_msg)
+            && not (null early_prov && isEmpty sdocCtx ex_msg)
 
 pprIfaceDecl ss (IfaceId { ifName = var, ifType = ty,
                               ifIdDetails = details, ifIdInfo = info
@@ -1712,7 +1724,9 @@ pprIfaceDecl ss (IfaceId { ifName = var, ifType = ty,
          , ppShowIface ss (ppUnless (null deps) (text "SourceProof" <+> ppr deps))
          , ppShowIface ss (ppUnless (tot == TotalityUnchecked) (text "Totality:" <+> ppr tot))
          , ppShowIface ss (maybe empty ((text "CallbackSubterm:" <+>) . ppr)
-                                 (totalityCallbackSummary tot)) ]
+                                 (totalityCallbackSummary tot))
+         , ppShowIface ss (let fp = totalityDictFootprint tot
+                           in ppUnless (null fp) (text "DictFootprint:" <+> pprDictParamFootprint fp)) ]
 
 pprIfaceDecl ss (IfaceAxiom { ifName = name, ifTyCon = tycon
                             , ifAxBranches = branches, ifAxSourceProofRules = deps })
@@ -2352,13 +2366,17 @@ freeNamesTotality :: TotalityInfo -> NameSet
 freeNamesTotality tot = mkNameSet (concatMap verdict_names verdicts)
   where
     verdicts = case tot of
-      TotalityUnchecked     -> []
-      TotalityFun v         -> [v]
-      TotalityDFun vs       -> vs
-      TotalityDefault v _   -> [v]
-    verdict_names (VerdictTotal _)             = []
-    verdict_names (VerdictProductive _)        = []
-    verdict_names (VerdictTotalAssuming ns)    = ns
+      TotalityUnchecked       -> []
+      TotalityFun v           -> [v]
+      TotalityDFunInfo own fs -> own : concatMap field_verdicts fs
+      TotalityDefault v _     -> [v]
+    field_verdicts (DFunField v _)        = [v]
+    field_verdicts (DFunSuperField v fs _) = v : concatMap field_verdicts fs
+    field_verdicts (DFunParamField _ _)   = []
+    verdict_names (VerdictTotal _)                   = []
+    verdict_names (VerdictProductive _)              = []
+    verdict_names (VerdictTotalAssuming ta)          = assumptionNames ta
+    verdict_names (VerdictTotalPendingBoot _ ta bs)  = assumptionNames ta ++ bs
     verdict_names (VerdictNotTotal _ (Just n)) = [n]
     verdict_names (VerdictNotTotal _ Nothing)  = []
     verdict_names (VerdictUnknown _ (Just n))  = [n]
@@ -2709,14 +2727,19 @@ instance Binary IfaceDecl where
           _                 -> put_ bh tot
         -- See Note [Lazy deserialization of IfaceId]
 
-    put_ bh (IfaceData a1 a10 a2 a11 a3 a4 a5 a6 a7 a8 a9 fp svs) = do
-        -- Tags 2 and 20 omit ifSizeVariances (0 extra bytes for unsized types);
-        -- tags 21 and 22 encode non-empty ifSizeVariances.
-        putByte bh (case (fp, null svs) of
-                      (InductiveData,   True)  -> 2
-                      (CoinductiveData, True)  -> 20
-                      (InductiveData,   False) -> 21
-                      (CoinductiveData, False) -> 22)
+    put_ bh (IfaceData a1 a10 a2 a11 a3 a4 a5 a6 a7 a8 a9 fp svs assumed_trusted) = do
+        -- Tag 2 encodes ordinary inductive, unsized, non-trusted datatypes with
+        -- zero extra bytes. Tags 20..26 encode combinations of (fp, non-empty svs,
+        -- assumed_trusted).
+        putByte bh (case (fp, null svs, assumed_trusted) of
+                      (InductiveData,   True,  False) -> 2
+                      (InductiveData,   True,  True)  -> 20
+                      (CoinductiveData, True,  False) -> 21
+                      (InductiveData,   False, False) -> 22
+                      (CoinductiveData, False, False) -> 23
+                      (CoinductiveData, True,  True)  -> 24
+                      (InductiveData,   False, True)  -> 25
+                      (CoinductiveData, False, True)  -> 26)
         putIfaceTopBndr bh a1
         put_ bh a2
         put_ bh a3
@@ -2834,10 +2857,14 @@ instance Binary IfaceDecl where
             17 -> get_id (getLegacySourceProofRules bh) (get bh)
             18 -> get_id (get bh) (get bh)
             1 -> error "Binary.get(TyClDecl): ForeignType"
-            2  -> get_data InductiveData False
-            20 -> get_data CoinductiveData False
-            21 -> get_data InductiveData True
-            22 -> get_data CoinductiveData True
+            2  -> get_data InductiveData False False
+            20 -> get_data InductiveData False True
+            21 -> get_data CoinductiveData False False
+            22 -> get_data InductiveData True False
+            23 -> get_data CoinductiveData True False
+            24 -> get_data CoinductiveData False True
+            25 -> get_data InductiveData True True
+            26 -> get_data CoinductiveData True True
             3 -> get_synonym (pure [])
             9 -> get_synonym (getLegacySourceProofRules bh)
             13 -> get_synonym (get bh)
@@ -2893,6 +2920,21 @@ instance Binary IfaceDecl where
                         ifBody = IfAbstractClass })
             _ -> panic (unwords ["Unknown IfaceDecl tag:", show h])
       where
+        get_data fp has_svs assumed_trusted = do
+          a1  <- getIfaceTopBndr bh
+          a2  <- get bh
+          a3  <- get bh
+          a4  <- get bh
+          a5  <- get bh
+          a6  <- get bh
+          a7  <- get bh
+          a8  <- get bh
+          a9  <- get bh
+          a10 <- get bh
+          a11 <- get bh
+          svs <- if has_svs then get bh else pure []
+          return (IfaceData a1 a10 a2 a11 a3 a4 a5 a6 a7 a8 a9 fp svs assumed_trusted)
+
         get_pat_syn get_groups = do
           a1 <- getIfaceTopBndr bh
           a2 <- get bh
@@ -2907,21 +2949,6 @@ instance Binary IfaceDecl where
           a11 <- get bh
           groups <- get_groups
           return (IfacePatSyn a1 a2 a3 a4 a5 a6 a7 a8 a9 a10 a11 groups)
-
-        get_data fp has_svs = do
-          a1  <- getIfaceTopBndr bh
-          a2  <- get bh
-          a3  <- get bh
-          a4  <- get bh
-          a5  <- get bh
-          a6  <- get bh
-          a7  <- get bh
-          a8  <- get bh
-          a9  <- get bh
-          a10 <- get bh
-          a11 <- get bh
-          svs <- if has_svs then get bh else pure []
-          return (IfaceData a1 a10 a2 a11 a3 a4 a5 a6 a7 a8 a9 fp svs)
 
         get_id get_rules get_tot = do
           name <- get bh
@@ -3816,10 +3843,10 @@ instance NFData IfaceDecl where
     IfaceId f1 f2 f3 f4 deps tot ->
       rnf f1 `seq` rnf f2 `seq` rnf f3 `seq` rnf f4 `seq` rnf deps `seq` rnf tot
 
-    IfaceData f1 f2 f3 f4 f5 f6 f7 f8 f9 f10 f11 f12 f13 ->
+    IfaceData f1 f2 f3 f4 f5 f6 f7 f8 f9 f10 f11 f12 f13 f14 ->
       rnf f1 `seq` rnf f2 `seq` rnf f3 `seq` rnf f4 `seq` rnf f5 `seq`
       rnf f6 `seq` rnf f7 `seq` rnf f8 `seq` rnf f9 `seq` rnf f10 `seq`
-      rnf f11 `seq` rnf f12 `seq` rnf f13
+      rnf f11 `seq` rnf f12 `seq` rnf f13 `seq` rnf f14
 
     IfaceSynonym f1 f2 f3 f4 f5 f6 deps ->
       rnf f1 `seq` rnf f2 `seq` rnf f3 `seq` rnf f4 `seq` rnf f5 `seq` rnf f6 `seq` rnf deps

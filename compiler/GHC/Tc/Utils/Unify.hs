@@ -6851,7 +6851,8 @@ sibling expressions share both witnesses and dictionaries without forcing
 unused pairs. Combinators whose formal argument is itself @C' /\\ ty'@ (such
 as 'withEvidence') and explicit 'MkCPair' patterns still receive the pair
 intact. Unused parameters are never opened eagerly, avoiding silent shadowing
-of top-level instances. -}
+of top-level instances. See Note [Lazy implicit opening of qualified pairs] in
+GHC.Tc.Gen.Match. -}
 
 -- | Test whether an existential package has a predicative, family-free tau
 -- structure, allowing in-scope free type variables that 'check_ty_eq_rhs'

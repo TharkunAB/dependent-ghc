@@ -12,6 +12,7 @@ module GHC.Core.OpenWhnf
   , checkedMultiplicityCast
   , openFamilyReduction
   , openDataConFieldTypes, openIndexedDataCon, openRetainedDataCon, openReadbackM, OpenReadbackFailure(..)
+  , appliedKind, checkedPromoted, dataConSourceTelescope
   , isOpenPrimitiveResultKind, boxedFloatingLiteralType
   , openExprEqM
   , neutralRigidVar
@@ -19,6 +20,7 @@ module GHC.Core.OpenWhnf
 
 import GHC.Prelude
 
+import Control.Applicative ((<|>))
 import Control.Monad (foldM, guard)
 import Control.Monad.Trans.Class (lift)
 import Control.Monad.Trans.Except (ExceptT, runExceptT, throwE, withExceptT)
@@ -27,7 +29,10 @@ import Data.IntMap.Strict (IntMap)
 import qualified Data.IntMap.Strict as IntMap
 import Data.Maybe (isJust, isNothing)
 import GHC.Builtin.PrimOps (PrimOp(..))
-import GHC.Builtin.WiredIn.Prim (charPrimTy, doublePrimTy, floatPrimTy, intPrimTy, wordPrimTy)
+import GHC.Builtin.WiredIn.Prim
+  ( charPrimTy, doublePrimTy, floatPrimTy, intPrimTy, wordPrimTy
+  , int8PrimTy, int16PrimTy, int32PrimTy, int64PrimTy
+  , word8PrimTy, word16PrimTy, word32PrimTy, word64PrimTy )
 import GHC.Builtin.WiredIn.Types
   (charDataCon, charTy, doubleDataCon, floatDataCon, mkCharPrimLitTy, mkPromotedPairTy,
    pairTyCon, tupleDataCon, unboxedUnitDataCon, unboxedUnitTy, unmatchableDataConTy)
@@ -41,6 +46,9 @@ import GHC.Core.DataCon
   , dataConRepArgTys, dataConExTyCoVars, dataConTagZ, eqSpecPair
   , dataConRepArgBinders, dataConStupidTheta, dataConImplBangs
   , dataConWrapId_maybe, dataConUserTyVars, dataConUnivTyVars
+  , ConTeleBndr(ctb_var), dataConHasPromotedRetainedCon, dataConHasPromotedRetainedTele
+  , dataConInstOrigArgTys_maybe, dataConTeleBndrs, promoteDataCon
+  , promotedDataConMatchabilityArgs, promotedRetainedConFields
   , instRetainedFieldType, mkPromotedDataConApp, retainedWitnessPayloads
   , isBanged, isTypeDataCon, isVanillaDataCon )
 import GHC.Core (Alt(..), AltCon(..), Bind(..), CoreAlt, CoreExpr, Expr(..), collectArgs, isTyCoArg, mkApps)
@@ -50,28 +58,33 @@ import GHC.Core.Subst (Subst, extendCvSubst, extendTvSubst, mkEmptySubst, substE
 import GHC.Core.TyCo.Compare (eqType, eqTypeIgnoringMultiplicity, eqTypes)
 import GHC.Core.TyCon
   ( closedFamilyTyConCoAxiom_maybe, isBoxedDataTyCon, isClassTyCon
-  , isNewTyCon, isUnaryClassTyCon, newTyConCo_maybe, tyConDataCons, tyConResKind, tyConSingleDataCon_maybe )
+  , isNewTyCon, isUnaryClassTyCon, newTyConCo_maybe, tyConDataCons, tyConKind, tyConResKind
+  , tyConSingleDataCon_maybe )
 import GHC.Core.TyCo.Rep
   ( Coercion(..), MCoercion(MRefl), Type(LitTy, TermVarTy)
-  , TyLit(DoublePrimTyLit, FloatPrimTyLit, IntPrimTyLit, WordPrimTyLit)
+  , TyLit(DoublePrimTyLit, FloatPrimTyLit, IntPrimTyLit, WordPrimTyLit,
+          Int8PrimTyLit, Int16PrimTyLit, Int32PrimTyLit, Int64PrimTyLit,
+          Word8PrimTyLit, Word16PrimTyLit, Word32PrimTyLit, Word64PrimTyLit)
   , UnivCoProvenance(SubMultProv)
   , UnivCoDeps(NoUnivCoDeps), scaledThing )
 import GHC.Core.TyCo.FVs (anyFreeVarsOfType, noFreeVarsOfType, tyCoVarsOfTypeList)
 import GHC.Core.Type
-  ( FunTyFlag(FTF_T_T), Kind, Type, isConstraintLikeKind, isLiftedTypeKind, isManyTy, isOneTy
-  , mkAppTy, mkCastTy, mkCharLitTy, mkTyConApp, mkTyVarTy
+  ( FunTyFlag(FTF_T_T), Kind, Type, isCoercionTy, isConstraintLikeKind, isLiftedTypeKind, isManyTy, isOneTy
+  , mkAppTy, mkCastTy, mkCharLitTy, mkTyConApp, mkTyVarTy, piResultTy, piTyBinderType
   , repGetTyVar_maybe, replaceTermVarInType, splitAppTy_maybe, splitForAllForAllTyBinders
-  , splitFunTy_maybe, splitTyConApp_maybe
+  , splitFunTy_maybe, splitPiTy_maybe, splitTyConApp_maybe
   , substTyWith, tyCoVarsOfType, typeKind )
 import GHC.Core.Utils (exprType, findAlt)
 import GHC.Float (castDoubleToWord64, castFloatToWord32)
 import GHC.Types.Basic (Boxity(Boxed), IntWithInf, intGtLimit)
 import GHC.Types.Id (dataConWrapUnfolding_maybe, isDataConWorkId_maybe, isDataConWrapId_maybe, isJoinId, isPrimOpId_maybe)
 import GHC.Types.Literal
-  ( LitFloatingType(LitDouble, LitFloat), LitNumType(LitNumInt, LitNumWord)
+  ( LitFloatingType(LitDouble, LitFloat)
+  , LitNumType(LitNumInt, LitNumWord, LitNumInt8, LitNumInt16, LitNumInt32, LitNumInt64,
+               LitNumWord8, LitNumWord16, LitNumWord32, LitNumWord64)
   , Literal(LitChar, LitFloating, LitNumber), literalType, mkLitIntUnchecked )
 import GHC.Types.Literal.Floating (litFloatingToHostDouble, litFloatingToHostFloat)
-import GHC.Types.Var (Id, Var, VarBndr(..), eqForAllVis, isCoVar, isId, isTyVar, varType)
+import GHC.Types.Var (Id, PiTyBinder(Named), Var, VarBndr(..), eqForAllVis, isCoVar, isId, isTyVar, varType)
 import GHC.Types.Var.Env (VarEnv, delVarEnv, emptyVarEnv, extendVarEnv, extendVarEnvList, lookupVarEnv,
                           mkInScopeSet)
 import GHC.Types.Var.Set (VarSet, delVarSet, emptyVarSet, elemVarSet, extendVarSet, extendVarSetList, unionVarSet)
@@ -306,13 +319,24 @@ openReadbackM local_families indexed limit obtain local origin visible expected 
 -- See Note [Open primitive literal results].
 isOpenPrimitiveResultKind :: Kind -> Bool
 isOpenPrimitiveResultKind kind =
-  any (eqType kind) [intPrimTy, wordPrimTy, charPrimTy, floatPrimTy, doublePrimTy]
+  any (eqType kind)
+    [ intPrimTy, wordPrimTy, charPrimTy, floatPrimTy, doublePrimTy
+    , int8PrimTy, int16PrimTy, int32PrimTy, int64PrimTy
+    , word8PrimTy, word16PrimTy, word32PrimTy, word64PrimTy ]
 
 -- | Convert an observed primitive literal to the type of the corresponding source literal.
 -- See Note [Open primitive literal results].
 openPrimitiveLiteralType :: Literal -> Maybe Type
 openPrimitiveLiteralType (LitNumber LitNumInt n) = Just (LitTy (IntPrimTyLit n))
 openPrimitiveLiteralType (LitNumber LitNumWord n) = Just (LitTy (WordPrimTyLit n))
+openPrimitiveLiteralType (LitNumber LitNumInt8 n) = Just (LitTy (Int8PrimTyLit n))
+openPrimitiveLiteralType (LitNumber LitNumInt16 n) = Just (LitTy (Int16PrimTyLit n))
+openPrimitiveLiteralType (LitNumber LitNumInt32 n) = Just (LitTy (Int32PrimTyLit n))
+openPrimitiveLiteralType (LitNumber LitNumInt64 n) = Just (LitTy (Int64PrimTyLit n))
+openPrimitiveLiteralType (LitNumber LitNumWord8 n) = Just (LitTy (Word8PrimTyLit n))
+openPrimitiveLiteralType (LitNumber LitNumWord16 n) = Just (LitTy (Word16PrimTyLit n))
+openPrimitiveLiteralType (LitNumber LitNumWord32 n) = Just (LitTy (Word32PrimTyLit n))
+openPrimitiveLiteralType (LitNumber LitNumWord64 n) = Just (LitTy (Word64PrimTyLit n))
 openPrimitiveLiteralType (LitChar c) = Just (mkCharPrimLitTy c)
 openPrimitiveLiteralType (LitFloating LitFloat f) =
   Just (LitTy (FloatPrimTyLit (castFloatToWord32 (litFloatingToHostFloat f))))
@@ -978,6 +1002,46 @@ openIndexedDataCon con kind source_args = do
            and (zipWith eqType expected rep_kinds))
     pure (tys, proofs, field_kinds)
 
+-- | The kind of a head of the given kind applied to the arguments. Return
+-- Nothing if an argument has the wrong kind or the kind is not a Pi type
+-- (for example a retained 'DepFunTy').
+appliedKind :: Kind -> [Type] -> Maybe Kind
+appliedKind kind [] = Just kind
+appliedKind kind (arg : rest) = do
+    (_, binder, _) <- splitPiTy_maybe kind
+    case binder of
+      Named (Bndr v _) | isCoVar v -> guard (isCoercionTy arg)
+      _                            -> guard (not (isCoercionTy arg))
+    guard (typeKind arg `eqType` piTyBinderType binder)
+    appliedKind (piResultTy kind arg) rest
+
+-- | The promoted constructor applied to its user type arguments and its
+-- fields, if the result has the given kind. The constructor can be
+-- ordinary, an indexed GADT constructor or a promotable retained
+-- constructor (including one with post-field equality proofs).
+checkedPromoted :: DataCon -> Kind -> [Type] -> [Type] -> Maybe Type
+checkedPromoted con kind source fields = do
+    (tc, parameters) <- splitTyConApp_maybe kind
+    guard (tc == dataConTyCon con)
+    let value = mkPromotedDataConApp con (source ++ fields)
+        vanilla = do
+          expected <- traverse (`lookup` zip (dataConUnivTyVars con) parameters) (dataConUserTyVars con)
+          guard (eqTypes expected source)
+          openDataConFieldTypes con parameters
+        -- A later field kind can mention an earlier field. Check the
+        -- arguments against the promoted telescope one at a time.
+        -- See Note [Retained constructor fields in indexed tables] and
+        -- Note [Telescope proofs in indexed tables] in GHC.Tc.Gen.SourceClosure.
+        retained = do
+          guard (dataConHasPromotedRetainedCon con ||
+                 (not (null (dataConTeleBndrs con)) &&
+                  dataConHasPromotedRetainedTele con &&
+                  all (isCoVar . ctb_var) (dataConTeleBndrs con)))
+          _ <- appliedKind (tyConKind (promoteDataCon con)) (promotedDataConMatchabilityArgs con ++ source ++ fields)
+          pure (map typeKind fields)
+    expected <- vanilla <|> (\(_, _, tys) -> tys) <$> openIndexedDataCon con kind source <|> retained
+    value <$ guard (eqTypes (map typeKind fields) expected && typeKind value `eqType` kind)
+
 {- Note [Observing indexed constructor cases]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 A promoted constructor can determine the branch of an imported GADT
@@ -1022,6 +1086,21 @@ function uses its argument. The callback still runs the same code.
 -- Both the source operand decoder and the Core observer use this check.
 openDataConFieldTypes :: DataCon -> [Type] -> Maybe [Type]
 openDataConFieldTypes = checkedConFieldTypes False
+
+-- | The source fields of a vanilla constructor at the given universal type
+-- arguments, with the binder of each retained field. A later field type can
+-- mention an earlier retained binder. A constructor without a promoted
+-- telescope gives its flat field types, or Nothing if it has none.
+-- See Note [Retained constructor field telescopes] in GHC.Core.DataCon.
+dataConSourceTelescope :: DataCon -> [Type] -> Maybe [(Maybe Id, Type)]
+dataConSourceTelescope con args
+  | Just telescope <- promotedRetainedConFields con = do
+      guard (isVanillaDataCon con && length univs == length args)
+      pure [ (binder, substTyWith univs args ty) | (binder, ty) <- telescope ]
+  | otherwise
+  = map (\ty -> (Nothing, scaledThing ty)) <$> dataConInstOrigArgTys_maybe con args
+  where
+    univs = dataConUnivTyVars con
 
 -- | Check the field telescope for the source constructor or its Core worker.
 -- See Note [Observing superclass fields].

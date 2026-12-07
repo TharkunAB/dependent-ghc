@@ -1,6 +1,6 @@
 # Notes on the Implementation
 
-This document records nine kinds of notes about how GHC implements
+This document records eight kinds of notes about how GHC implements
 Dependent Haskell:
 
 - **Ambiguities and deviations** (section B): design questions where the
@@ -20,20 +20,18 @@ Dependent Haskell:
   show matchability, where the result differs from GHC without Dependent
   Haskell. Each entry gives the difference, the reason, and the status.
 - **Matchability and coercion** (section M): where Proposal #242 matchability
-  distinctions affect `Coercible` and representational equality. Each entry
-  gives the difference, the reason, and the status.
+  distinctions affect `Coercible`, representational equality and kind
+  checking. Each entry gives the difference, the reason, and the status.
 - **Plugins** (section P): plugin hooks added for Dependent Haskell beyond
   Proposal #378. Each entry gives the hook contract, validation rules, and
   status.
 - **Extensions beyond Proposal #378** (section X): opt-in compiler features,
   plugin APIs, totality checks, proof erasure, and diagnostics added beyond
   GHC Proposal #378 and the Serokell Dependent Haskell roadmap.
-- **Known limitations** (section L): programs that the sources allow but
-  that GHC does not accept yet, or accepts only in part. Each entry gives
-  the limit, the reason, the workaround, and the status.
 
-Each entry has a stable name, such as B2 or L1, so that other documents can
-refer to it.
+Each entry has a stable name, such as B2 or C1, so that other documents can
+refer to it. [LIMITATIONS.md](LIMITATIONS.md) lists the known limitations
+(entries L1, L2, ...).
 
 The sources have this order of precedence:
 
@@ -319,7 +317,7 @@ Proposal #378 does not discuss this topic.
   equalities. `DependentTypes` permits the post-field nominal equalities
   described here. Promotion still rejects prefix contexts and post-field
   class constraints.
-- **Status:** Implemented. See L1 and `Note [Promoting constructor
+- **Status:** Implemented. See LIMITATIONS.md L1 and `Note [Promoting constructor
   telescopes with equalities]` in `GHC.Core.DataCon`.
 
 ### C4. Dependent record projections and multi-constructor dependent sums
@@ -351,8 +349,8 @@ Proposal #378 does not discuss this topic.
     source field. The unpacked fields preserve the original retained
     witness's laziness (`UnpackRetainedTelescope`).
 - **Status:** Implemented (tests `RoadmapDependentSums`,
-  `RoadmapDependentSumsBrokenLetDot`, `RoadmapDependentSumsBrokenNestedDot`,
-  and `RoadmapDependentSumsBrokenMultiCon`).
+  `RoadmapDependentSumsLetDot`, `RoadmapDependentSumsNestedDot`,
+  and `RoadmapDependentSumsMultiCon`).
 
 ### C5. Promotion of a data family instance constructor
 
@@ -376,6 +374,138 @@ Proposal #378 does not discuss this topic.
 - **Status:** Implemented. See `NativeDataFamilyPrimitiveFields`,
   `NativeRetainedFamilyField`, `NativeRetainedFamilyResult`,
   `NativeRetainedFamilyBadEquality`, and `NativeRetainedFamilyClassPromotion`.
+
+### C6. Source tables over a retained constructor telescope
+
+- **Sources:** In Pico (thesis, §5), "later binders may depend on earlier
+  ones". Proposal #378 lets a type use a function, but it does not discuss
+  how GHC finds the equations of the function.
+- **Resolution:** A large elimination can match a constructor with a
+  retained field, also when a later field type mentions that field, as in
+  `MkD :: foreach (n :: Nat) -> Vec n Bool -> D`. Its source table reads
+  the fields as a telescope (`dataConSourceTelescope`). The domain can mix
+  ordinary and retained constructors, and it can have an index. A finite
+  character classifier can return such a constructor, with a GADT value in
+  a field. Its table checks each result against the promoted telescope
+  (`checkedPromoted`). A function whose result type has such a
+  constructor, as `mkD :: Bool -> D`, gets its table from the indexed
+  builder.
+- **Reason:** Such a constructor has no flat field types. The promoted
+  constructor and the indexed builder use the same telescope, so the table
+  agrees with both.
+- **Status:** Implemented. See
+  `Note [Large eliminations over retained constructors]` in
+  `GHC.Tc.Gen.SourceTable`,
+  `Note [Retained constructors in character case results]` in
+  `GHC.Core.CharCase`,
+  `Note [Retained constructor fields in indexed tables]` in
+  `GHC.Tc.Gen.SourceClosure`, and the tests `RetainedLargeElim`,
+  `RetainedConFlatFields`, `RetainedConResult` and `RetainedLargeElimFail`.
+
+### C7. A constructor with a fixed result index in a source table
+
+- **Sources:** Proposal #378 lets a type use a term function. It does not
+  say how GHC builds the equations of a function whose body applies a GADT
+  constructor such as `TVar :: Nat -> Tm STy`.
+- **Resolution:** A function such as `mkVar :: Nat -> Tm STy` with
+  `mkVar y = TVar y` gets the equation `mkVar y = 'TVar y`. The promoted
+  constructor takes the user type variables of the constructor. A match of
+  the original result type against the result type of the function gives
+  them. Core can apply the wrapper or the worker. A worker application
+  must have nominal, reflexive proofs.
+- **Reason:** The promoted constructor has the type that the user wrote,
+  not the type of the worker. The match makes sure that the equation has
+  the same constructor arguments as the Core application.
+- **Boundary:** A constructor with a strict field, a context, or a
+  retained field, and a data instance constructor, give no equation in
+  this form.
+- **Status:** Implemented. See `Note [Constructors with an equality
+  specification in tables]` in `GHC.Tc.Gen.SourceTable`, and the tests
+  `GadtFixedIndexTable` and `GadtFixedIndexStrictFail`.
+
+### C8. A visible `foreach` argument in a source table
+
+- **Sources:** Proposal #378 lets a type use a term function with a
+  `foreach` argument. A type family can take that argument with a required
+  binder, `forall (s :: Sort) ->`. Proposal #378 does not say how GHC
+  builds the equations of such a function.
+- **Resolution:** `pick :: foreach (s :: Sort) -> Repl -> Tm s` gets the
+  table `T:pick :: forall (s :: Sort) -> Repl -> Tm s`. The required binder
+  takes the place of the `foreach` binder in the later types. A row puts
+  the left-side type of the argument in place of its runtime index. The
+  proof from a match on the argument is a Given of the row, but the row
+  does not unify it. A call of such a table takes a value argument at the
+  required binder.
+- **Reason:** The runtime index of the argument and the left-side type
+  stand for the same value in an equation. A required binder is the kind
+  of a type family argument that a visible `foreach` binder becomes.
+- **Boundary:** A later argument whose type mentions the `foreach` binder
+  gives no table. A `foreach` binder that no later type uses gives no
+  table. An ordinary function that calls such a table gives no table.
+- **Status:** Implemented. See `Note [Visible foreach owners of indexed
+  tables]` in `GHC.Tc.Gen.SourceClosure`, and the test
+  `ForeachResultIndexTable`.
+
+### C9. Rows from desugared Core for a late indexed table
+
+- **Sources:** Proposal #378 does not say from which Core GHC takes the
+  equations of a term function. An early table takes them from desugared
+  Core.
+- **Resolution:** A late indexed table (its module uses the owner in no
+  type) also compiles the final Core of the owner. If the final RHS does
+  not compile to rows, the desugared rows give the table. The conditions
+  are those of an early table: no HPC, no Core plugin or late plugin, and
+  no active rule of the module on the owner or a reachable helper. If the
+  final RHS compiles and its rows are different, the owner gets no table.
+- **Reason:** Under these conditions the Simplifier keeps the meaning of
+  the owner. At `-O1` it inlines helpers from other modules and changes
+  casts, so the final Core often does not compile to rows.
+- **Boundary:** More owners get a table at `-O1` and `-O2`. An owner whose
+  final RHS compiles to different rows gets no table. An example is
+  `sizeR` when CSE makes it an alias of `countR` and `countR` already has
+  a table.
+- **Status:** Implemented. See item 1 of `Note [Certifying a checked
+  source closure]` in `GHC.Tc.Gen.SourceClosure`, and the tests
+  `DesugaredRowsTable`, `DesugaredRowsNested`, `DesugaredRowsCse`,
+  `DesugaredRowsRuleFail` and `RetainedSortPick`.
+
+### C10. A dependent match on a type with retained constructors
+
+- **Sources:** Proposal #378 says that "the type-checker can use the
+  matched-against pattern to refine the type". The thesis gives the case rule
+  of Pico in §5.6.5 (rule Alt_Match, Figure 5.6). Neither source discusses
+  a type that has both ordinary and retained constructors.
+- **Resolution:** A match on such a type, for example `Tm n` with
+  `Var :: Nat -> Tm n` and `Con :: foreach (k :: Nat) -> Args (arity k) n -> Tm n`,
+  or a sorted term datatype `Tm (s :: Sort)` with
+  `Var :: foreach (s :: Sort) -> Nat -> Tm s` (or `Var :: HasVar s -> Nat -> Tm s`)
+  and `Con :: foreach (o :: Op) -> (s ~ sortOf o) => Args (arity o) -> Tm s`
+  (or `Con :: foreach (o :: Op) -> Args (arity o) -> Tm (sortOf o)`),
+  gives each branch the Given `t ~ 'C ...`. This applies to a `case` and to
+  the equations of a function with a `foreach` argument. A retained
+  constructor gets the Given when GHC can promote it (`promotedRetainedConFields`
+  or `promotedRetainedConTelescope`) and it has no existential, no prefix
+  context, no heterogeneous transported result proofs, only nominal equality
+  coercions in its post-field telescope, and only lazy lifted fields of
+  multiplicity One or Many. GHC reuses the existing opaque branch evidence
+  and existing interface tags (`IfaceOpaqueOrdinaryAltWithProof`,
+  `IfaceIndexedOrdinaryAltWithProof`, and `IfaceIndexedFieldsAltWithProof`),
+  checks the type of each later field with the actual earlier fields, passes
+  interleaved post-field equality coercions into the promoted constructor
+  application, and casts homogeneous retained-result `EqSpec` branches by the
+  inverse lifted result equality.
+- **Reason:** The structural path needs a type whose constructors are all
+  ordinary or all one-witness packages. The opaque path has no such
+  restriction, and a match on an ordinary GADT already uses it.
+- **Status:** Implemented for plain retained constructors, post-field nominal
+  equality constructors, and homogeneous retained-result `EqSpec`
+  constructors, both in dependent pattern refinement and when passed directly
+  as retained call arguments (reusing `IfaceGeneralIndexedCon`). A retained
+  constructor with late type binders, class-dictionary constraints,
+  existentials, heterogeneous transported result proofs, or strict, unpacked,
+  or unlifted fields does not give the Given or construct a retained call
+  argument. See `Note [Opaque evidence for retained constructors]` in
+  `GHC.Core.DataCon`.
 
 ## E. Extensions
 
@@ -428,7 +558,7 @@ Proposal #378 does not discuss this topic.
   - A type written outside an argument position (such as `f x = Int -> Int`)
     remains a parse error per upstream grammar design (#24159), and `HsExpr`
     and `HsType` remain separate internal ASTs (#25121). Both are deferred to
-    upstream GHC merges to avoid ecosystem and merge-conflict breakage (see L9).
+    upstream GHC merges to avoid ecosystem and merge-conflict breakage (see LIMITATIONS.md L9).
   - The solver leaves repeated and non-variable pattern arguments
     unresolved by the Miller step. It has no general flex–flex procedure
     for different metavariable applications. Call reduction uses the
@@ -521,7 +651,7 @@ termination.
       so the cast alone is not the cause. With `let e' = ...`, the solver does not refine
       `$case:eval v e2` through the dependent case on the retained `v`. Both are outside the
       certifier.
-    - A mutual `eval`/`apply` pair is not supported in the closure certifier. Inline `apply` instead.
+    - A mutual `eval`/`apply` pair works when both functions have the pragma.
 
 ## R. Runtime reflection
 
@@ -566,6 +696,29 @@ termination.
   which is false. Coercion to a visible `forall k ->` still works when both
   sides share `@U` (see `CoerceToVDQUnmatchable`).
 - **Status:** Implemented.
+
+### M2. A matchable function at an unmatchable arrow
+
+- **Difference:** GHC Proposal #242 has no subsumption between matchable
+  (`M`) and unmatchable (`U`) arrows. GHC accepts a matchable function
+  where an unmatchable one is expected at two places: a parameter of a
+  promoted term function (`compM Fin Succ Zero`), and a visible argument of
+  a promoted data constructor (`FNode S FLeaf`, where the field is
+  `foreach (g :: Nat -> Nat)`). The argument becomes a closed eta family
+  with unmatchable arrows. Ordinary type families and type synonyms keep
+  the rule of #242. GHC always rejects `U` where `M` is expected. See
+  `Note [Matchability forgetfulness in visible type applications]` in
+  `GHC.Tc.Gen.HsType`.
+- **Reason:** Rule Sub_Fun of Eisenberg's thesis (2016, §6.4.2) accepts a
+  matchable function where an unmatchable one is expected. Kiss et al.
+  (ICFP 2019) show that a matchable constructor eta-expands to an
+  unmatchable function. The parameters of a promoted term function and the
+  retained fields of a constructor have term types, so their arrows are
+  `U`, and GHC accepts the same program as a term. Going from `M` to `U`
+  drops injectivity and generativity, and adds no assumption.
+- **Status:** Implemented. Each module makes its own eta families. They
+  are type lambda roots, so a third module can prove that the same type
+  written in two modules is equal.
 
 ## P. Plugins
 
@@ -740,7 +893,7 @@ plugins are unaffected.
   closure, and exhaustive splitting on small finite datatypes) so
   verified user rules coexist with open and closed type-level
   evaluation, while boot-library rules are trusted and unverified
-  altering user rules are refused. See `L4` and
+  altering user rules are refused. See LIMITATIONS.md `L4` and
   `Note [Equational verification of user rewrite rules]` in
   `GHC.Tc.Gen.SourceTable`.
 - **Status:** Implemented.
@@ -755,275 +908,3 @@ plugins are unaffected.
   extended `.hie` information (`-fwrite-ide-info`) for retained binder
   visibilities, runtime index references, and opaque call indices.
 - **Status:** Implemented.
-
-## L. Known limitations
-
-### L1. Promotion of a constructor with a post-field telescope
-
-- **Former limit:** a constructor whose context after a retained field
-  contains an equality, such as
-  `LTNat :: foreach (z :: Nat) -> (n ~ plus m (S z)) => Cmp m n`, or a
-  retained constructor with a computed result index, such as
-  `LTNatA :: foreach (z :: Nat) -> CmpA m (plus m (S z))`, could not be
-  used as a promoted constructor in a type.
-- **Resolution:** GHC promotes retained constructors with post-field type
-  or nominal equality binders (`dcTeleBndrs`) and retained constructors with
-  a result equality (`dcEqSpec`). Each retained field becomes a dependent
-  `TyConBinder` whose variable replaces the runtime `Id` in later binder
-  kinds, field types, and the result kind. Each post-field nominal equality
-  becomes an inferred `CoVar` binder (`Phantom` role). Type-level
-  applications emit a Wanted nominal equality via `unifyType` (so ill-typed
-  promotions fail to type-check), and type-family LHS patterns allocate a
-  fresh pattern `CoVar` quantified in `CoAxBranch.cab_cvs` (matching via
-  `GHC.Core.Unify`). No interface format change is required.
-- **Remaining boundary:** promotion rejects constructors with prefix contexts
-  (`dcOtherTheta`) or post-field class constraints (`Show a =>`). See C3
-  for the exception to Proposal #547 for post-field nominal equalities.
-- **Status:** Implemented (tests `DependentPromoteRetainedTele`,
-  `DependentPromoteRetainedTeleFail`, and `RetainedFieldEqPromoteFail`).
-  See `Note [Promoting constructor telescopes with equalities]` in
-  `GHC.Core.DataCon`.
-
-### L2. A function that calls a function without a table
-
-- **Sources:** the thesis (section 3.3.3): "Idris embraces partiality, but then
-  refuses to evaluate partial functions during type-checking. Dependent Haskell,
-  on the other hand, does not care about totality." GHC Proposal #378 makes a
-  call that GHC cannot reduce equal only to itself.
-- **Problem:** a function whose equation calls a function without checked
-  equations gets no table. A data declaration then sees only the opaque head
-  `U:f`, and no equation of `f` reduces, also the equations that do not make the
-  call.
-- **Intended rule:** `f` gets its table, and the call becomes the opaque head
-  `U:g`. The closed evaluator still runs first, and the table is only the
-  fallback, so a call that reduces today still reduces.
-- **Workaround:** give the helper checked equations, or move the uncovered
-  case into a separate function.
-- **Status:** Implemented. `GHC.Tc.Gen.SourceTable.uninterpEquationTables`
-  publishes checked structural equations directly on the opaque head `U:f`
-  (referencing uncertified callees via their opaque `U:g` families) without
-  installing a `T:f` table. Closed calls still run `ClosedEval` first, and
-  body withholding (`withholdSourceBodies`) strips equations from `U:f` when
-  the export list hides the body of `f`.
-
-### L3. A call without checked equations as a retained argument
-
-- **Sources:** GHC Proposal #378 (section "Dependent application and the
-  Static Subset") allows `f (reverse xs)` as an argument: "reverse equals only
-  itself and xs equals only itself".
-- **Resolution:** Under `-XDependentTypes` (or with an active type-checker
-  plugin), a saturated call of a top-level function `g` without checked
-  equations is accepted as a retained `foreach` argument. Its index is the
-  opaque closed family application `U:g args`, recorded via `UninterpTableId`
-  so Desugar, Simplifier, CorePrep, Core Lint, and interface unfoldings keep
-  the same index across passes and modules. Two distinct uncertified calls
-  never unify, and body withholding (`WithheldBodyId`) stays preserved.
-- **Status:** Implemented (tests `RoadmapDependentProductsBroken`,
-  `NativeRetainedScrutineeUncertified`, `DependentUninterpEquations`, and
-  `DependentUninterpMismatchFail`).
-
-### L4. Prelude functions with rewrite rules
-
-- **Former limit:** when rewrite rules were on (`-O1` and `-O2`),
-  GHC refused a proof that used the equations of `map` or `(++)` from
-  `Prelude` (GHC-83605). For example, this proof compiled at `-O0` and failed
-  at `-O1`:
-
-  ```haskell
-  l :: forall (f :: Bool -> Bool) (x :: Bool) (xs :: List Bool).
-       map f (x : xs) :~: (f x : map f xs)
-  l = Refl
-  ```
-
-- **Resolution:** GHC trusts the rewrite rules of the GHC boot libraries,
-  for example base, as it does for closed calls. So `l` compiles at `-O0`,
-  `-O1` and `-O2`. A trusted rule can make a call diverge or raise an
-  exception where its equations give a value, but it never makes the call
-  return a different value. So the guarantees hold up to divergence, as the
-  guarantees of Haskell do. See `Note [Rewrite rules and final-Core tables]`
-  in `GHC.Tc.Gen.SourceTable`.
-- **Still refused:** an unverified user rule, that is a rule outside the boot
-  libraries whose left-hand and right-hand sides do not normalize to
-  equivalent open Core expressions under the checked source definitions (or
-  whose right-hand side reaches a function with an unverified rule). User
-  rules that verify equationally under `GHC.Core.OpenWhnf.openExprEqM` (with
-  exhaustive splitting on small finite nullary-constructor datatypes such as
-  `Bool`) and across their transitive RHS closure are accepted at `-O1`/`-O2`,
-  together with the checked mapper shapes (identity, cons, and composition
-  traversals). Unsound rules such as `map f xs = []`, `build g = []`, or
-  `double n = S (double n)` remain refused (GHC-83605). See
-  `Note [Equational verification of user rewrite rules]` in
-  `GHC.Tc.Gen.SourceTable`.
-- **Status:** Implemented for boot-library rules and equationally verified
-  user rules (tests `NativePreludeRulesProof`, `VerifiedUserRulesLocal`,
-  `VerifiedUserRulesImported`, `UnverifiedUserRuleLocalFail`,
-  `UnverifiedUserRuleTransitiveFail`, `NativePreludeUserRule`,
-  `NativePreludeBuildRule`, `NativePreludeLocalBuildRule`,
-  `NativeClosedCallBuildRule`, and `NativeClosedCallBuildRuleImported`).
-
-### L5. A class method with a dictionary from a constraint
-
-- **Former limit:** GHC did not reduce a class method in a type when the
-  method got its dictionary from a constraint. For example:
-
-  ```haskell
-  class Size a where
-    size :: a -> Nat
-
-  g :: Size a => foreach (x :: a) -> Vec (size x) Char -> Int
-  ```
-
-  With an instance `Size Bool`, GHC rejected the call `g True v` with
-  GHC-83605, and `let t = True in g t v` failed with GHC-83865 because
-  `size @Bool $dSize t` did not reduce.
-- **Resolution:** `ClassAppTy` and `IfaceClassAppTy` support ground,
-  polymorphic, constrained, and multi-parameter class instances,
-  reducing class methods in types through certified instances and
-  verified superclass dictionary projections. A checked method equation can
-  return the boxed machine integer from an `I#` literal. Its interface
-  preserves the integer and the selected instance method. A checked unary
-  call reduces when exact known instance evidence is available. A
-  caller-supplied rigid dictionary stays abstract, and curried and
-  method-polymorphic indices remain abstract.
-- **Same-module instances:** A closed call can inspect a checked class
-  dictionary with superclass fields. `LocalOrdDefaults` checks stock
-  `compare`, inherited `min`, and an overridden `max`.
-  `LocalOrdDefaultRule` checks the rewrite rule restriction.
-- **GADT branches:** An equality-only branch can fix a rigid type argument
-  before dictionary selection. Written and inferred arguments use the same
-  equality solver. A lexical class dictionary keeps its identity.
-  `NativeScopedRigidHeader` exercises both paths.
-- **Method headers:** A unary method can use reordered specified and
-  required class arguments in a type. Source equations use the checked
-  selector telescope to recover the class predicate and its instance. An
-  eligible rigid dictionary stays in the index as an opaque method
-  application. The `NativePromotedClassHeader` and
-  `NativeScopedRequiredHeader` tests check both ground and scoped calls.
-- **Curried scoped calls:** `ClassAppTy` holds the selected dictionary and
-  the first operand. Ordinary applications check each following operand
-  against the next unrestricted argument type. The result remains abstract.
-  `NativeScopedBinary` checks `(==)`, `max`, and `(<>)` across interfaces.
-- **Polymorphic scoped methods:** The selector telescope identifies the
-  arguments for the class and the method. Core passes the dictionary between
-  these arguments. The interface stores both groups in the existing argument
-  list. `NativeScopedHigher` checks `fmap` and a method with a polymorphic
-  kind across interfaces.
-- **Status:** Implemented.
-
-### L6. Computation over numeric types and constants in types
-
-- **Former limit:** a function over `Int`, `Word`, or `Integer` did not
-  compute in a type. With `addOne :: Int -> Int` and `addOne x = x + 1`, the
-  type `addOne 2` stayed stuck, a closed call with an `Int` argument stayed
-  stuck, and GHC refused a closed call with an `Int` result, such as
-  `length [True, False, True]` (GHC-70565).
-- **Resolution:** the closed evaluator supports `Int`, `Word`, and small
-  `Integer` values (`'IS n#`) as arguments and results, also in lists,
-  together with `fromIntegral`, numeral-first `List Int` equalities (such as
-  `[2, 4, 6] :~: doubleAll [1, 2, 3]`), and user `Num` instances whose
-  `fromInteger` uses guards or `if` expressions. An `Int` value in a type is
-  `'I# n#`, as for an `Int` numeral. So `addOne 2` reduces to `3`,
-  `fromInt 2` to `S (S Z)`, and `length [True, False, True]` to `3`. A
-  numeral operand takes the kind that the function expects. An operand with
-  a kind signature, such as `compare (2 :: Natural) (3 :: Natural)`, is
-  accepted. See `Note [Int values in closed calls]` in `GHC.Tc.Gen.ClosedEval`.
-  A promoted list of numerals at kind `List Int`, such as `[1, 2, 3]`, is a
-  list of `Int` values, so `doubleAll [1, 2, 3]` reduces to `[2, 4, 6]`.
-  See `Note [Kind-checking explicit lists]` in `GHC.Tc.Gen.HsType`. A
-  nullary `Int` constant works both bare and as an argument to a closed call
-  over `Int` (for example `two :~: 2` and `addOne two :~: 3`), 0-ary
-  algebraic top-level constants unfold bare and under functions in types (both
-  same-module and imported with `(..)` at `-O1`/`-O2`, keeping withheld and
-  missing-body imported constants opaque as `TermVarTy` with matching retained
-  arguments), and calls of total functions returning dependent pairs
-  (`some` and retained-field datatypes) reduce in types (`DepPairInType`).
-- **Literal conversion:** A ground integer literal can use the selected
-  `Num.fromInteger` through closed evaluation when no registered conversion
-  applies. A negative literal at an abstract `Num` kind stays in a
-  `NegativeLiteral` application. The solver reduces it at `Int`, `Word`,
-  `Integer`, `Float`, or `Double` and checks the target platform. A
-  standalone overloaded string uses closed readback or the opaque
-  application of the exact selected worker, such as `pack` for `Text`.
-- **Still open / boundaries:** A specialization at `Natural` or at a user
-  `Num` instance stays unreduced. `NegativeLiteral` stores its target kind
-  and magnitude. A user instance reduction would also need evidence for
-  the selected dictionary and its method result. Equal inputs to the
-  same opaque string worker give equal indices. Different inputs require
-  separate evidence.
-- **Status:** Implemented for closed evaluation, bare and imported 0-ary
-  constant unfolding, and dependent-pair calls (tests `NativeClosedCallInt`,
-  `NativeListIntLiteral`, `DepPairInType`,
-  `RoadmapFunctionPromotionBrokenConstant`,
-  `RoadmapFunctionPromotionIntConstant`,
-  `RoadmapFunctionPromotionBrokenImportedConstant`,
-  `TopLevelConstantTypeMismatch`, `BareTopLevelConstant`,
-  `BareTopLevelConstantImported`, `BareTopLevelConstantWithheldFail`,
-  `BareTopLevelConstantNonTotalFail`,
-  `RoadmapClosedTermEvaluatorBrokenWord`,
-  `RoadmapClosedTermEvaluatorBrokenInteger`,
-  `RoadmapClosedTermEvaluatorBrokenNumeralFirst`,
-  `RoadmapClosedTermEvaluatorBrokenFromIntegral`, and
-  `RoadmapPromoteLiteralsBrokenUserNumIf`). The items under **Still open /
-  boundaries** remain open.
-
-### L7. Homogeneous equality
-
-- **Sources:** the ICFP 2017 specification paper uses a homogeneous
-  equality. GHC issue #17368 tracks homogeneous equality in GHC.
-- **Former limit:** the primitive equality `~#` in Core was
-  heterogeneous, with kind
-  `forall k1 k2. k1 -> k2 -> CONSTRAINT ZeroBitRep`.
-- **Resolution:** Core primitive equalities `~#`, `~R#`, and `~P#` each
-  bind one shared kind (`forall k. k -> k -> CONSTRAINT ZeroBitRep`).
-  Heterogeneous intermediate solver equalities keep both endpoints
-  during typechecking and split into a kind coercion plus a homogeneous
-  coercion before Core output (see [CORE.md](CORE.md), section 5.1).
-- **Status:** Implemented (tests `RoadmapHomogeneousEqualityBroken`,
-  `HomEqUnliftedKindDeferred`).
-
-### L8. Unlifted kinds and primitive results
-
-- **Former limit:** inferred kinds of closed family parameters and results
-  had sort `Type`. An equation could use a promoted constructor of an
-  unlifted datatype when the declaration supplied its kind explicitly.
-- **Resolution:** under `DependentTypes`, inference starts with a kind
-  metavariable of sort `TYPE r` at each unannotated parameter and result.
-  The equations constrain `r`. Kind generalisation defaults an
-  unconstrained `r` to `LiftedRep`. See `Note [Unlifted kinds under
-  DependentTypes]` in `GHC.Tc.Gen.HsType`. Open evaluation reads back
-  supported primitive literals in the same form that the type checker
-  uses for source literals. See `Note [Open primitive literal results]`
-  in `GHC.Core.OpenWhnf`.
-- **Coverage:** `RoadmapInferPromotedUnboxedKinds` checks unboxed tuple and
-  sum type patterns, promoted unlifted datatypes and newtypes, and a
-  kind-polymorphic identity family. `NativeOpenPrimitiveReadback` checks
-  open results at `Int#`, `Word#`, `Char#`, `Float#`, and `Double#`. It
-  also checks boxed `Float` and `Double` results, including the sign of
-  zero returned through a primitive helper. The pair tests cover an ordinary
-  decimal that desugars to a boxed literal and explicitly boxed negative
-  zero. The checked pair equation leaves a `negate` call opaque.
-  `NativePromotedUnboxedSumIface` checks matching through an interface,
-  also with a sum field in an unlifted datatype or newtype. It checks
-  source and Template Haskell spellings, ordinary sum syntax with
-  `DependentTypes` disabled, and representation-polymorphic runtime
-  binder diagnostics.
-- **Boundary:** Fixed-width primitive type literals, from `Int8#` through
-  `Word64#`, still report GHC-51819. Their kinds are available in closed
-  families. Adding values at these kinds requires a type representation
-  and interface encoding decision.
-
-### L9. Items deferred to upstream GHC or separate work
-
-- **Internal AST unification and non-argument type syntax (`#25121`,
-  `#24159`):** Merging `HsExpr` and `HsType` into one AST and allowing
-  bare type syntax outside argument positions remain deferred to upstream
-  GHC merges to avoid broad ecosystem and merge-conflict breakage (see E3).
-- **Invisible `@a` binders in pattern synonyms (`#27642`):** Tracked
-  upstream in GHC.
-- **Fixed-width sized primitive type literals (`Int8#` through `Word64#`):**
-  Still rejected with GHC-51819 (see L8) pending an upstream type
-  representation and interface encoding decision.
-- **Dependent Core formalization and termination modalities:** The
-  mechanized soundness proof in `dependent-haskell-core` covers the core
-  fragment; extending mechanization and termination-modality work beyond
-  that kernel is tracked separately while Core Lint checks the compiler IR.

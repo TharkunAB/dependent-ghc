@@ -16,6 +16,7 @@ import GHC.Types.Error
 import GHC.Types.Id
 import GHC.Types.InlinePragma (ActivationGhc, InlineSpec)
 import GHC.Types.Name (Name)
+import GHC.Unit.Module (ModuleName)
 import qualified GHC.LanguageExtensions as LangExt
 
 import GHC.Generics (Generic)
@@ -29,7 +30,6 @@ type MaxPmCheckModels = Int
 data DsMessage
   -- | Simply wraps a generic 'Diagnostic' message.
   = DsUnknownMessage (UnknownDiagnosticFor DsMessage)
-  | DsRetainedPackagePatterns
 
     {-| DsEmptyEnumeration is a warning (controlled by the -Wempty-enumerations flag) that is
         emitted if an enumeration is empty.
@@ -184,12 +184,24 @@ data DsMessage
   -- A top-level binding could not be verified as total, with the reason.
   | DsNonTotalBinding !Name !SDoc
 
-  -- A top-level binding is total only assuming TERMINATING pragmas.
-  | DsAssumedTermination !Name ![Name]
+  -- A top-level binding relies on TERMINATING pragmas, or carries a
+  -- TERMINATING pragma while still failing totality verification (with reason).
+  | DsAssumedTermination !Name ![Name] !(Maybe SDoc)
+
+  -- A module, datatype, or top-level binding relies on TRUSTED pragmas, or
+  -- carries a TRUSTED pragma while still failing totality verification.
+  | DsAssumedTrusted !TrustedSubject ![Name] !(Maybe SDoc)
 
   -- A top-level binding with a TOTAL pragma could not be verified as total.
   | DsTotalPragmaFailed !Name !SDoc
 
+  deriving Generic
+
+-- | Subject reported by 'DsAssumedTrusted'.
+data TrustedSubject
+  = TrustedModule  !ModuleName
+  | TrustedTyCon   !Name
+  | TrustedBinding !Name
   deriving Generic
 
 -- The positional number of the argument for an expression (first, second, third, etc)
@@ -208,6 +220,7 @@ data ThRejectionReason
   | ThTotalPragmas
   | ThPartialPragmas
   | ThCoinductivePragmas
+  | ThTrustedPragmas
   | ThNoUserInline
   | ThExoticFormOfType !(HsType GhcRn)
   | ThAmbiguousRecordSelectors !(HsExpr GhcRn)

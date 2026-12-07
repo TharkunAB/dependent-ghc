@@ -457,11 +457,17 @@ rnLocalValBindsAndThen (ValBinds x vbinds) thing_inside
                                             | L loc (FixSig _ sig) <- sigs ]
         ; (bound_names, (binds_lhs, sigs_ps)) <- rnLocalValBindsLHS new_fixities ordinary_binds
         ; syn_names <- mapM (\(_, _, tc, _, _) -> newLocalBndrRn tc) local_syns
+        ; let is_wild_syn rdr = isTvNameSpace (rdrNameSpace rdr)
+                                && occNameFS (rdrNameOcc rdr) == fsLit "_"
+              named_syn_names =
+                [ nm
+                | (nm, (_, _, L _ rdr, _, _)) <- zip syn_names local_syns
+                , not (is_wild_syn rdr) ]
         ; envs <- getRdrEnvs
-        ; checkDupAndShadowedNames envs syn_names
+        ; checkDupAndShadowedNames envs named_syn_names
         ; bindLocalNamesFV bound_names              $
           addLocalFixities new_fixities bound_names $
-          bindLocalNamesFV syn_names                $ do
+          bindLocalNamesFV named_syn_names          $ do
         { let bound_set = mkNameSet bound_names
         ; (syn_sigs_rn, syn_fvs) <- rnLocalTySyns bound_set (zip syn_names local_syns)
         ; let new_lhs :: HsValBindsLR GhcRn GhcPs =
@@ -633,15 +639,19 @@ The parser accepts `type lhs = rhs` in `decls` and wraps each declaration as a
 tcClsName-headed TypeSig so ValBind and HsLocalBinds keep their existing layouts.
 
 Draft proposal #523 (PR 523, head f7861dfa72, section "let-binding types",
-items 2 and 3) also adds `decl -> 'type' tyvar '=' type`: a lower-case
-synonym that has no parameters and is not allowed at the top level. The
-proposal is not accepted and can change. mkLocalTySynonym accepts a bare type
-variable on the left-hand side only in a local block. The TypeSig then has a
-tvName head. The synonym name scopes over the group like an upper-case one.
+items 2 and 3) also adds `decl -> 'type' tyvar '=' type` and wildcard
+`type _ = type`: a lower-case or anonymous synonym that has no parameters
+and is not allowed at the top level. The proposal is not accepted and can
+change. mkLocalTySynonym accepts a bare type variable or wildcard on the
+left-hand side only in a local block. The TypeSig then has a tvName head.
+A named lower-case synonym scopes over the group like an upper-case one.
 Thus a signature `x :: b -> b` in the same group refers to the synonym and
-does not quantify b implicitly. A top-level `type b = Int` keeps the parse
-error for a malformed head, and `type f a = ...` is still malformed in a local
-block.
+does not quantify b implicitly. A wildcard `type _ = rhs` still renames and
+kind-checks `rhs` (including retained-index aliases), but does not enter the
+local RdrEnv or TcLclEnv, so multiple `type _ = ...` bindings do not collide
+and `_` retains its ordinary wildcard meaning in types. A top-level
+`type b = Int` or `type _ = Int` keeps the parse error for a malformed head,
+and `type f a = ...` or `type _ a = ...` is still malformed in a local block.
 
 In rnLocalValBindsAndThen:
 
@@ -946,7 +956,7 @@ depAnalBinds binds_w_dus
 -- written kinds, and pattern-synonym visible forall counts scoped over a
 -- definition.
 type ScopedSignatureBinders =
-  ([Name], [(VisArity, [Name])], Maybe [(VisArity, [Bool])], LocalSignatureKinds, (Int, Int, [(Int, Int)]))
+  ([Name], [(VisArity, [Name])], Maybe [(VisArity, [Bool])], LocalSignatureKinds, (Int, Int, [(Int, [Bool])]))
 
 -- | Unwrap parentheses and top-level type splices in a renamed signature.
 stripParensAndSplice :: LHsType GhcRn -> LHsType GhcRn
@@ -1005,6 +1015,44 @@ mkScopedSigBndrs sigs = \n -> lookupNameEnv env n `orElse` ([], [], Nothing, [],
     get_scoped (L _ (PatSynSig _ names sig_ty))
       = Just (names, (hsScopedTvs sig_ty, [], Nothing, [], patSynSigVisCounts sig_ty))
     get_scoped _ = Nothing
+
+    -- Count visible prefix binders and locate visible suffix binders.
+    -- Each suffix slot records the cumulative count of preceding value arrows
+    -- and, for each visible binder at that position, whether its name appears
+    -- in the syntactic result type (closing over written kind annotations of
+    -- late binders).
+    patSynSigVisCounts :: LHsSigType GhcRn -> (Int, Int, [(Int, [Bool])])
+    patSynSigVisCounts sig_ty =
+      let (_, univ_teles, _, ex_teles, _, body) = splitLHsPatSynSigTy sig_ty
+          (late_items, res_ty) = patSynLateItems body
+          late_teles = [ tele | (_, HsPatSynLateForAll tele) <- late_items ]
+          all_late_bndrs = concatMap hsForAllTelescopeBndrs late_teles
+          res_names = close_written_kinds all_late_bndrs (collect_names res_ty)
+          slots = group_slots
+            [ (n, [ maybe True (`elemNameSet` res_names) (hsLTyVarName b) | b <- bndrs ])
+            | (n, HsPatSynLateForAll (HsForAllVis { hsf_vis_bndrs = bndrs@(_ : _) })) <- late_items
+            ]
+      in (count_vis univ_teles, count_vis ex_teles, slots)
+      where
+        count_vis = sum . map tele_vis
+        tele_vis (HsForAllVis { hsf_vis_bndrs = bndrs }) = length bndrs
+        tele_vis _                                       = 0
+
+        group_slots [] = []
+        group_slots ((n, bs) : (m, bs') : rest)
+          | n == m = group_slots ((n, bs ++ bs') : rest)
+        group_slots (x : rest) = x : group_slots rest
+
+        collect_names :: Data a => a -> NameSet
+        collect_names node
+          | Just nm <- cast node :: Maybe Name = unitNameSet nm
+          | otherwise                          = unionNameSets (gmapQ collect_names node)
+
+        close_written_kinds bndrs names0 = foldr step names0 bndrs
+          where
+            step bndr acc = case hsLTyVarName bndr of
+              Just nm | nm `elemNameSet` acc -> acc `unionNameSet` collect_names bndr
+              _                              -> acc
 
     after_context ty
       | L _ (HsQualTy _ _ body) <- stripParensAndSplice ty = after_context body
@@ -1105,7 +1153,7 @@ makeMiniFixityEnv decls = foldlM add_one_sig emptyMiniFixityEnv decls
 *                                                                      *
 ********************************************************************* -}
 
-rnPatSynBind :: (Name -> ([Name], (Int, Int, [(Int, Int)]))) -- Signature variables and visible binder slots
+rnPatSynBind :: (Name -> ([Name], (Int, Int, [(Int, [Bool])]))) -- Signature variables and visible binder slots
              -> PatSynBind GhcRn GhcPs
              -> RnM (PatSynBind GhcRn GhcRn, [Name], Uses)
 rnPatSynBind sig_fn bind@(PSB { psb_ext = ann_psb
@@ -1233,7 +1281,7 @@ rnPatSynBind sig_fn bind@(PSB { psb_ext = ann_psb
     is_wild_rdr :: RdrName -> Bool
     is_wild_rdr r = occNameFS (rdrNameOcc r) == fsLit "_"
 
-    tag_prefix_args :: Int -> Int -> Int -> [(Int, Int)]
+    tag_prefix_args :: Int -> Int -> Int -> [(Int, [Bool])]
                     -> [LocatedN RdrName] -> [(PatSynLhsArgRole, LocatedN RdrName)]
     tag_prefix_args _ _ _ _ [] = []
     tag_prefix_args n_univ n_ex n_vals slots (lv : lvs)
@@ -1243,9 +1291,10 @@ rnPatSynBind sig_fn bind@(PSB { psb_ext = ann_psb
       = (LhsVisUniv, lv) : tag_prefix_args (n_univ - 1) n_ex n_vals slots lvs
       | n_ex > 0
       = (LhsVisEx, lv) : tag_prefix_args 0 (n_ex - 1) n_vals slots lvs
-      | (pos, count) : rest <- slots, pos == n_vals
-      = (LhsVisUniv, lv) : tag_prefix_args 0 0 n_vals
-          (if count == 1 then rest else (pos, count - 1) : rest) lvs
+      | (pos, is_univ : more) : rest <- slots, pos == n_vals
+      = (if is_univ then LhsVisUniv else LhsVisEx, lv)
+          : tag_prefix_args 0 0 n_vals
+              (if null more then rest else (pos, more) : rest) lvs
       | otherwise
       = (LhsTerm, lv) : tag_prefix_args 0 0 (n_vals + 1) slots lvs
 
@@ -1681,6 +1730,41 @@ renameSig _ctxt (CoinductiveSig (_, st) tc)
         [gre] -> pure (greName gre)
         _     -> lookupOccRn WL_TyCon rdr_name
 
+-- See Note [The TRUSTED pragma] in GHC.Tc.Gen.Totality.
+renameSig ctxt sig@(TrustedSig (_, st) nm)
+  = do  { env <- getGblEnv
+        ; let this_mod = tcg_mod env
+        ; if isTcClsNameSpace (rdrNameSpace (unLoc nm))
+            then do
+              let local_tc_names = mkNameSet
+                    [ greName gre
+                    | gre <- globalRdrEnvElts (tcg_rdr_env env)
+                    , isLocalGRE gre
+                    , isTcClsNameSpace (nameNameSpace (greName gre))
+                    , nameIsLocalOrFrom this_mod (greName gre)
+                    ]
+                  tc_ctxt = case ctxt of
+                    TopSigCtxt _ -> TopSigCtxt local_tc_names
+                    other        -> other
+              new_tc <- lookupSigOccRn tc_ctxt sig nm
+              updTcRef (tcg_trusted_tcs env) (`extendNameSet` unLoc new_tc)
+              return (TrustedSig (noAnn, st) new_tc, emptyFNs)
+            else do
+              let local_top_var_names = mkNameSet
+                    [ greName gre
+                    | gre <- globalRdrEnvElts (tcg_rdr_env env)
+                    , isLocalGRE gre
+                    , gre_par gre == NoParent
+                    , isValName (greName gre)
+                    , nameIsLocalOrFrom this_mod (greName gre)
+                    ]
+                  trusted_ctxt = case ctxt of
+                    TopSigCtxt ns -> TopSigCtxt (ns `unionNameSet` local_top_var_names)
+                    other         -> other
+              new_v <- lookupSigOccRn trusted_ctxt sig nm
+              updTcRef (tcg_trusted env) (`extendNameSet` unLoc new_v)
+              return (TrustedSig (noAnn, st) new_v, emptyFNs) }
+
 -- COMPLETE Sigs can refer to imported IDs which is why we use
 -- lookupLocatedOccRn rather than lookupSigOccRn
 renameSig _ctxt (CompleteMatchSig (_, s) bf mty)
@@ -1777,6 +1861,9 @@ okHsSig ctxt (L _ sig)
      (CoinductiveSig {}, HsBootCtxt {}) -> True
      (CoinductiveSig {}, _)             -> False
 
+     (TrustedSig {}, TopSigCtxt {})     -> True
+     (TrustedSig {}, _)                 -> False
+
      (CompleteMatchSig {}, TopSigCtxt {} ) -> True
      (CompleteMatchSig {}, _)              -> False
 
@@ -1815,6 +1902,7 @@ findDupSigs sigs
     expand_sig sig@(TotalSig _ n)                   = [(n,sig)]
     expand_sig sig@(PartialSig _ n)                 = [(n,sig)]
     expand_sig sig@(CoinductiveSig _ n)             = [(n,sig)]
+    expand_sig sig@(TrustedSig _ n)                 = [(n,sig)]
     expand_sig _ = []
 
     matching_sig :: (LocatedN RdrName, Sig GhcPs) -> (LocatedN RdrName, Sig GhcPs) -> Bool --AZ
@@ -1829,6 +1917,7 @@ findDupSigs sigs
     mtch (TotalSig{})          (TotalSig{})        = True
     mtch (PartialSig{})        (PartialSig{})      = True
     mtch (CoinductiveSig{})    (CoinductiveSig{})  = True
+    mtch (TrustedSig{})        (TrustedSig{})      = True
     mtch _ _ = False
 
 -- Warn about multiple MINIMAL signatures

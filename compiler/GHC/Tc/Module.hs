@@ -137,7 +137,7 @@ import GHC.Core.Predicate ( classMethodTy, classOpHeaderBinders, getClassPredTys
 import GHC.Core.InstEnv
 import GHC.Core.TyCon
 import GHC.Core.DataCon
-import GHC.Core.ConLike (ConLike(RealDataCon))
+import GHC.Core.ConLike (ConLike(RealDataCon, PatSynCon))
 import GHC.Core.OpenWhnf (openDataConFieldTypes)
 import GHC.Core.TyCo.Rep
 import GHC.Core.TyCo.Compare ( eqScopedSigmaClosures, eqScopedLambdaClosures )
@@ -173,6 +173,7 @@ import GHC.Types.Id.Info( IdDetails(..) )
 import GHC.Types.Var (VarBndr(Bndr), cmpForAllTyFlagExactly, isCoVar, setIdDetails)
 import GHC.Types.Var.Env
 import GHC.Types.Unique.FM (isNullUFM)
+import GHC.Types.Unique.Set (emptyUniqSet, nonDetEltsUniqSet, unionUniqSets)
 import GHC.Types.TypeEnv
 import GHC.Types.Name
 import GHC.Types.Name.Env
@@ -294,7 +295,7 @@ tcRnModuleTcRnM :: HscEnv
 tcRnModuleTcRnM hsc_env mod_sum
                 (HsParsedModule {
                    hpm_module =
-                      (L loc (HsModule (XModulePs _ _ mod_deprec maybe_doc_hdr)
+                      (L loc (HsModule (XModulePs _ _ mod_deprec mod_trusted maybe_doc_hdr)
                                        maybe_mod export_ies import_decls local_decls)),
                    hpm_src_files = src_files
                 })
@@ -308,7 +309,8 @@ tcRnModuleTcRnM hsc_env mod_sum
         -- automatically considered to be loop breakers
         tcg_env <- getGblEnv
       ; boot_info <- tcHiBootIface hsc_src this_mod
-      ; setGblEnv (tcg_env { tcg_self_boot = boot_info })
+      ; setGblEnv (tcg_env { tcg_self_boot = boot_info
+                           , tcg_module_trusted = fmap getLocA mod_trusted })
         $ do
         { -- Deal with imports; first add all the implicit imports.
           dflags <- getDynFlags
@@ -783,11 +785,25 @@ tcRnSrcDecls explicit_mod_hdr export_ies decls
                                 || isNominalStructuralSource fun
                                 || isLargeElimTable table
                                 || sourceMapperType (idType fun)]
+              early_nominal_owners = mkNameSet (map (idName . fst) early_nominal)
+              -- Strip any early build-dependency table that final_exports
+              -- declined to republish (for example because of a later local
+              -- rule on build) and that no local type used.
+              stale_early_closures =
+                [ setIdDetails fun VanillaId
+                | fun <- installed
+                , not (idName fun `elemNameSet` early_closure_owners)
+                , not (idName fun `elemNameSet` all_table_owners)
+                , not (idName fun `elemNameSet` early_nominal_owners)
+                , CheckedClosureSourceTableId{} <- [idDetails fun] ]
           setGblEnv with_fields $ do
             checkLocalRetainedWitnessExports with_fields installed
             checkLocalIndexedLookupExports with_fields
             failIfErrsM
-            env0 <- installSourceTables (early_nominal ++ new_tables ++ cases)
+            env_clean <- if null stale_early_closures
+                           then getGblEnv
+                           else tcExtendGlobalValEnv stale_early_closures getGblEnv
+            env0 <- setGblEnv env_clean $ installSourceTables (early_nominal ++ new_tables ++ cases)
             env_u <- installUninterpEquationTables True env0
             env <- if (tables_enabled || write_equations) && not (null (tcg_insts env_u))
               then setGblEnv env_u $ do
@@ -1029,6 +1045,44 @@ owners back to installSourceTables before writing the interface, so
 the final rule environment can withdraw that authority.
 -}
 
+{- Note [Ordinary callers of indexed tables]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+An early batch checks the ordinary owners first. Then it checks the
+mapper and closure candidates. An ordinary owner can call an owner of
+the same batch that gets a closure table:
+
+  shiftTm :: forall {s :: Sort}. Nat -> Tm s -> Tm s
+  shiftRepl :: Nat -> Repl -> Repl
+  shiftRepl c (Repl a e) = Repl (shiftTm c a) (shiftTm c e)
+
+When the ordinary pass checks shiftRepl, T:shiftTm does not exist yet.
+So shiftRepl gets no table, and a later batch cannot use shiftRepl in
+its own tables.
+
+callerTables therefore repeats two steps until a round adds no table:
+
+  1. Check again each owner of the batch that has no table and that uses
+     an owner with a table of the last round. The DefUses of the renamer
+     give the uses.
+  2. Check again each closure candidate that has no table and that uses
+     an owner with a table of the last round or of step 1.
+
+Each round sees the tables of the earlier rounds in its environment. The
+caller installs all tables once. pruneUnusedIndexedLookups (in
+GHC.Tc.Gen.SourceClosure) keeps an early closure table that a used table
+calls, also when the caller is an ordinary table such as T:shiftRepl.
+
+Each round that continues adds at least one table, and the batch has a
+finite set of owners, so the loop stops.
+The rounds check the owners in the order of the bindings, so the result
+is deterministic.
+
+A round uses the same checks as the first round (Note [Certifying source
+equations from Core] in GHC.Tc.Gen.SourceTable). A U: family comes only
+from installUninterpEquationTables after the batch, and a T: row does not
+mention a U: head. So no published row keeps a U: head.
+-}
+
 -- | Check the requested constructor cases after solving their value group.
 -- See Note [Early constructor mapper equations].
 sourceTablesWithMappers :: Bool -> NameSet -> Bag EvBind -> TcGblEnv
@@ -1036,8 +1090,10 @@ sourceTablesWithMappers :: Bool -> NameSet -> Bag EvBind -> TcGblEnv
 sourceTablesWithMappers structural names evidence env = do
     ordinary <- sourceTablesFor structural names env
     let ordinary_owners = mkNameSet (map (idName . fst) ordinary)
-        ordinary_ids = [setIdDetails fn (SourceTableId (idName fn) tbl NominalSourceTable)
-                       | (fn, tbl) <- ordinary]
+        ordinary_ids = [ case idDetails fn of
+                           VanillaId -> setIdDetails fn (SourceTableId (idName fn) tbl NominalSourceTable)
+                           _         -> fn
+                       | (fn, tbl) <- ordinary ]
         ord_guards = [g | (_, tc) <- ordinary
                         , g <- fromMaybe [] (sourceTableCallees tc)
                         , isSourceFilterGuard g
@@ -1076,16 +1132,74 @@ sourceTablesWithMappers structural names evidence env = do
                 else do
                   ty <- liftZonkM (zonkTcType (idType owner))
                   pure (owner <$ guard (earlyClosureCandidateType ty))
-            (closures, companions, helpers) <-
+            (closures, companions, helpers, definitions) <-
               if null closure_cands
-                then pure ([], [], [])
-                else tryTcDiscardingErrs (pure ([], [], [])) $ do
+                then pure ([], [], [], emptyNameEnv)
+                else tryTcDiscardingErrs (pure ([], [], [], emptyNameEnv)) $ do
                   let demands = [(idName owner, nameSrcSpan (idName owner)) | owner <- closure_cands]
                   checkLocalOpenDeferrals demands
                   (definitions, _) <- localOpenDefinitions demands
                                         (tcg_ev_binds env `unionBags` evidence) (tcg_binds env)
-                  sourceEarlyClosureTables closure_cands definitions
-            pure (ordinary ++ catMaybes mappers ++ closures, ord_guards ++ companions, helpers)
+                  (cls, comps, hs) <- sourceEarlyClosureTables closure_cands definitions
+                  pure (cls, comps, hs, definitions)
+            let later_tables = catMaybes mappers ++ closures
+            -- See Note [Ordinary callers of indexed tables].
+            callerTables structural (tcg_dus env) in_group closure_cands definitions
+              (mkNameSet (map (idName . fst) later_tables))
+              (ordinary ++ later_tables, ord_guards ++ companions, helpers)
+
+-- | Check again the batch owners that call a table of a later stage.
+-- See Note [Ordinary callers of indexed tables].
+callerTables :: Bool -> DefUses -> [Id] -> [Id] -> NameEnv (Id, CoreExpr) -> NameSet
+             -> ([(Id, TyCon)], [TyCon], [Id]) -> TcM ([(Id, TyCon)], [TyCon], [Id])
+callerTables structural dus owners closure_cands definitions = go
+  where
+    uses_of name = unionNameSets [uses | (Just defs, uses) <- fromOL dus, name `elemNameSet` defs]
+    go new_names acc@(tables, companions, helpers)
+      | isEmptyNameSet new_names = pure acc
+      | otherwise = do
+          env0 <- getGblEnv
+          let done = mkNameSet (map (idName . fst) tables)
+              calls_new owner = not (idName owner `elemNameSet` done) &&
+                                uses_of (idName owner) `intersectsNameSet` new_names
+              new_ids = [ case idDetails fn of
+                            VanillaId -> setIdDetails fn (SourceTableId (idName fn) tc NominalSourceTable)
+                            _         -> fn
+                        | (fn, tc) <- tables, idName fn `elemNameSet` new_names ]
+              new_tcs = [ tc | tc <- [tc | (fn, tc) <- tables, idName fn `elemNameSet` new_names] ++ companions
+                             , isNothing (lookupTypeEnv (tcg_type_env env0) (tyConName tc)) ]
+              -- A helper can own a table of this batch. Its table Id comes
+              -- last, so the environment keeps the table.
+              new_helpers = [ h | h <- helpers, not (idName h `elemNameSet` done)
+                                , isNothing (lookupTypeEnv (tcg_type_env env0) (idName h)) ]
+              ord_names = mkNameSet [idName o | o <- owners, calls_new o]
+          tcExtendGlobalValEnv (new_helpers ++ new_ids) $ do
+            env1 <- if null new_tcs then getGblEnv else fst <$> addTyConsToGblEnv new_tcs
+            setGblEnv env1 $ do
+              ordinary <- if isEmptyNameSet ord_names then pure []
+                          else sourceTablesFor structural ord_names env1
+              let ord_new = mkNameSet (map (idName . fst) ordinary)
+                  ord_ids = [ case idDetails fn of
+                                VanillaId -> setIdDetails fn (SourceTableId (idName fn) tbl NominalSourceTable)
+                                _         -> fn
+                            | (fn, tbl) <- ordinary ]
+                  ord_guards = [g | (_, tc) <- ordinary
+                                  , g <- fromMaybe [] (sourceTableCallees tc)
+                                  , isSourceFilterGuard g
+                                  , isNothing (lookupTypeEnv (tcg_type_env env1) (tyConName g))]
+                  ord_tcs = [tc | (_, tc) <- ordinary
+                                , isNothing (lookupTypeEnv (tcg_type_env env1) (tyConName tc))] ++ ord_guards
+                  done' = done `unionNameSet` ord_new
+                  cands = [ c | c <- closure_cands, not (idName c `elemNameSet` done')
+                              , uses_of (idName c) `intersectsNameSet` (new_names `unionNameSet` ord_new) ]
+              (closures, comps, hs) <- if null cands then pure ([], [], []) else
+                tcExtendGlobalValEnv ord_ids $ do
+                  env2 <- if null ord_tcs then getGblEnv else fst <$> addTyConsToGblEnv ord_tcs
+                  setGblEnv env2 $ tryTcDiscardingErrs (pure ([], [], [])) $
+                    sourceEarlyClosureTables cands definitions
+              let added = ordinary ++ closures
+              go (mkNameSet (map (idName . fst) added))
+                 (tables ++ added, companions ++ ord_guards ++ comps, helpers ++ hs)
 
 installEarlyTables :: ([(Id, TyCon)], [TyCon], [Id]) -> TcM TcGblEnv
 installEarlyTables (tables, companions, helpers) = do
@@ -2843,7 +2957,10 @@ tcTopSrcTablesContWith group_names has_open_demands prev_deriv prev_methods fini
       [ goptM Opt_DeferTypeErrors
       , goptM Opt_DeferTypedHoles
       , goptM Opt_DeferOutOfScopeVariables ]
-    let use = TableInType (sourceTableExternalTyConOk env)
+    blocked_fam_ext <- if enabled
+                         then externalNamesMentioningFamilies env (localFamInstHeads (hs_tyclds group))
+                         else pure emptyNameEnv
+    let use = TableInType (sourceTableExternalTyConOk env) blocked_fam_ext
         finish = finish_cont prev_deriv prev_methods []
         specialised_in grp = mkNameSet
           [ b
@@ -3560,6 +3677,67 @@ whether the types of a table are public. It sees only names of other
 modules, so it accepts every GRE without an import spec.
 -}
 
+-- | Map each external 'TyCon', 'DataCon', 'PatSyn', and 'Id' name referenced
+-- by the current module to the subset of @fam_heads@ that its definition
+-- transitively mentions. Returns the empty map immediately when @fam_heads@ is
+-- empty. Ordinary algebraic 'TyCon' names inspect only their kind, because
+-- using a datatype name does not expose its constructors' types unless a
+-- constructor is also referenced.
+-- See Note [Instances in early source-table batches] in GHC.Rename.Module.
+externalNamesMentioningFamilies :: TcGblEnv -> NameSet -> TcM (NameEnv NameSet)
+externalNamesMentioningFamilies env fam_heads
+  | isEmptyNameSet fam_heads = pure emptyNameEnv
+  | otherwise = do
+      let cur_mod = tcg_semantic_mod env
+          ext_names =
+            [ nm
+            | nm <- nameSetElemsStable (allUses (tcg_dus env))
+            , isTyConName nm || isDataConName nm || isVarName nm
+            , not (isWiredInName nm)
+            , not (nameIsLocalOrFrom cur_mod nm) ]
+          tc_fams :: [TyCon] -> NameSet
+          tc_fams = go emptyNameSet emptyNameSet
+            where
+              go _ acc [] = acc
+              go seen acc (tc : rest)
+                | nm `elemNameSet` fam_heads = go seen (extendNameSet acc nm) rest
+                | isWiredInName nm || isPrimTyCon tc || nm `elemNameSet` seen = go seen acc rest
+                | otherwise =
+                    let seen' = extendNameSet seen nm
+                        tys   = tyConKind tc
+                                : maybeToList (synTyConRhs_maybe tc)
+                                ++ [ ty | isClassTyCon tc
+                                        , dc <- tyConDataCons tc
+                                        , ty <- [dataConRepType dc, dataConWrapperType dc] ]
+                                ++ [ cab_rhs br
+                                   | Just ax <- [closedFamilyTyConCoAxiom_maybe tc]
+                                   , br <- fromBranches (coAxiomBranches ax) ]
+                        next_tcs = nonDetEltsUniqSet
+                                     (foldr (unionUniqSets . tyConsOfType) emptyUniqSet tys)
+                    in go seen' acc (next_tcs ++ rest)
+                where
+                  nm = tyConName tc
+          tys_fams tys =
+            tc_fams (nonDetEltsUniqSet
+                       (foldr (unionUniqSets . tyConsOfType) emptyUniqSet tys))
+      entries <- forM ext_names $ \nm ->
+        if nm `elemNameSet` fam_heads
+          then pure (Just (nm, unitNameSet nm))
+          else do
+            mb_thing <- tryTcDiscardingErrs (pure Nothing) (Just <$> tcLookupGlobal nm)
+            let fams = case mb_thing of
+                  Just (ATyCon tc) -> tc_fams [tc]
+                  Just (AConLike (RealDataCon dc)) ->
+                    tc_fams [dataConTyCon dc]
+                    `unionNameSet` tys_fams [dataConRepType dc, dataConWrapperType dc]
+                  Just (AConLike (PatSynCon ps)) ->
+                    let (_, req, _, prov, args, res) = patSynSig ps
+                    in tys_fams (req ++ prov ++ map scaledThing args ++ [res])
+                  Just (AnId fn) -> tys_fams [idType fn]
+                  _ -> emptyNameSet
+            pure (if isEmptyNameSet fams then Nothing else Just (nm, fams))
+      pure (mkNameEnv (catMaybes entries))
+
 -- | Check that an external 'TyCon' referenced by an early source-table
 -- candidate is family-free and non-boot, or an already-installed source table.
 -- See Note [Ordering local source tables] in GHC.Rename.Module.
@@ -3973,6 +4151,7 @@ signatureOwners (SCCFunSig _ (L _ n) _) = [n]
 signatureOwners (TerminatingSig _ (L _ n)) = [n]
 signatureOwners (TotalSig _ (L _ n)) = [n]
 signatureOwners (PartialSig _ (L _ n)) = [n]
+signatureOwners (TrustedSig _ (L _ n)) = [n | isValName n]
 signatureOwners (SpecSig _ (L _ n) _ _) = [n]
 signatureOwners (SpecSigE n _ _ _) = [n]
 signatureOwners _ = []

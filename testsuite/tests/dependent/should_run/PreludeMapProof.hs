@@ -1,4 +1,3 @@
-{-# OPTIONS_GHC -fno-enable-rewrite-rules #-}
 {-# LANGUAGE DataKinds, NoDependentTypes, PolyKinds, TypeOperators #-}
 module PreludeMapProof (preludeNil, preludeNegateHead, preludeIdentityHead, showPreludeMapProofs) where
 
@@ -6,7 +5,8 @@ import Data.Proxy (Proxy(..))
 import Data.Type.Equality ((:~:)(Refl))
 import PreludeMapSource (PreludeNegateAll, PreludeIdentityMap)
 
--- | Rewriting must be disabled in the module that checks these equations.
+-- | GHC trusts the rewrite rules of the boot libraries, so these equations
+-- check at -O1.
 preludeNil :: PreludeNegateAll '[] :~: '[]
 preludeNil = Refl
 

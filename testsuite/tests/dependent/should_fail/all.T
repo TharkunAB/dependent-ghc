@@ -258,7 +258,6 @@ test('NativeIndexOperandFamily', normal, compile_fail, [''])
 test('NativeExprSigWrongReceiver', normal, compile_fail, [''])
 test('NativeRetainedSecondColumn', normal, compile_fail, [''])
 test('NativeRetainedSecondGuard', normal, compile_fail, ['-Werror=incomplete-patterns'])
-test('NativeRetainedTypeDomain', normal, compile, [''])
 test('NativeRetainedTypeWitnessMismatch', normal, compile_fail, [''])
 test('NativeRetainedTypeOperandContext', normal, compile_fail, [''])
 test('NativeRetainedTypeWitnessSynthesis', normal, compile_fail, [''])
@@ -354,7 +353,6 @@ test('NativeBodyExportH2010Fail',
 test('NativeBodyExportSyntax', normal, compile_fail, [''])
 test('NativeUnsaturatedFamilyNoExt', normal, compile_fail, [''])
 test('NativeRetainedNestedListFail', normal, compile_fail, [''])
-test('NativeExistsPatSynSpineFail', normal, compile_fail, [''])
 test('NativeExistsQualifiedPackFail', normal, compile_fail, [''])
 test('NativeExistsQualifiedOpenFail', [only_ways(['normal']), grep_errmsg(r'(GHC-[0-9]{5})', [1])], compile_fail, [''])
 test('NativeExistsTierBFail', [only_ways(['normal']), grep_errmsg(r'(GHC-[0-9]{5})', [1])], compile_fail, [''])
@@ -372,6 +370,7 @@ test('NativeTableLocalInstanceNoDT', normal, compile_fail, [''])
 test('RetainedFieldTelePredFail', normal, compile_fail, [''])
 test('RetainedFieldEqCoerceFail', normal, compile_fail, [''])
 test('RetainedFieldEqPromoteFail', normal, compile_fail, [''])
+test('RetainedLargeElimFail', normal, compile_fail, ['-dcore-lint'])
 test('DependentPromoteRetainedTeleFail', normal, compile_fail, [''])
 test('RetainedFieldEqPrimSigFail', normal, compile_fail, [''])
 test('TerminatingMissing', normal, compile_fail, [''])
@@ -567,7 +566,8 @@ for test_name in ['NativeScopedRigidHeaderAmbiguous', 'NativeScopedRigidHeaderMi
 test('PatSynVisForAllFailTypeNoExt', [grep_errmsg(r'(\[GHC-47007\])', [1])], compile_fail, [''])
 test('PatSynVisForAllFailTypeTerm', [grep_errmsg(r'(\[GHC-70206\])', [1])], compile_fail, [''])
 test('PatSynVisForAllLateAmbiguous', [grep_errmsg(r'(\[GHC-83607\])', [1])], compile_fail, [''])
-test('PatSynVisForAllLateContext', [grep_errmsg(r'(\[GHC-83607\])', [1])], compile_fail, [''])
+test('PatSynVisForAllLateScopeFail', normal, compile_fail, [''])
+test('PatSynVisForAllLateUnboundExFail', normal, compile_fail, [''])
 test('PatSynVisForAllFailDupAt', [grep_errmsg(r'(\[GHC-10498\])', [1])], compile_fail, [''])
 test('PatSynVisForAllFailAtNoExt', [grep_errmsg(r'(\[GHC-78249\])', [1])], compile_fail, [''])
 test('CseListLitFinalCoreRuleFail',
@@ -1161,3 +1161,175 @@ test('SizedImplicitSubCompatFail', normal, compile_fail, ['-package ghc-experime
 test('SizedIfaceShrinkFail',
      [only_ways(['normal']), extra_files(['../should_compile/SizedIfaceProvider.hs'])],
      multimod_compile_fail, ['SizedIfaceShrinkFail', '-v0 -package ghc-experimental'])
+test('GadtFixedIndexStrictFail',
+     [extra_files(['GadtFixedIndexStrictLib.hs'])],
+     multimod_compile_fail, ['GadtFixedIndexStrictFail', '-v0 -O0 -dcore-lint'])
+test('DesugaredRowsRuleFail',
+     [only_ways(['normal']), extra_files(['DesugaredRowsRuleLib.hs'])],
+     multimod_compile_fail, ['DesugaredRowsRuleFail', '-v0 -O1 -dcore-lint'])
+test('DesugaredRowsRuleFailO2',
+     [only_ways(['normal']), extra_files(['DesugaredRowsRuleLib.hs', 'DesugaredRowsRuleFail.hs'])],
+     multimod_compile_fail, ['DesugaredRowsRuleFail', '-v0 -O2 -dcore-lint'])
+test('DesugaredRowsTransRuleFail',
+     [only_ways(['normal']), extra_files(['DesugaredRowsTransRuleLib.hs', 'DesugaredRowsTransRuleMid.hs'])],
+     multimod_compile_fail, ['DesugaredRowsTransRuleFail', '-v0 -O1 -dcore-lint'])
+test('DesugaredRowsTransRuleFailO2',
+     [only_ways(['normal']), extra_files(['DesugaredRowsTransRuleLib.hs', 'DesugaredRowsTransRuleMid.hs', 'DesugaredRowsTransRuleFail.hs'])],
+     multimod_compile_fail, ['DesugaredRowsTransRuleFail', '-v0 -O2 -dcore-lint'])
+test('RetainedTeleProofFail',
+     [extra_files(['RetainedTeleProofFailLib.hs'])],
+     multimod_compile_fail, ['RetainedTeleProofFail', '-v0 -O0 -dcore-lint'])
+test('GadtFixedIndexTeleFail',
+     [extra_files(['GadtFixedIndexTeleDef.hs', 'GadtFixedIndexTeleMid.hs'])],
+     multimod_compile_fail, ['GadtFixedIndexTeleFail', '-v0 -O1 -dcore-lint'])
+test('GadtFixedIndexWrapperFail',
+     [extra_files(['GadtFixedIndexWrapperLib.hs'])],
+     multimod_compile_fail, ['GadtFixedIndexWrapperFail', '-v0 -O1 -dcore-lint'])
+test('RetainedTeleZappedFail',
+     [extra_files(['RetainedTeleZappedFailLib.hs'])],
+     multimod_compile_fail, ['RetainedTeleZappedFail', '-v0 -O0 -dcore-lint'])
+test('RetainedTeleZappedFailO1',
+     [only_ways(['normal']), extra_files(['RetainedTeleZappedFailLib.hs', 'RetainedTeleZappedFail.hs'])],
+     multimod_compile_fail, ['RetainedTeleZappedFail', '-v0 -O1 -dcore-lint'])
+test('RetainedLargeElimNegFail',
+     [extra_files(['RetainedLargeElimNegLib.hs'])],
+     multimod_compile_fail, ['RetainedLargeElimNegFail', '-v0 -O0 -dcore-lint'])
+test('CharCaseHiddenConFail',
+     [extra_files(['CharCaseHiddenConLib.hs', 'CharCaseHiddenConMid.hs'])],
+     multimod_compile_fail, ['CharCaseHiddenConFail', '-v0 -O0 -dcore-lint'])
+test('ZapCheckCastKind', normal, compile_fail, ['-dcore-lint'])
+test('PromotedConFieldForgetBad', normal, compile_fail, [''])
+test('EtaForgetDistinct',
+     [extra_files(['../should_compile/EtaForgetBase.hs', '../should_compile/EtaForgetA.hs']),
+      grep_errmsg(r'^(EtaForgetDistinct\.hs:\d+:\d+: error: \[GHC-[0-9]{5}\])', [1])],
+     multimod_compile_fail, ['EtaForgetDistinct', '-v0'])
+test('ForallMatchabilityContext', normal, compile_fail, [''])
+test('PromotedConFieldNoDepErr',
+     [only_ways(['normal']),
+      extra_files(['PromotedConFieldNoDepLib.hs', 'PromotedConFieldNoDepErr.hs'])],
+     multimod_compile_fail, ['PromotedConFieldNoDepErr', '-v0'])
+test('PromotedConFieldPolyWildcard',
+     [only_ways(['normal']),
+      extra_files(['PromotedConFieldNoDepLib.hs', 'PromotedConFieldPolyWildcard.hs'])],
+     multimod_compile_fail, ['PromotedConFieldPolyWildcard', '-v0'])
+test('RetainedRefineFalseLaw',
+     [extra_files(['../should_compile/RetainedFieldTableLib.hs'])],
+     multimod_compile_fail, ['RetainedRefineFalseLaw', '-v0 -dcore-lint'])
+test('RetainedRefineWrongFields',
+     [extra_files(['../should_compile/RetainedFieldTableLib.hs'])],
+     multimod_compile_fail, ['RetainedRefineWrongFields', '-v0 -dcore-lint'])
+test('RetainedRefineWrongFieldEqn',
+     [extra_files(['../should_compile/RetainedFieldTableLib.hs'])],
+     multimod_compile_fail, ['RetainedRefineWrongFieldEqn', '-v0 -dcore-lint'])
+test('RetainedRefineUnsupported', normal, compile_fail, [''])
+test('CaseBranchTypeAnnFail',
+     [extra_files(['../should_compile/RetainedFieldTableLib.hs'])],
+     multimod_compile_fail, ['CaseBranchTypeAnnFail', '-v0 -dcore-lint'])
+test('RetainedConArgUnsupported', normal, compile_fail, [''])
+test('NativeLocalWildcardTypeSynonymFail', normal, compile_fail, [''])
+test('NativeTopLevelWildcardTypeSynonymFail', normal, compile_fail, [''])
+test('NativeExistsPatSynResultFail', normal, compile_fail, [''])
+test('NativeExistsPatSynPackInvertFail', normal, compile_fail, [''])
+test('TotalityEqConstraintRecFail',
+     [grep_errmsg(r'(Binding .(?:badEqSelf|badEqLoop|badEqGrow|badEqEvidence). has a TOTAL pragma, but could not be verified as total)', [1])],
+     compile_fail, ['-O0 -Werror=non-total'])
+test('TotalityGadtRebuildFail',
+     [grep_errmsg(r'(Binding .(?:badRebuildSame|badRebuildGrow|badRebuildVecSame|badRebuildErrField). has a TOTAL pragma, but could not be verified as total)', [1])],
+     compile_fail, ['-O0 -Werror=non-total'])
+test('TotalityPrimOpsFail',
+     [grep_errmsg(r'(Binding .(?:badQuotZero|badQuotNegOne|badRemZero|badRemNegOne|badQuotRemNegOne|badQuotVar|badQuotInt8NegOne|badQuotWordZero|badQuotWordVar|badQuotRemWord2|badShiftNeg|badShiftTooBig|badShiftVar|badSraNeg|badSraTooBig|badShiftWord8TooBig|badChrNeg|badChrTooBig|badChrVar|badMutVar|badReadTVar|badWriteTVar). has a TOTAL pragma, but could not be verified as total)', [1])],
+     compile_fail, ['-O0 -Werror=non-total'])
+test('TotalityRetryConsistency', normal, compile_fail, ['-O0 -Werror=non-total'])
+test('TotalityRetryConsistencyO1',
+     [only_ways(['normal']), extra_files(['TotalityRetryConsistency.hs'])],
+     multimod_compile_fail, ['TotalityRetryConsistency', '-v0 -O1 -Werror=non-total'])
+test('TotalityUnsatisfiableFail',
+     [grep_errmsg(r'(Binding .(?:badUnsatErr|badUnsatCoerce). has a TOTAL pragma, but could not be verified as total)', [1])],
+     compile_fail, ['-O0 -Werror=non-total'])
+test('TotalityEmptyFamilyPosFail',
+     [grep_errmsg(r'(Datatype .(?:BadEmp|BadEmpArrow|BadEmpWrap|BadOpen). is not strictly positive)', [1])],
+     compile_fail, ['-O0 -Werror=non-total'])
+test('TotalityEmptyFamilyPosAttackB',
+     [only_ways(['normal']), extra_files(['TotalityEmptyFamilyPosAttackA.hs', 'TotalityEmptyFamilyPosAttackB.hs']),
+      grep_errmsg(r'(Datatype .(?:BadWithheldT|BadWithheldU). is not strictly positive)', [1])],
+     multimod_compile_fail, ['TotalityEmptyFamilyPosAttackB', '-v0 -O0 -Werror=non-total'])
+test('TotalityAbstractClosedFail',
+     [only_ways(['normal']), extra_files(['TotalityAbstractClosedBoot.hs-boot', 'TotalityAbstractClosedBoot.hs', 'TotalityAbstractClosedFail.hs']),
+      grep_errmsg(r'(Datatype .BadAbstract. is not strictly positive)', [1])],
+     multimod_compile_fail, ['TotalityAbstractClosedBoot', '-v0 -O0 -Werror=non-total'])
+test('TotalityPositivityIndexFail',
+     [grep_errmsg(r'(Datatype .(?:BadEqVal|BadEqIndex|BadPromNeg|BadPromEx). is not strictly positive)', [1])],
+     compile_fail, ['-O0 -Werror=non-total'])
+test('TotalityForeachCoverageFail',
+     [grep_errmsg(r'(Binding .(?:badMissingFS|badForEachType|badTypeData|badPartialApp). has a TOTAL pragma, but could not be verified as total)', [1])],
+     compile_fail, ['-O0 -Werror=non-total'])
+test('ThTypeLetProductQuoteFail',
+     [req_th, req_interp, req_rts_linker, only_ways(['normal']),
+      extra_files(['ThTypeLetProductQuoteFailLib.hs']),
+      grep_errmsg(r'(The data constructor .(?:Just|MkPair2).|Expected kind .Pair2 )', [1])],
+     multimod_compile_fail, ['ThTypeLetProductQuoteFail', '-v0 ' + config.ghc_th_way_flags])
+test('RetainedSortedRefineUnsupported', normal, compile_fail, [''])
+test('TotalityDictFootprintsFail',
+     [only_ways(['normal']), extra_files(['TotalityDictFootprintsFailProv.hs'])],
+     multimod_compile_fail, ['TotalityDictFootprintsFail', '-v0 -O0 -fwrite-interface -fwrite-totality'])
+test('RetainedConResultIndexBad', [only_ways(['normal'])], compile_fail, [''])
+test('RetainedSortedConArgFail',
+     [extra_files(['../should_compile/RetainedSortedRefineLib.hs'])],
+     multimod_compile_fail, ['RetainedSortedConArgFail', '-v0 -dcore-lint'])
+test('GadtListLitBuildRuleFail',
+     [only_ways(['normal'])],
+     compile_fail, ['-O1'])
+test('GadtListLitBuildRuleClientFail',
+     [only_ways(['normal']),
+      extra_files(['../should_compile/GadtListLitO1CertLateLib.hs'])],
+     multimod_compile_fail, ['GadtListLitBuildRuleClientFail', '-v0 -O1'])
+test('NativeLocalListLitRecRuleFail', normal, compile_fail, ['-O1 -fenable-rewrite-rules'])
+test('PublicTableBootImportFail',
+     [only_ways(['normal']),
+      extra_files(['PublicTableBootImportFailBoot.hs-boot', 'PublicTableBootImportFailBoot.hs', 'PublicTableBootImportFailMid.hs', 'PublicTableBootImportFail.hs'])],
+     multimod_compile_fail, ['PublicTableBootImportFail', '-v0 -O0'])
+test('RetainedGadtCastConArgFail',
+     [only_ways(['normal']), grep_errmsg(r'(\[GHC-83605\])', [1])],
+     compile_fail, ['-O0'])
+test('TotalityTrustedTotalFail',
+     [only_ways(['normal']),
+      extra_files(['../should_compile/TotalityTrustedProv.hs', '../should_compile/TotalityTrustedModProv.hs'])],
+     multimod_compile_fail, ['TotalityTrustedTotalFail', '-v0 -O0 -fwrite-interface -fwrite-totality -Werror=non-total'])
+test('TotalityTrustedModSelfTotalFail',
+     [only_ways(['normal'])],
+     compile_fail, ['-O0 -Werror=non-total'])
+test('TotalityPragmasGroupFail',
+     [only_ways(['normal']),
+      extra_files(['../should_compile/TotalityTrustedProv.hs', '../should_compile/TotalityTrustedModProv.hs'])],
+     multimod_compile_fail, ['TotalityPragmasGroupFail', '-v0 -O0 -fwrite-interface -fwrite-totality -Werror=non-total -Werror=totality-pragmas'])
+test('TotalityTrustedOnlyFail',
+     [only_ways(['normal']),
+      extra_files(['../should_compile/TotalityTrustedProv.hs', '../should_compile/TotalityTrustedModProv.hs'])],
+     multimod_compile_fail, ['TotalityTrustedOnlyFail', '-v0 -O0 -fwrite-interface -fwrite-totality -Werror=non-total -Werror=trusted-pragmas'])
+test('TotalityTrustedModEmptyFail',
+     [only_ways(['normal'])],
+     compile_fail, ['-O0 -Werror=totality-pragmas'])
+test('TotalityTrustedNoDependentTypesFail',
+     [only_ways(['normal'])],
+     compile_fail, ['-Werror=unrecognised-pragmas'])
+test('TotalityBootCycleSelfFail',
+     [only_ways(['normal']),
+      extra_files(['TotalityBootCycleSelfFail.hs-boot', 'TotalityBootCycleSelfA.hs'])],
+     multimod_compile_fail, ['TotalityBootCycleSelfFail', '-v0 -O0 -fwrite-interface -fwrite-totality -Werror=non-total'])
+test('TotalityBootCycleCFail',
+     [only_ways(['normal']),
+      extra_files(['TotalityBootCycleB.hs-boot', 'TotalityBootCycleA.hs', 'TotalityBootCycleB.hs'])],
+     multimod_compile_fail, ['TotalityBootCycleCFail', '-v0 -O0 -fwrite-interface -fwrite-totality -Werror=non-total'])
+test('TotalityBootDoubleFail',
+     [only_ways(['normal']),
+      extra_files(['TotalityBootDoubleA.hs-boot', 'TotalityBootDoubleB.hs-boot',
+                   'TotalityBootDoubleA.hs', 'TotalityBootDoubleB.hs'])],
+     multimod_compile_fail, ['TotalityBootDoubleFail', '-v0 -O0 -fwrite-interface -fwrite-totality -Werror=non-total'])
+test('TotalityBootAssumeFail',
+     [only_ways(['normal']),
+      extra_files(['TotalityBootAssumeB.hs-boot', 'TotalityBootAssumeA.hs', 'TotalityBootAssumeB.hs'])],
+     multimod_compile_fail, ['TotalityBootAssumeFail', '-v0 -O0 -fwrite-interface -fwrite-totality -Werror=non-total'])
+test('TotalityBootAssumeWarnFail',
+     [only_ways(['normal']),
+      extra_files(['TotalityBootAssumeB.hs-boot', 'TotalityBootAssumeA.hs', 'TotalityBootAssumeB.hs'])],
+     multimod_compile_fail, ['TotalityBootAssumeWarnFail', '-v0 -O0 -fwrite-interface -fwrite-totality -Werror=non-total -Werror=totality-pragmas'])

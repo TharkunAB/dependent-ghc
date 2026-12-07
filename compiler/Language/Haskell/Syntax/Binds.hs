@@ -441,6 +441,18 @@ data Sig pass
         -- (coinductive datatype).
   | CoinductiveSig (XCoinductiveSig pass)
                    (LIdP pass)    -- Type constructor name
+        -- | A trusted totality or positivity pragma, under DependentTypes
+        --
+        -- > {-# TRUSTED funName #-}
+        -- > {-# TRUSTED TypeCon #-}
+        --
+        -- The user asserts that a function whose body cannot be checked
+        -- (for example FFI or unsafe code) is total, or that a datatype
+        -- whose positivity cannot be established automatically is strictly
+        -- positive. Callers and dependent definitions inherit this
+        -- assumption, and {-# TOTAL #-} rejects any dependency on it.
+  | TrustedSig (XTrustedSig pass)
+               (LIdP pass)        -- Function or type constructor name
        -- | A complete match pragma
        --
        -- > {-# COMPLETE C, D [:: T] #-}
@@ -489,6 +501,7 @@ isPragLSig (unXRec @p -> TerminatingSig {}) = True
 isPragLSig (unXRec @p -> TotalSig {}) = True
 isPragLSig (unXRec @p -> PartialSig {}) = True
 isPragLSig (unXRec @p -> CoinductiveSig {}) = True
+isPragLSig (unXRec @p -> TrustedSig {}) = True
 isPragLSig (unXRec @p -> CompleteMatchSig {}) = True
 isPragLSig _                    = False
 

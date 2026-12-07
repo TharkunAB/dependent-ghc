@@ -1117,9 +1117,12 @@ representation so their interface encoding stays the same.
 After renaming and kind checking, the Core constructor type can combine the
 contexts. The resolved Names retain their scopes.
 
-Constructor contexts do not supply Given evidence for later matchability
-annotations. Each runtime group must check against U without evidence from
-its constructor-local contexts. DataCon wrapper types move all quantifiers
+Constructor contexts do not supply Given evidence for the matchability
+annotation of a later forall group, as in
+forall m. (m ~ U) => forall a. @m a -> T. Each runtime group must check
+against U without evidence from its constructor-local contexts. Arrows
+inside field types keep their own matchability, and this rule does not
+apply to them. DataCon wrapper types move all quantifiers
 before their contexts and store only fixed-U binder lists. See
 Note [Runtime declaration forall binders] in GHC.Iface.Syntax. Accepting a
 context-dependent annotation needs evidence transport through that conversion.

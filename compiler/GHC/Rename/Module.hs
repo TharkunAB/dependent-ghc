@@ -13,7 +13,7 @@ Main pass of renamer
 -}
 
 module GHC.Rename.Module (
-        rnSrcDecls, SourceTableUse(..), splitLocalSourceTables, addTcgDUs, findSplice, rnWarningTxt, rnLWarningTxt
+        rnSrcDecls, SourceTableUse(..), localFamInstHeads, splitLocalSourceTables, addTcgDUs, findSplice, rnWarningTxt, rnLWarningTxt
     ) where
 
 import GHC.Prelude hiding ( head )
@@ -25,6 +25,7 @@ import GHC.Hs
 import qualified GHC.Hs.Decls as HsDecls
 import GHC.Hs.Decls.Overlap ( OverlapMode(..) )
 import GHC.Core.TyCo.Rep ( Type )
+import GHC.Types.Var ( DepFunTyFlag(DepFunVisible) )
 
 import GHC.Rename.HsType
 import GHC.Rename.Bind
@@ -62,6 +63,7 @@ import GHC.Types.Name.Env
 import GHC.Types.Basic  ( TyConFlavour(..), TypeOrKind(..), NewOrData(..), RuleName, VisArity )
 import GHC.Types.GREInfo ( ConLikeInfo(..), ConInfo, mkConInfo, conInfoFields )
 import GHC.Types.Hint ( SigLike(..) )
+import GHC.Types.SourceText ( SourceText )
 import GHC.Types.Unique.Set
 import GHC.Types.SrcLoc as SrcLoc
 
@@ -84,7 +86,10 @@ import Data.Bifunctor ( first )
 import Data.Foldable ( toList, for_ )
 import Data.List ( nub, partition )
 import Data.List.NonEmpty ( NonEmpty(..), head, nonEmpty )
-import Data.Data ( Data, cast, gmapQ, gmapT )
+import Data.Data ( Data, cast, gmapQ, gmapQr, gmapT, typeOf, typeRepTyCon )
+import Data.Proxy ( Proxy(..) )
+import Data.Typeable ( typeRep )
+import qualified Data.Typeable as Typeable ( TyCon )
 import Data.Maybe ( isJust, isNothing, fromMaybe, listToMaybe, mapMaybe, maybeToList )
 import qualified Data.Set as Set ( difference, fromList, null, toList )
 
@@ -397,7 +402,107 @@ producer checks the callee's identity and the decrease of each self call.
 Exclude bindings that contain an expression hole. A binding with a hole
 cannot certify a source table, and leaving it in its value binding group
 keeps peer signatures in scope at the hole.
+
+A signature with a constraint or a foreach gets no private name, with one
+exception: a visible foreach with plain binders on the spine of the
+signature, as in
+
+  pick :: foreach (s :: Sort) -> Repl -> Tm s
+
+A plain binder has no braces, no multiplicity, and a written kind whose
+head (after expanding local type synonyms) is a type constructor other
+than Type, TYPE, Constraint, *, ★, CONSTRAINT, LiftedType, or
+UnliftedType. Both 'localSourceTableBinders' and the 'TableInType' branch of
+'splitLocalSourceTables' apply this check. The 'TableInTerm' branch excludes
+visible-foreach signatures because 'tcSourceValueBindsWithInsts' certifies only
+ordinary 'sourceTablesFor' bindings; splitting visible-foreach bindings there
+adds sequential typechecking rounds that produce no tables. The typechecker
+builds the table of such a function with a required binder.
+See Note [Visible foreach owners of indexed tables] in
+GHC.Tc.Gen.SourceClosure. An invisible foreach, another binder, and a
+foreach inside an argument type keep the rule: the function gets no
+private name, and a call in a type stays opaque. A binder of kind Type
+scrutinizes a type with a type case, and no table exists for that. When
+the typechecker cannot build the table of an eligible function, a call in
+a type also stays opaque, as for any other candidate.
 -}
+
+-- | Kind-constructor names excluded from the early foreach source-table gate.
+-- Functions whose visible foreach binder ranges over types or constraints
+-- rather than a data kind cannot receive an early source table.
+-- See Note [Ordering local source tables].
+isExcludedForEachKindOcc :: OccName -> Bool
+isExcludedForEachKindOcc occ =
+  occNameString occ `elem`
+    ["Type", "TYPE", "Constraint", "*", "\x2605", "CONSTRAINT", "LiftedType", "UnliftedType"]
+
+epAnnTyCon, epTokenTyCon, epUniTokenTyCon, epaLocTyCon, srcSpanTyCon,
+  realSrcSpanTyCon, fastStringTyCon, rdrNameTyCon, occNameTyCon, typeTyCon,
+  uniqSetTyCon, uniqFmTyCon, epAnnCommentsTyCon, sourceTextTyCon, charTyCon,
+  intTyCon, boolTyCon, noExtFieldTyCon, nameTyCon :: Typeable.TyCon
+epAnnTyCon         = typeRepTyCon (typeRep (Proxy :: Proxy EpAnn))
+epTokenTyCon       = typeRepTyCon (typeRep (Proxy :: Proxy EpToken))
+epUniTokenTyCon    = typeRepTyCon (typeRep (Proxy :: Proxy EpUniToken))
+epaLocTyCon        = typeRepTyCon (typeRep (Proxy :: Proxy EpaLocation'))
+srcSpanTyCon       = typeRepTyCon (typeRep (Proxy :: Proxy SrcSpan))
+realSrcSpanTyCon   = typeRepTyCon (typeRep (Proxy :: Proxy RealSrcSpan))
+fastStringTyCon    = typeRepTyCon (typeRep (Proxy :: Proxy FastString))
+rdrNameTyCon       = typeRepTyCon (typeRep (Proxy :: Proxy RdrName))
+occNameTyCon       = typeRepTyCon (typeRep (Proxy :: Proxy OccName))
+typeTyCon          = typeRepTyCon (typeRep (Proxy :: Proxy Type))
+uniqSetTyCon       = typeRepTyCon (typeRep (Proxy :: Proxy NameSet))
+uniqFmTyCon        = typeRepTyCon (typeRep (Proxy :: Proxy (NameEnv ())))
+epAnnCommentsTyCon = typeRepTyCon (typeRep (Proxy :: Proxy EpAnnComments))
+sourceTextTyCon    = typeRepTyCon (typeRep (Proxy :: Proxy SourceText))
+charTyCon          = typeRepTyCon (typeRep (Proxy :: Proxy Char))
+intTyCon           = typeRepTyCon (typeRep (Proxy :: Proxy Int))
+boolTyCon          = typeRepTyCon (typeRep (Proxy :: Proxy Bool))
+noExtFieldTyCon    = typeRepTyCon (typeRep (Proxy :: Proxy NoExtField))
+nameTyCon          = typeRepTyCon (typeRep (Proxy :: Proxy Name))
+
+isSkippableAstTyCon :: Typeable.TyCon -> Bool
+isSkippableAstTyCon tc =
+  tc == epAnnTyCon
+  || tc == epTokenTyCon
+  || tc == epUniTokenTyCon
+  || tc == epaLocTyCon
+  || tc == srcSpanTyCon
+  || tc == realSrcSpanTyCon
+  || tc == fastStringTyCon
+  || tc == rdrNameTyCon
+  || tc == occNameTyCon
+  || tc == typeTyCon
+  || tc == uniqSetTyCon
+  || tc == uniqFmTyCon
+  || tc == epAnnCommentsTyCon
+  || tc == sourceTextTyCon
+  || tc == charTyCon
+  || tc == intTyCon
+  || tc == boolTyCon
+  || tc == noExtFieldTyCon
+
+-- | Test whether a generic AST node is an annotation, source-location, or
+-- non-AST leaf that cannot contain nested expressions, types, or 'Name's.
+isSkippableAstLeaf :: Data a => a -> Bool
+isSkippableAstLeaf node = isSkippableAstTyCon (typeRepTyCon (typeOf node))
+
+-- | Test whether a generic AST node can be skipped by boolean AST queries
+-- that never inspect 'Name' values.
+isSkippableQueryLeaf :: Data a => a -> Bool
+isSkippableQueryLeaf node =
+  let tc = typeRepTyCon (typeOf node)
+  in tc == nameTyCon || isSkippableAstTyCon tc
+
+-- | Collect all renamed 'Name's in an AST subtree without descending into
+-- annotations, source locations, or inside 'Name' values.
+astNamesIn :: Data a => a -> [Name]
+astNamesIn root = go root []
+  where
+    go :: Data d => d -> [Name] -> [Name]
+    go node
+      | Just (nm :: Name) <- cast node = (nm :)
+      | isSkippableAstLeaf node        = id
+      | otherwise                      = gmapQr (.) id go node
 
 -- | Allocate private names for signed function bindings and retained record witnesses.
 -- Core certification checks constructor coverage and size-change termination after typechecking.
@@ -410,17 +515,16 @@ localSourceTableBinders tycl_decls binds sigs = do
         , isExternalName n
         , nameOccName n `elemOccSet` eligible_signed
         , not (null rows)
-        , not (has_ps_splice rows)
-        , not (has_ps_hole rows)
-        , all eligible_row rows ]
+        , all eligible_row rows
+        , not (has_ps_splice_or_hole rows) ]
       base_occs = mkOccSet
         [ nameOccName n
         | (n, rows) <- cand_funs
-        , any row_has_pat_scrutiny rows
-          || any row_has_case_or_emb rows
-          || nameOccName n `elemOccSet` large_or_ho_signed
+        , nameOccName n `elemOccSet` large_or_ho_signed
+          || any row_has_pat_scrutiny rows
           || all row_builds_con rows
-          || closure_wrapper_shape rows ]
+          || closure_wrapper_shape rows
+          || any row_has_case_or_emb rows ]
       -- Admit zero-case wrappers that apply another local source-table binder.
       close_wrappers known =
         let next = mkOccSet
@@ -485,13 +589,16 @@ localSourceTableBinders tycl_decls binds sigs = do
       HsTyVar _ NotPromoted (L _ rdr) -> rdr == w
       HsAppTy _ f a -> (head_ok f && ty_uses_scalar_witness w f) || ty_uses_scalar_witness w a
       HsAppKindTy _ f k -> (head_ok f && ty_uses_scalar_witness w f) || ty_uses_scalar_witness w k
-      t -> or (gmapQ any_sub_ty t)
+      t -> gmapQr (||) False any_sub_ty t
       where
         head_ok h = case unLoc (ignoreParens h) of
           HsTyVar _ NotPromoted (L _ rdr) -> rdr /= w
           _ -> True
         any_sub_ty :: Data d => d -> Bool
-        any_sub_ty d = maybe (or (gmapQ any_sub_ty d)) (ty_uses_scalar_witness w) (cast d)
+        any_sub_ty d
+          | isSkippableQueryLeaf d = False
+          | Just lty <- cast d     = ty_uses_scalar_witness w lty
+          | otherwise              = gmapQr (||) False any_sub_ty d
 
     local_ps_syn_list =
       [ (rdrNameOcc syn, (params, rhs))
@@ -536,40 +643,70 @@ localSourceTableBinders tycl_decls binds sigs = do
       [ rdrNameOcc n
       | L _ (TypeSig _ [] ns wc) <- sigs
       , let body = sig_body (unLoc (hswc_body wc))
-      , not (has_ps_splice wc)
       , eligible_ps_sig False body
+      , not (has_ps_splice wc)
       , L _ n <- ns ]
 
     eligible_ps_sig :: Bool -> LHsType GhcPs -> Bool
     eligible_ps_sig seen_arr ty =
       let expanded = expand_ps_syn 4 ty
-      in not (has_ps_qual_or_foreach expanded) &&
-         case unLoc (ignoreParens expanded) of
-           HsForAllTy{hst_body = body} -> eligible_ps_sig seen_arr body
-           HsFunTy _ (HsModifiedFunArr _ [] HsStandardArr{}) _ cod -> eligible_ps_sig True cod
-           HsFunTy{} -> False
-           _ -> seen_arr
+      in case unLoc (ignoreParens expanded) of
+           HsForAllTy{hst_tele = tele, hst_body = body} ->
+             not (has_ps_qual_or_foreach tele) && eligible_ps_sig seen_arr body
+           -- A visible foreach on the spine.
+           -- See Note [Ordering local source tables].
+           HsForEachTy{hst_xforeach = x, hst_bndrs = bndrs, hst_body = body}
+             | DepFunVisible <- hsForEachVisibility x
+             , all plain_ps_foreach_bndr bndrs ->
+                 not (has_ps_qual_or_foreach bndrs) && eligible_ps_sig True body
+           HsFunTy _ (HsModifiedFunArr _ [] HsStandardArr{}) arg cod ->
+             not (has_ps_qual_or_foreach arg) && eligible_ps_sig True cod
+           other -> not (has_ps_qual_or_foreach other) &&
+                    case other of { HsFunTy{} -> False; _ -> seen_arr }
+
+    -- A plain binder has a data kind, as in (s :: Sort).
+    plain_ps_foreach_bndr :: LHsTyVarBndr () GhcPs -> Bool
+    plain_ps_foreach_bndr (L _ b) = case splitForEachBndrModifiers b of
+      ([], HsBndrKind _ kind) ->
+        not (isInferredForEachBndr b) &&
+        data_kind_head (fst (split_ty_apps (expand_ps_syn 4 kind)))
+      _ -> False
+
+    data_kind_head :: LHsType GhcPs -> Bool
+    data_kind_head (L _ (HsTyVar _ NotPromoted (L _ rdr))) =
+      isTcOcc occ && not (isExcludedForEachKindOcc occ)
+      where occ = rdrNameOcc rdr
+    data_kind_head _ = False
 
     has_ps_qual_or_foreach :: Data a => a -> Bool
-    has_ps_qual_or_foreach node =
-      (case cast node :: Maybe (HsType GhcPs) of
-         Just HsQualTy{}    -> True
-         Just HsForEachTy{} -> True
-         _                  -> False)
-      || or (gmapQ has_ps_qual_or_foreach node)
+    has_ps_qual_or_foreach node
+      | isSkippableQueryLeaf node = False
+      | Just ty <- (cast node :: Maybe (HsType GhcPs))
+      = case ty of
+          HsQualTy{}    -> True
+          HsForEachTy{} -> True
+          _             -> gmapQr (||) False has_ps_qual_or_foreach node
+      | otherwise = gmapQr (||) False has_ps_qual_or_foreach node
 
     has_ps_splice :: Data a => a -> Bool
-    has_ps_splice node =
-      isJust (cast node :: Maybe (HsTypedSplice GhcPs))
-      || isJust (cast node :: Maybe (HsUntypedSplice GhcPs))
-      || or (gmapQ has_ps_splice node)
+    has_ps_splice node
+      | isSkippableQueryLeaf node = False
+      | isJust (cast node :: Maybe (HsTypedSplice GhcPs))
+        || isJust (cast node :: Maybe (HsUntypedSplice GhcPs)) = True
+      | otherwise = gmapQr (||) False has_ps_splice node
 
-    has_ps_hole :: Data a => a -> Bool
-    has_ps_hole node = case cast node :: Maybe (HsExpr GhcPs) of
-      Just HsHole{}          -> True
-      Just HsTypedSplice{}   -> False
-      Just HsUntypedSplice{} -> False
-      _                      -> or (gmapQ has_ps_hole node)
+    has_ps_splice_or_hole :: Data a => a -> Bool
+    has_ps_splice_or_hole node
+      | isSkippableQueryLeaf node = False
+      | isJust (cast node :: Maybe (HsTypedSplice GhcPs))
+        || isJust (cast node :: Maybe (HsUntypedSplice GhcPs)) = True
+      | Just expr <- (cast node :: Maybe (HsExpr GhcPs))
+      = case expr of
+          HsHole{}          -> True
+          HsTypedSplice{}   -> True
+          HsUntypedSplice{} -> True
+          _                 -> gmapQr (||) False has_ps_splice_or_hole node
+      | otherwise = gmapQr (||) False has_ps_splice_or_hole node
 
     eligible_row :: LMatch GhcPs (LHsExpr GhcPs) -> Bool
     eligible_row (L _ Match{m_pats = L _ pats, m_grhss = GRHSs _ (L _ (GRHS _ [] _) :| []) (L _ local_binds)}) =
@@ -600,8 +737,8 @@ localSourceTableBinders tycl_decls binds sigs = do
       [ rdrNameOcc n
       | L _ (TypeSig _ [] ns wc) <- sigs
       , let body = sig_body (unLoc (hswc_body wc))
-      , not (has_ps_splice wc)
       , sig_is_large_or_ho False False body
+      , not (has_ps_splice wc)
       , L _ n <- ns ]
 
     sig_is_large_or_ho :: Bool -> Bool -> LHsType GhcPs -> Bool
@@ -640,15 +777,18 @@ localSourceTableBinders tycl_decls binds sigs = do
         local_binds_scrutiny _ = False
 
     row_has_case_or_emb :: Data a => a -> Bool
-    row_has_case_or_emb node =
-      (case cast node :: Maybe (HsExpr GhcPs) of
-         Just HsCase{}    -> True
-         Just (HsLam _ LamCase _) -> True
-         Just (HsLam _ LamCases _) -> True
-         Just (HsLam _ _ MG{mg_alts = L _ alts}) -> any row_has_pat_scrutiny alts
-         Just HsEmbTy{}   -> True
-         _                -> False)
-      || or (gmapQ row_has_case_or_emb node)
+    row_has_case_or_emb node
+      | isSkippableQueryLeaf node = False
+      | Just expr <- (cast node :: Maybe (HsExpr GhcPs))
+      = case expr of
+          HsCase{}                                 -> True
+          HsLam _ LamCase _                        -> True
+          HsLam _ LamCases _                       -> True
+          HsLam _ _ MG{mg_alts = L _ alts}
+            | any row_has_pat_scrutiny alts        -> True
+          HsEmbTy{}                                -> True
+          _                                        -> gmapQr (||) False row_has_case_or_emb node
+      | otherwise = gmapQr (||) False row_has_case_or_emb node
 
     row_builds_con :: LMatch GhcPs (LHsExpr GhcPs) -> Bool
     row_builds_con (L _ Match{m_grhss = GRHSs _ (L _ (GRHS _ [] rhs) :| []) (L _ EmptyLocalBinds{})}) =
@@ -726,11 +866,85 @@ localSourceTableBinders tycl_decls binds sigs = do
     closure_wrapper_shape _ = False
 
 -- | Context in which local source-table candidates are scheduled.
--- 'TableInType' carries a predicate validating external 'TyCon' names.
+-- 'TableInType' carries a predicate validating external 'TyCon' names and
+-- a set of external names whose definitions transitively mention a family
+-- with a local instance in the current declaration group.
 -- See Note [Ordering local source tables].
 data SourceTableUse
-  = TableInType (Name -> Bool)
+  = TableInType (Name -> Bool) (NameEnv NameSet)
   | TableInTerm
+
+-- | Collect the family heads of all standalone and associated type or data
+-- family instances in a list of renamed 'TyClGroup's.
+-- See Note [Instances in early source-table batches].
+localFamInstHeads :: [TyClGroup GhcRn] -> NameSet
+localFamInstHeads = mkNameSet . map fst . localFamInstSpecs
+
+-- | Collect each local type or data family instance head paired with the
+-- non-empty set of local datatype constructors required in its visible LHS
+-- patterns, or 'Nothing' if the instance can fire without any local datatype.
+-- See Note [Instances in early source-table batches].
+localFamInstSpecs :: [TyClGroup GhcRn] -> [(Name, Maybe NameSet)]
+localFamInstSpecs tycls =
+  [ (fam, if isEmptyNameSet guards then Nothing else Just guards)
+  | tg <- tycls
+  , L _ inst <- group_instds tg
+  , (fam, pats) <- inst_fam_eqns inst
+  , let guards = unionNameSets [ pat_local_guards (8 :: Int) p
+                               | HsValArg _ p <- pats ] ]
+  where
+    local_data_names = mkNameSet
+      [ nm
+      | tg <- tycls
+      , L _ d@DataDecl{tcdDataDefn = HsDataDefn{dd_cons = cons}} <- group_tyclds tg
+      , let con_list = case cons of
+              NewTypeCon c     -> [c]
+              DataTypeCons _ cs -> cs
+      , nm <- tcdName d : [ unLoc cn | L _ c <- con_list, cn <- getConNames c ] ]
+
+    local_syn_rhss = mkNameEnv
+      [ (syn, (length tvbs, rhs))
+      | tg <- tycls
+      , [L _ SynDecl{tcdLName = L _ syn, tcdTyVars = HsQTvs{hsq_explicit = tvbs}, tcdRhs = rhs}]
+          <- [group_tyclds tg] ]
+
+    inst_fam_eqns :: InstDecl GhcRn -> [(Name, [HsArg GhcRn (LHsType GhcRn) (LHsType GhcRn)])]
+    inst_fam_eqns TyFamInstD{tfid_inst = TyFamInstDecl{tfid_eqn = FamEqn{feqn_tycon = L _ fam, feqn_pats = pats}}} =
+      [(fam, pats)]
+    inst_fam_eqns DataFamInstD{dfid_inst = DataFamInstDecl{dfid_eqn = FamEqn{feqn_tycon = L _ fam, feqn_pats = pats}}} =
+      [(fam, pats)]
+    inst_fam_eqns ClsInstD{cid_inst = ClsInstDecl{cid_ext = (_, HsNestedGroup{ ng_tyfam_insts = tfis
+                                                                             , ng_datafam_insts = dfis })}} =
+      [ (fam, pats) | L _ TyFamInstDecl{tfid_eqn = FamEqn{feqn_tycon = L _ fam, feqn_pats = pats}} <- tfis ] ++
+      [ (fam, pats) | L _ DataFamInstDecl{dfid_eqn = FamEqn{feqn_tycon = L _ fam, feqn_pats = pats}} <- dfis ]
+
+    syn_app_head (L _ (HsParTy _ t))       = syn_app_head t
+    syn_app_head (L _ (HsKindSig _ t _))   = syn_app_head t
+    syn_app_head (L _ (HsAppKindTy _ f _)) = syn_app_head f
+    syn_app_head (L _ (HsAppTy _ f _))     = let (h, k) = syn_app_head f in (h, k + 1)
+    syn_app_head t                         = (t, 0 :: Int)
+
+    pat_local_guards fuel ty
+      | fuel > 0
+      , (L _ (HsTyVar _ NotPromoted (L _ (WithUserRdr _ syn))), arity) <- syn_app_head ty
+      , Just (syn_arity, rhs) <- lookupNameEnv local_syn_rhss syn
+      , syn_arity == arity
+      = pat_local_guards (fuel - 1) rhs
+    pat_local_guards fuel (L _ ty) = case ty of
+      HsParTy _ t       -> pat_local_guards fuel t
+      HsKindSig _ t _   -> pat_local_guards fuel t
+      HsAppKindTy _ f _ -> pat_local_guards fuel f
+      HsAppTy _ f a     -> pat_local_guards fuel f `unionNameSet` pat_local_guards fuel a
+      HsOpTy _ l op r   -> pat_local_guards fuel l `unionNameSet` pat_local_guards fuel op `unionNameSet` pat_local_guards fuel r
+      HsTyVar _ _ (L _ (WithUserRdr _ nm))
+        | nm `elemNameSet` local_data_names -> unitNameSet nm
+        | otherwise                         -> emptyNameSet
+      HsExplicitListTy _ _ ts  -> unionNameSets (map (pat_local_guards fuel) ts)
+      HsExplicitTupleTy _ _ ts -> unionNameSets (map (pat_local_guards fuel) ts)
+      HsTupleTy _ _ ts         -> unionNameSets (map (pat_local_guards fuel) ts)
+      HsListTy _ t             -> pat_local_guards fuel t
+      HsSumTy _ ts             -> unionNameSets (map (pat_local_guards fuel) ts)
+      _                        -> emptyNameSet
 
 {- Note [Instances in early source-table batches]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -786,6 +1000,17 @@ body needs Functor (Vec n), so B0 must contain the head of that instance.
   instance stays in B1 when the declaration group has a FromNatural
   equation.
 
+* Type and data family instances stay in B1 (standalone or associated). A B0
+  declaration, source-table candidate, or class instance cannot see those local
+  equations. When a local family instance requires one or more local datatype
+  constructors in its visible LHS patterns, that equation cannot fire unless
+  the transitive references of a B0 item include both the family head (directly
+  or through an imported synonym, class, closed family, constructor, or value)
+  and all required local constructors. An imported algebraic datatype name
+  exposes only its kind, not its constructor types, unless a constructor is
+  referenced. When a local family instance has no local datatype constructor on
+  its LHS, any item that mentions the family head stays in B1.
+
 * B0 derives the attached deriving clauses of its types when the clauses
   are ready. See Note [Deriving for early source tables] in GHC.Tc.Module.
 
@@ -810,10 +1035,8 @@ earlyBatchInstance group_bndrs pending early_bndrs
                                                                    , ng_datafam_insts = [] }) }})
   | all ready names = Just (mkNameSet (filter (`elemNameSet` early_bndrs) names))
   where
-    names = names_in (head_ty, mods)
+    names = astNamesIn (head_ty, mods)
     ready n = n `elemNameSet` early_bndrs || not (n `elemNameSet` group_bndrs || pending n)
-    names_in :: Data a => a -> [Name]
-    names_in node = maybeToList (cast node) ++ concat (gmapQ names_in node)
 earlyBatchInstance _ _ _ _ = Nothing
 
 -- | Is this an instance of the class Num?
@@ -862,36 +1085,45 @@ splitLocalSourceTables use dus group@HsGroup{hs_valds = vals@(XValBindsLR (HsVBG
           entries <- forM peers $ \(b, fb, fvs) -> do
             guard (mkSourceTableOcc (nameOccName b) `elemOccSet` declared)
             guard (not (b `elemNameSet` specialised))
-            guard (not (has_rn_splice fb))
-            guard (not (has_rn_hole fb))
-            sig_wc <- lookup_single_sig b
+            (sig_wc, sig_nms) <- lookup_single_sig b
             let term_deps = (fvs `intersectNameSet` local_values) `minusNameSet` scc_peers
                 tbl_deps  = rhs_tbl_vals fvs `minusNameSet` scc_peers
                 values    = term_deps `unionNameSet` tbl_deps
-            needed_tycons <- candidate_types scc_peers b sig_wc
-                               ((fvs `minusNameSet` local_values) `minusNameSet` rhs_tbl_names fvs)
-            pure (b, scc_peers, needed_tycons, values, term_deps, tbl_deps)
-          let combined_vals = unionNameSets [vs | (_, _, _, vs, _, _) <- entries]
-              combined_t    = unionNameSets [ts | (_, _, _, _, ts, _) <- entries]
-              combined_ty   = unionNameSets [tys | (_, _, _, _, _, tys) <- entries]
-              combined_knds = unionNameSets [ks | (_, _, ks, _, _, _) <- entries]
-          pure [(b, scc_peers, combined_knds, combined_vals, combined_t, combined_ty) | (b, _, _, _, _, _) <- entries]
+            (needed_tycons, closed_refs) <- candidate_types scc_peers b sig_wc sig_nms
+                              ((fvs `minusNameSet` local_values) `minusNameSet` rhs_tbl_names fvs)
+            guard (not (has_rn_splice_or_hole fb))
+            pure (b, scc_peers, needed_tycons, values, term_deps, tbl_deps, closed_refs)
+          let combined_vals = unionNameSets [vs | (_, _, _, vs, _, _, _) <- entries]
+              combined_t    = unionNameSets [ts | (_, _, _, _, ts, _, _) <- entries]
+              combined_ty   = unionNameSets [tys | (_, _, _, _, _, tys, _) <- entries]
+              combined_knds = unionNameSets [ks | (_, _, ks, _, _, _, _) <- entries]
+              combined_refs = unionNameSets [rs | (_, _, _, _, _, _, rs) <- entries]
+          guard (not (triggers_local_fam combined_refs))
+          pure [(b, scc_peers, combined_knds, combined_vals, combined_t, combined_ty, combined_refs)
+               | (b, _, _, _, _, _, _) <- entries]
         candidates = concat [ cands | (_, fbs) <- binds, Just cands <- [extract_fun_scc fbs] ]
-        candidate_set = mkNameSet [ b | (b, _, _, _, _, _) <- candidates ]
-        schedule done (b, _, _, deps, _, _) | isEmptyNameSet (deps `minusNameSet` done) = extendNameSet done b
-                                            | otherwise = done
-        close_ready done =
-          let done' = foldl' schedule done candidates
-          in if isEmptyNameSet (done' `minusNameSet` done) then done else close_ready done'
-        ready = close_ready emptyNameSet
-        schedule_wave done (b, _, _, _, t_deps, ty_deps)
+        candidate_set = mkNameSet [ b | (b, _, _, _, _, _, _) <- candidates ]
+        schedule (done, done_refs) (b, _, _, deps, _, _, own_refs)
+          | isEmptyNameSet (deps `minusNameSet` done)
+          , let trans_refs = unionNameSets (own_refs : mapMaybe (lookupNameEnv done_refs) (nameSetElemsStable deps))
+          , not (triggers_local_fam trans_refs)
+          = (extendNameSet done b, extendNameEnv done_refs b trans_refs)
+          | otherwise = (done, done_refs)
+        close_ready acc@(done, _) =
+          let acc'@(done', _) = foldl' schedule acc candidates
+          in if isEmptyNameSet (done' `minusNameSet` done) then done else close_ready acc'
+        ready = close_ready (emptyNameSet, emptyNameEnv)
+        schedule_wave (done, done_refs) (b, _, _, _, t_deps, ty_deps, own_refs)
           | isEmptyNameSet ty_deps
-          , isEmptyNameSet (t_deps `minusNameSet` done) = extendNameSet done b
-          | otherwise = done
-        close_wave done =
-          let done' = foldl' schedule_wave done candidates
-          in if isEmptyNameSet (done' `minusNameSet` done) then done else close_wave done'
-        wave_ready = close_wave emptyNameSet
+          , isEmptyNameSet (t_deps `minusNameSet` done)
+          , let trans_refs = unionNameSets (own_refs : mapMaybe (lookupNameEnv done_refs) (nameSetElemsStable t_deps))
+          , not (triggers_local_fam trans_refs)
+          = (extendNameSet done b, extendNameEnv done_refs b trans_refs)
+          | otherwise = (done, done_refs)
+        close_wave acc@(done, _) =
+          let acc'@(done', _) = foldl' schedule_wave acc candidates
+          in if isEmptyNameSet (done' `minusNameSet` done) then done else close_wave acc'
+        wave_ready = close_wave (emptyNameSet, emptyNameEnv)
         non_cand_sigs = [ s | s@(L _ sig) <- sigs, all (not . (`elemNameSet` candidate_set)) (sig_names sig) ]
         non_cand_binds = [ bs | (_, bs) <- binds
                               , not (any (\case L _ FunBind{fun_id = L _ b} -> b `elemNameSet` candidate_set
@@ -908,20 +1140,20 @@ splitLocalSourceTables use dus group@HsGroup{hs_valds = vals@(XValBindsLR (HsVBG
                  , nm `elemNameSet` ready ]
           TableInTerm -> emptyNameSet
   , not (null wanted) || not (isEmptyNameSet t2t_seeds)
-  = let include (b, peers, _, deps, _, _) rest
+  = let include (b, peers, _, deps, _, _, _) rest
           | b `elemNameSet` rest, b `elemNameSet` ready = unionNameSets [peers, deps, rest]
           | otherwise = rest
         close_needed acc =
           let acc' = foldr include acc candidates
           in if isEmptyNameSet (acc' `minusNameSet` acc) then acc else close_needed acc'
         needed = close_needed (wanted_set `unionNameSet` t2t_seeds)
-        cand_deps = mkNameEnv [ (b, deps) | (b, _, _, deps, _, _) <- candidates ]
+        cand_deps = mkNameEnv [ (b, deps) | (b, _, _, deps, _, _, _) <- candidates ]
         -- See Note [Ordering local source tables].
         needs_no_peer b = maybe True (not . (`intersectsNameSet` needed)) (lookupNameEnv cand_deps b)
         eligible_wave b = case use of
           TableInType{} -> b `elemNameSet` wave_ready
           TableInTerm   -> b `elemNameSet` ready && needs_no_peer b
-        early = [ (b, kinds) | (b, _, kinds, _, _, _) <- candidates
+        early = [ (b, kinds) | (b, _, kinds, _, _, _, _) <- candidates
                              , eligible_wave b, b `elemNameSet` needed ]
         early_names = mkNameSet (map fst early)
         early_types = unionNameSets (map snd early)
@@ -945,8 +1177,20 @@ splitLocalSourceTables use dus group@HsGroup{hs_valds = vals@(XValBindsLR (HsVBG
         -- See Note [Instances in early source-table batches].
         early_inst inst
           | has_from_natural, isNumInstance inst = Nothing
-          | otherwise = earlyBatchInstance local_binders is_pending_local_table
-                          (mkNameSet (hsTyClForeignBinders early_type_groups [])) inst
+          | otherwise = do
+              deps <- earlyBatchInstance
+                        local_binders
+                        is_pending_local_table
+                        (mkNameSet (hsTyClForeignBinders early_type_groups [])) inst
+              let inst_refs = case inst of
+                    L _ ClsInstD{cid_inst = ClsInstDecl{cid_poly_ty = head_ty, cid_modifiers = mods}} ->
+                      mkNameSet (names_in (head_ty, mods))
+                    _ -> emptyNameSet
+                  inst_tg_idxs = [ idx | nm <- nameSetElemsStable inst_refs
+                                       , Just idx <- [lookupNameEnv binder_to_tg nm] ]
+              (_, _, tg_refs) <- close_movable_tgs inst_tg_idxs
+              guard (not (triggers_local_fam (expand_ext (inst_refs `unionNameSet` tg_refs))))
+              pure deps
         has_from_natural = any isFromNaturalInstance [ inst | tg <- tycls, inst <- group_instds tg ]
         early_instance_groups =
           [ TyClGroup { group_ext = deps, group_tyclds = [], group_kisigs = []
@@ -1004,21 +1248,83 @@ splitLocalSourceTables use dus group@HsGroup{hs_valds = vals@(XValBindsLR (HsVBG
       | tg <- tycls
       , [L _ SynDecl{tcdLName = L _ syn, tcdTyVars = HsQTvs{hsq_explicit = tvbs}, tcdRhs = rhs}] <- [group_tyclds tg] ]
 
-    lookup_single_sig :: Name -> Maybe (LHsSigWcType GhcRn)
+    sig_env :: NameEnv [LHsSigWcType GhcRn]
+    sig_env = foldl' add_sig emptyNameEnv sigs
+      where
+        add_sig env (L _ (TypeSig _ [] ns wc)) =
+          foldl' (\e (L _ nm) -> extendNameEnv_C (++) e nm [wc]) env ns
+        add_sig env _ = env
+
+    lookup_single_sig :: Name -> Maybe (LHsSigWcType GhcRn, [Name])
     lookup_single_sig target =
-      case [ wc | L _ (TypeSig _ [] ns wc) <- sigs, any ((== target) . unLoc) ns ] of
-        [wc] | null (hswc_ext wc)
-             , let L _ HsSig{sig_body = body} = hswc_body wc
-             , hsTypeHasNoAnonWildcards body
-             , not (has_rn_splice wc)
-             , not (has_qual_ty wc)
-             , has_std_arrow (4 :: Int) body
-             -> Just wc
+      case lookupNameEnv sig_env target of
+        Just [wc]
+          | null (hswc_ext wc)
+          , let L _ HsSig{sig_body = body} = hswc_body wc
+          , has_std_arrow (4 :: Int) body
+          , hsTypeHasNoAnonWildcards body
+          , Just sig_nms <- sig_check_and_names wc
+          -> Just (wc, sig_nms)
         _ -> Nothing
 
-    has_std_arrow _ (L _ (HsFunTy _ (HsModifiedFunArr _ [] HsStandardArr{}) _ _)) = True
+    -- Check a renamed signature for splices and qualified types while
+    -- collecting its 'Name's in a single direct AST walk.
+    sig_check_and_names :: LHsSigWcType GhcRn -> Maybe [Name]
+    sig_check_and_names (HsWC wcs (L _ HsSig{sig_bndrs = outer, sig_body = body})) = do
+      outer_dl <- go_outer outer
+      body_dl  <- go_ty body
+      pure (wcs ++ outer_dl (body_dl []))
+      where
+        go_outer HsOuterImplicit{hso_ximplicit = nms} = Just (nms ++)
+        go_outer HsOuterExplicit{hso_bndrs = tvbs}    = go_bndrs tvbs
+        go_outer other
+          | has_rn_splice_or_qual other = Nothing
+          | otherwise                   = Just (names_in other ++)
+
+        go_bndrs :: Data flag => [LHsTyVarBndr flag GhcRn] -> Maybe ([Name] -> [Name])
+        go_bndrs = foldr (\b acc -> (.) <$> go_bndr b <*> acc) (Just id)
+
+        go_bndr :: Data flag => LHsTyVarBndr flag GhcRn -> Maybe ([Name] -> [Name])
+        go_bndr (L _ (HsTvb _ _ bvar bkind)) = do
+          let var_dl = case bvar of
+                HsBndrVar _ (L _ nm) -> (nm :)
+                _                    -> id
+          kind_dl <- case bkind of
+            HsBndrNoKind _ -> Just id
+            HsBndrKind _ k -> go_ty k
+          pure (var_dl . kind_dl)
+
+        go_ty :: LHsType GhcRn -> Maybe ([Name] -> [Name])
+        go_ty (L _ ty) = case ty of
+          HsTyVar _ _ (L _ (WithUserRdr _ nm)) -> Just (nm :)
+          HsAppTy _ f a                        -> (.) <$> go_ty f <*> go_ty a
+          HsAppKindTy _ f k                    -> (.) <$> go_ty f <*> go_ty k
+          HsParTy _ t                          -> go_ty t
+          HsFunTy _ (HsModifiedFunArr _ [] _) a b -> (.) <$> go_ty a <*> go_ty b
+          HsOpTy _ l op r                      -> (\dl dop dr -> dl . dop . dr) <$> go_ty l <*> go_ty op <*> go_ty r
+          HsKindSig _ t k                      -> (.) <$> go_ty t <*> go_ty k
+          HsForEachTy _ bndrs b                -> (.) <$> go_bndrs bndrs <*> go_ty b
+          HsForAllTy _ HsForAllInvis{hsf_invis_bndrs = bs} b -> (.) <$> go_bndrs bs <*> go_ty b
+          HsForAllTy _ HsForAllVis{hsf_vis_bndrs = bs} b     -> (.) <$> go_bndrs bs <*> go_ty b
+          HsListTy _ t                         -> go_ty t
+          HsTupleTy _ _ ts                     -> foldr (\t acc -> (.) <$> go_ty t <*> acc) (Just id) ts
+          HsStarTy{}                           -> Just id
+          HsWildCardTy{}                       -> Just id
+          HsQualTy{}                           -> Nothing
+          HsSpliceTy{}                         -> Nothing
+          other
+            | has_rn_splice_or_qual other -> Nothing
+            | otherwise                   -> Just (names_in other ++)
+
+    has_std_arrow fuel (L _ (HsFunTy _ (HsModifiedFunArr _ [] HsStandardArr{}) _ cod)) = rn_foreach_body_ok fuel cod
     has_std_arrow fuel (L _ (HsParTy _ t)) = has_std_arrow fuel t
     has_std_arrow fuel (L _ HsForAllTy{hst_body = b}) = has_std_arrow fuel b
+    -- See Note [Ordering local source tables].
+    has_std_arrow fuel (L _ HsForEachTy{hst_xforeach = x, hst_bndrs = bndrs, hst_body = b})
+      | TableInType{} <- use
+      , DepFunVisible <- hsForEachVisibility x
+      , all (plain_rn_foreach_bndr fuel) bndrs
+      = rn_foreach_body_ok fuel b
     has_std_arrow fuel ty
       | fuel > 0
       , (L _ (HsTyVar _ NotPromoted (L _ (WithUserRdr _ syn))), n_args) <- syn_head 0 ty
@@ -1027,25 +1333,98 @@ splitLocalSourceTables use dus group@HsGroup{hs_valds = vals@(XValBindsLR (HsVBG
       = has_std_arrow (fuel - 1) rhs
     has_std_arrow _ _ = False
 
+    rn_foreach_body_ok :: Int -> LHsType GhcRn -> Bool
+    rn_foreach_body_ok fuel (L _ (HsParTy _ t)) = rn_foreach_body_ok fuel t
+    rn_foreach_body_ok fuel (L _ HsForAllTy{hst_body = b}) = rn_foreach_body_ok fuel b
+    rn_foreach_body_ok fuel (L _ HsForEachTy{hst_xforeach = x, hst_bndrs = bndrs, hst_body = b}) =
+      case (use, hsForEachVisibility x) of
+        (TableInType{}, DepFunVisible) -> all (plain_rn_foreach_bndr fuel) bndrs && rn_foreach_body_ok fuel b
+        _                              -> False
+    rn_foreach_body_ok fuel (L _ (HsFunTy _ (HsModifiedFunArr _ [] HsStandardArr{}) _ cod)) =
+      rn_foreach_body_ok fuel cod
+    rn_foreach_body_ok _ (L _ HsFunTy{}) = False
+    rn_foreach_body_ok fuel ty
+      | fuel > 0
+      , (L _ (HsTyVar _ NotPromoted (L _ (WithUserRdr _ syn))), n_args) <- syn_head 0 ty
+      , Just (arity, rhs) <- lookupNameEnv local_syn_rhss syn
+      , arity == n_args
+      = rn_foreach_body_ok (fuel - 1) rhs
+    rn_foreach_body_ok _ _ = True
+
+    plain_rn_foreach_bndr :: Int -> LHsTyVarBndr () GhcRn -> Bool
+    plain_rn_foreach_bndr fuel (L _ b) = case splitForEachBndrModifiers b of
+      ([], HsBndrKind _ kind) ->
+        not (isInferredForEachBndr b) && rn_data_kind_head fuel kind
+      _ -> False
+
+    rn_data_kind_head :: Int -> LHsType GhcRn -> Bool
+    rn_data_kind_head fuel ty = case syn_head 0 ty of
+      (L _ (HsTyVar _ NotPromoted (L _ (WithUserRdr _ nm))), n_args)
+        | fuel > 0
+        , Just (arity, rhs) <- lookupNameEnv local_syn_rhss nm
+        , arity == n_args
+        -> rn_data_kind_head (fuel - 1) rhs
+        | otherwise
+        -> let occ = nameOccName nm
+           in isTcOcc occ && not (isExcludedForEachKindOcc occ)
+      _ -> False
+
     syn_head :: Int -> LHsType GhcRn -> (LHsType GhcRn, Int)
     syn_head k (L _ (HsParTy _ t)) = syn_head k t
     syn_head k (L _ (HsAppTy _ f _)) = syn_head (k + 1) f
     syn_head k (L _ (HsAppKindTy _ f _)) = syn_head k f
     syn_head k t = (t, k)
 
+    -- Local family instances stay in B1. Check whether a declaration,
+    -- candidate, or instance can trigger any local family instance.
+    -- See Note [Instances in early source-table batches].
+    fam_specs :: [(Name, Maybe NameSet)]
+    fam_specs = localFamInstSpecs tycls
+
+    ext_fam_map :: NameEnv NameSet
+    ext_fam_map = case use of
+      TableInType _ ext_map -> ext_map
+      TableInTerm           -> emptyNameEnv
+
+    -- Unfiltered RHS free variables per local binder from the renamer's DefUses.
+    -- FunBind's fun_ext drops imported names (GHC.Rename.Bind.rnBind), so we
+    -- recover imported constructors, pattern synonyms, and values from dus.
+    rhs_uses_by_bndr :: NameEnv NameSet
+    rhs_uses_by_bndr
+      | isEmptyNameEnv ext_fam_map = emptyNameEnv
+      | otherwise = foldl' add_du emptyNameEnv (fromOL dus)
+      where
+        add_du acc (Just defs, uses) =
+          foldl' (\m d -> alterNameEnv (Just . maybe uses (`unionNameSet` uses)) m d)
+                 acc (nameSetElemsStable defs)
+        add_du acc (Nothing, _) = acc
+
+    expand_ext :: NameSet -> NameSet
+    expand_ext nms
+      | isEmptyNameEnv ext_fam_map = nms
+      | otherwise = foldr add_ext nms (nameSetElemsStable nms)
+      where
+        add_ext nm acc = maybe acc (`unionNameSet` acc) (lookupNameEnv ext_fam_map nm)
+
+    triggers_local_fam :: NameSet -> Bool
+    triggers_local_fam refs = any triggered fam_specs
+      where
+        triggered (fam, Nothing)       = fam `elemNameSet` refs
+        triggered (fam, Just req_lcls) = fam `elemNameSet` refs && nameSetAll (`elemNameSet` refs) req_lcls
+
     -- Identify movable DataDecl / SynDecl TyClGroups and their transitive local closures.
     local_tycon_names = mkNameSet [tcdName (unLoc d) | tg <- tycls, d <- group_tyclds tg]
-    non_movable_binders = mkNameSet $
-      collectHsValBinders CollNoDictBinders vals ++
-      [ b | tg <- tycls, L _ d <- group_tyclds tg, not (is_data_or_syn d)
-          , b <- hsTyClForeignBinders [TyClGroup emptyNameSet [noLocA d] [] [] []] [] ]
+    non_movable_binders = mkNameSet
+      (collectHsValBinders CollNoDictBinders vals ++
+       [ b | tg <- tycls, L _ d <- group_tyclds tg, not (is_data_or_syn d)
+           , b <- hsTyClForeignBinders [TyClGroup emptyNameSet [noLocA d] [] [] []] [] ])
       where
         is_data_or_syn DataDecl{tcdModifiers = [], tcdDataDefn = HsDataDefn{dd_ctxt = Nothing}} = True
         is_data_or_syn SynDecl{} = True
         is_data_or_syn _ = False
 
     tg_info_list =
-      [ (idx, tg, tc_nms, all_bndrs, direct_ok && ext_ok)
+      [ (idx, tg, tc_nms, all_bndrs, all_refs, direct_ok && ext_ok)
       | (idx, tg) <- zip [0 :: Int ..] tycls
       , let decls = group_tyclds tg
             kisigs = group_kisigs tg
@@ -1055,14 +1434,14 @@ splitLocalSourceTables use dus group@HsGroup{hs_valds = vals@(XValBindsLR (HsVBG
             ast_nms   = mkNameSet (names_in (decls, kisigs))
             decl_fvs  = unionNameSets (group_ext tg : [fvs | L _ DataDecl{tcdDExt = DataDeclRn{tcdFVs = fvs}} <- decls])
             all_refs  = ast_nms `unionNameSet` decl_fvs
-            direct_ok = not (has_rn_splice (decls, kisigs))
-                        && not (has_qual_ty (decls, kisigs))
-                        && all (eligible_decl . unLoc) decls
+            direct_ok = all (eligible_decl . unLoc) decls
                         && not (nameSetAny is_pending_local_table all_refs)
                         && isEmptyNameSet ((all_refs `minusNameSet` all_bndrs) `intersectNameSet` non_movable_binders)
+                        && not (triggers_local_fam (expand_ext all_refs))
+                        && not (has_rn_splice_or_qual (decls, kisigs))
             ext_ok = case use of
               TableInTerm -> True
-              TableInType ok_ext ->
+              TableInType ok_ext _ ->
                 all ok_ext [ nm | nm <- nameSetElemsStable all_refs
                                 , isTyConName nm
                                 , not (nm `elemNameSet` local_tycon_names) ] ]
@@ -1074,34 +1453,33 @@ splitLocalSourceTables use dus group@HsGroup{hs_valds = vals@(XValBindsLR (HsVBG
     binder_to_tg :: NameEnv Int
     binder_to_tg = mkNameEnv
       [ (b, idx)
-      | (idx, _, _, bndrs, _) <- tg_info_list
+      | (idx, _, _, bndrs, _, _) <- tg_info_list
       , b <- nameSetElemsStable bndrs ]
 
-    tg_by_idx :: Int -> Maybe (TyClGroup GhcRn, NameSet, NameSet, Bool)
+    tg_by_idx :: Int -> Maybe (NameSet, NameSet, NameSet, [Int], Bool)
     tg_by_idx idx = listToMaybe
-      [ (tg, tc_nms, bndrs, ok) | (i, tg, tc_nms, bndrs, ok) <- tg_info_list, i == idx ]
+      [ (tc_nms, bndrs, all_refs, [j | nm <- nameSetElemsStable all_refs, Just j <- [lookupNameEnv binder_to_tg nm], j /= i], ok)
+      | (i, _, tc_nms, bndrs, all_refs, ok) <- tg_info_list, i == idx ]
 
-    close_movable_tgs :: [Int] -> Maybe (NameSet, NameSet)
+    close_movable_tgs :: [Int] -> Maybe (NameSet, NameSet, NameSet)
     close_movable_tgs roots = go [] roots
       where
         go seen [] = do
           infos <- traverse tg_by_idx seen
-          pure ( unionNameSets [tcs | (_, tcs, _, _) <- infos]
-               , unionNameSets [bs  | (_, _, bs, _)  <- infos] )
+          pure ( unionNameSets [tcs  | (tcs, _, _, _, _)  <- infos]
+               , unionNameSets [bs   | (_, bs, _, _, _)   <- infos]
+               , unionNameSets [refs | (_, _, refs, _, _) <- infos] )
         go seen (i : rest)
           | i `elem` seen = go seen rest
           | otherwise = do
-              (tg, _, _, ok) <- tg_by_idx i
+              (_, _, _, deps, ok) <- tg_by_idx i
               guard ok
-              let refs = nameSetElemsStable (group_ext tg) ++ names_in (group_tyclds tg, group_kisigs tg)
-                  deps = [ j | nm <- refs, Just j <- [lookupNameEnv binder_to_tg nm], j /= i ]
               go (i : seen) (deps ++ rest)
 
-    candidate_types :: NameSet -> Name -> LHsSigWcType GhcRn -> NameSet -> Maybe NameSet
-    candidate_types scc_peers owner sig_wc non_val_fvs =
+    candidate_types :: NameSet -> Name -> LHsSigWcType GhcRn -> [Name] -> NameSet -> Maybe (NameSet, NameSet)
+    candidate_types scc_peers owner sig_wc sig_nms non_val_fvs =
       let peer_tbls = mkOccSet [mkSourceTableOcc (nameOccName p) | p <- nameSetElemsStable scc_peers]
           bad_rhs_tbl nm = is_pending_local_table nm && not (nameOccName nm `elemOccSet` peer_tbls)
-          sig_nms  = names_in sig_wc
           all_refs = mkNameSet sig_nms `unionNameSet` non_val_fvs
       in case use of
         TableInTerm -> do
@@ -1115,10 +1493,13 @@ splitLocalSourceTables use dus group@HsGroup{hs_valds = vals@(XValBindsLR (HsVBG
           guard (not (nameSetAny bad_rhs_tbl non_val_fvs))
           let root_idxs = [ idx | nm <- nameSetElemsStable all_refs
                                 , Just idx <- [lookupNameEnv binder_to_tg nm] ]
-          (needed_tcs, allowed_bndrs) <- close_movable_tgs root_idxs
+          (needed_tcs, allowed_bndrs, tg_refs) <- close_movable_tgs root_idxs
           guard (nameSetAll (`elemNameSet` allowed_bndrs) (all_refs `intersectNameSet` local_binders))
-          pure needed_tcs
-        TableInType ok_ext -> do
+          let body_uses = fromMaybe emptyNameSet (lookupNameEnv rhs_uses_by_bndr owner)
+              closed_refs = expand_ext (unionNameSets [all_refs, tg_refs, body_uses])
+          guard (not (triggers_local_fam closed_refs))
+          pure (needed_tcs, closed_refs)
+        TableInType ok_ext _ -> do
           guard (not (any is_source_table_nm sig_nms))
           guard (not (nameSetAny bad_rhs_tbl non_val_fvs))
           let ext_sig_tcs = [ nm | nm <- sig_nms
@@ -1130,9 +1511,12 @@ splitLocalSourceTables use dus group@HsGroup{hs_valds = vals@(XValBindsLR (HsVBG
           guard (all ok_ext (ext_sig_tcs ++ ext_local_vals))
           let root_idxs = [ idx | nm <- nameSetElemsStable all_refs
                                 , Just idx <- [lookupNameEnv binder_to_tg nm] ]
-          (needed_tcs, allowed_bndrs) <- close_movable_tgs root_idxs
+          (needed_tcs, allowed_bndrs, tg_refs) <- close_movable_tgs root_idxs
           guard (nameSetAll (`elemNameSet` allowed_bndrs) (all_refs `intersectNameSet` local_binders))
-          pure needed_tcs
+          let body_uses = fromMaybe emptyNameSet (lookupNameEnv rhs_uses_by_bndr owner)
+              closed_refs = expand_ext (unionNameSets [all_refs, tg_refs, body_uses])
+          guard (not (triggers_local_fam closed_refs))
+          pure (needed_tcs, closed_refs)
 
     is_source_table_nm :: Name -> Bool
     is_source_table_nm nm = isJust (sourceTableTermOcc (nameOccName nm))
@@ -1146,33 +1530,46 @@ splitLocalSourceTables use dus group@HsGroup{hs_valds = vals@(XValBindsLR (HsVBG
       | otherwise = False
 
     type_names_in :: Data a => a -> [Name]
-    type_names_in node = case cast node :: Maybe (LHsType GhcRn) of
-      Just ty -> names_in ty
-      Nothing -> concat (gmapQ type_names_in node)
+    type_names_in root = go root []
+      where
+        go :: Data d => d -> [Name] -> [Name]
+        go node
+          | isSkippableQueryLeaf node = id
+          | Just (ty :: LHsType GhcRn) <- cast node = go_names ty
+          | otherwise = gmapQr (.) id go node
+        go_names :: Data d => d -> [Name] -> [Name]
+        go_names node
+          | Just (nm :: Name) <- cast node = (nm :)
+          | isSkippableAstLeaf node        = id
+          | otherwise                      = gmapQr (.) id go_names node
 
     names_in :: Data a => a -> [Name]
-    names_in node = maybeToList (cast node) ++ concat (gmapQ names_in node)
+    names_in = astNamesIn
 
-    has_rn_splice :: Data a => a -> Bool
-    has_rn_splice node =
-      isJust (cast node :: Maybe (HsTypedSplice GhcRn))
-      || isJust (cast node :: Maybe (HsUntypedSplice GhcRn))
-      || or (gmapQ has_rn_splice node)
+    has_rn_splice_or_hole :: Data a => a -> Bool
+    has_rn_splice_or_hole node
+      | isSkippableQueryLeaf node = False
+      | isJust (cast node :: Maybe (HsTypedSplice GhcRn))
+        || isJust (cast node :: Maybe (HsUntypedSplice GhcRn)) = True
+      | Just expr <- (cast node :: Maybe (HsExpr GhcRn))
+      = case expr of
+          HsHole{}          -> True
+          HsTypedSplice{}   -> True
+          HsUntypedSplice{} -> True
+          _                 -> gmapQr (||) False has_rn_splice_or_hole node
+      | otherwise = gmapQr (||) False has_rn_splice_or_hole node
 
-    has_rn_hole :: Data a => a -> Bool
-    has_rn_hole node = case cast node :: Maybe (HsExpr GhcRn) of
-      Just HsHole{}          -> True
-      Just HsTypedSplice{}   -> False
-      Just HsUntypedSplice{} -> False
-      _                      -> or (gmapQ has_rn_hole node)
-
-    has_qual_ty :: Data a => a -> Bool
-    has_qual_ty node
+    has_rn_splice_or_qual :: Data a => a -> Bool
+    has_rn_splice_or_qual node
+      | isSkippableQueryLeaf node = False
+      | isJust (cast node :: Maybe (HsTypedSplice GhcRn))
+        || isJust (cast node :: Maybe (HsUntypedSplice GhcRn)) = True
       | Just (HsQualTy{}) <- (cast node :: Maybe (HsType GhcRn)) = True
-      | Just (ConDeclGADT{con_g_args = args, con_telescope = tele})
+      | Just (ConDeclGADT{con_telescope = tele})
           <- (cast node :: Maybe (ConDecl GhcRn))
-      = not (null (gadtTelescopeContexts tele)) || or (gmapQ has_qual_ty args)
-      | otherwise = or (gmapQ has_qual_ty node)
+      , not (null (gadtTelescopeContexts tele))
+      = True
+      | otherwise = gmapQr (||) False has_rn_splice_or_qual node
 
     sig_names :: Sig GhcRn -> [Name]
     sig_names (TypeSig _ _ ns _) = map unLoc ns
@@ -1181,6 +1578,7 @@ splitLocalSourceTables use dus group@HsGroup{hs_valds = vals@(XValBindsLR (HsVBG
     sig_names (TerminatingSig _ (L _ b)) = [b]
     sig_names (TotalSig _ (L _ b)) = [b]
     sig_names (PartialSig _ (L _ b)) = [b]
+    sig_names (TrustedSig _ (L _ b)) = [b | isValName b]
     sig_names _ = []
 
     spec_name :: Sig GhcRn -> [Name]

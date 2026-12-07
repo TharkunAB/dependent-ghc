@@ -50,5 +50,17 @@ data Late a where
 pattern LateLib :: Int -> forall a -> a -> Late a
 pattern LateLib n a x = MkLate a n x
 
+data LateCtx a where
+  MkLateCtx :: forall a -> Show a => Int -> a -> LateCtx a
+
+pattern LateCtxLib :: Int -> forall a -> Show a => a -> LateCtx a
+pattern LateCtxLib n a x = MkLateCtx a n x
+
+data LateShowBox where
+  MkLateShowBox :: forall a -> Show a => Int -> a -> LateShowBox
+
+pattern LateExCtxLib :: Int -> forall a -> Show a => a -> LateShowBox
+pattern LateExCtxLib n a x = MkLateShowBox a n x
+
 pattern HigherLib :: (forall a -> a -> a) -> (forall a -> a -> a)
 pattern HigherLib f = f

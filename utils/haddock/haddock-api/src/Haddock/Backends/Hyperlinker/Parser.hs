@@ -258,6 +258,7 @@ classify tok =
     ITtotal_prag{} -> TkPragma
     ITpartial_prag{} -> TkPragma
     ITcoinductive_prag{} -> TkPragma
+    ITtrusted_prag{} -> TkPragma
     ITunpack_prag{} -> TkPragma
     ITnounpack_prag{} -> TkPragma
     ITann_prag{} -> TkPragma
@@ -402,6 +403,7 @@ inPragma False tok =
     ITtotal_prag{} -> True
     ITpartial_prag{} -> True
     ITcoinductive_prag{} -> True
+    ITtrusted_prag{} -> True
     ITunpack_prag{} -> True
     ITnounpack_prag{} -> True
     ITann_prag{} -> True

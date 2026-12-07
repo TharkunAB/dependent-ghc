@@ -30,6 +30,7 @@
    (EpVirtualBraces
     (EpaDelta { <no location info> } (SameLine 0) []))
    (Nothing)
+   (Nothing)
    (Nothing))
   (Nothing)
   (Nothing)

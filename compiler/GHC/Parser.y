@@ -670,6 +670,7 @@ are the most common patterns, rewritten as regular expressions for clarity:
  '{-# TOTAL'              { L _ (ITtotal_prag _)}
  '{-# PARTIAL'            { L _ (ITpartial_prag _)}
  '{-# COINDUCTIVE'        { L _ (ITcoinductive_prag _)}
+ '{-# TRUSTED'            { L _ (ITtrusted_prag _)}
  '{-# DEPRECATED'         { L _ (ITdeprecated_prag _) }
  '{-# WARNING'            { L _ (ITwarning_prag _) }
  '{-# UNPACK'             { L _ (ITunpack_prag _) }
@@ -891,19 +892,19 @@ unitdecls :: { OrdList (LHsUnitDecl PackageName) }
         | unitdecl              { unitOL $1 }
 
 unitdecl :: { LHsUnitDecl PackageName }
-        : 'module' maybe_src modid maybe_warning_pragma maybeexports 'where' body
+        : 'module' maybe_src modid maybe_module_pragmas maybeexports 'where' body
              -- XXX not accurate
              { sL1 $1 $ DeclD
                  (case snd $2 of
                    NotBoot -> HsSrcFile
                    IsBoot  -> HsBootFile)
                  (reLoc $3)
-                 (sL1 $1 (HsModule (XModulePs noAnn (thdOf3 $7) $4 Nothing) (Just (fmap toHsModuleName $3)) (snd $5) (fst $ sndOf3 $7) (snd $ sndOf3 $7))) }
-        | 'signature' modid maybe_warning_pragma maybeexports 'where' body
+                 (sL1 $1 (HsModule (XModulePs noAnn (thdOf3 $7) (fst $4) (snd $4) Nothing) (Just (fmap toHsModuleName $3)) (snd $5) (fst $ sndOf3 $7) (snd $ sndOf3 $7))) }
+        | 'signature' modid maybe_module_pragmas maybeexports 'where' body
              { sL1 $1 $ DeclD
                  HsigFile
                  (reLoc $2)
-                 (sL1 $1 (HsModule (XModulePs noAnn (thdOf3 $6) $3 Nothing) (Just (fmap toHsModuleName $2)) (snd $4) (fst $ sndOf3 $6) (snd $ sndOf3 $6))) }
+                 (sL1 $1 (HsModule (XModulePs noAnn (thdOf3 $6) (fst $3) (snd $3) Nothing) (Just (fmap toHsModuleName $2)) (snd $4) (fst $ sndOf3 $6) (snd $ sndOf3 $6))) }
         | 'dependency' unitid mayberns
              { sL1 $1 $ IncludeD (IncludeDecl { idUnitId = $2
                                               , idModRenaming = $3
@@ -924,21 +925,21 @@ unitdecl :: { LHsUnitDecl PackageName }
 -- know what they are doing. :-)
 
 signature :: { Located (HsModule GhcPs) }
-       : 'signature' hsmodid maybe_warning_pragma maybeexports 'where' body
+       : 'signature' hsmodid maybe_module_pragmas maybeexports 'where' body
              {% fileSrcSpan >>= \ loc ->
                 acs loc (\loc cs-> (L loc (HsModule (XModulePs
                                                      (EpAnn (spanAsAnchor loc) (AnnsModule (epTok $1) noEpTok (epTok $5) (fst $4) (fstOf3 $6) [] Nothing) cs)
-                                               (thdOf3 $6) $3 Nothing)
+                                               (thdOf3 $6) (fst $3) (snd $3) Nothing)
                                            (Just $2) (snd $4) (fst $ sndOf3 $6)
                                             (snd $ sndOf3 $6)))
                     ) }
 
 module :: { Located (HsModule GhcPs) }
-       : 'module' hsmodid maybe_warning_pragma maybeexports 'where' body
+       : 'module' hsmodid maybe_module_pragmas maybeexports 'where' body
              {% fileSrcSpan >>= \ loc ->
                 acsFinal (\cs eof -> (L loc (HsModule (XModulePs
                                                        (EpAnn (spanAsAnchor loc) (AnnsModule noEpTok (epTok $1) (epTok $5) (fst $4) (fstOf3 $6) [] eof) cs)
-                                                     (thdOf3 $6) $3 Nothing)
+                                                     (thdOf3 $6) (fst $3) (snd $3) Nothing)
                                              (Just $2) (snd $4) (fst $ sndOf3 $6)
                                                   (snd $ sndOf3 $6))
                     )) }
@@ -946,7 +947,7 @@ module :: { Located (HsModule GhcPs) }
                 {% fileSrcSpan >>= \ loc ->
                    acsFinal (\cs eof -> (L loc (HsModule (XModulePs
                                                          (EpAnn (spanAsAnchor loc) (AnnsModule noEpTok noEpTok noEpTok (noEpTok, noEpTok, []) (fstOf3 $1) [] eof) cs)
-                                                        (thdOf3 $1) Nothing Nothing)
+                                                        (thdOf3 $1) Nothing Nothing Nothing)
                                                      Nothing Nothing
                                                      (fst $ sndOf3 $1) (snd $ sndOf3 $1)))) }
 
@@ -982,23 +983,23 @@ top1    :: { ([LImportDecl GhcPs], [LHsDecl GhcPs]) }
 -- Module declaration & imports only
 
 header  :: { Located (HsModule GhcPs) }
-        : 'module' hsmodid maybe_warning_pragma maybeexports 'where' header_body
+        : 'module' hsmodid maybe_module_pragmas maybeexports 'where' header_body
                 {% fileSrcSpan >>= \ loc ->
                    acs loc (\loc cs -> (L loc (HsModule (XModulePs
                                                          (EpAnn (spanAsAnchor loc) (AnnsModule noEpTok (epTok  $1) (epTok $5) (fst $4) [] [] Nothing) cs)
-                                                   EpNoLayout $3 Nothing)
+                                                   EpNoLayout (fst $3) (snd $3) Nothing)
                                                (Just $2) (snd $4) $6 []
                           ))) }
-        | 'signature' hsmodid maybe_warning_pragma maybeexports 'where' header_body
+        | 'signature' hsmodid maybe_module_pragmas maybeexports 'where' header_body
                 {% fileSrcSpan >>= \ loc ->
                    acs loc (\loc cs -> (L loc (HsModule (XModulePs
                                                          (EpAnn (spanAsAnchor loc) (AnnsModule noEpTok (epTok $1) (epTok $5) (fst $4) [] [] Nothing) cs)
-                                                   EpNoLayout $3 Nothing)
+                                                   EpNoLayout (fst $3) (snd $3) Nothing)
                                                (Just $2) (snd $4) $6 []
                           ))) }
         | header_body2
                 {% fileSrcSpan >>= \ loc ->
-                   return (L loc (HsModule (XModulePs noAnn EpNoLayout Nothing Nothing) Nothing Nothing $1 [])) }
+                   return (L loc (HsModule (XModulePs noAnn EpNoLayout Nothing Nothing Nothing) Nothing Nothing $1 [])) }
 
 header_body :: { [LImportDecl GhcPs] }
         :  '{'            header_top            { $2 }
@@ -2122,16 +2123,30 @@ to varid (used for rule_vars), 'checkRuleTyVarBndrNames' must be updated.
 -----------------------------------------------------------------------------
 -- Warnings and deprecations (c.f. rules)
 
-maybe_warning_pragma :: { Maybe (LWarningTxt GhcPs) }
+warning_pragma :: { LWarningTxt GhcPs }
         : '{-# DEPRECATED' strings '#-}'
-                            {% fmap Just $ amsA' (sLL $1 $> $
+                            {% amsA' (sLL $1 $> $
                                 DeprecatedTxt (getDEPRECATED_PRAGs $1, AnnWarningTxt (glR $1) (epTok $3) (fst $ unLoc $2))
                                               (snd $ unLoc $2))}
         | '{-# WARNING' warning_category strings '#-}'
-                            {% fmap Just $ amsA' (sLL $1 $> $
+                            {% amsA' (sLL $1 $> $
                                 WarningTxt (getWARNING_PRAGs $1, AnnWarningTxt (glR $1) (epTok $4) (fst $ unLoc $3))
                                            $2 (snd $ unLoc $3))}
-        |  {- empty -}      { Nothing }
+
+maybe_warning_pragma :: { Maybe (LWarningTxt GhcPs) }
+        : warning_pragma    { Just $1 }
+        | {- empty -}       { Nothing }
+
+trusted_mod_pragma :: { LocatedA ModuleTrustedPragma }
+        : '{-# TRUSTED' '#-}'
+          {% amsA' (sLL $1 $> (ModuleTrustedPragma ((glR $1, epTok $2), getTRUSTED_PRAGs $1))) }
+
+maybe_module_pragmas :: { (Maybe (LWarningTxt GhcPs), Maybe (LocatedA ModuleTrustedPragma)) }
+        : {- empty -}                        { (Nothing, Nothing) }
+        | warning_pragma                     { (Just $1, Nothing) }
+        | trusted_mod_pragma                 { (Nothing, Just $1) }
+        | warning_pragma trusted_mod_pragma  { (Just $1, Just $2) }
+        | trusted_mod_pragma warning_pragma  { (Just $2, Just $1) }
 
 warning_category :: { Maybe (LocatedA (InWarningCategory GhcPs)) }
         : 'in' STRING                  { Just (reLoc $ sLL $1 $> $ InWarningCategory (epTok $1, getSTRINGs $2)
@@ -3235,6 +3250,9 @@ sigdecl_rest :: { LHsDecl GhcPs }
 
         | '{-# COINDUCTIVE' oqtycon '#-}'
           {% amsA' (sLL $1 $> (SigD noExtField (CoinductiveSig ((glR $1, epTok $3), (getCOINDUCTIVE_PRAGs $1)) $2))) }
+
+        | '{-# TRUSTED' qcname '#-}'
+          {% amsA' (sLL $1 $> (SigD noExtField (TrustedSig ((glR $1, epTok $3), (getTRUSTED_PRAGs $1)) $2))) }
 
         | '{-# SCC' qvar STRING '#-}'
           {% do { scc <- getSCC $3
@@ -4805,6 +4823,7 @@ getTERMINATING_PRAGs  (L _ (ITterminating_prag  src)) = src
 getTOTAL_PRAGs        (L _ (ITtotal_prag        src)) = src
 getPARTIAL_PRAGs      (L _ (ITpartial_prag      src)) = src
 getCOINDUCTIVE_PRAGs  (L _ (ITcoinductive_prag  src)) = src
+getTRUSTED_PRAGs      (L _ (ITtrusted_prag      src)) = src
 getUNPACK_PRAGs       (L _ (ITunpack_prag       src)) = src
 getNOUNPACK_PRAGs     (L _ (ITnounpack_prag     src)) = src
 getANN_PRAGs          (L _ (ITann_prag          src)) = src

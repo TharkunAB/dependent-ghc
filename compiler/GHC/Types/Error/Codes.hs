@@ -205,7 +205,7 @@ type GhcDiagnosticCode :: Symbol -> Nat
 type family GhcDiagnosticCode c = n | n -> c where
 
   -- Desugarer diagnostic codes
-  GhcDiagnosticCode "DsRetainedPackagePatterns"                     = 94726
+  GhcDiagnosticCode "DsRetainedPackagePatterns"                     = Outdated 94726
   GhcDiagnosticCode "DsLinearRetainedPackageRows"                  = 47619
   GhcDiagnosticCode "DsRetainedInlinePragma"                        = 92256
   GhcDiagnosticCode "DsEmptyEnumeration"                            = 10190
@@ -236,6 +236,7 @@ type family GhcDiagnosticCode c = n | n -> c where
   GhcDiagnosticCode "DsNonTotalBinding"                             = 92842
   GhcDiagnosticCode "DsAssumedTermination"                          = 92843
   GhcDiagnosticCode "DsTotalPragmaFailed"                           = 92844
+  GhcDiagnosticCode "DsAssumedTrusted"                              = 92845
 
     -- Constructors of 'UselessSpecialisePragmaReason'
   GhcDiagnosticCode "UselessSpecialiseForClassMethodSelector"       = 93315
@@ -589,7 +590,7 @@ type family GhcDiagnosticCode c = n | n -> c where
   GhcDiagnosticCode "TcRnTypeCasePattern"                           = 55789
   GhcDiagnosticCode "TcRnExistentialBinderKind"                    = 97230
   GhcDiagnosticCode "TcRnExistsPack"                               = 27432
-  GhcDiagnosticCode "TcRnExistsInPatSynType"                       = 61428
+  GhcDiagnosticCode "TcRnExistsInPatSynType"                       = Outdated 61428
   GhcDiagnosticCode "TcRnTypeCaseContext"                           = 97233
   GhcDiagnosticCode "TcRnNestedTypeCasePattern"                     = 78416
   GhcDiagnosticCode "TcRnTypeCaseIndexApartness"                    = 79642
@@ -693,7 +694,7 @@ type family GhcDiagnosticCode c = n | n -> c where
   GhcDiagnosticCode "TcRnRoleMismatch"                              = 29178
   GhcDiagnosticCode "TcRnRoleCountMismatch"                         = 54298
   GhcDiagnosticCode "TcRnIllegalRoleAnnotation"                     = 77192
-  GhcDiagnosticCode "TcRnIllegalCoinductivePragma"                  = 92845
+  GhcDiagnosticCode "TcRnIllegalCoinductivePragma"                  = 92854
   GhcDiagnosticCode "TcRnNonPositiveCoinductiveDatatype"            = 92846
   GhcDiagnosticCode "TcRnStrictCoinductiveField"                    = 92847
   GhcDiagnosticCode "TcRnSizedTypesDisabled"                        = 92848

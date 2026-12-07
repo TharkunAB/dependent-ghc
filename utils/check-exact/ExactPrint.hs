@@ -1591,24 +1591,48 @@ instance (ExactPrint a) => ExactPrint (NonEmpty a) where
 -- ---------------------------------------------------------------------
 
 -- | 'Located (HsModule GhcPs)' corresponds to 'ParsedSource'
+instance ExactPrint ModuleTrustedPragma where
+  getAnnotationEntry = const NoEntryVal
+  setAnnotationAnchor a _ _ _ = a
+
+  exact (ModuleTrustedPragma ((o, c), src)) = do
+    o' <- markAnnOpen'' o src "{-# TRUSTED"
+    c' <- markEpToken c
+    return (ModuleTrustedPragma ((o', c'), src))
+
+-- ---------------------------------------------------------------------
+
 instance ExactPrint (HsModule GhcPs) where
   getAnnotationEntry hsmod = fromAnn' (hsmodAnn $ hsmodExt hsmod)
   -- A bit pointless actually changing anything here
   setAnnotationAnchor hsmod anc _ts cs = setAnchorHsModule hsmod anc cs
                    `debug` ("setAnnotationAnchor hsmod called" ++ showAst (anc,cs))
 
-  exact (HsModule (XModulePs an lo mdeprec mbDoc) mmn mexports imports decls) = do
+  exact (HsModule (XModulePs an lo mdeprec mtrusted mbDoc) mmn mexports imports decls) = do
 
     let mbDoc' = mbDoc
 
-    (an3, mmn' , mdeprec', mexports') <-
+    (an3, mmn' , mdeprec', mtrusted', mexports') <-
       case mmn of
-        Nothing -> return (an, mmn, mdeprec, mexports)
+        Nothing -> return (an, mmn, mdeprec, mtrusted, mexports)
         Just m -> do
           an0 <- markLensTok an lam_mod
           m' <- markAnnotated m
 
-          mdeprec' <- markAnnotated mdeprec
+          (mdeprec', mtrusted') <- case (mdeprec, mtrusted) of
+            (Just d, Just t)
+              | leftmost_smallest (getLocA t) (getLocA d) == LT -> do
+                  t' <- markAnnotated t
+                  d' <- markAnnotated d
+                  return (Just d', Just t')
+              | otherwise -> do
+                  d' <- markAnnotated d
+                  t' <- markAnnotated t
+                  return (Just d', Just t')
+            _ -> do
+              d' <- markAnnotated mdeprec
+              t' <- markAnnotated mtrusted
+              return (d', t')
 
           (mexports', an1) <- case mexports of
              Nothing -> return (Nothing, an0)
@@ -1622,7 +1646,7 @@ instance ExactPrint (HsModule GhcPs) where
 
           an2 <- markLensTok an1 lam_where
 
-          return (an2, Just m', mdeprec', mexports')
+          return (an2, Just m', mdeprec', mtrusted', mexports')
 
     lo0 <- case lo of
         EpExplicitBraces open close -> do
@@ -1652,7 +1676,7 @@ instance ExactPrint (HsModule GhcPs) where
     let anf = an3 { anns = (anns an3) { am_decls = am_decls', am_cs = [] }}
     debugM $ "HsModule, anf=" ++ showAst anf
 
-    return (HsModule (XModulePs anf lo1 mdeprec' mbDoc') mmn' mexports' imports' decls')
+    return (HsModule (XModulePs anf lo1 mdeprec' mtrusted' mbDoc') mmn' mexports' imports' decls')
 
 -- ---------------------------------------------------------------------
 
@@ -2790,6 +2814,12 @@ instance ExactPrint (Sig GhcPs) where
     ln' <- markAnnotated ln
     c' <- markEpToken c
     return (CoinductiveSig ((o',c'),src) ln')
+
+  exact (TrustedSig ((o,c),src) ln) = do
+    o' <- markAnnOpen'' o src "{-# TRUSTED"
+    ln' <- markAnnotated ln
+    c' <- markEpToken c
+    return (TrustedSig ((o',c'),src) ln')
 
   exact (CompleteMatchSig ((o,md,c),src) cs mty) = do
     o' <- markAnnOpen'' o src "{-# COMPLETE"

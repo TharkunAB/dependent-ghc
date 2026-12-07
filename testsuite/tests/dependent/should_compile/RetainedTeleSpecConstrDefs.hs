@@ -11,7 +11,7 @@ data R1 where
 -- equality after the fields (B1)
 data R2 (m :: Nat) where
   MkR2 :: foreach (n :: Nat) -> Int -> (m ~ S n) => R2 m
--- type binder between fields (C1.2)
+-- type binder between fields (IMPLEMENTATION-NOTES C1)
 data R3 where
   MkR3 :: foreach (n :: Nat) -> forall (t :: Tag n). Q n t -> Int -> R3
 -- required forall (a)

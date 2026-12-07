@@ -123,6 +123,7 @@ import GHC.Unit.Module.Deps
 
 import Data.List (partition)
 import Data.IORef
+import Data.Maybe (isJust)
 
 {-
 ************************************************************************
@@ -210,11 +211,14 @@ deSugar hsc_env
                 && (logHasDumpFlag logger Opt_D_dump_totality
                     || wopt Opt_WarnNonTotalBindings dflags
                     || wopt Opt_WarnTerminatingPragmas dflags
+                    || wopt Opt_WarnTrustedPragmas dflags
                     || gopt Opt_WriteTotality dflags
                     || not (isEmptyNameSet total_pragmas))
               want_totality =
                 want_binding_totality
-                || (not (isHsBootOrSig hsc_src) && wopt Opt_WarnNonPositiveDatatypes dflags)
+                || (not (isHsBootOrSig hsc_src)
+                    && (wopt Opt_WarnNonPositiveDatatypes dflags
+                        || isJust (tcg_module_trusted tcg_env)))
               ds_hsc_env
                 | want_binding_totality = hscUpdateFlags enableSharedPmcFlags hsc_env
                 | otherwise             = hsc_env

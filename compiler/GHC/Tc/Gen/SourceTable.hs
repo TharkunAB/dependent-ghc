@@ -25,7 +25,8 @@ module GHC.Tc.Gen.SourceTable
   , pruneDeadNonRecLets, hasPendingTypedSplice, hasExprHole, toKindMatchableArrows, rebuildSourceFamilyWith, tidySourceAxBranch
   , visibleSourceMethodRules, unloadedSourceRuleHeads, hasSourceMethodRule, hasSourceMethodRuleAt
   , unfoldingTemplateOrDFun, readCachedTypeEvalBodies
-  , sourceEquationDatatypes, publicCaseType, ordinaryImport
+  , sourceEquationDatatypes, publicCaseType, ordinaryImport, isReflexiveNominalProof
+  , splitRequiredForeach, sourceTableKind
   , sourceBinarySelector, sourceMapSelector, lookupSourceUnaryMethod, lookupSourceBinaryMethod, lookupSourceContainerMethod
   , SourceMethodPlan(..), lookupSourceClassMethod, lookupSourceDFunTree
   , dictionarySlotsMulti
@@ -33,7 +34,7 @@ module GHC.Tc.Gen.SourceTable
   , lookupSourceGroundDFun, lookupSourceCheckedMapMethod, publishListFoldMethods, publishListFoldMethodsWith
   , keepCheckedMapWorkers, publishCheckedMapMethods, publishCheckedMapMethodsWith, addSourceMethods, certifyLocalInstanceMethods, sourceRuleOwnersAt
   , recordSourceMethodUse, recordSourceDFunUses, recordSourceLiteralUse, sourceLiteralWorkers
-  , lookupBootModuleIdMaybe, currentImportedId, canHaveImportedSourceTable, isEligibleSourceDFun, isSourceFilterGuard
+  , isBootModuleReady, lookupBootModuleIdMaybe, currentImportedId, canHaveImportedSourceTable, isEligibleSourceDFun, isSourceFilterGuard
   , OptionalSourceUses, optionalSourceUses, registerOptionalSourceUses
   , checkOptionalSourceUses, checkSourceMethodUses
   , withSourceProofSignature, recordSourceProofAliasUse
@@ -72,7 +73,7 @@ import GHC.Core.InstEnv
   ( ClsInst(is_tcs, is_tvs, is_tys), classInstances, instanceCantMatch, instanceDFunId
   , isIncoherent, lookupUniqueInstEnv, roughMatchTcs )
 import GHC.Core.Multiplicity (scaledThing)
-import GHC.Core.OpenWhnf (boxedFloatingLiteralType, openDataConFieldTypes, openExprEqM)
+import GHC.Core.OpenWhnf (appliedKind, boxedFloatingLiteralType, dataConSourceTelescope, openDataConFieldTypes, openExprEqM)
 import GHC.Core.Predicate
   (classMethodInstTy, classOpPredicateArgs, classOpSelectorArgs, getClassPredTys_maybe,
    isPredTy, isUnaryClass, mkClassPred)
@@ -86,10 +87,10 @@ import qualified GHC.Core.Subst as CoreSubst
 import GHC.Core.Tidy (tidyCbvInfoTop)
 import GHC.Core.TyCo.Compare (eqType, eqTypeIgnoringMultiplicity, eqTypes)
 import GHC.Core.TyCo.FVs (tyCoVarsOfTypeList, tyConsOfTypes)
-import GHC.Core.TyCo.Rep (Coercion(..), MCoercion(..), TyLit(IntPrimTyLit), Type(LitTy, TyConApp, AppTy, FunTy, TyVarTy, TermVarTy, DepFunTy, DepDictTy, ForAllTy, ExistsTy, CastTy))
+import GHC.Core.TyCo.Rep (Coercion(..), MCoercion(..), TyLit(IntPrimTyLit), Type(LitTy, TyConApp, AppTy, FunTy, TyVarTy, TermVarTy, DepFunTy, DepDictTy, ForAllTy, ExistsTy, CastTy, CoercionTy))
 import GHC.Core.TyCon
 import GHC.Core.Type
-import GHC.Core.Unify (alwaysBindTv, tcMatchTys, tcUnifyTys)
+import GHC.Core.Unify (alwaysBindTv, tcMatchTy, tcMatchTys, tcUnifyTys)
 import GHC.Core.Utils (exprIsTrivial, exprType, findAlt, mergeAlts, stripTicksE, stripTicksTopE)
 import GHC.Data.Bag (emptyBag, isEmptyBag)
 import GHC.Data.FastString (fsLit)
@@ -101,7 +102,6 @@ import GHC.Driver.Config (initSimpleOpts)
 import GHC.Driver.DynFlags (DynFlags(ghcMode, homeUnitId_), isOneShot, reductionDepth, unitSettings)
 import GHC.Driver.Env (hsc_HUG, hsc_NC, hsc_all_home_unit_ids, hsc_home_unit, hsc_hooks, hsc_units, hugRuleInterfacesBelow, hugRulesBelow, lookupIfaceByModuleHsc, visibleUnloadedSourceRuleHeads)
 import GHC.Driver.Hooks (importedSourceTablesHook)
-import GHC.Driver.Plugins (hasActiveLatePlugins)
 import GHC.Driver.Session
   ( GeneralFlag(Opt_EnableRewriteRules, Opt_Hpc, Opt_WriteIfSimplifiedCore, Opt_WriteInterface, Opt_WriteSourceEquations)
   , HasDynFlags(getDynFlags), backend, gopt, wopt_unset )
@@ -110,8 +110,9 @@ import {-# SOURCE #-} GHC.HsToCore.Binds (dsHsWrapper, dsTopLHsBinds)
 import {-# SOURCE #-} GHC.HsToCore.Expr (dsLExpr)
 import GHC.HsToCore.Errors.Ppr ()
 import GHC.HsToCore.Errors.Types (DsMessage)
-import GHC.HsToCore.Monad (DsM, initDsTc)
+import GHC.HsToCore.Monad (DsM, initDsTc, updPmNablas)
 import GHC.HsToCore.Pmc.Utils (allPmCheckWarnings)
+import GHC.HsToCore.Types (LdiNablas(NoPmc))
 import GHC.Iface.Binary (getWithUserData)
 import GHC.Iface.Env (lookupOrig)
 import GHC.Iface.Ext.Fields (readFieldWith, typeEvalBodiesField)
@@ -145,7 +146,7 @@ import GHC.Tc.Zonk.TcType (zonkTcType, zonkTcTypes)
 import GHC.Tc.Zonk.Type (withReadOnlyFinalZonk, zonkTopDecls)
 import GHC.Types.Literal (Literal(LitNumber), LitNumType(LitNumInt))
 import GHC.Types.Avail (availsToNameSet)
-import GHC.Types.Basic (LeftOrRight(..), Origin(..), SourceTableOrigin(..), UnfoldingSource(VanillaSrc), isMarkedCbv, mkIntWithInf, pickLR)
+import GHC.Types.Basic (ConSourceOrder(LegacyConOrder), LeftOrRight(..), Origin(..), SourceTableOrigin(..), UnfoldingSource(VanillaSrc), isMarkedCbv, mkIntWithInf, pickLR)
 import GHC.Types.Error (Messages, errorsFound)
 import GHC.Types.Id
   ( globaliseId, idArity, idCbvMarks_maybe, idCoreRules, idInfo, idInlineActivation, idInlinePragma, idJoinArity, idMult, idName
@@ -175,9 +176,9 @@ import GHC.Types.Unique (hasKey, minLocalUnique)
 import GHC.Types.Unique.FM (plusUFM_C)
 import GHC.Types.Unique.Set (addOneToUniqSet, elementOfUniqSet, emptyUniqSet, mkUniqSet, nonDetEltsUniqSet, sizeUniqSet)
 import GHC.Types.Unique.Supply (UniqSupply)
-import GHC.Types.Var (CoVar, ForAllTyFlag(Invisible), Id, VarBndr(..), idDetails, isCoVar, isGlobalId, isId, mkTyVar, setIdDetails, varName)
+import GHC.Types.Var (CoVar, ForAllTyFlag(Invisible), Id, VarBndr(..), idDetails, isCoVar, isGlobalId, isId, mkTyVar, setIdDetails, setVarType, varName)
 import GHC.Types.Var.Env (InScopeSet, VarEnv, emptyVarEnv, extendInScopeSet, extendVarEnv, extendVarEnvList, lookupVarEnv, mkInScopeSet, uniqAway)
-import GHC.Types.Var.Set (TyCoVarSet, VarSet, delVarSet, elemVarSet, emptyVarSet, extendVarSet, extendVarSetList, intersectVarSet, isEmptyVarSet, mkVarSet, unionVarSets)
+import GHC.Types.Var.Set (TyCoVarSet, VarSet, delVarSet, elemVarSet, emptyVarSet, extendVarSet, extendVarSetList, intersectVarSet, isEmptyVarSet, mkVarSet, unionVarSet, unionVarSets)
 import GHC.Unit.External (eps_PIT, eps_PTE, eps_rule_base)
 import GHC.Unit.Home (homeUnitId)
 import GHC.Unit.Home.Graph (lookupHugByModule)
@@ -391,6 +392,115 @@ freshSysTyVar occ kind = flip mkTyVar kind <$> newSysName (mkTyVarOcc occ)
 
 coreTypeArgs :: [Core.CoreExpr] -> Maybe [Type]
 coreTypeArgs = traverse (\case Core.Type ty -> Just ty; _ -> Nothing)
+
+{- Note [Constructors with an equality specification in tables]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+A GADT constructor can fix an index of its result type:
+
+  data Tm (s :: Sort) where
+    TVar :: Nat -> Tm STy
+
+The worker of TVar has a universal type variable `s`, the equality
+specification `s ~ STy`, and a proof argument. The promoted constructor
+takes the user type variables of TVar (here none), not the universal
+ones. For `mkVar y = TVar y` at the type `Nat -> Tm STy`, desugared Core
+applies the wrapper, and the Simplifier can change it to the worker:
+
+  mkVar = \y -> $WTVar y
+  mkVar = \y -> TVar @STy @~<STy>_N y
+
+Both give the equation `T:mkVar y = 'TVar y`. 'conAppFields' accepts such
+an application at the expected type only when:
+
+  1. The constructor has no context, no retained field, no post-field
+     telescope binder, no existential coercion binder, no strict field,
+     uses the default source binder order, and is not a data instance
+     constructor.
+  2. A match of the original result type (`Tm STy`) against the expected
+     type binds each user type variable to its type argument in the
+     application. 'appliedKind' checks that the promoted constructor at
+     those user type arguments takes the expected non-dependent field
+     kinds and gives the expected result type.
+  3. For the worker, the universal type arguments give the expected type,
+     and each proof argument is a nominal, reflexive coercion
+     ('isReflexiveNominalProof'). 'indexedConstructor' in
+     GHC.Tc.Gen.SourceClosure uses the same proof test.
+
+The proof test in item 3 is defensive. In well-typed Core, the two type
+checks in items 2 and 3 already make the two kinds of each proof equal.
+When the expected index differs from the index that the constructor fixes,
+Core casts the constructor application to the expected type, so the
+application does not have the expected type. For example
+`mkAt :: Nat -> Tm (sortOfB True)` gives
+`($WTVar y) |> Sub (Tm (Sym D:T:sortOfB[1]))`.
+
+'RhsCon' then holds the user type arguments, and the equation applies the
+promoted constructor to them.
+
+The wrapper is not a callee that needs its own table. Thus the callee list
+in 'sourceTableTyCons' leaves out the wrapper as well as the worker.
+-}
+
+-- | A proof argument that is a nominal, reflexive coercion after the given
+-- substitution.
+-- See Note [Constructors with an equality specification in tables].
+isReflexiveNominalProof :: (Type -> Type) -> Core.CoreExpr -> Bool
+isReflexiveNominalProof specialize (Core.Coercion co) =
+    coercionRole co == Nominal && specialize (coercionLKind co) `eqType` specialize (coercionRKind co)
+isReflexiveNominalProof _ _ = False
+
+-- | Check an application of the worker or the wrapper of a constructor at the
+-- expected type. Return the type arguments of the promoted constructor, and
+-- each field argument with its type.
+-- See Note [Constructors with an equality specification in tables].
+conAppFields :: Id -> DataCon -> Type -> [Core.CoreExpr] -> Maybe ([Type], [(Type, Core.CoreExpr)])
+conAppFields fun dc expected arguments
+  | is_worker, user == universals = do
+      let (type_args, fields) = splitAt (length universals) arguments
+      args <- coreTypeArgs type_args
+      guard (mkTyConApp tc args `eqType` expected && all (not . Core.isTyCoArg) fields)
+      kinds <- openDataConFieldTypes dc args
+      guard (lengthIs fields (length kinds))
+      pure (args, zip kinds fields)
+  | otherwise = do
+      let (_, exs, specs, theta, _, _) = dataConFullSig dc
+          variables = universals ++ exs
+      LegacyConOrder 0 <- pure (dataConSourceOrder dc)
+      guard (not (null specs) && null theta && null (dataConStupidTheta dc) &&
+             null (dataConRepArgBinders dc) && null (dataConTeleBndrs dc) &&
+             all isTyVar exs && not (any isBanged (dataConImplBangs dc)) &&
+             not (isTypeDataCon dc) && isNothing (tyConDataFamInst_maybe tc))
+      (user_args, fields) <- if is_worker
+        then do
+          let (type_args, rest) = splitAt (length variables) arguments
+              (proofs, fields) = splitAt (length specs) rest
+          tys <- coreTypeArgs type_args
+          guard (lengthIs tys (length variables) && lengthIs proofs (length specs) &&
+                 mkTyConApp tc (take (length universals) tys) `eqType` expected &&
+                 all (isReflexiveNominalProof id) proofs)
+          pure (map (substTyWith variables tys . mkTyVarTy) user, fields)
+        else do
+          let (type_args, fields) = splitAt (length user) arguments
+          (, fields) <$> coreTypeArgs type_args
+      match <- tcMatchTy (dataConOrigResTy dc) expected
+      let kinds = map (substTyWith user user_args . scaledThing) (dataConOrigArgTys dc)
+      rest_kind <- appliedKind (tyConKind (promoteDataCon dc)) (promotedDataConMatchabilityArgs dc ++ user_args)
+      (promoted_kinds, promoted_res) <- peelAnonKinds (length kinds) rest_kind
+      guard (maybe False (eqTypes user_args) (traverse (lookupTyVar match) user) &&
+             all (not . Core.isTyCoArg) fields &&
+             lengthIs fields (length kinds) && all (isLiftedTypeKind . typeKind) kinds &&
+             eqTypes promoted_kinds kinds && promoted_res `eqType` expected)
+      pure (user_args, zip kinds fields)
+  where
+    tc = dataConTyCon dc
+    universals = dataConUnivTyVars dc
+    user = dataConUserTyVars dc
+    is_worker = isJust (isDataConWorkId_maybe fun)
+    peelAnonKinds 0 ty = Just ([], ty)
+    peelAnonKinds n ty = do
+      (FTF_T_T, _, _, dom, rest) <- splitFunTy_maybe ty
+      (more, res) <- peelAnonKinds (n - 1) rest
+      pure (dom : more, res)
 
 {- Note [Caching verified source table uses]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -1186,9 +1296,12 @@ Note [Rule-free final-Core identities]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 An owner with type forall a. a -> a, such as Prelude id, keeps a
 FinalCoreSourceTable only when its final Core is \x -> x
-(verifyFinalCoreMapper). This Core calls no other function. So only a
-rule for the owner itself can change a call of the owner. Accept the
-owner when it has no active rule that GHC does not trust, as for a
+(verifyFinalCoreMapper). Similarly, an indexed structural projection
+(indexedProjectionSource, such as appendVec) keeps a FinalCoreSourceTable
+only when its final Core contains only constructors, pattern variables,
+coercions, and self-recursion. Neither Core body calls any other function.
+So only a rule for the owner itself can change a call of the owner. Accept
+the owner when it has no active rule that GHC does not trust, as for a
 composition table. finalCoreRuleConflict already rejects a rule in the
 current module and a rule head that a loaded interface records without
 its rule (unloadedSourceRuleHeads). GHC loads the orphan modules of the
@@ -1211,7 +1324,8 @@ checkedMapperRules units env owner = case untrustedMapperRules units env owner o
       isJust (checkedImportedSpecConstr env owner table rule)
     rules | Just table <- sourceTableId_maybe owner
           , isFinalCoreCaseTable table || isCompositionSourceTable table
-            || isIdentitySourceType (varType owner) ->
+            || isIdentitySourceType (varType owner)
+            || isJust (indexedProjectionSource owner) ->
       null rules
     [] -> False
     rules -> all (\r -> identityTraversal r || consTraversal r || composeTraversals r) rules
@@ -3804,6 +3918,189 @@ ordinaryDataType ty
       isVanillaDataCon con && dataConUserTyVars con == dataConUnivTyVars con &&
       maybe False (all ordinaryField) (openDataConFieldTypes con args)
 
+{- Note [Large eliminations over retained constructors]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+A large elimination can match a constructor with a retained field:
+
+  data D where
+    MkD :: foreach (n :: Nat) -> Vec n Bool -> D
+
+  bigD :: D -> Type
+  bigD (MkD n v) = Vec n Bool
+
+gives the equation T:bigD ('MkD n v) = Vec n Bool, with the binders
+(n :: Nat) and (v :: Vec n Bool). A large elimination has no runtime value,
+so its table comes only from the source equations ('certifyEmbSpec').
+
+The fields of such a constructor are a telescope: a later field type can
+mention an earlier retained field (Eisenberg, 2016, §5). So the flat field
+types of 'dataConInstOrigArgTys_maybe' do not exist for MkD.
+'dataConSourceTelescope' gives the fields with the binder of each retained
+field. The certifier uses it in these places:
+
+  * 'checkDom' accepts a datatype that has a constructor with a promoted
+    telescope ('retainedSourceDataType'). Each other constructor of the
+    type must have open field types, as for 'ordinaryDataType'. So the
+    datatype can mix ordinary and retained constructors. It can also have
+    an index, in the branch for a polymorphic domain.
+  * 'checkExhaustiveEmbMatrix' uses the telescope types as column types. A
+    constructor pattern in a column whose type mentions a retained field
+    has a type with GADT constructors or a type that the matrix check does
+    not know. Then the certifier declines.
+  * 'elabEmbPat' elaborates the fields from left to right. When a retained
+    field elaborates to a type t, 'instRetainedFieldType' replaces the
+    binder by t in the later field types. Then 'appliedKind' checks the
+    promoted constructor application against the promoted telescope.
+
+The source type of a pattern variable can mention the source Id of an
+earlier retained field, as v :: Vec n Bool mentions n above. The table
+binds a type variable for each of these Ids. Before the certifier compares
+the kind of a pattern variable, or of a variable in the right-hand side,
+it replaces each such source Id by its type variable ('scopedKind').
+
+The type checker gives a wildcard on a retained field a fresh Id. The
+certifier binds a table variable for it as for a named field. So
+bigDW (MkD _ v) = Proxy v also gets a table.
+
+The indexed builder uses the same telescope. See Note [Retained constructor
+fields in indexed tables] in GHC.Tc.Gen.SourceClosure.
+-}
+
+-- | The source fields of each constructor of a datatype that has a
+-- constructor with a promoted retained telescope, at the given type
+-- arguments. See Note [Large eliminations over retained constructors].
+retainedSourceDataType :: TyCon -> [Type] -> Maybe [[(Maybe Id, Type)]]
+retainedSourceDataType tc args = do
+    guard (isAlgTyCon tc && isLiftedDataOrNewTyCon tc && not (isAbstractTyCon tc) &&
+           null (tyConStupidTheta tc) && any (not . null . dataConRepArgBinders) cons)
+    forM cons $ \con -> do
+      guard (isVanillaDataCon con && dataConUserTyVars con == dataConUnivTyVars con)
+      fields <- if null (dataConRepArgBinders con)
+                  then map (Nothing,) <$> openDataConFieldTypes con args
+                  else guard (dataConHasPromotedRetainedCon con) *> dataConSourceTelescope con args
+      fields <$ guard (all (\(_, f) -> tcIsLiftedTypeKind (typeKind f) && isTauTy f &&
+                                       strictlyPositiveRetainedField rec_tcs emptyVarSet f) fields)
+  where
+    cons = tyConDataCons tc
+    rec_tcs = unitNameSet (tyConName tc)
+
+-- | Hereditary strict positivity check for constructor fields of a datatype
+-- with a promoted retained telescope. Unlike 'strictlyPositiveSourceField',
+-- this descends into referenced algebraic datatypes (including GADTs and
+-- retained constructors) so mutual negative recursion, nested negative
+-- datatypes, and indirect contravariant wrappers are rejected.
+-- See Note [Large eliminations over retained constructors].
+strictlyPositiveRetainedField :: NameSet -> TyCoVarSet -> Type -> Bool
+strictlyPositiveRetainedField ancestors pos_tvs ty0
+  | Just ty' <- coreView ty0 = strictlyPositiveRetainedField ancestors pos_tvs ty'
+  | otherwise = case ty0 of
+      TyVarTy _    -> True
+      TermVarTy v  -> not (tcIsLiftedTypeKind (varType v))
+      LitTy _      -> True
+      CoercionTy _ -> True
+      CastTy t _   -> strictlyPositiveRetainedField ancestors pos_tvs t
+      FunTy _ _ _ a b ->
+        not (reachesTarget ancestors pos_tvs a) &&
+        strictlyPositiveRetainedField emptyNameSet emptyVarSet a &&
+        strictlyPositiveRetainedField ancestors pos_tvs b
+      DepFunTy _ b body ->
+        not (reachesTarget ancestors pos_tvs (varType b)) &&
+        not (reachesTarget ancestors pos_tvs (idMult b)) &&
+        strictlyPositiveRetainedField emptyNameSet emptyVarSet (varType b) &&
+        strictlyPositiveRetainedField ancestors pos_tvs body
+      DepDictTy d body ->
+        not (reachesTarget ancestors pos_tvs (varType d)) &&
+        strictlyPositiveRetainedField emptyNameSet emptyVarSet (varType d) &&
+        strictlyPositiveRetainedField ancestors pos_tvs body
+      ForAllTy _ b body ->
+        not (reachesTarget ancestors pos_tvs (binderType b)) &&
+        strictlyPositiveRetainedField emptyNameSet emptyVarSet (binderType b) &&
+        strictlyPositiveRetainedField ancestors (delVarSet pos_tvs (binderVar b)) body
+      ExistsTy _ b body ->
+        not (reachesTarget ancestors pos_tvs (varType b)) &&
+        strictlyPositiveRetainedField emptyNameSet emptyVarSet (varType b) &&
+        strictlyPositiveRetainedField ancestors (delVarSet pos_tvs b) body
+      TyConApp tc args
+        | isPrimTyCon tc || isPromotedDataCon tc ->
+            all (strictlyPositiveRetainedField ancestors pos_tvs) args
+        | isAlgTyCon tc, isLiftedDataOrNewTyCon tc, not (isAbstractTyCon tc)
+        , null (tyConStupidTheta tc)
+        , let tc_tvs = tyConTyVars tc
+        , equalLength args tc_tvs ->
+            if tyConName tc `elemNameSet` ancestors
+              then all (\(tv, arg) -> not (reachesTarget ancestors pos_tvs arg) ||
+                                      arg `eqType` mkTyVarTy tv) (zip tc_tvs args) &&
+                   all (strictlyPositiveRetainedField ancestors pos_tvs) args
+              else all (strictlyPositiveRetainedField ancestors pos_tvs) args &&
+                   let active_tvs = mkVarSet [ tv | (tv, arg) <- zip tc_tvs args
+                                                  , reachesTarget ancestors pos_tvs arg ]
+                       ancestors' = extendNameSet ancestors (tyConName tc)
+                       formal     = mkTyVarTys tc_tvs
+                       check_con con =
+                         let (univs, exs, specs, thetas, orig_scaled, _) = dataConFullSig con
+                             orig_fields = map scaledThing orig_scaled
+                             in_scope = mkInScopeSet $
+                               mkVarSet tc_tvs `unionVarSet`
+                               mkVarSet exs `unionVarSet`
+                               tyCoVarsOfTypes orig_fields
+                             sub = extendTvSubstList (mkEmptySubst in_scope) (zip univs formal)
+                             inst = substTy sub
+                             eq_active = unionVarSets
+                               [ tyCoVarsOfType (inst rhs)
+                               | spec <- specs
+                               , let (tv, rhs) = eqSpecPair spec
+                               , maybe False (`elemVarSet` active_tvs) (lookup tv (zip univs tc_tvs)) ]
+                             con_pos = active_tvs `unionVarSet` eq_active
+                         in equalLength univs tc_tvs &&
+                            null thetas &&
+                            null (dataConTeleBndrs con) &&
+                            all (strictlyPositiveRetainedField ancestors' con_pos . inst) orig_fields
+                   in all check_con (tyConDataCons tc)
+      _ -> not (tcIsLiftedTypeKind (typeKind ty0)) &&
+           not (reachesTarget ancestors pos_tvs ty0)
+  where
+    reachesTarget :: NameSet -> TyCoVarSet -> Type -> Bool
+    reachesTarget targets init_tvs = go emptyNameSet init_tvs
+      where
+        go seen tvs t0
+          | Just t' <- coreView t0 = go seen tvs t'
+          | otherwise = case t0 of
+              TyVarTy v         -> v `elemVarSet` tvs
+              TermVarTy v       -> tcIsLiftedTypeKind (varType v)
+              LitTy _           -> False
+              CoercionTy _      -> False
+              CastTy t _        -> go seen tvs t
+              AppTy a b         -> go seen tvs a || go seen tvs b
+              FunTy _ _ _ a b   -> go seen tvs a || go seen tvs b
+              DepFunTy _ b body -> go seen tvs (varType b) || go seen tvs (idMult b) || go seen tvs body
+              DepDictTy d body  -> go seen tvs (varType d) || go seen tvs body
+              ForAllTy _ b body -> go seen tvs (binderType b) || go seen (delVarSet tvs (binderVar b)) body
+              ExistsTy _ b body -> go seen tvs (varType b) || go seen (delVarSet tvs b) body
+              TyConApp tc args  ->
+                tyConName tc `elemNameSet` targets
+                || any (go seen tvs) args
+                || (isAlgTyCon tc && isLiftedDataOrNewTyCon tc && not (isAbstractTyCon tc)
+                    && not (tyConName tc `elemNameSet` seen)
+                    && let seen' = extendNameSet seen (tyConName tc)
+                           con_reaches con =
+                             let (_, _, specs, thetas, orig_scaled, _) = dataConFullSig con
+                             in not (null thetas)
+                                || not (null (dataConTeleBndrs con))
+                                || any (go seen' emptyVarSet . scaledThing) orig_scaled
+                                || any (go seen' emptyVarSet . snd . eqSpecPair) specs
+                       in any con_reaches (tyConDataCons tc))
+              _ -> not (isEmptyNameSet targets) || not (isEmptyVarSet tvs)
+
+-- | A closed domain of a large elimination with a retained constructor.
+-- The conditions on the type arguments are those of 'ordinaryDataType'.
+-- See Note [Large eliminations over retained constructors].
+retainedDataType :: Type -> Maybe (TyCon, [Type])
+retainedDataType ty = do
+    (tc, args) <- caseDatatype ty
+    guard (all (tcIsLiftedTypeKind . tyVarKind) (tyConTyVars tc) &&
+           all (\a -> tcIsLiftedTypeKind (typeKind a) && noFreeVarsOfType a && isTauTy a) args)
+    (tc, args) <$ retainedSourceDataType tc args
+
 ordinaryArrows :: Type -> Maybe ([Type], Type)
 ordinaryArrows ty
   | Just (arg, rest) <- caseArrow ty = ordinaryDataType arg *> ((\(as, r) -> (arg : as, r)) <$> ordinaryArrows rest)
@@ -4502,7 +4799,8 @@ compileCoreEquations spec owner original_rhs = do
                   pure (concat row_lists, or build_flags)
 
             Core.Case test g_binder case_res [Core.Alt (Core.DataAlt no_dc) [] no_e, Core.Alt (Core.DataAlt yes_dc) [] yes_e]
-              | ccs_allow_guard spec, not (bs_root st), no_dc == falseDataCon, yes_dc == trueDataCon
+              | ccs_allow_guard spec, not (bs_root st) || ccs_allow_zero_cases spec
+              , no_dc == falseDataCon, yes_dc == trueDataCon
               , case_res `eqType` eff_result, varType g_binder `eqType` boolTy
               , null (bs_susps st), null (bs_projs st) -> do
                   guard_spec <- matchGuardSpec st test
@@ -4563,6 +4861,7 @@ compileCoreEquations spec owner original_rhs = do
         matchGuardSpec st test = matchCallback <|> matchPred
           where
             matchCallback = do
+              guard (not (bs_root st))
               [PatVar p, PatCon dc _ [PatVar x, PatVar xs]] <- pure (bs_pats st)
               (Core.Var pred_fn, [Core.Var arg_v]) <- pure (Core.collectArgs (stripTicksE isSourceBreakpoint test))
               guard (dc == consDataCon && resolveCaseAlias (bs_aliases st) pred_fn == p &&
@@ -4572,7 +4871,9 @@ compileCoreEquations spec owner original_rhs = do
               (Core.Var callee, arguments) <- pure (Core.collectArgs (stripTicksE isSourceBreakpoint test))
               table <- ccs_predicate spec callee
               let (type_args, fields) = splitAt (helperInvisibleArity table) arguments
-                  st_pred = st { bs_known = [], bs_susps = [], bs_projs = [] }
+                  -- Preserve bs_known so a scrutinee already split by an outer
+                  -- pattern match reconstructs its constructor argument.
+                  st_pred = st { bs_susps = [], bs_projs = [] }
               args <- coreTypeArgs type_args
               guard (all public_kind args)
               (input_kinds, result_kind) <- helperKinds table args
@@ -4670,7 +4971,7 @@ compileCoreEquations spec owner original_rhs = do
                   (side, list_ty, self_rhs) <- matchSuspendedProj (bs_susps st) expr
                   (RhsTupleProj side list_ty self_rhs, False) <$ guard (list_ty `eqType` expected)) <|>
               (case Core.collectArgs expr of
-                (Core.Var out_v, []) | isNothing (isDataConWorkId_maybe out_v) ->
+                (Core.Var out_v, []) | isNothing (isDataConId_maybe out_v) ->
                   let sel = resolveCaseAlias (bs_aliases st) out_v
                   in (guard (scoped sel && varType sel `eqType` expected) $> (RhsVar sel, False)) <|>
                      (guard under_c *> ((, False) <$> lookup out_v (bs_projs st))) <|>
@@ -4690,15 +4991,10 @@ compileCoreEquations spec owner original_rhs = do
                       (c2, b2) <- checkLeaf seen_vs True allow_full st list_ty f2
                       pure (RhsCon (tupleDataCon Unboxed 2) [list_ty, list_ty] [c1, c2], b1 || b2)
 
-                (Core.Var worker, arguments) | Just dc <- isDataConWorkId_maybe worker -> do
-                  let tc = dataConTyCon dc; universals = dataConUnivTyVars dc
-                      (type_args, fields) = splitAt (length universals) arguments
-                  guard (public tc && dataConUserTyVars dc == universals)
-                  args <- coreTypeArgs type_args
-                  guard (all public_kind args && mkTyConApp tc args `eqType` expected)
-                  kinds <- openDataConFieldTypes dc args
-                  guard (lengthIs fields (length kinds))
-                  (children, b_flags) <- unzip <$> zipWithM (checkLeaf seen_vs True allow_full st) kinds fields
+                (Core.Var con_id, arguments) | Just dc <- isDataConId_maybe con_id -> do
+                  (args, fields) <- conAppFields con_id dc expected arguments
+                  guard (public (dataConTyCon dc) && all public_kind args)
+                  (children, b_flags) <- unzip <$> traverse (uncurry (checkLeaf seen_vs True allow_full st)) fields
                   pure (RhsCon dc args children, or b_flags)
 
                 (Core.Var callee, arguments) | Just table <- ccs_helper spec callee -> do
@@ -4722,7 +5018,7 @@ compileCoreEquations spec owner original_rhs = do
                       (rhs_args, b_flags) <- unzip <$> zipWithM (checkLeaf seen_vs True allow_full st) arg_doms val_args
                       pure (RhsApply fn rhs_args, or b_flags)) <|>
                   (do (Core.Var out_v, ty_args@(_ : _)) <- pure (Core.collectArgs expr)
-                      guard (isNothing (isDataConWorkId_maybe out_v) && all Core.isTypeArg ty_args)
+                      guard (isNothing (isDataConId_maybe out_v) && all Core.isTypeArg ty_args)
                       (, False) <$> expandClosedGlobal seen_vs expected out_v ty_args))
 
         instantiateClosedTypeArgs [] expr = Just expr
@@ -4760,18 +5056,13 @@ compileCoreEquations spec owner original_rhs = do
               child <- checkClosedConTree seen_vs closed_lets field_ty inner_expr
               pure (RhsCon dc args [child])
             _ -> case Core.collectArgs expr of
-              (Core.Var worker, arguments) | Just dc <- isDataConWorkId_maybe worker -> do
-                let tc = dataConTyCon dc; universals = dataConUnivTyVars dc
-                    (type_args, fields) = splitAt (length universals) arguments
-                guard (public tc && dataConUserTyVars dc == universals)
-                args <- coreTypeArgs type_args
-                guard (all public_kind args && mkTyConApp tc args `eqType` expected)
-                kinds <- openDataConFieldTypes dc args
-                guard (lengthIs fields (length kinds))
-                children <- zipWithM (checkClosedConTree seen_vs closed_lets) kinds fields
+              (Core.Var con_id, arguments) | Just dc <- isDataConId_maybe con_id -> do
+                (args, fields) <- conAppFields con_id dc expected arguments
+                guard (public (dataConTyCon dc) && all public_kind args)
+                children <- traverse (uncurry (checkClosedConTree seen_vs closed_lets)) fields
                 pure (RhsCon dc args children)
               (Core.Var v, ty_args)
-                | isNothing (isDataConWorkId_maybe v), all Core.isTypeArg ty_args, v `notElem` seen_vs ->
+                | isNothing (isDataConId_maybe v), all Core.isTypeArg ty_args, v `notElem` seen_vs ->
                   (do guard (null ty_args)
                       bound <- lookup v closed_lets
                       checkClosedConTree (v : seen_vs) closed_lets expected bound) <|>
@@ -5022,7 +5313,7 @@ publishCompiledWithGuard owner cct = do
         mb_guard <- if any (\(CompiledCoreRow _ r) -> rhsHasCallbackGuard r) rows
           then Just . Left <$> allocateCallbackGuard term kind_binders instantiate domains
           else if any (\(CompiledCoreRow _ r) -> rhsHasPredicateGuard r) rows
-          then Just . Right <$> publishBooleanSelector owner inst_res
+          then Just . Right <$> publishBooleanSelector owner kind_binders quantifiers inst_res
           else pure Nothing
         built <- forM rows $ \(CompiledCoreRow patterns rhs) -> do
           (lhs_pats, scoped) <- publishPats instantiate [] patterns
@@ -5042,7 +5333,7 @@ publishCompiledWithGuard owner cct = do
             let mk_br (vars, lhs_pats, fields, rhs) fam =
                   let rhs_ty = case rhs of
                         RhsGuard (PredicateGuard pr) nr yr ->
-                          mkTyConApp select (map (translateRhs fam projs instantiate fields) [pr, nr, yr])
+                          mkTyConApp select (q_tys ++ map (translateRhs fam projs instantiate fields) [pr, nr, yr])
                         _ -> translateRhs fam projs instantiate fields rhs
                   in mkCoAxBranch vars [] [] (q_tys ++ lhs_pats) rhs_ty (map (const Nominal) vars) loc
             table <- makeSourceFamily term hdr inst_res (map mk_br built)
@@ -5120,16 +5411,22 @@ translateRhs family (fst_tc, snd_tc) instantiate fields = go
     go (RhsTupleProj side l r)    = let il = instantiate l in mkTyConApp (pickLR side (fst_tc, snd_tc)) [il, il, go r]
     go RhsGuard{}                 = panic "translateRhs: nested RhsGuard"
 
-publishBooleanSelector :: Id -> Type -> TcM TyCon
-publishBooleanSelector owner result = do
+-- | Synthesize the private @#guard:@ Boolean selector companion closed family,
+-- quantifying any outer type variables of the owning function.
+publishBooleanSelector :: Id -> [TyConBinder] -> [TyVar] -> Type -> TcM TyCon
+publishBooleanSelector owner kind_binders quantifiers result = do
     let term = idName owner; loc = nameSrcSpan term
+        q_tys = mkTyVarTys quantifiers
     binders <- traverse (uncurry freshSysTyVar) [("test", boolTy), ("no", result), ("yes", result)]
     no <- freshSysTyVar "no" result; yes <- freshSysTyVar "yes" result
     name <- newImplicitBinder term filterGuardOcc
     axiom <- newImplicitBinder name mkInstTyCoOcc
-    let choose con sel _ = mkCoAxBranch [no, yes] [] [] (mkTyConTy (promoteDataCon con) : mkTyVarTys [no, yes])
-                             (mkTyVarTy sel) [Nominal, Nominal] loc
-    pure (buildSourceFamily name axiom (mkAnonTyConBinders binders) result [choose falseDataCon no, choose trueDataCon yes])
+    let br_tvs = quantifiers ++ [no, yes]
+        choose con sel _ = mkCoAxBranch br_tvs [] []
+                             (q_tys ++ (mkTyConTy (promoteDataCon con) : mkTyVarTys [no, yes]))
+                             (mkTyVarTy sel) (map (const Nominal) br_tvs) loc
+    pure (buildSourceFamily name axiom (kind_binders ++ mkAnonTyConBinders binders) result
+            [choose falseDataCon no, choose trueDataCon yes])
 
 makeSourceFamily :: Name -> [TyConBinder] -> Kind -> [TyCon -> CoAxBranch] -> TcM TyCon
 makeSourceFamily = makeSourceFamilyWithOcc mkSourceTableOcc
@@ -5211,8 +5508,11 @@ tidySourceAxBranch br
             in (tv' : rest_tvs, ty' : rest_tys)
           (tvs', tys') = go [] reserved [] [] tvs
           sub = substTyWith tvs tys'
-      in mkCoAxBranch tvs' [] (coAxBranchCoVars br)
-           (map sub (coAxBranchLHS br)) (sub (coAxBranchRHS br))
+          cvs = coAxBranchCoVars br
+          cvs' = map (\cv -> setVarType cv (sub (varType cv))) cvs
+          sub_all = substTy (zipTCvSubst (tvs ++ cvs) (tys' ++ map (CoercionTy . CoVarCo) cvs'))
+      in mkCoAxBranch tvs' [] cvs'
+           (map sub_all (coAxBranchLHS br)) (sub_all (coAxBranchRHS br))
            (coAxBranchRoles br) (coAxBranchSpan br)
   where
     tvs = coAxBranchTyVars br
@@ -5273,7 +5573,7 @@ matchesCompiledTable table mb_guard cct = isJust $ do
           patToTy (PatCon dc c_as cs) =
             mkPromotedDataConApp dc . (map inst c_as ++) <$> traverse patToTy cs
           rhsToTy (RhsGuard (PredicateGuard pr) nr yr) | Just sel <- mb_sel =
-            mkTyConApp sel (map (translateRhs fam projs inst f_map) [pr, nr, yr])
+            mkTyConApp sel (mkTyVarTys params ++ map (translateRhs fam projs inst f_map) [pr, nr, yr])
           rhsToTy r = translateRhs fam projs inst f_map r
       guard (null (coAxBranchCoVars branch) && equalLength params telescope && equalLength ids fields &&
              eqTypes (map (inst . varType) ids) (map varType fields))
@@ -5388,6 +5688,62 @@ safeFinalCoreGlobal blocked v =
       WithheldBodyId -> False
       _              -> True
 
+{- Note [Forward CSE aliases in post-Simplifier checks]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+Under -O1 and -O2, CSE can replace a top-level FinalCoreSourceTable binding
+whose body matches another local binding (for example a recursive comparison
+function that matches a derived Ord compare method) with a trivial alias
+`owner = target` (or an eta-expanded wrapper around `target`).
+
+During post-Simplifier re-verification (verifyFinalCoreMapper and
+checkedFinalCaseTable), resolveFinalCoreAlias follows such a local forward
+alias when every condition below holds:
+
+1. `target` is a local binding in the same module with the same type as the
+   owner, guarded against alias cycles.
+2. `target` satisfies safeFinalCoreGlobal (no active local or Core rules, not
+   mutated by a plugin, not OPAQUE, and not WithheldBodyId).
+3. For imported callers, finalCoreRuleConflict checks finalCoreReach across
+   exposed unfoldings, so an orphan rule on `target` in a client module is
+   still detected through `owner`'s unfolding `target`.
+-}
+
+-- | Follow a safe local forward CSE alias to the binding whose body implements
+-- a final-Core source-table owner.
+-- See Note [Forward CSE aliases in post-Simplifier checks].
+resolveFinalCoreAlias :: NameSet -> [(Id, Core.CoreExpr)] -> Id -> Core.CoreExpr -> (Id, Core.CoreExpr)
+resolveFinalCoreAlias blocked_globals bindings = go emptyNameSet
+  where
+    go seen cur_owner cur_rhs = case peelEtaAlias cur_rhs of
+      Just target
+        | not (idName target `elemNameSet` seen)
+        , idName target /= idName cur_owner
+        , varType target `eqType` varType cur_owner
+        , safeFinalCoreGlobal blocked_globals target
+        , Just (target_bndr, target_rhs) <- find ((== target) . fst) bindings
+        , safeFinalCoreGlobal blocked_globals target_bndr
+        -> go (extendNameSet seen (idName cur_owner)) target_bndr target_rhs
+      _ -> (cur_owner, cur_rhs)
+
+    peelEtaAlias raw_e = case stripTicksE isSourceBreakpoint raw_e of
+      Core.Var target -> Just target
+      expr ->
+        let (lams, body) = Core.collectBinders expr
+            (head_e, args) = Core.collectArgs (stripTicksE isSourceBreakpoint body)
+        in case head_e of
+          Core.Var target
+            | not (null lams)
+            , equalLength lams args
+            , and (zipWith matchesEta lams args)
+            -> Just target
+          _ -> Nothing
+
+    matchesEta b (Core.Type (TyVarTy tv)) = isTyVar b && tv == b
+    matchesEta b arg
+      | isId b
+      , Core.Var v <- stripTicksE isSourceBreakpoint arg = v == b
+    matchesEta _ _ = False
+
 verifyFinalCoreMapper :: NameSet -> [Core.CoreBind] -> Id -> Bool
 verifyFinalCoreMapper blocked_globals binds original =
     case [p | p@(v, _) <- bindings, idName v == idName original] of
@@ -5395,26 +5751,30 @@ verifyFinalCoreMapper blocked_globals binds original =
         | not (varType owner `eqType` varType original) -> False
         | isIdentitySourceType (varType owner) -> verifyIdentity (unitNameSet (idName owner)) owner expression
         | isJust (compositionSourceType (varType owner)), Just table <- sourceTableId_maybe original ->
-            matchesSpec ((defaultCoreSpec (const True))
-              { ccs_allow_zero_cases = True, ccs_allow_top_apply = True, ccs_check_kind_public = False })
-              table Nothing owner expression
+            let (eff_owner, eff_expr) = resolveFinalCoreAlias blocked_globals bindings owner expression
+            in matchesSpec ((defaultCoreSpec (const True))
+                 { ccs_allow_zero_cases = True, ccs_allow_top_apply = True, ccs_check_kind_public = False })
+                 table Nothing eff_owner eff_expr
         | Just table <- sourceTableId_maybe original, isFinalCoreCaseTable table ->
             checkedFinalCaseTable blocked_globals bindings table
         | Just (_, constructors) <- indexedProjectionSource original ->
-            maybe False (\(_, rec_row) -> lengthIs constructors 1 || isJust rec_row)
-              (checkedIndexedProjection id owner expression)
-        | otherwise -> case finalCoreSourceFamilies original of
-            [table] -> case compileCoreEquations ((defaultCoreSpec (const False))
-                { ccs_bindings = bindings, ccs_expand_closed_globals = True, ccs_blocked_globals = blocked_globals
-                , ccs_check_kind_public = False }) owner expression of
-              Just cct -> (isValidMapperTable cct || isValidAppendTable cct) && matchesCompiledTable table Nothing cct
-              Nothing  -> False
-            [table, guard_tc] ->
-              matchesSpec ((defaultCoreSpec (const True))
-                { ccs_bindings = bindings, ccs_expand_closed_globals = True, ccs_blocked_globals = blocked_globals
-                , ccs_allow_guard = True, ccs_allow_tail_self = True, ccs_check_kind_public = False })
-                table (Just guard_tc) owner expression
-            _ -> False
+            let (eff_owner, eff_expr) = resolveFinalCoreAlias blocked_globals bindings owner expression
+            in maybe False (\(_, rec_row) -> lengthIs constructors 1 || isJust rec_row)
+                 (checkedIndexedProjection id eff_owner eff_expr)
+        | otherwise ->
+            let (eff_owner, eff_expr) = resolveFinalCoreAlias blocked_globals bindings owner expression
+            in case finalCoreSourceFamilies original of
+              [table] -> case compileCoreEquations ((defaultCoreSpec (const False))
+                  { ccs_bindings = bindings, ccs_expand_closed_globals = True, ccs_blocked_globals = blocked_globals
+                  , ccs_check_kind_public = False }) eff_owner eff_expr of
+                Just cct -> (isValidMapperTable cct || isValidAppendTable cct) && matchesCompiledTable table Nothing cct
+                Nothing  -> False
+              [table, guard_tc] ->
+                matchesSpec ((defaultCoreSpec (const True))
+                  { ccs_bindings = bindings, ccs_expand_closed_globals = True, ccs_blocked_globals = blocked_globals
+                  , ccs_allow_guard = True, ccs_allow_tail_self = True, ccs_check_kind_public = False })
+                  table (Just guard_tc) eff_owner eff_expr
+              _ -> False
       _ -> False
   where
     bindings = Core.flattenBinds binds
@@ -5444,16 +5804,17 @@ failedFinalListTables blocked_globals original binds tables =
 
 checkedFinalCaseTable :: NameSet -> [(Id, Core.CoreExpr)] -> TyCon -> Bool
 checkedFinalCaseTable blocked_globals bindings table = isJust $ do
-    (owner, rhs) <- find (owns table . fst) bindings
+    (owner, raw_rhs) <- find (owns table . fst) bindings
     guard (sourceTableId_maybe owner == Just table)
-    let base_spec = (defaultCoreSpec (const True))
+    let (eff_owner, rhs) = resolveFinalCoreAlias blocked_globals bindings owner raw_rhs
+        base_spec = (defaultCoreSpec (const True))
           { ccs_check_kind_public     = False
           , ccs_bindings              = bindings
           , ccs_expand_closed_globals = True
           , ccs_blocked_globals       = blocked_globals }
     case reverseWrapperWorker table of
       Just worker_tc -> do
-        (_, _, _, callee) <- directListReverseWrapper owner rhs
+        (_, _, _, callee) <- directListReverseWrapper eff_owner rhs
         guard (owns worker_tc callee)
         w_rhs <- lookup callee bindings
         w_cct <- compileCoreEquations (base_spec { ccs_allow_tail_self = True, ccs_allow_accum_self = True }) callee w_rhs
@@ -5461,15 +5822,15 @@ checkedFinalCaseTable blocked_globals bindings table = isJust $ do
       Nothing
         | Just select <- booleanSelector table -> do
             let pred_fn c = checkedBranchPredicate (fromMaybe c (fst <$> find ((== c) . fst) bindings))
-            cct <- compileCoreEquations (base_spec { ccs_predicate = pred_fn, ccs_allow_guard = True }) owner rhs
+            cct <- compileCoreEquations (base_spec { ccs_predicate = pred_fn, ccs_allow_guard = True }) eff_owner rhs
             guard (matchesCompiledTable table (Just select) cct)
         | isPartialConstructorCaseTable table -> do
-            cct <- compileCoreEquations (base_spec { ccs_partial_root = True }) owner rhs
+            cct <- compileCoreEquations (base_spec { ccs_partial_root = True }) eff_owner rhs
             guard (matchesCompiledTable table Nothing cct)
         | isTwoListCaseTable table -> do
-            let check mb_w = compileCoreEquations (base_spec { ccs_spec_worker = mb_w }) owner rhs >>=
+            let check mb_w = compileCoreEquations (base_spec { ccs_spec_worker = mb_w }) eff_owner rhs >>=
                              \cct -> guard (matchesCompiledTable table Nothing cct)
-            check Nothing <|> (checkedSpecConstrWorker bindings table owner >>= check . Just)
+            check Nothing <|> (checkedSpecConstrWorker bindings table eff_owner >>= check . Just)
         | otherwise -> do
             let callee_tcs = fromMaybe [] (sourceTableCallees table)
                 named_callee fn = find (\fam ->
@@ -5484,7 +5845,7 @@ checkedFinalCaseTable blocked_globals bindings table = isJust $ do
                   , ccs_allow_call_self  = isFinalSourceListTable table
                   , ccs_allow_top_apply  = isListFoldTable table }
                 check spec' = do
-                  cct <- compileCoreEquations spec' owner rhs
+                  cct <- compileCoreEquations spec' eff_owner rhs
                   when (isListFoldTable table) (guard (isValidFoldTable cct))
                   when (isListZipWithTable table) (guard (isValidZipTable cct))
                   when (isReverseWorkerTable table) (guard (isValidReverseWorkerTable cct))
@@ -5928,8 +6289,10 @@ publishCharacterAliases env candidates direct = do
 
 publishCertifiedCharacter :: Id -> Core.CoreExpr -> TcM (Maybe (Id, TyCon))
 publishCertifiedCharacter owner rhs
-  | Right c <- certify owner rhs, certOwner c == idName owner =
-      Just <$> publishSourceCharacter owner (certResultType c) (certRows c) (certDefault c)
+  | Right c <- certify owner rhs, certOwner c == idName owner = do
+      env <- getGblEnv
+      entry@(_, table) <- publishSourceCharacter owner (certResultType c) (certRows c) (certDefault c)
+      pure (entry <$ guard (publicTableTypes env table))
   | otherwise = pure Nothing
 
 compatibleForwarding :: Id -> Id -> Type -> TyCon -> Bool
@@ -6080,9 +6443,34 @@ toKindMatchableArrows ty
 
 -- | Compare a term owner's `varType` against a certified `SourceTable` `tyConKind`,
 -- accounting for residual matchable kind arrows on higher-kinded large eliminations.
+-- | Split a visible foreach binder over a lifted datatype. Return the binder
+-- as a type variable, and the body with that type variable in place of the
+-- runtime index of the binder.
+-- See Note [Visible foreach owners of indexed tables] in GHC.Tc.Gen.SourceClosure.
+splitRequiredForeach :: Type -> Maybe (TyVar, Type)
+splitRequiredForeach ty = do
+    DepFunTy DepFunVisible b body <- pure (coreFullView ty)
+    tc <- tyConAppTyCon_maybe (varType b)
+    guard (isManyTy (idMult b) && isAlgTyCon tc && isLiftedTypeKind (typeKind (varType b)))
+    let tv = mkTyVar (idName b) (varType b)
+        body' = replaceTermVarInType b (mkTyVarTy tv) body
+    guard (tv `elem` tyCoVarsOfTypeList body')
+    pure (tv, body')
+
+-- | The kind of the source table of a term with the given type. Each visible
+-- foreach binder becomes a required binder.
+-- See Note [Visible foreach owners of indexed tables] in GHC.Tc.Gen.SourceClosure.
+sourceTableKind :: Type -> Kind
+sourceTableKind ty
+  | Just (tv, body) <- splitRequiredForeach ty = mkForAllTy unmatchableDataConTy (Bndr tv Required) (sourceTableKind body)
+  | otherwise = case coreFullView ty of
+      ForAllTy ma bndr body    -> ForAllTy ma bndr (sourceTableKind body)
+      FunTy af ma mult arg res -> FunTy af ma mult arg (sourceTableKind res)
+      _                        -> ty
+
 matchesSourceFamilyKind :: Type -> TyCon -> Bool
 matchesSourceFamilyKind term_ty fam
-  | term_ty `eqType` tyConKind fam = True
+  | sourceTableKind term_ty `eqType` tyConKind fam = True
   | isLargeElimTable fam =
       let (tele, tau) = splitForAllForAllTyBinders term_ty
           vis_arity = length [() | Bndr _ AnonTCB <- tyConBinders fam]
@@ -6117,6 +6505,11 @@ indexed types behave alike. An equation can use a local type whatever the
 export list says, and an imported type whose name comes from a non-boot
 import, also when the import does not bring all its constructors into
 scope. publicCaseType and visibleCaseType check only the name of the type.
+
+publicTableTypes checks only the published table itself and its local
+callee tables. An imported callee table already passed publicTableTypes in
+its defining module, so a caller module does not have to import datatypes
+that appear only inside that imported callee table.
 
 A callee table is different. The interface contains the table of an
 exported function only, so a published equation must not call the table
@@ -6154,7 +6547,8 @@ sourceEquationDatatypes tables =
             , let parent = maybe tc dataConTyCon (isPromotedDataCon_maybe tc), isAlgTyCon parent]
   where
     eq_tys tc = tyConKind tc : [ty | ax <- maybeToList (closedFamilyTyConCoAxiom_maybe tc), br <- fromBranches (coAxiomBranches ax)
-                                   , ty <- coAxBranchRHS br : coAxBranchLHS br ++ map tyVarKind (coAxBranchTyVars br)]
+                                   , ty <- coAxBranchRHS br : coAxBranchLHS br ++ map tyVarKind (coAxBranchTyVars br)
+                                           ++ map varType (coAxBranchCoVars br)]
 
 isMonomorphicRetainedWitness :: Id -> Bool
 isMonomorphicRetainedWitness = isJust . directRetainedWitnessType . varType
@@ -6493,9 +6887,9 @@ certifyEmbSpec strict final_exports env lookup_callee emb_callees (EmbSpec fun a
           guard (null (tyConStupidTheta tc))
           forM_ (tyConDataCons tc) $ \dc -> do
             guard (isVanillaDataCon dc && dataConUserTyVars dc == dataConUnivTyVars dc)
-            -- A constructor with a retained field can have no flat field types.
-            -- See Note [Retained constructor field telescopes] in GHC.Core.DataCon.
-            d_fts <- map scaledThing <$> dataConInstOrigArgTys_maybe dc tc_args
+            -- A later field type can mention a retained field.
+            -- See Note [Large eliminations over retained constructors].
+            d_fts <- map snd <$> dataConSourceTelescope dc tc_args
             let spec_row (EmbPatCon dc' _ sub_ps : rest_ps)
                   | dc' == dc = [sub_ps ++ rest_ps | length sub_ps == length d_fts]
                   | otherwise = []
@@ -6527,9 +6921,11 @@ certifyEmbSpec strict final_exports env lookup_callee emb_callees (EmbSpec fun a
             guard (not strict && embCarried tvs arg_ty && all (`elem` lhs_fvs) tvs)
             pure (inst_body arg_ty, [])
           else do
+            -- See Note [Large eliminations over retained constructors].
             (tc, iargs) <- case tvs of
               [] | Just (tc, ps) <- ordinaryDataType arg_ty -> pure (tc, ps)
                  | not strict, Just (tc, as) <- caseDatatype arg_ty, polySourceType [] arg_ty -> pure (tc, as)
+                 | Just (tc, ps) <- retainedDataType arg_ty -> pure (tc, ps)
                  | otherwise -> Nothing
               _  | Just (tc, []) <- ordinaryDataType arg_ty -> (tc, []) <$ guard (not strict && all (`elem` lhs_fvs) tvs)
                  | otherwise -> do
@@ -6537,10 +6933,16 @@ certifyEmbSpec strict final_exports env lookup_callee emb_callees (EmbSpec fun a
                      params <- traverse getTyVar_maybe args
                      guard (equalLength params (nubBy (==) params) && all (`elem` tvs) params && all (`elem` lhs_fvs) tvs)
                      unless (tc == listTyCon) $ do
-                       guard (not strict && null (tyConStupidTheta tc) && strictlyPositiveTyCon tc)
-                       forM_ (tyConDataCons tc) $ \con -> do
-                         guard (isVanillaDataCon con && dataConUserTyVars con == dataConUnivTyVars con)
-                         openDataConFieldTypes con args >>= guard . all (caseKind args)
+                       guard (not strict && null (tyConStupidTheta tc))
+                       case retainedSourceDataType tc args of
+                         -- A field kind can mention an earlier retained field.
+                         Just teles -> forM_ teles $ \tele ->
+                           guard (all (caseKind (args ++ [TermVarTy b | (Just b, _) <- tele]) . snd) tele)
+                         Nothing -> do
+                           guard (strictlyPositiveTyCon tc)
+                           forM_ (tyConDataCons tc) $ \con -> do
+                             guard (isVanillaDataCon con && dataConUserTyVars con == dataConUnivTyVars con)
+                             openDataConFieldTypes con args >>= guard . all (caseKind args)
                      pure (tc, map inst_body args)
             pure (mkTyConApp tc iargs, iargs)
       let has_nested = any (\(EmbClause _ p _ _) -> case p of { EmbPatCon _ _ subs -> any (\case EmbPatCon{} -> True; _ -> False) subs; _ -> False }) clauses
@@ -6554,30 +6956,47 @@ certifyEmbSpec strict final_exports env lookup_callee emb_callees (EmbSpec fun a
       qvars <- forM body_tvs $ \sk -> flip mkTyVar (tyVarKind sk) <$> newSysName (nameOccName (varName sk))
       let inst = substTyWith body_tvs (mkTyVarTys qvars)
           allocVar mb_v k = flip mkTyVar k <$> newSysName (maybe (mkTyVarOcc "_") (setOccNameSpace tvName . nameOccName . varName) mb_v)
-          elabEmbPat :: Type -> EmbPat -> TcM (Maybe (Type, [(Maybe Id, TyVar)]))
-          elabEmbPat exp_ty (EmbPatVar mb_v) = do
+          -- The first argument maps the source Ids that the pattern binds
+          -- to the left to their table types.
+          -- See Note [Large eliminations over retained constructors].
+          elabEmbPat :: [(Id, Type)] -> Type -> EmbPat -> TcM (Maybe (Type, [(Maybe Id, TyVar)]))
+          elabEmbPat src exp_ty (EmbPatVar mb_v) = do
             mb_v_ty <- liftZonkM (traverse (zonkTcType . varType) mb_v)
-            if not (maybe True (\vt -> exp_ty `eqType` inst vt) mb_v_ty)
+            if not (maybe True (\vt -> exp_ty `eqType` instRetainedFieldType src (inst vt)) mb_v_ty)
               then pure Nothing
               else do
                 tv <- allocVar mb_v exp_ty
                 pure (Just (mkTyVarTy tv, [(mb_v, tv)]))
-          elabEmbPat exp_ty (EmbPatCon dc pat_args sub_pats) = do
+          elabEmbPat src exp_ty (EmbPatCon dc pat_args sub_pats) = do
             z_args <- liftZonkM (zonkTcTypes pat_args)
             case splitTyConApp_maybe exp_ty of
               Just (exp_tc, exp_tc_args)
                 | dataConTyCon dc == exp_tc
                 , isVanillaDataCon dc && dataConUserTyVars dc == dataConUnivTyVars dc
                 , eqTypes (map inst z_args) exp_tc_args
-                , Just f_tys <- map scaledThing <$> dataConInstOrigArgTys_maybe dc exp_tc_args
-                , length sub_pats == length f_tys -> do
-                    mb_subs <- zipWithM elabEmbPat f_tys sub_pats
+                , Just fields <- dataConSourceTelescope dc exp_tc_args
+                , length sub_pats == length fields -> do
+                    mb_subs <- elabFields src [] (zip fields sub_pats)
                     pure $ do
-                      subs <- sequence mb_subs
-                      let (sub_lhs_tys, sub_scopes) = unzip subs
-                      pure (mkPromotedDataConApp dc (exp_tc_args ++ sub_lhs_tys), concat sub_scopes)
+                      (sub_lhs_tys, sub_scopes) <- unzip <$> mb_subs
+                      let value_args = exp_tc_args ++ sub_lhs_tys
+                      kind <- appliedKind (tyConKind (promoteDataCon dc))
+                                          (promotedDataConMatchabilityArgs dc ++ value_args)
+                      guard (kind `eqType` exp_ty)
+                      pure (mkPromotedDataConApp dc value_args, concat sub_scopes)
               _ -> pure Nothing
-      mb_elab <- elabEmbPat (inst dom) c_pat
+          -- Elaborate the fields from left to right. Replace each earlier
+          -- retained binder by its elaborated type in the later field types.
+          elabFields _ _ [] = pure (Just [])
+          elabFields src done (((mb_binder, field_ty), pat) : rest) = do
+            mb_sub <- elabEmbPat src (instRetainedFieldType done field_ty) pat
+            case mb_sub of
+              Nothing -> pure Nothing
+              Just sub@(lhs_ty, scope) ->
+                fmap (sub :) <$>
+                  elabFields (src ++ [(v, mkTyVarTy tv) | (Just v, tv) <- scope])
+                             (done ++ [(b, lhs_ty) | Just b <- [mb_binder]]) rest
+      mb_elab <- elabEmbPat [] (inst dom) c_pat
       case mb_elab of
         Nothing -> pure Nothing
         Just (lhs_con, fields_scope) -> do
@@ -6595,7 +7014,7 @@ certifyEmbSpec strict final_exports env lookup_callee emb_callees (EmbSpec fun a
               case emb_rhs of
                 EmbAbsurdRhs v -> pure $ do
                   tv <- lookup (Just v) (fields_scope ++ carried_scope)
-                  Nothing <$ guard (all isTyFamFree patterns && inst (varType v) `eqType` tyVarKind tv &&
+                  Nothing <$ guard (all isTyFamFree patterns && scopedKind inst fields_scope v `eqType` tyVarKind tv &&
                                     isJust (emptyCaseDatatype (tyVarKind tv)))
                 _ -> do
                   zonked_rhs <- zonk_emb_rhs emb_rhs
@@ -6607,6 +7026,12 @@ certifyEmbSpec strict final_exports env lookup_callee emb_callees (EmbSpec fun a
                                     rewriteEmb fam qvars binders inst (inst dom) (mkTyVarTys qvars) fields_scope carried_scope zonked_rhs
                       in mkCoAxBranch binders [] [] patterns rhs_t (map (const Nominal) binders) loc
       where
+        -- The kind of a source variable, with each field Id that the pattern
+        -- binds replaced by its table variable.
+        -- See Note [Large eliminations over retained constructors].
+        scopedKind inst fields_scope v =
+          instRetainedFieldType [(f, mkTyVarTy tv) | (Just f, tv) <- fields_scope] (inst (varType v))
+
         zonk_emb_rhs (EmbTypeRhs t) = EmbTypeRhs <$> liftZonkM (zonkTcType t)
         zonk_emb_rhs (EmbCallRhs f ts args) =
           EmbCallRhs <$> (setIdType f <$> liftZonkM (zonkTcType (varType f)))
@@ -6689,7 +7114,7 @@ certifyEmbSpec strict final_exports env lookup_callee emb_callees (EmbSpec fun a
                 let sk_map = extra_sk ++ zip body_tvs qvars
                     (map_ty, _, _, _) = mapTyCo TyCoMapper
                       { tcm_tyvar = \tv -> pure (mkTyVarTy (fromMaybe tv (lookup tv sk_map)))
-                      , tcm_termvar = \v -> lookup (Just v) all_scope >>= \tv -> mkTyVarTy tv <$ guard (inst (varType v) `eqType` tyVarKind tv)
+                      , tcm_termvar = \v -> lookup (Just v) all_scope >>= \tv -> mkTyVarTy tv <$ guard (scopedKind inst fields_scope v `eqType` tyVarKind tv)
                       , tcm_termbinder = \_ _ -> Nothing, tcm_covar = \_ -> Nothing, tcm_hole = \_ -> Nothing
                       , tcm_tycobinder = \tv _ k -> guard (tv `notElem` body_tvs) *> k tv
                       , tcm_tcapp_ty = \_ tc mapped ->
@@ -6713,7 +7138,7 @@ certifyEmbSpec strict final_exports env lookup_callee emb_callees (EmbSpec fun a
                 map_with carry_pairs inner_ty
               go_rhs (EmbApplyRhs v arg_rhss) = do
                 tv <- lookup (Just v) all_scope
-                guard (inst (varType v) `eqType` tyVarKind tv)
+                guard (scopedKind inst fields_scope v `eqType` tyVarKind tv)
                 mapped_args <- traverse go_rhs arg_rhss
                 guard (check_app_kinds (tyVarKind tv) mapped_args)
                 pure (mkAppTys (mkTyVarTy tv) mapped_args)
@@ -6939,11 +7364,12 @@ On modules with many proof matches, this change reduces the allocation of
 the compiler by 5-8%.
 -}
 
--- | Desugar inside 'TcM' with pattern-match exhaustiveness and overlap
--- warnings disabled. See Note [No pattern-match checks in certification].
+-- | Desugar inside 'TcM' with pattern-match checking and warnings disabled.
+-- See Note [No pattern-match checks in certification].
 initDsTcNoPmCheck :: DsM a -> TcM (Messages DsMessage, Maybe a)
 initDsTcNoPmCheck action =
-  updTopFlags (\df -> foldl' wopt_unset df allPmCheckWarnings) (initDsTc action)
+  updTopFlags (\df -> foldl' wopt_unset df allPmCheckWarnings)
+    (initDsTc (updPmNablas NoPmc action))
 
 bindingCore :: LHsBind GhcTc -> Id -> TcM (Maybe Core.CoreExpr)
 bindingCore bind owner = do
@@ -7093,6 +7519,25 @@ its callers as "total assuming TERMINATING" (flagged by -Wterminating-pragmas,
 included in -Wtotality), because the pragma does not prove termination.
 -}
 
+{- Note [List literals in nominal source tables]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+With -fenable-rewrite-rules on, dsExplicitList desugars a non-empty list
+literal such as [x] to a call of GHC.Internal.Base.build. unwrapBuildExpr
+checks that the argument of build is a literal list algebra, so the
+desugared body matches the nominal equations unless an active untrusted
+rewrite rule targets the owner, a callee, or GHC.Internal.Base.build (or a
+Core pass introduces a newly reached local binding with an active rule;
+see Note [Withdrawing source tables after the Simplifier] in
+GHC.Driver.Main.Passes).
+
+Record GHC.Internal.Base.build in CheckedClosureSourceTableId rather than
+marking the owner as FinalCoreSourceTable. sourceTableDependencies then
+includes build for both local uses and downstream importers, so any rule
+on build is still rejected with GHC-83605, while ordinary Simplifier
+optimisations (such as worker/wrapper or inlining a mutually recursive
+helper) do not cause post-Simplifier shape matching to withdraw the table.
+-}
+
 sourceTableTyCons :: Bool -> Bool -> LHsBinds GhcTc -> TcM [(Id, TyCon)]
 sourceTableTyCons local final_exports raw_binds = do
     let binds = unpackSourceBinds raw_binds
@@ -7106,14 +7551,14 @@ sourceTableTyCons local final_exports raw_binds = do
     let asserted owner = dep_types && idName owner `elemNameSet` terminating
     let generates_code = backendGeneratesCode (backend dflags)
         produces_iface = gopt Opt_WriteInterface dflags || not (isOneShot (ghcMode dflags))
-    no_code_final <- if generates_code || not final_exports || not produces_iface ||
-                        not (gopt Opt_WriteSourceEquations dflags) || gopt Opt_WriteIfSimplifiedCore dflags ||
-                        gopt Opt_Hpc dflags || not (null (tcg_rules env))
-      then pure False else not . hasActiveLatePlugins <$> getTopEnv
-    let checks_final_core = generates_code || no_code_final
+        no_code_final = not generates_code && final_exports && produces_iface &&
+                        gopt Opt_WriteSourceEquations dflags &&
+                        not (gopt Opt_WriteIfSimplifiedCore dflags) &&
+                        not (gopt Opt_Hpc dflags) && null (tcg_rules env)
+        checks_final_core = generates_code || no_code_final
         prepare = safeSimpleOptExpr (initSimpleOpts dflags)
     units <- hsc_units <$> getTopEnv
-    (visible_rules, unloaded_rules, local_rules, build_clean) <- if rules && checks_final_core
+    (visible_rules, unloaded_rules, local_rules, build_clean, mb_build_name) <- if rules && checks_final_core
       then do
         visible <- visibleSourceMethodRules env
         unloaded <- unloadedSourceRuleHeads env
@@ -7123,8 +7568,8 @@ sourceTableTyCons local final_exports raw_binds = do
         mb_build <- if build_ready then tcLookupIdMaybe build_name else pure Nothing
         let ok = build_ready && not (build_name `elemNameSet` local_r) &&
                  not (build_name `elemNameSet` unloaded) && maybe True (not . hasSourceMethodRule visible) mb_build
-        pure (Just visible, unloaded, local_r, ok)
-      else pure (Nothing, emptyNameSet, emptyNameSet, False)
+        pure (Just visible, unloaded, local_r, ok, if build_ready then Just build_name else Nothing)
+      else pure (Nothing, emptyNameSet, emptyNameSet, False, Nothing)
 
     let bind_owners = concatMap (collectHsBindBinders CollNoDictBinders . unLoc) raw_binds
         local_names = mkNameSet (map idName bind_owners)
@@ -7171,9 +7616,14 @@ sourceTableTyCons local final_exports raw_binds = do
                 Just rhs -> do
                   rewritten <- rewriteCertifiedDictCalls env (prepare rhs)
                   let opt_rhs = prepare rewritten
+                      -- A constructor wrapper is not a callee. 'conAppFields'
+                      -- checks its application. See Note [Constructors with
+                      -- an equality specification in tables] and Note
+                      -- [Retained constructors in character case results]
+                      -- in GHC.Core.CharCase.
                       callees = exprSomeFreeVarsList
                         (\v -> isId v && isExternalName (idName v) && idName v /= idName owner &&
-                               not (v `hasKey` patErrorIdKey) && isNothing (isDataConWorkId_maybe v) && not (isBuiltin v))
+                               not (v `hasKey` patErrorIdKey) && isNothing (isDataConId_maybe v) && not (isBuiltin v))
                         opt_rhs
                   pure (Just (owner, Right (rhs, opt_rhs, callees), callees))
 
@@ -7216,11 +7666,7 @@ sourceTableTyCons local final_exports raw_binds = do
           pure (table >>= \fam -> (actual', fam) <$ guard (matchesSourceFamilyKind ty fam && tyConArity fam > 0))
         certifyNominal callee_pairs owner raw_rhs opt_rhs = do
           let owner_clean = isDefaultInlinePragma (idInlinePragma owner) && calleeClean owner && all (calleeClean . fst) callee_pairs
-              -- A list literal is a call of build when rewrite rules are on.
-              -- The rules of this module are not known yet at type checking;
-              -- the final pass checks them and withdraws a used table. See
-              -- Note [Withdrawing source tables after the Simplifier] in
-              -- GHC.Driver.Main.Passes.
+              -- See Note [List literals in nominal source tables].
               allow_build = not rules || (checks_final_core && build_clean && owner_clean)
               spec = (defaultCoreSpec (const True))
                 { ccs_helper = (`lookup` callee_pairs), ccs_predicate = (`lookup` callee_pairs)
@@ -7239,9 +7685,10 @@ sourceTableTyCons local final_exports raw_binds = do
                 Just (table, _)
                   | final_exports && not (publicTableTypes env table) -> pure Nothing
                   | otherwise ->
-                      pure $ Just (if rules && cct_used_build cct
-                                     then setIdDetails owner (SourceTableId (idName owner) table FinalCoreSourceTable)
-                                     else owner, table)
+                      pure $ Just (case mb_build_name of
+                                     Just bn | rules && cct_used_build cct ->
+                                       setIdDetails owner (CheckedClosureSourceTableId (idName owner) table [bn])
+                                     _ -> owner, table)
             Nothing
               | null callee_pairs, isJust (charCaseResultType (varType owner)) -> do
                   mb_ch <- publishCertifiedCharacter owner raw_rhs
@@ -7308,9 +7755,10 @@ sourceTableTyCons local final_exports raw_binds = do
                                   tied_tcs  = map (rebuildSourceFamilyWith subst_tc) raw_tcs
                               if final_exports && not (all (publicTableTypes env) tied_tcs)
                                 then pure []
-                                else pure [ (if rules && cct_used_build cct
-                                               then setIdDetails o (SourceTableId (idName o) tbl FinalCoreSourceTable)
-                                               else o, tbl)
+                                else pure [ (case mb_build_name of
+                                               Just bn | rules && cct_used_build cct ->
+                                                 setIdDetails o (CheckedClosureSourceTableId (idName o) tbl [bn])
+                                               _ -> o, tbl)
                                           | ((o, _, _, _), cct, tbl) <- zip3 members ccts tied_tcs ]
                             _ -> pure []
                         _ -> pure []
@@ -7342,12 +7790,21 @@ sourceTableTyCons local final_exports raw_binds = do
     snd <$> foldM stepScc (struct_names, structural) sccs
 
 -- | Check that every promoted datatype mentioned in a published source table
--- is publicly visible and not from an hs-boot module.
+-- and its local callee tables is publicly visible and not from an hs-boot
+-- module.
 -- See Note [Export lists and published tables].
 publicTableTypes :: TcGblEnv -> TyCon -> Bool
 publicTableTypes env table =
-  let tables = sourceTableWithCallees table; rdr_env = tcg_rdr_env env; imported = ordinaryImport rdr_env
-      not_boot n | nameModule_maybe n == Just (tcg_semantic_mod env) = True
+  let here = Just (tcg_semantic_mod env)
+      is_local t = t == table || nameModule_maybe (tyConName t) == here
+      tables = go emptyUniqSet [table]
+        where
+          go _ [] = []
+          go seen (t : ts)
+            | t `elementOfUniqSet` seen || not (is_local t) = go seen ts
+            | otherwise = t : go (addOneToUniqSet seen t) (fromMaybe [] (sourceTableCallees t) ++ ts)
+      rdr_env = tcg_rdr_env env; imported = ordinaryImport rdr_env
+      not_boot n | nameModule_maybe n == here = True
                  | Just gre <- lookupGRE_Name rdr_env n = nonBootGRE gre
                  | otherwise = True
       builtin tc = tc == listTyCon || isBoxedTupleTyCon tc || isKindTyCon tc
@@ -7572,7 +8029,10 @@ checkNominalCoreShapeWithOpts strict run_sct allow_phantom_tvs cct = do
              allowedNominalType result)
       pure cct
     [CompiledCoreRow pats rhs] | all isPatVar pats -> do
-      let is_prod RhsCon{} = True; is_prod RhsCall{} = True; is_prod _ = False
+      let is_prod RhsCon{}                  = True
+          is_prod RhsCall{}                 = True
+          is_prod (RhsGuard PredicateGuard{} _ _) = True
+          is_prod _                         = False
       guard (allow_phantom_tvs || all (`elem` concatMap tyCoVarsOfTypeList domains) tvs)
       cct <$ guard (not strict && is_prod rhs && not (rhsHasSelf rhs) &&
                     all allowedNominalType domains && allowedNominalType result)
@@ -8057,10 +8517,16 @@ certifyLocalInstanceMethods env0 pairs
               Just (RhsCall eq_tc [] [RhsVar x, RhsVar y], Core.mkApps (Core.Var cid) [Core.Var x, Core.Var y])
           | otherwise = Nothing
 
-compileBooleanGuardCase :: (TyCon -> Bool) -> (Id -> Maybe TyCon) -> Id -> Core.CoreExpr -> TcM (Maybe ((Id, TyCon), TyCon))
-compileBooleanGuardCase public predicate owner body
+isPartialRootRow :: TyCon -> CompiledCoreRow -> Bool
+isPartialRootRow root (CompiledCoreRow (PatCon dc _ fs : carried) _) =
+  dataConTyCon dc == root && all isPatVar fs && all isPatVar carried
+isPartialRootRow _ _ = False
+
+compileBooleanGuardCase :: Maybe TyCon -> (TyCon -> Bool) -> (Id -> Maybe TyCon) -> Id -> Core.CoreExpr -> TcM (Maybe ((Id, TyCon), TyCon))
+compileBooleanGuardCase mb_root public predicate owner body
   | Just cct <- compileCoreEquations ((defaultCoreSpec public) { ccs_predicate = predicate, ccs_allow_guard = True }) owner body
-  , any (\(CompiledCoreRow _ r) -> rhsHasPredicateGuard r) (cct_rows cct) = do
+  , any (\(CompiledCoreRow _ r) -> rhsHasPredicateGuard r) (cct_rows cct)
+  , maybe True (\root -> all (isPartialRootRow root) (cct_rows cct)) mb_root = do
       mb_pub <- publishCompiledWithGuard owner cct
       pure $ case mb_pub of { Just (table, [sel]) -> Just ((owner, table), sel); _ -> Nothing }
   | otherwise = pure Nothing
@@ -8074,9 +8540,10 @@ sourceCaseTables nominal_owners binds = do
   eps <- getEps
   let generates_code = backendGeneratesCode (backend dflags)
       produces_iface = gopt Opt_WriteInterface dflags || not (isOneShot (ghcMode dflags))
-  no_code_structural <- if generates_code || gopt Opt_WriteIfSimplifiedCore dflags || not (null (tcg_rules env))
-    then pure False else not . hasActiveLatePlugins <$> getTopEnv
-  let scope = CaseTableScope
+      no_code_structural = not generates_code &&
+                           not (gopt Opt_WriteIfSimplifiedCore dflags) &&
+                           null (tcg_rules env)
+      scope = CaseTableScope
         { cts_public     = publicCaseType env (ordinaryImport rdr_env)
         , cts_characters = char_tables
         , cts_final_core = generates_code || (no_code_structural && produces_iface &&
@@ -8198,7 +8665,7 @@ caseTablesFromCore scope callee nominal_owners owners = do
           (do guard (partial_cand o)
               ConstructorCaseType _ root _ _ _ _ <- partialConstructorCaseType (varType o)
               cct <- compileCoreEquations ((defaultCoreSpec public) { ccs_partial_root = True }) o opt_b
-              cct <$ guard (length (cct_rows cct) < length (tyConDataCons root))) <|>
+              cct <$ guard (all (isPartialRootRow root) (cct_rows cct) && length (cct_rows cct) < length (tyConDataCons root))) <|>
           (guard (fold_cand o) *>
              compileCoreEquations ((defaultCoreSpec (const True)) { ccs_allow_top_apply = True, ccs_check_kind_public = False }) o opt_b >>=
              \c -> c <$ guard (isValidFoldTable c)) <|>
@@ -8231,7 +8698,11 @@ caseTablesFromCore scope callee nominal_owners owners = do
           , not (idName c `elemNameSet` exported) = Nothing
           | otherwise = checkedBranchPredicate (fromMaybe c (lookupNameEnv checked_preds (idName c)))
     boolean_cases <- fmap catMaybes $ forM [(o, prepare b) | (o, b, _, Nothing) <- prepared, partial_cand o] $
-      \(o, b) -> fmap (\((o', t), sel) -> ((finalOwner o' t, t), sel)) <$> compileBooleanGuardCase public predicate o b
+      \(o, b) -> case partialConstructorCaseType (varType o) of
+        Just (ConstructorCaseType _ root _ _ _ _) ->
+          fmap (\((o', t), sel) -> ((finalOwner o' t, t), sel)) <$>
+            compileBooleanGuardCase (Just root) public predicate o b
+        Nothing -> pure Nothing
 
     let reverse_workers = mkNameEnv [(idName w, t) | (Just (w, t), _) <- final, isReverseWorkerTable t]
     reverse_wrappers <- forM
@@ -8394,7 +8865,7 @@ sourceLocalBooleanCases roots definitions = do
     let local_map = mkNameEnv [(idName o, t) | (o, t) <- predicates]
         predicate c = lookupNameEnv local_map (idName c) <|> (sourceTableOccurrence env c >>= checkedBranchPredicate)
     pairs <- fmap catMaybes $ forM [(o, prepare b) | (o, b) <- ordered roots, fresh o, isJust (partialConstructorCaseType (varType o))] $
-      uncurry (compileBooleanGuardCase public predicate)
+      uncurry (compileBooleanGuardCase Nothing public predicate)
     let (cases, selectors) = unzip pairs
         used = mkNameSet [tyConName c | (_, t) <- cases, c <- fromMaybe [] (sourceTableCallees t)]
     pure (filter ((`elemNameSet` used) . tyConName . snd) predicates ++ cases, selectors)

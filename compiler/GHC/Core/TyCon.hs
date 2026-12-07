@@ -74,7 +74,8 @@ module GHC.Core.TyCon(
         builtInClosedTyFamTyCon_maybe,
         closedFamilyTyConCoAxiom_maybe, closedFamilyScope_maybe,
         tyConInjectivityInfo,
-        isGadtSyntaxTyCon, isInjectiveTyCon, isGenerativeTyCon,
+        isGadtSyntaxTyCon, isAssumedTrustedTyCon, setAlgTyConAssumedTrusted,
+        isInjectiveTyCon, isGenerativeTyCon,
         isCoinductiveTyCon, tyConFixpoint,
         tyConSizeVariances, tyConSizeVariance, isSizedTyCon,
         isTyConAssoc, tyConAssoc_maybe, tyConFlavourAssoc_maybe,
@@ -933,6 +934,11 @@ data TyConDetails =
                                     -- 'tyConTyVars' entry. Empty when the
                                     -- datatype has no @Size@ parameters.
                                     -- Kept lazy for knot-tying, like 'tcRoles'.
+
+        algTcAssumedTrusted :: Bool,
+                                    -- ^ True when the datatype carries a
+                                    -- @TRUSTED@ positivity assumption under
+                                    -- @-XDependentTypes@.
 
         algTcStupidTheta :: [PredType], -- ^ The \"stupid theta\" for the data
                                         -- type (always empty for GADTs).  A
@@ -2311,6 +2317,7 @@ mkAlgTyConWithSizeInfo name kind binders nb_eta_bndrs res_kind roles cType stupi
                   , algTcGadtSyntax         = gadt_syn
                   , algTcFixpoint           = fixpoint
                   , algTcSizeVariances      = size_vars
+                  , algTcAssumedTrusted     = False
                   , algTcNativeIndex        = null binders && isNativeIndexTyConUncached tc
                   , algTcNativeClosedIndex  = null binders && isNativeClosedIndexTyConUncached tc
                   , algTcNativeIndexGeneric = isNativeIndexGenericTyConUncached tc }
@@ -2344,6 +2351,7 @@ mkTupleTyCon name binders res_kind con sort parent
                   , algTcGadtSyntax         = False
                   , algTcFixpoint           = InductiveData
                   , algTcSizeVariances      = []
+                  , algTcAssumedTrusted     = False
                   , algTcStupidTheta        = []
                   , algTcRhs                = TupleTyCon { data_con = con
                                                          , tup_sort = sort }
@@ -2369,6 +2377,7 @@ mkSumTyCon name binders res_kind cons parent
              , algTcGadtSyntax         = False
              , algTcFixpoint           = InductiveData
              , algTcSizeVariances      = []
+             , algTcAssumedTrusted     = False
              , algTcStupidTheta        = []
              , algTcRhs                = mkSumTyConRhs cons
              , algTcFields             = M.empty
@@ -2778,6 +2787,24 @@ tyConSizeVariance tc k
 -- (that is, has one or more @Size@ parameters).
 isSizedTyCon :: TyCon -> Bool
 isSizedTyCon = not . null . tyConSizeVariances
+
+-- | Does this algebraic 'TyCon' carry a @TRUSTED@ positivity assumption?
+isAssumedTrustedTyCon :: TyCon -> Bool
+isAssumedTrustedTyCon (TyCon { tyConDetails = details })
+  | AlgTyCon { algTcAssumedTrusted = res } <- details = res
+  | otherwise                                         = False
+
+-- | Mark an algebraic 'TyCon' as carrying a @TRUSTED@ positivity assumption.
+-- Call only while tying the 'TyCon'/'DataCon' knot (for example in
+-- "GHC.IfaceToCore") so that 'DataCon' back-pointers match.
+setAlgTyConAssumedTrusted :: Bool -> TyCon -> TyCon
+setAlgTyConAssumedTrusted flag tc@(TyCon { tyConDetails = d@(AlgTyCon {}) })
+  | flag == algTcAssumedTrusted d = tc
+  | otherwise = tc'
+  where
+    tc' = tc { tyConDetails   = d { algTcAssumedTrusted = flag }
+             , tyConNullaryTy = mkNakedTyConTy tc' }
+setAlgTyConAssumedTrusted _ tc = tc
 
 -- | Is this an algebraic 'TyCon' which is just an enumeration of values?
 isEnumerationTyCon :: TyCon -> Bool

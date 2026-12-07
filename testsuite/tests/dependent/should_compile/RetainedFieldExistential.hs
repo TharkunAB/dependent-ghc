@@ -19,9 +19,8 @@ data Ix where
 size :: Ix -> Nat
 size (MkIx n _) = n
 
--- A kind that does not need a constructed index. A constructed index such
--- as S Z before a type argument with a dependent kind is a known CorePrep
--- limit (also for functions).
+-- A constructed index such as S Z before a type argument with a dependent
+-- kind works (IMPLEMENTATION-NOTES C1).
 data Tag (n :: Nat) = MkTag
 
 data Q (n :: Nat) (t :: Tag n) = MkQ

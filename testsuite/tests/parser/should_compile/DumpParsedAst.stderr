@@ -30,6 +30,7 @@
    (EpVirtualBraces
     (EpaSpan { DumpParsedAst.hs:5:1 }))
    (Nothing)
+   (Nothing)
    (Nothing))
   (Just
    (L

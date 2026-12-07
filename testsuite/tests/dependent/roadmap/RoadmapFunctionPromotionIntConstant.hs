@@ -1,4 +1,4 @@
--- Roadmap card function-promotion: a nullary Int constant as the argument of a closed call in a type (IMPLEMENTATION-NOTES L6).
+-- Roadmap card function-promotion: a nullary Int constant as the argument of a closed call in a type (LIMITATIONS L6).
 -- Desired: this module compiles.
 -- This works now; the test guards it.
 {-# LANGUAGE DependentTypes, NoListTuplePuns #-}

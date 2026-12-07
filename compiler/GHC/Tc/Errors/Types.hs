@@ -4799,10 +4799,6 @@ data TcRnMessage where
   -- | Invalid use of the built-in explicit existential constructor.
   TcRnExistsPack :: !ExistsPackProblem -> TcRnMessage
 
-  -- | A pattern synonym type has an existential type in its spine.
-  -- See Note [Existential types in pattern synonym types] in GHC.Tc.Gen.Sig.
-  TcRnExistsInPatSynType :: !Name -> !Type -> TcRnMessage
-
   -- | A constrained associated family occurs outside the supported subset.
   TcRnConstrainedFamilyUnsupported :: !TyCon -> !SDoc -> TcRnMessage
 
@@ -5609,6 +5605,9 @@ data RetainedQuantificationError
   | RetainedFunctionSignature
   | RetainedStaging
   | RetainedConstructorCoverage
+  | RetainedConstructorRefinement Name Name
+    -- ^ A constructor and its type. The constructor cannot carry the
+    -- equality of a branch, so no constructor pattern refines the argument.
   | RetainedMatrixCoverage
   | RetainedMatrixFallback
   | RetainedMatrixPattern

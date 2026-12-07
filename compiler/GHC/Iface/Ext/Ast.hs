@@ -1941,6 +1941,9 @@ instance HiePass p => ToHie (SigContext (LocatedA (Sig (GhcPass p)))) where
         CoinductiveSig _ name ->
           [ toHie $ (C Use) name
           ]
+        TrustedSig _ name ->
+          [ toHie $ (C Use) name
+          ]
         CompleteMatchSig _ names typ ->
           [ toHie $ map (C Use) names
           , toHie $ fmap (C Use) typ

@@ -23,7 +23,8 @@ module GHC.Hs.Type (
         HsTypeGhcPsExt(..), HsTypeQualifier(..), HsTypeCaseAlt(..), HsTypeLamCaseAlt(..),
         HsTypeLetBind(..), HsTypeLetPair(..), HsTypeLetPat(..),
         HsTypeGhcRnExt(..), HsTypeLetSource, HsAppTypeSource(..), hsExistsTyFlag,
-        mkHsSingleTypeLet, splitHsTypeLet, isTypeLetPairOcc, typeLetSource, preserveTypeLetSource,
+        mkHsSingleTypeLet, splitHsTypeLet, isTypeLetPairOcc, typeLetProductCheckPrefix,
+        typeLetQuoteOcc_maybe, typeLetSource, preserveTypeLetSource,
         HsForAllTelescope(..), EpAnnForallVis, EpAnnForallInvis,
         HsTyVarBndr(..), LHsTyVarBndr, AnnTyVarBndr(..),
         HsBndrKind(..),
@@ -79,7 +80,8 @@ module GHC.Hs.Type (
         mkHsGadtForAlls, mkHsGadtContext,
         hsLTyVarLocName, hsExplicitLTyVarNames,
         splitLHsInstDeclTy, getLHsInstDeclHead, getLHsInstDeclClass_maybe,
-        splitLHsPatSynTy, splitLHsPatSynSigTy, patSynSigVisCounts, patSynLateForAlls,
+        splitLHsPatSynTy, splitLHsPatSynSigTy,
+        HsPatSynLateItem(..), patSynLateItems, patSynLateItemsUnconditional,
         splitLHsForAllTyInvis, splitLHsForAllTyInvis_KP, splitLHsQualTy,
         splitLHsSigmaTyInvis, splitLHsGadtTy,
         splitHsFunType, hsTyGetAppHead_maybe,
@@ -688,9 +690,37 @@ preserveTypeLetSource _ result = result
 typeLetPairPrefix :: String
 typeLetPairPrefix = "$type-let-pair:"
 
+typeLetProductPrefix :: String
+typeLetProductPrefix = "$type-let-product"
+
+typeLetWitnessPrefix :: String
+typeLetWitnessPrefix = "$type-let-witness:"
+
+typeLetSplitPrefix :: String
+typeLetSplitPrefix = "$type-let-split:"
+
+-- | Private 'TH.LetT' binder prefix that encodes 'HsTypeLetProductCheck' in
+-- Template Haskell quotations without extending the TH AST.
+-- See Note [Quoting product patterns in type lets] in GHC.HsToCore.Quote.
+typeLetProductCheckPrefix :: String
+typeLetProductCheckPrefix = "$type-let-product-check:"
+
 -- | Is this a private scrutinee binder for a type let pair?
 isTypeLetPairOcc :: OccName -> Bool
 isTypeLetPairOcc occ = isTvOcc occ && typeLetPairPrefix `isPrefixOf` occNameString occ
+
+-- | Map a private type-let binder occurrence to a valid TH base spelling.
+-- Leaves 'typeLetProductCheckPrefix' intact so 'GHC.ThToHs' recognizes it.
+typeLetQuoteOcc_maybe :: OccName -> Maybe OccName
+typeLetQuoteOcc_maybe occ
+  | not (isTvOcc occ) = Nothing
+  | typeLetPairPrefix `isPrefixOf` s    = Just (mkTyVarOcc "pair")
+  | s == typeLetProductPrefix           = Just (mkTyVarOcc "product")
+  | typeLetWitnessPrefix `isPrefixOf` s = Just (mkTyVarOcc "witness")
+  | typeLetSplitPrefix `isPrefixOf` s   = Just (mkTyVarOcc "split")
+  | otherwise                           = Nothing
+  where
+    s = occNameString occ
 
 -- | Expose the first binding and its scope. See Note [Ordered type let bindings].
 splitHsTypeLet :: NonEmpty (LocatedA HsTypeLetBind) -> LHsType GhcPs
@@ -704,7 +734,7 @@ splitHsTypeLet (first :| binds) body = case unLoc first of
     (product_name, checked_rhs, foldr bind rest bindings)
     where
       loc = getLoc rhs
-      product_name = L (l2l loc) (mkRdrUnqual (mkTyVarOcc "$type-let-product"))
+      product_name = L (l2l loc) (mkRdrUnqual (mkTyVarOcc typeLetProductPrefix))
       arity = NE.length fields
       checked_rhs = L loc (XHsType (HsTypeLetProductCheck con arity rhs))
 
@@ -727,8 +757,8 @@ splitHsTypeLet (first :| binds) body = case unLoc first of
         | otherwise = first_split (i + 1)
       first_split i = project "PairFirst" [type_var (split i)]
       any_argument = type_var (L (l2l loc) (getRdrName anyTyCon))
-      witness = private "$type-let-witness:"
-      split = private "$type-let-split:"
+      witness = private typeLetWitnessPrefix
+      split = private typeLetSplitPrefix
       private prefix i = L (l2l loc) (mkRdrUnqual (mkTyVarOcc (prefix ++ show i)))
       project selector = foldl app (type_var (L (l2l loc) (mkOrig projection_module (mkTcOcc selector))))
       app f x = L loc (HsAppTy noExtField f x)
@@ -861,8 +891,9 @@ to left with ProductUnapply and the pair selectors. Each partial constructor
 supplies the input and field kinds of one split. Any supplies the kinds of
 its already applied arguments and is never selected as a field. ProductField
 checks that the actual head is the written constructor. This needs no product
-eta rule or equality for a stuck selector. Reject the pattern in a quotation
-because LetT cannot represent the constructor check.
+eta rule or equality for a stuck selector. Template Haskell quotations encode
+the constructor check inside 'TH.LetT' using 'typeLetProductCheckPrefix'; see
+Note [Quoting product patterns in type lets] in GHC.HsToCore.Quote.
 
 Keep the written group when lifting a type case or lambda through a pair
 let. These passes can replace the pattern with private bindings before
@@ -1441,42 +1472,40 @@ splitLHsPatSynSigTy (L _ HsSig{ sig_bndrs = outer_bndrs, sig_body = body }) =
     is_vis_tele HsForAllVis{} = True
     is_vis_tele _             = False
 
--- | Count the visible prefix binders and locate the visible suffix binders.
-patSynSigVisCounts :: LHsSigType (GhcPass p) -> (Int, Int, [(Int, Int)])
-patSynSigVisCounts sig_ty =
-  let (_, univ_teles, _, ex_teles, _, body) = splitLHsPatSynSigTy sig_ty
-      (_, late) = patSynLateForAlls body
-      slots = [(n, k) | (n, teles) <- late, let k = count_vis teles, k > 0]
-  in (count_vis univ_teles, count_vis ex_teles, slots)
-  where
-    count_vis = sum . map tele_vis
-    tele_vis (HsForAllVis { hsf_vis_bndrs = bndrs }) = length bndrs
-    tele_vis _                                       = 0
+-- | One syntactic item after a value arrow in a pattern synonym signature body.
+data HsPatSynLateItem p
+  = HsPatSynLateForAll (HsForAllTelescope p)
+  | HsPatSynLateContext (LHsContext p)
 
--- | Find groups after value arrows when the body contains an interleaved
--- visible forall. Count preceding value arguments and record late contexts.
--- A parenthesized type after an arrow is the result type.
-patSynLateForAlls :: LHsType (GhcPass p) -> (Bool, [(Int, [HsForAllTelescope (GhcPass p)])])
-patSynLateForAlls body
-  | any (any is_visible . snd) groups = (context, groups)
-  | otherwise = (False, [])
+-- | Find interleaved forall telescopes and contexts after value arrows when
+-- the body contains an unparenthesized visible forall after a value arrow.
+-- Returns the items paired with their cumulative preceding value-arrow count
+-- and the remaining syntactic result type.
+patSynLateItems :: LHsType (GhcPass p) -> ([(Int, HsPatSynLateItem (GhcPass p))], LHsType (GhcPass p))
+patSynLateItems body
+  | any (is_visible . snd) items = (items, res)
+  | otherwise = ([], body)
   where
-    (context, groups) = go 0 body
-    is_visible HsForAllVis{hsf_vis_bndrs = _ : _} = True
-    is_visible _                                 = False
+    (items, res) = patSynLateItemsUnconditional body
+    is_visible (HsPatSynLateForAll (HsForAllVis { hsf_vis_bndrs = _ : _ })) = True
+    is_visible _                                                            = False
 
-    go n (L _ ty) = case ty of
+-- | Collect all unparenthesized forall telescopes and contexts after value
+-- arrows together with the trailing syntactic result type.
+-- A parenthesized type after an arrow stops the walk and stays the result type.
+patSynLateItemsUnconditional :: LHsType (GhcPass p) -> ([(Int, HsPatSynLateItem (GhcPass p))], LHsType (GhcPass p))
+patSynLateItemsUnconditional = go 0
+  where
+    go n lty@(L _ ty) = case ty of
       HsFunTy _ _ _ rest -> go (n + 1) rest
-      HsForAllTy{hst_tele = tele, hst_body = rest}
-        | n > 0 -> let (ctx, later) = go n rest
-                   in (ctx, prepend n tele later)
-      HsQualTy{hst_body = rest} -> let (ctx, later) = go n rest in (n > 0 || ctx, later)
+      HsForAllTy { hst_tele = tele, hst_body = rest }
+        | n > 0 -> let (later, res) = go n rest
+                   in ((n, HsPatSynLateForAll tele) : later, res)
+      HsQualTy { hst_ctxt = ctxt, hst_body = rest }
+        | n > 0 -> let (later, res) = go n rest
+                   in ((n, HsPatSynLateContext ctxt) : later, res)
       HsParTy _ rest | n == 0 -> go n rest
-      _ -> (False, [])
-
-    prepend n tele ((m, teles) : later)
-      | n == m = (n, tele : teles) : later
-    prepend n tele later = (n, [tele]) : later
+      _ -> ([], lty)
 
 -- | Decompose a sigma type (of the form @forall <tvs>. context => body@)
 -- into its constituent parts.

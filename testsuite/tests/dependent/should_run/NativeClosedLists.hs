@@ -43,8 +43,8 @@ nested :: forall. ( sum (reverse [2, 3, 5]) :~: 10
           , Data.Char.toLower (Data.Char.toUpper 'x') :~: 'x' )
 nested = (Refl, Refl, Refl, Refl)
 
--- A local case mapping. Data.Char.toUpper has no source table, because the
--- boot libraries do not use DependentTypes.
+-- A local case mapping. Data.Char.toUpper has no source table in base.
+-- A nested call that stays open in a signature does not reduce.
 upperX :: Char -> Char
 upperX 'x' = 'X'
 upperX c = c

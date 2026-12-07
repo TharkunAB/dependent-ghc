@@ -1,17 +1,17 @@
 NativeCertifiedSplitReject.hs:19:47: error: [GHC-05617]
     • Could not deduce ‘P.appendVec left right ~ xs2’
-      from the context: (cut ~ P.S k,
-                         P.Vec a (P.plus cut m) ~ P.Vec a (P.plus (P.S k) m))
+      from the context: (_ ~ P.S k,
+                         P.Vec a (P.plus _ m) ~ P.Vec a (P.plus (P.S k) m))
         bound by a pattern with constructor: P.S :: P.Nat -> P.Nat,
-                 in an equation for ‘missingPremise’
-        at NativeCertifiedSplitReject.hs:(16,1)-(19,51)
-      or from: P.Add cut m ~ P.S n
+                 in a lambda abstraction
+        at NativeCertifiedSplitReject.hs:16:17-19
+      or from: P.Add _ m ~ P.S n
         bound by a pattern with constructor:
                    P.VCons :: forall a (n :: P.Nat).
                               a -> P.Vec a n -> P.Vec a (P.S n),
                  in a case alternative
         at NativeCertifiedSplitReject.hs:16:25-36
-      or from: retained_case ~ P.VCons x xs2
+      or from: _1 ~ P.VCons x xs2
         bound by a pattern with constructor:
                    P.VCons :: forall a (n :: P.Nat).
                               a -> P.Vec a n -> P.Vec a (P.S n),
@@ -29,9 +29,9 @@ NativeCertifiedSplitReject.hs:19:47: error: [GHC-05617]
         left :: P.Vec a k (bound at NativeCertifiedSplitReject.hs:18:14)
         xs :: P.Vec a n (bound at NativeCertifiedSplitReject.hs:16:35)
         x :: a (bound at NativeCertifiedSplitReject.hs:16:33)
-        retained_case :: P.Vec a (P.Add cut3 m)
-          (bound at <no location info>)
-        (Some bindings suppressed; use -fmax-relevant-binds=N or -fno-max-relevant-binds)
+        missingPremise :: foreach (cut :: P.Nat)
+                          -> foreach (v :: P.Vec a (P.Add cut m)) -> SplitAtValue a cut m v
+          (bound at NativeCertifiedSplitReject.hs:15:1)
 
 NativeCertifiedSplitReject.hs:27:42: error: [GHC-05617]
     • Could not deduce ‘CertifiedSplit.$lambda:SplitAtValue:0-sigma

@@ -1845,13 +1845,98 @@ unify_ty env (CastTy ty1 co1) ty2 kco
   = unify_ty env ty1 ty2 (co1 `mkTransCo` kco)
 
   | otherwise -- We are matching, not unifying
-  = do { subst <- getSubst env
-       ; let co' = substCo subst co1
-         -- We match left-to-right, so the free template vars of the
-         -- coercion should already have been matched.
-         -- See Note [Matching in the presence of casts (1)]
-         -- NB: co1 does not mention forall-bound vars, so no need to rename
-       ; unify_ty env ty1 ty2 (co' `mkTransCo` kco) }
+  = do { c_subst <- getCvSubstEnv
+       ; case extract_cast_cv_slots c_subst co1 of
+           Just (tc, arity, slots) ->
+             -- See Note [Matching cast-bound coercion variables].
+             case peel_rhs_casts ty2 kco of
+               Nothing -> maybeApart MARCast
+               Just (ty2_inner, kco_eff) -> do
+                 unify_ty env ty1 ty2_inner (mkNomReflCo (typeKind ty2_inner))
+                 subst' <- getSubst env
+                 case (splitTyConApp_maybe (coercionLKind kco_eff),
+                       splitTyConApp_maybe (coercionRKind kco_eff)) of
+                   (Just (tc_l, l_args), Just (tc_r, r_args))
+                     | coercionRole kco_eff == Nominal
+                     , tc_l == tc, tc_r == tc
+                     , length l_args == arity, length r_args == arity -> do
+                         forM_ slots $ \(i, is_sym, cv) -> do
+                           let sel_co = mkSelCo (SelTyCon i Nominal) kco_eff
+                               cv_co  = if is_sym then sel_co else mkSymCo sel_co
+                           if mentionsForAllBoundTyVarsR env (tyCoVarsOfCo cv_co)
+                             then surelyApart
+                             else do
+                               c_cur <- getCvSubstEnv
+                               case lookupVarEnv c_cur cv of
+                                 Just existing
+                                   | coercionType existing `eqType` coercionType cv_co
+                                   -> return ()
+                                   | otherwise -> maybeApart MARCast
+                                 Nothing
+                                   | substTy subst' (varType cv) `eqType` coercionType cv_co
+                                   -> extendCvEnv cv cv_co
+                                   | otherwise -> maybeApart MARCast
+                         subst'' <- getSubst env
+                         let co1' = substCo subst'' co1
+                         unless (coercionLKind co1' `eqType` coercionRKind kco_eff
+                                 && coercionRKind co1' `eqType` coercionLKind kco_eff) $
+                           maybeApart MARCast
+                   _ -> maybeApart MARCast
+           Nothing -> do
+             subst <- getSubst env
+             let co' = substCo subst co1
+               -- We match left-to-right, so the free template vars of the
+               -- coercion should already have been matched.
+               -- See Note [Matching in the presence of casts (1)]
+               -- NB: co1 does not mention forall-bound vars, so no need to rename
+             unify_ty env ty1 ty2 (co' `mkTransCo` kco) }
+  where
+    cast_cv (CoVarCo cv)         = Just (False, cv)
+    cast_cv (SymCo (CoVarCo cv)) = Just (True, cv)
+    cast_cv _                    = Nothing
+
+    extract_cast_cv_slots c_subst (TyConAppCo Nominal tc cos)
+      | isInjectiveTyCon tc Nominal
+      , let slots = [ (i, is_sym, cv)
+                    | (i, c) <- zip [0..] cos
+                    , Just (is_sym, cv) <- [cast_cv c]
+                    , not (inRnEnvL (um_rn_env env) cv)
+                    , not (cv `elemVarEnv` c_subst)
+                    , BindMe <- [um_bind_tv_fun env cv (CoercionTy c)] ]
+      , not (null slots)
+      = Just (tc, length cos, slots)
+    extract_cast_cv_slots _ _ = Nothing
+
+    peel_rhs_casts t c
+      | Just t' <- coreView t = peel_rhs_casts t' c
+      | CastTy inner co2 <- t
+      = if mentionsForAllBoundTyVarsR env (tyCoVarsOfCo co2)
+          then Nothing
+          else peel_rhs_casts inner (c `mkTransCo` mkSymCo co2)
+      | otherwise = Just (t, c)
+
+{- Note [Matching cast-bound coercion variables]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+A closed type-family branch over a retained constructor with a computed result
+index, such as
+
+  Con :: foreach (o :: Op) -> Args (arity o) -> Tm (sortOf o)
+
+cannot unify the header index `s` with `T:sortOf o` on the branch LHS, because
+the LHS must stay free of type-family applications. Instead, the branch
+quantifies a pattern coercion variable `cv :: s ~# T:sortOf o` in `cab_cvs`
+and casts the promoted pattern by `TyConAppCo Nominal Tm [SymCo (CoVarCo cv)]`.
+
+When matching `CastTy ty1 co1` against `ty2` with kind coercion `kco`, `co1`
+can contain unbound bindable template `CoVar`s in argument positions of an
+injective nominal `TyConAppCo`. Peel any outer casts from `ty2` into
+`kco_eff :: typeKind (subst (CastTy ty1 co1)) ~# typeKind ty2_inner`, match
+`ty1` against `ty2_inner` first so all template type variables (such as `o`)
+are bound, then extract each slot coercion via `mkSelCo (SelTyCon i Nominal)
+kco_eff`, check its endpoints against `substTy subst' (varType cv)`, and bind
+`cv`. This handles cast targets (normalized concrete indices), uncast targets
+(reflexive polymorphic indices), and branch-skolem targets uniformly.
+-}
 
 unify_ty env ty1 (CastTy ty2 co2) kco
   | mentionsForAllBoundTyVarsR env (tyCoVarsOfCo co2)

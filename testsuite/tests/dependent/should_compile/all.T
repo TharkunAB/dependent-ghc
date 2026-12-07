@@ -127,6 +127,7 @@ test('DepIfaceSerialization',
                   'DepIfaceSerializationClient.hs']),
      makefile_test, ['DepIfaceSerialization'])
 test('NativeSameModNonStructuralOpen', normal, compile, ['-dcore-lint -dstg-lint'])
+test('NativeRetainedTypeDomain', normal, compile, [''])
 
 test('NoPolyKindsOpenFamMatchability',
      [extra_files(['NoPolyKindsOpenFamMatchabilityA.hs'])],
@@ -348,6 +349,15 @@ test('NativeFoldrEmptyList', normal, compile, ['-dcore-lint'])
 test('NativeFoldrEmptyListO1', [extra_files(['NativeFoldrEmptyList.hs'])], multimod_compile, ['NativeFoldrEmptyList', '-v0 -O1 -dcore-lint'])
 test('NativeStringLiteralKind', normal, compile, ['-dcore-lint'])
 test('RetainedConFlatFields', normal, compile, ['-dcore-lint'])
+test('RetainedConFlatFieldsClient',
+     [extra_files(['RetainedConFlatFields.hs'])],
+     multimod_compile, ['RetainedConFlatFieldsClient', '-v0 -O0 -dcore-lint'])
+test('RetainedConFlatFieldsClientO1',
+     [only_ways(['normal']), extra_files(['RetainedConFlatFields.hs', 'RetainedConFlatFieldsClient.hs'])],
+     multimod_compile, ['RetainedConFlatFieldsClient', '-v0 -O1 -dcore-lint'])
+test('RetainedConFlatFieldsClientO2',
+     [only_ways(['normal']), extra_files(['RetainedConFlatFields.hs', 'RetainedConFlatFieldsClient.hs'])],
+     multimod_compile, ['RetainedConFlatFieldsClient', '-v0 -O2 -dcore-lint'])
 test('RetainedTeleSpecConstr', [extra_files(['RetainedTeleSpecConstrDefs.hs'])], multimod_compile, ['RetainedTeleSpecConstr', '-v0 -O2 -dcore-lint -Wno-unusable-unpack-pragmas'])
 test('CoerceToVDQUnmatchable', normal, compile, ['-dlint'])
 test('SimplifierFloatRetainedArgLint', normal, compile, ['-O2 -dcore-lint'])
@@ -622,3 +632,452 @@ test('SizedDelaySubO2',
      [only_ways(['normal']), extra_files(['SizedDelaySub.hs'])],
      multimod_compile,
      ['SizedDelaySub', '-v0 -O2 -dcore-lint -dstg-lint -dcmm-lint -package ghc-experimental'])
+test('RetainedFieldTable',
+     [extra_files(['RetainedFieldTableLib.hs'])],
+     multimod_compile, ['RetainedFieldTable', '-v0 -O0 -dcore-lint'])
+test('RetainedFieldTableO1',
+     [only_ways(['normal']), extra_files(['RetainedFieldTableLib.hs', 'RetainedFieldTable.hs'])],
+     multimod_compile, ['RetainedFieldTable', '-v0 -O1 -dcore-lint'])
+test('RetainedFieldTableO2',
+     [only_ways(['normal']), extra_files(['RetainedFieldTableLib.hs', 'RetainedFieldTable.hs'])],
+     multimod_compile, ['RetainedFieldTable', '-v0 -O2 -dcore-lint'])
+test('RetainedLargeElim',
+     [extra_files(['RetainedLargeElimLib.hs'])],
+     multimod_compile, ['RetainedLargeElim', '-v0 -O0 -dcore-lint'])
+test('RetainedLargeElimO1',
+     [only_ways(['normal']), extra_files(['RetainedLargeElimLib.hs', 'RetainedLargeElim.hs'])],
+     multimod_compile, ['RetainedLargeElim', '-v0 -O1 -dcore-lint'])
+test('RetainedLargeElimO2',
+     [only_ways(['normal']), extra_files(['RetainedLargeElimLib.hs', 'RetainedLargeElim.hs'])],
+     multimod_compile, ['RetainedLargeElim', '-v0 -O2 -dcore-lint'])
+test('RetainedConResult',
+     [extra_files(['RetainedConResultLib.hs'])],
+     multimod_compile, ['RetainedConResult', '-v0 -O0 -dcore-lint'])
+test('RetainedConResultO1',
+     [only_ways(['normal']), extra_files(['RetainedConResultLib.hs', 'RetainedConResult.hs'])],
+     multimod_compile, ['RetainedConResult', '-v0 -O1 -dcore-lint'])
+test('RetainedConResultO2',
+     [only_ways(['normal']), extra_files(['RetainedConResultLib.hs', 'RetainedConResult.hs'])],
+     multimod_compile, ['RetainedConResult', '-v0 -O2 -dcore-lint'])
+test('RetainedCaseRefine',
+     [extra_files(['RetainedFieldTableLib.hs'])],
+     multimod_compile, ['RetainedCaseRefine', '-v0 -O0 -dcore-lint'])
+test('RetainedCaseRefineO1',
+     [only_ways(['normal']), extra_files(['RetainedFieldTableLib.hs', 'RetainedCaseRefine.hs'])],
+     multimod_compile, ['RetainedCaseRefine', '-v0 -O1 -dcore-lint'])
+test('RetainedCaseRefineO2',
+     [only_ways(['normal']), extra_files(['RetainedFieldTableLib.hs', 'RetainedCaseRefine.hs'])],
+     multimod_compile, ['RetainedCaseRefine', '-v0 -O2 -dcore-lint'])
+test('RetainedRefineTotal', normal, compile, ['-dcore-lint -Werror=non-total'])
+test('CaseBranchTypeAnn',
+     [extra_files(['RetainedFieldTableLib.hs'])],
+     multimod_compile, ['CaseBranchTypeAnn', '-v0 -O0 -dcore-lint'])
+test('CaseBranchTypeAnnO2',
+     [only_ways(['normal']), extra_files(['RetainedFieldTableLib.hs', 'CaseBranchTypeAnn.hs'])],
+     multimod_compile, ['CaseBranchTypeAnn', '-v0 -O2 -dcore-lint'])
+test('RetainedConArg',
+     [extra_files(['RetainedFieldTableLib.hs', 'RetainedCaseRefine.hs'])],
+     multimod_compile, ['RetainedConArg', '-v0 -O0 -dcore-lint -dstg-lint'])
+test('RetainedConArgO2',
+     [only_ways(['normal']),
+      extra_files(['RetainedFieldTableLib.hs', 'RetainedCaseRefine.hs', 'RetainedConArg.hs'])],
+     multimod_compile, ['RetainedConArg', '-v0 -O2 -dcore-lint -dstg-lint'])
+test('IndexedFloatedConstant',
+     [only_ways(['normal']), extra_files(['IndexedFloatedConstant.hs'])],
+     makefile_test, ['IndexedFloatedConstant'])
+test('IndexedInlinedHelperO1',
+     [only_ways(['normal']), extra_files(['IndexedInlinedHelperLib.hs', 'IndexedInlinedHelper.hs'])],
+     multimod_compile, ['IndexedInlinedHelper', '-v0 -O1 -dcore-lint'])
+test('IndexedInlinedHelperO2',
+     [only_ways(['normal']), extra_files(['IndexedInlinedHelperLib.hs', 'IndexedInlinedHelper.hs'])],
+     multimod_compile, ['IndexedInlinedHelper', '-v0 -O2 -dcore-lint'])
+test('GadtFixedIndexTable',
+     [extra_files(['GadtFixedIndexTableLib.hs'])],
+     multimod_compile, ['GadtFixedIndexTable', '-v0 -O0 -dcore-lint'])
+test('GadtFixedIndexTableO1',
+     [only_ways(['normal']), extra_files(['GadtFixedIndexTableLib.hs', 'GadtFixedIndexTable.hs'])],
+     multimod_compile, ['GadtFixedIndexTable', '-v0 -O1 -dcore-lint'])
+test('GadtFixedIndexTableO2',
+     [only_ways(['normal']), extra_files(['GadtFixedIndexTableLib.hs', 'GadtFixedIndexTable.hs'])],
+     multimod_compile, ['GadtFixedIndexTable', '-v0 -O2 -dcore-lint'])
+test('RetainedResultIndex',
+     [extra_files(['RetainedResultIndexLib.hs'])],
+     multimod_compile, ['RetainedResultIndex', '-v0 -O0 -dcore-lint'])
+test('RetainedResultIndexO1',
+     [only_ways(['normal']), extra_files(['RetainedResultIndexLib.hs', 'RetainedResultIndex.hs'])],
+     multimod_compile, ['RetainedResultIndex', '-v0 -O1 -dcore-lint'])
+test('RetainedResultIndexO2',
+     [only_ways(['normal']), extra_files(['RetainedResultIndexLib.hs', 'RetainedResultIndex.hs'])],
+     multimod_compile, ['RetainedResultIndex', '-v0 -O2 -dcore-lint'])
+test('ForeachResultIndexTable',
+     [extra_files(['ForeachResultIndexTableLib.hs'])],
+     multimod_compile, ['ForeachResultIndexTable', '-v0 -O0 -dcore-lint'])
+test('ForeachResultIndexTableO1',
+     [only_ways(['normal']), extra_files(['ForeachResultIndexTableLib.hs', 'ForeachResultIndexTable.hs'])],
+     multimod_compile, ['ForeachResultIndexTable', '-v0 -O1 -dcore-lint'])
+test('ForeachResultIndexTableO2',
+     [only_ways(['normal']), extra_files(['ForeachResultIndexTableLib.hs', 'ForeachResultIndexTable.hs'])],
+     multimod_compile, ['ForeachResultIndexTable', '-v0 -O2 -dcore-lint'])
+test('ForeachEarlyTable',
+     normal,
+     compile, ['-v0 -O0 -dcore-lint'])
+test('ForeachEarlyTableO1',
+     [only_ways(['normal']), extra_files(['ForeachEarlyTable.hs'])],
+     multimod_compile, ['ForeachEarlyTable', '-v0 -O1 -dcore-lint'])
+test('ForeachEarlyTableO2',
+     [only_ways(['normal']), extra_files(['ForeachEarlyTable.hs'])],
+     multimod_compile, ['ForeachEarlyTable', '-v0 -O2 -dcore-lint'])
+test('ForeachEarlyTableOpaque',
+     normal,
+     compile, ['-v0 -O0 -dcore-lint'])
+test('ForeachEarlyTableOpaqueO1',
+     [only_ways(['normal']), extra_files(['ForeachEarlyTableOpaque.hs'])],
+     multimod_compile, ['ForeachEarlyTableOpaque', '-v0 -O1 -dcore-lint'])
+test('ForeachEarlyTableOpaqueO2',
+     [only_ways(['normal']), extra_files(['ForeachEarlyTableOpaque.hs'])],
+     multimod_compile, ['ForeachEarlyTableOpaque', '-v0 -O2 -dcore-lint'])
+test('ForeachEarlyTableLocalFamInst',
+     [extra_files(['ForeachEarlyTableLocalFamInstLib.hs'])],
+     multimod_compile, ['ForeachEarlyTableLocalFamInst', '-v0 -O0 -dcore-lint'])
+test('ForeachTypeKindGate',
+     normal,
+     compile, ['-v0 -O0 -dcore-lint'])
+test('ForeachSynKindTable',
+     [extra_files(['ForeachSynKindTableLib.hs'])],
+     multimod_compile, ['ForeachSynKindTable', '-v0 -O0 -dcore-lint'])
+test('OrdinaryCallerTable',
+     [extra_files(['OrdinaryCallerTableLib.hs'])],
+     multimod_compile, ['OrdinaryCallerTable', '-v0 -O0 -dcore-lint'])
+test('OrdinaryCallerTableO1',
+     [only_ways(['normal']), extra_files(['OrdinaryCallerTableLib.hs', 'OrdinaryCallerTable.hs'])],
+     multimod_compile, ['OrdinaryCallerTable', '-v0 -O1 -dcore-lint'])
+test('OrdinaryCallerTableO2',
+     [only_ways(['normal']), extra_files(['OrdinaryCallerTableLib.hs', 'OrdinaryCallerTable.hs'])],
+     multimod_compile, ['OrdinaryCallerTable', '-v0 -O2 -dcore-lint'])
+test('DesugaredRowsTable',
+     [extra_files(['DesugaredRowsTableBase.hs', 'DesugaredRowsTableLib.hs'])],
+     multimod_compile, ['DesugaredRowsTable', '-v0 -O0 -dcore-lint'])
+test('DesugaredRowsTableO1',
+     [only_ways(['normal']), extra_files(['DesugaredRowsTableBase.hs', 'DesugaredRowsTableLib.hs', 'DesugaredRowsTable.hs'])],
+     multimod_compile, ['DesugaredRowsTable', '-v0 -O1 -dcore-lint'])
+test('DesugaredRowsTableO2',
+     [only_ways(['normal']), extra_files(['DesugaredRowsTableBase.hs', 'DesugaredRowsTableLib.hs', 'DesugaredRowsTable.hs'])],
+     multimod_compile, ['DesugaredRowsTable', '-v0 -O2 -dcore-lint'])
+test('DesugaredRowsNested',
+     [extra_files(['DesugaredRowsNestedLib.hs'])],
+     multimod_compile, ['DesugaredRowsNested', '-v0 -O0 -dcore-lint'])
+test('DesugaredRowsNestedO1',
+     [only_ways(['normal']), extra_files(['DesugaredRowsNestedLib.hs', 'DesugaredRowsNested.hs'])],
+     multimod_compile, ['DesugaredRowsNested', '-v0 -O1 -dcore-lint'])
+test('DesugaredRowsNestedO2',
+     [only_ways(['normal']), extra_files(['DesugaredRowsNestedLib.hs', 'DesugaredRowsNested.hs'])],
+     multimod_compile, ['DesugaredRowsNested', '-v0 -O2 -dcore-lint'])
+test('DesugaredRowsCse',
+     [extra_files(['DesugaredRowsCseLib.hs'])],
+     multimod_compile, ['DesugaredRowsCse', '-v0 -O0 -dcore-lint'])
+test('DesugaredRowsCseO1',
+     [only_ways(['normal']), extra_files(['DesugaredRowsCseLib.hs', 'DesugaredRowsCse.hs'])],
+     multimod_compile, ['DesugaredRowsCse', '-v0 -O1 -dcore-lint'])
+test('DesugaredRowsCseO2',
+     [only_ways(['normal']), extra_files(['DesugaredRowsCseLib.hs', 'DesugaredRowsCse.hs'])],
+     multimod_compile, ['DesugaredRowsCse', '-v0 -O2 -dcore-lint'])
+test('RetainedSortPick',
+     [extra_files(['RetainedSortPickLib.hs'])],
+     multimod_compile, ['RetainedSortPick', '-v0 -O0 -dcore-lint'])
+test('RetainedSortPickO1',
+     [only_ways(['normal']), extra_files(['RetainedSortPickLib.hs', 'RetainedSortPick.hs'])],
+     multimod_compile, ['RetainedSortPick', '-v0 -O1 -dcore-lint'])
+test('RetainedSortPickO2',
+     [only_ways(['normal']), extra_files(['RetainedSortPickLib.hs', 'RetainedSortPick.hs'])],
+     multimod_compile, ['RetainedSortPick', '-v0 -O2 -dcore-lint'])
+test('PromotedConEqBinder', normal, compile, ['-dcore-lint'])
+test('PromotedConEqBinderXM',
+     [only_ways(['normal']),
+      extra_files(['PromotedConEqBinderLib.hs', 'PromotedConEqBinderClient.hs'])],
+     multimod_compile, ['PromotedConEqBinderClient', '-v0 -dcore-lint'])
+test('RetainedTeleProofTable',
+     [extra_files(['RetainedTeleProofTableLib.hs'])],
+     multimod_compile, ['RetainedTeleProofTable', '-v0 -O0 -dcore-lint'])
+test('RetainedTeleProofTableO1',
+     [only_ways(['normal']), extra_files(['RetainedTeleProofTableLib.hs', 'RetainedTeleProofTable.hs'])],
+     multimod_compile, ['RetainedTeleProofTable', '-v0 -O1 -dcore-lint'])
+test('RetainedTeleProofTableO2',
+     [only_ways(['normal']), extra_files(['RetainedTeleProofTableLib.hs', 'RetainedTeleProofTable.hs'])],
+     multimod_compile, ['RetainedTeleProofTable', '-v0 -O2 -dcore-lint'])
+test('RetainedTeleZappedTable',
+     [extra_files(['RetainedTeleZappedTableLib.hs'])],
+     multimod_compile, ['RetainedTeleZappedTable', '-v0 -O0 -dcore-lint'])
+test('RetainedTeleZappedTableO1',
+     [only_ways(['normal']), extra_files(['RetainedTeleZappedTableLib.hs', 'RetainedTeleZappedTable.hs'])],
+     multimod_compile, ['RetainedTeleZappedTable', '-v0 -O1 -dcore-lint'])
+test('RetainedTeleZappedTableO2',
+     [only_ways(['normal']), extra_files(['RetainedTeleZappedTableLib.hs', 'RetainedTeleZappedTable.hs'])],
+     multimod_compile, ['RetainedTeleZappedTable', '-v0 -O2 -dcore-lint'])
+test('RetainedSortedDesc',
+     [extra_files(['RetainedSortedDescLib.hs'])],
+     multimod_compile, ['RetainedSortedDesc', '-v0 -O0 -dcore-lint'])
+test('RetainedSortedDescO1',
+     [only_ways(['normal']), extra_files(['RetainedSortedDescLib.hs', 'RetainedSortedDesc.hs'])],
+     multimod_compile, ['RetainedSortedDesc', '-v0 -O1 -dcore-lint'])
+test('RetainedSortedDescO2',
+     [only_ways(['normal']), extra_files(['RetainedSortedDescLib.hs', 'RetainedSortedDesc.hs'])],
+     multimod_compile, ['RetainedSortedDesc', '-v0 -O2 -dcore-lint'])
+test('RetainedSortedResultDesc',
+     [extra_files(['RetainedSortedResultDescLib.hs'])],
+     multimod_compile, ['RetainedSortedResultDesc', '-v0 -O0 -dcore-lint'])
+test('RetainedSortedResultDescO1',
+     [only_ways(['normal']), extra_files(['RetainedSortedResultDescLib.hs', 'RetainedSortedResultDesc.hs'])],
+     multimod_compile, ['RetainedSortedResultDesc', '-v0 -O1 -dcore-lint'])
+test('RetainedSortedResultDescO2',
+     [only_ways(['normal']), extra_files(['RetainedSortedResultDescLib.hs', 'RetainedSortedResultDesc.hs'])],
+     multimod_compile, ['RetainedSortedResultDesc', '-v0 -O2 -dcore-lint'])
+test('RetainedSortedResultDescEarly', normal, compile, ['-O0 -dcore-lint'])
+test('RetainedSortedResultDescEarlyO1',
+     [only_ways(['normal']), extra_files(['RetainedSortedResultDescEarly.hs'])],
+     multimod_compile, ['RetainedSortedResultDescEarly', '-v0 -O1 -dcore-lint'])
+test('NativeLinearConUnfoldingO1',
+     [only_ways(['normal']), extra_files(['NativeLinearConUnfoldingLib.hs', 'NativeLinearConUnfolding.hs'])],
+     multimod_compile, ['NativeLinearConUnfolding', '-v0 -O1 -dcore-lint'])
+test('NativeLinearConUnfoldingO2',
+     [only_ways(['normal']), extra_files(['NativeLinearConUnfoldingLib.hs', 'NativeLinearConUnfolding.hs'])],
+     multimod_compile, ['NativeLinearConUnfolding', '-v0 -O2 -dcore-lint'])
+test('PromotedConFieldForget', normal, compile, ['-O1 -dcore-lint'])
+test('EtaForgetCrossModule',
+     [only_ways(['normal']),
+      extra_files(['EtaForgetBase.hs', 'EtaForgetA.hs', 'EtaForgetB.hs', 'EtaForgetCrossModule.hs'])],
+     multimod_compile, ['EtaForgetCrossModule', '-v0 -O1 -dcore-lint'])
+test('EtaForgetMixed',
+     [only_ways(['normal']),
+      extra_files(['EtaForgetBase.hs', 'EtaForgetA.hs', 'EtaForgetLambda.hs', 'EtaForgetMixed.hs'])],
+     multimod_compile, ['EtaForgetMixed', '-v0 -O1 -dcore-lint'])
+test('NamedOpaqueIndexNormalise',
+     [only_ways(['normal']),
+      extra_files(['NamedOpaqueIndexNormaliseLib.hs', 'NamedOpaqueIndexNormalise.hs'])],
+     multimod_compile, ['NamedOpaqueIndexNormalise', '-v0 -O1 -dcore-lint'])
+test('NamedOpaqueIndexBinderSwap',
+     [only_ways(['normal']),
+      extra_files(['NamedOpaqueIndexAliasLib.hs', 'NamedOpaqueIndexBinderSwap.hs'])],
+     multimod_compile, ['NamedOpaqueIndexBinderSwap', '-v0 -O1 -dcore-lint'])
+test('NamedOpaqueIndexBeta',
+     [only_ways(['normal']),
+      extra_files(['NamedOpaqueIndexAliasLib.hs', 'NamedOpaqueIndexBeta.hs'])],
+     multimod_compile, ['NamedOpaqueIndexBeta', '-v0 -O1 -dcore-lint'])
+test('PromotedConFieldPolyFam', normal, compile, ['-dcore-lint'])
+test('NaturalSpecialisedCall', normal, compile, ['-dcore-lint'])
+test('LocalConstructorFunction', normal, compile, ['-dcore-lint'])
+test('DependentSumSites', normal, compile, ['-dcore-lint'])
+test('NativeLocalWildcardTypeSynonym', normal, compile, [''])
+test('TotalityDerivedEq', normal, compile, ['-O0 -dcore-lint -Werror=non-total'])
+test('TotalityEqConstraintRec', normal, compile, ['-O0 -dcore-lint -Werror=non-total'])
+test('TotalityGadtRebuild', normal, compile, ['-O0 -dcore-lint -Werror=non-total'])
+test('TotalityPrimOps', normal, compile, ['-O0 -dcore-lint -Werror=non-total'])
+test('TotalityUnsatisfiable', normal, compile, ['-O0 -dcore-lint -Werror=non-total'])
+test('TotalityUnsatisfiableO1',
+     [only_ways(['normal']), extra_files(['TotalityUnsatisfiable.hs'])],
+     multimod_compile, ['TotalityUnsatisfiable', '-v0 -O1 -dcore-lint -Werror=non-total'])
+test('TotalityEmptyFamilyPos',
+     [only_ways(['normal']), extra_files(['TotalityEmptyFamilyPosLib.hs', 'TotalityEmptyFamilyPos.hs'])],
+     multimod_compile, ['TotalityEmptyFamilyPos', '-v0 -O0 -dcore-lint -Werror=non-total'])
+test('TotalityPromotedConPos', normal, compile, ['-O0 -dcore-lint -Werror=non-total'])
+test('TotalityForeachCoverage', normal, compile, ['-O0 -dcore-lint -Werror=incomplete-patterns -Werror=non-total'])
+test('TotalityForeachCoverageTotalOnly', normal, compile, ['-O0 -dcore-lint -Werror=non-total'])
+test('RetainedResultExplicitForall',
+     [only_ways(['normal']), extra_files(['RetainedResultExplicitForallLib.hs', 'RetainedResultExplicitForall.hs'])],
+     multimod_compile, ['RetainedResultExplicitForall', '-v0 -O0 -dcore-lint'])
+test('ReifyDataConForEach',
+     [req_th, req_interp, req_rts_linker, only_ways(['normal'])],
+     compile, ['-O0 -dcore-lint ' + config.ghc_th_way_flags])
+test('UninterpTableIfaceApplyO1',
+     [only_ways(['normal']),
+      extra_files(['UninterpTableIfaceApplyDefs.hs', 'UninterpTableIfaceApplyMid.hs', 'UninterpTableIfaceApplyClient.hs'])],
+     multimod_compile, ['UninterpTableIfaceApplyClient', '-v0 -O1 -dcore-lint -dstg-lint'])
+test('UninterpTableIfaceApplyO2',
+     [only_ways(['normal']),
+      extra_files(['UninterpTableIfaceApplyDefs.hs', 'UninterpTableIfaceApplyMid.hs', 'UninterpTableIfaceApplyClient.hs'])],
+     multimod_compile, ['UninterpTableIfaceApplyClient', '-v0 -O2 -dcore-lint -dstg-lint'])
+test('UninterpTableIfaceApplyExposeO0',
+     [only_ways(['normal']),
+      extra_files(['UninterpTableIfaceApplyDefs.hs', 'UninterpTableIfaceApplyMid.hs', 'UninterpTableIfaceApplyClient.hs'])],
+     multimod_compile, ['UninterpTableIfaceApplyClient', '-v0 -O0 -fexpose-all-unfoldings -fno-omit-interface-pragmas -dcore-lint -dstg-lint'])
+test('RetainedSortedRefine',
+     [extra_files(['RetainedSortedRefineLib.hs'])],
+     multimod_compile, ['RetainedSortedRefine', '-v0 -O0 -dcore-lint -dstg-lint'])
+test('RetainedSortedRefineO2',
+     [only_ways(['normal']),
+      extra_files(['RetainedSortedRefineLib.hs', 'RetainedSortedRefine.hs'])],
+     multimod_compile, ['RetainedSortedRefine', '-v0 -O2 -dcore-lint -dstg-lint'])
+test('RetainedSortedRefineTotal',
+     [only_ways(['normal']),
+      extra_files(['RetainedSortedRefineLib.hs'])],
+     multimod_compile, ['RetainedSortedRefineTotal', '-v0 -dcore-lint'])
+test('TotalityDictFootprints', [only_ways(['normal'])], compile, ['-O0 -fno-code -Werror=non-total'])
+test('TotalityDictFootprintsCrossModO0',
+     [only_ways(['normal']), extra_files(['TotalityDictFootprintsProv.hs', 'TotalityDictFootprintsCrossMod.hs'])],
+     multimod_compile, ['TotalityDictFootprintsCrossMod', '-v0 -O0 -fwrite-interface -fwrite-totality -Werror=non-total'])
+test('TotalityDictFootprintsCrossModO1',
+     [only_ways(['normal']), extra_files(['TotalityDictFootprintsProv.hs', 'TotalityDictFootprintsCrossMod.hs'])],
+     multimod_compile, ['TotalityDictFootprintsCrossMod', '-v0 -O1 -fwrite-interface -fwrite-totality -Werror=non-total'])
+test('UnShUnKleisliEarlyTable',
+     [only_ways(['normal']),
+      extra_files(['UnShUnKleisliEarlyTableLib.hs', 'UnShUnKleisliEarlyTable.hs'])],
+     multimod_compile, ['UnShUnKleisliEarlyTable', '-v0 -dcore-lint'])
+test('NonRecGuardSourceTable',
+     [only_ways(['normal']),
+      extra_files(['NonRecGuardSourceTableLib.hs', 'NonRecGuardSourceTable.hs'])],
+     multimod_compile, ['NonRecGuardSourceTable', '-v0 -O0 -dcore-lint'])
+test('NonRecGuardSourceTableO1',
+     [only_ways(['normal']),
+      extra_files(['NonRecGuardSourceTableLib.hs', 'NonRecGuardSourceTable.hs'])],
+     multimod_compile, ['NonRecGuardSourceTable', '-v0 -O1 -dcore-lint'])
+test('NonRecGuardSourceTableO2',
+     [only_ways(['normal']),
+      extra_files(['NonRecGuardSourceTableLib.hs', 'NonRecGuardSourceTable.hs'])],
+     multimod_compile, ['NonRecGuardSourceTable', '-v0 -O2 -dcore-lint'])
+test('CseSourceTableCompareNat',
+     [only_ways(['normal']),
+      extra_files(['CseSourceTableCompareNatLib.hs', 'CseSourceTableCompareNat.hs'])],
+     multimod_compile, ['CseSourceTableCompareNat', '-v0 -O0 -dcore-lint'])
+test('CseSourceTableCompareNatO1',
+     [only_ways(['normal']),
+      extra_files(['CseSourceTableCompareNatLib.hs', 'CseSourceTableCompareNat.hs'])],
+     multimod_compile, ['CseSourceTableCompareNat', '-v0 -O1 -dcore-lint'])
+test('CseSourceTableCompareNatO2',
+     [only_ways(['normal']),
+      extra_files(['CseSourceTableCompareNatLib.hs', 'CseSourceTableCompareNat.hs'])],
+     multimod_compile, ['CseSourceTableCompareNat', '-v0 -O2 -dcore-lint'])
+test('NativeOpenIndexedAppendNoRulesO1',
+     [only_ways(['normal']),
+      extra_files(['../should_run/PackedVecLibrary.hs', 'NativeOpenIndexedAppendNoRules.hs'])],
+     multimod_compile, ['NativeOpenIndexedAppendNoRules', '-v0 -O1 -fenable-rewrite-rules -fwrite-source-equations -dcore-lint'])
+test('NativeOpenIndexedAppendNoRulesO2',
+     [only_ways(['normal']),
+      extra_files(['../should_run/PackedVecLibrary.hs', 'NativeOpenIndexedAppendNoRules.hs'])],
+     multimod_compile, ['NativeOpenIndexedAppendNoRules', '-v0 -O2 -fenable-rewrite-rules -fwrite-source-equations -dcore-lint'])
+test('RetainedSortedConArg',
+     [extra_files(['RetainedSortedRefineLib.hs', 'RetainedSortedRefine.hs'])],
+     multimod_compile, ['RetainedSortedConArg', '-v0 -O0 -dcore-lint -dstg-lint'])
+test('RetainedSortedConArgO2',
+     [only_ways(['normal']),
+      extra_files(['RetainedSortedRefineLib.hs', 'RetainedSortedRefine.hs', 'RetainedSortedConArg.hs'])],
+     multimod_compile, ['RetainedSortedConArg', '-v0 -O2 -dcore-lint -dstg-lint'])
+test('RetainedConGivenEvBind', normal, compile, ['-O0 -dcore-lint -dstg-lint'])
+test('RetainedConGivenEvBindO2',
+     [only_ways(['normal']), extra_files(['RetainedConGivenEvBind.hs'])],
+     multimod_compile, ['RetainedConGivenEvBind', '-v0 -O2 -dcore-lint -dstg-lint'])
+test('RetainedSumForeachPayload', normal, compile, ['-O0 -dcore-lint -dstg-lint'])
+test('RetainedSumForeachPayloadO2',
+     [only_ways(['normal']), extra_files(['RetainedSumForeachPayload.hs'])],
+     multimod_compile, ['RetainedSumForeachPayload', '-v0 -O2 -dcore-lint -dstg-lint'])
+test('RetainedNestedCastAndPartial', normal, compile, ['-O0 -dcore-lint -dstg-lint'])
+test('RetainedNestedCastAndPartialO2',
+     [only_ways(['normal']), extra_files(['RetainedNestedCastAndPartial.hs'])],
+     multimod_compile, ['RetainedNestedCastAndPartial', '-v0 -O2 -dcore-lint -dstg-lint'])
+test('RetainedEquationShapes', normal, compile, ['-O0 -dcore-lint -dstg-lint'])
+test('RetainedEquationShapesO2',
+     [only_ways(['normal']), extra_files(['RetainedEquationShapes.hs'])],
+     multimod_compile, ['RetainedEquationShapes', '-v0 -O2 -dcore-lint -dstg-lint'])
+test('RetainedNestedCallCaseGadt', normal, compile, ['-O0 -dcore-lint -dstg-lint'])
+test('RetainedNestedCallCaseGadtO2',
+     [only_ways(['normal']), extra_files(['RetainedNestedCallCaseGadt.hs'])],
+     multimod_compile, ['RetainedNestedCallCaseGadt', '-v0 -O2 -dcore-lint -dstg-lint'])
+test('RetainedCallCaseEarlyLookup', normal, compile, ['-O0 -dcore-lint -dstg-lint'])
+test('RetainedCallCaseEarlyLookupO2',
+     [only_ways(['normal']), extra_files(['RetainedCallCaseEarlyLookup.hs'])],
+     multimod_compile, ['RetainedCallCaseEarlyLookup', '-v0 -O2 -dcore-lint -dstg-lint'])
+test('RetainedConBeforeVarGadt', normal, compile, ['-O0 -dcore-lint -dstg-lint'])
+test('RetainedConBeforeVarGadtO2',
+     [only_ways(['normal']), extra_files(['RetainedConBeforeVarGadt.hs'])],
+     multimod_compile, ['RetainedConBeforeVarGadt', '-v0 -O2 -dcore-lint -dstg-lint'])
+test('HeqIfaceCoreAltType',
+     [only_ways(['normal']),
+      extra_files(['HeqIfaceCoreAltTypeLib.hs', 'HeqIfaceCoreAltType.hs'])],
+     multimod_compile,
+     ['HeqIfaceCoreAltType', '-v0 -dcore-lint -dstg-lint'])
+test('HeqIfaceCoreAltTypeO2',
+     [only_ways(['normal']),
+      extra_files(['HeqIfaceCoreAltTypeLib.hs', 'HeqIfaceCoreAltType.hs'])],
+     multimod_compile,
+     ['HeqIfaceCoreAltType', '-v0 -O2 -dcore-lint -dstg-lint'])
+test('PolyGuardSourceTable',
+     [only_ways(['normal']),
+      extra_files(['PolyGuardSourceTableLib.hs', 'PolyGuardSourceTable.hs'])],
+     multimod_compile, ['PolyGuardSourceTable', '-v0 -O0 -dcore-lint -dstg-lint'])
+test('PolyGuardSourceTableO2',
+     [only_ways(['normal']),
+      extra_files(['PolyGuardSourceTableLib.hs', 'PolyGuardSourceTable.hs'])],
+     multimod_compile, ['PolyGuardSourceTable', '-v0 -O2 -dcore-lint -dstg-lint'])
+test('GadtListLitO1Cert',
+     [only_ways(['normal'])],
+     compile, ['-O1 -dcore-lint -dstg-lint'])
+test('GadtListLitO1CertO2',
+     [only_ways(['normal']), extra_files(['GadtListLitO1Cert.hs'])],
+     multimod_compile, ['GadtListLitO1Cert', '-v0 -O2 -dcore-lint -dstg-lint'])
+test('GadtListLitO1CertLate',
+     [only_ways(['normal']),
+      extra_files(['GadtListLitO1CertLateLib.hs', 'GadtListLitO1CertLate.hs'])],
+     multimod_compile, ['GadtListLitO1CertLate', '-v0 -O1 -dcore-lint -dstg-lint'])
+test('GadtListLitO1CertLateO2',
+     [only_ways(['normal']),
+      extra_files(['GadtListLitO1CertLateLib.hs', 'GadtListLitO1CertLate.hs'])],
+     multimod_compile, ['GadtListLitO1CertLate', '-v0 -O2 -dcore-lint -dstg-lint'])
+test('NativeLocalListLitRecRules', normal, compile, ['-O1 -fenable-rewrite-rules -dcore-lint -dstg-lint'])
+test('NativeLocalListLitRecRulesO2',
+     [only_ways(['normal']), extra_files(['NativeLocalListLitRecRules.hs'])],
+     multimod_compile, ['NativeLocalListLitRecRules', '-v0 -O2 -fenable-rewrite-rules -dcore-lint -dstg-lint'])
+test('PublicTableTransitive',
+     [only_ways(['normal']),
+      extra_files(['PublicTableTransitiveInternal.hs', 'PublicTableTransitiveMid.hs', 'PublicTableTransitiveWrap.hs', 'PublicTableTransitive.hs'])],
+     multimod_compile, ['PublicTableTransitive', '-v0 -O0 -Werror -dcore-lint -dstg-lint'])
+test('PublicTableTransitiveO2',
+     [only_ways(['normal']),
+      extra_files(['PublicTableTransitiveInternal.hs', 'PublicTableTransitiveMid.hs', 'PublicTableTransitiveWrap.hs', 'PublicTableTransitive.hs'])],
+     multimod_compile, ['PublicTableTransitive', '-v0 -O2 -Werror -dcore-lint -dstg-lint'])
+test('LocalForEachJoinRec', normal, compile, ['-O0 -dcore-lint -dstg-lint'])
+test('LocalForEachJoinRecO2',
+     [only_ways(['normal']), extra_files(['LocalForEachJoinRec.hs'])],
+     multimod_compile, ['LocalForEachJoinRec', '-v0 -O2 -dcore-lint -dstg-lint'])
+test('NestedConRetainedArg', normal, compile, ['-O0 -dcore-lint -dstg-lint -dcmm-lint'])
+test('NestedConRetainedArgO1',
+     [only_ways(['normal']), extra_files(['NestedConRetainedArg.hs'])],
+     multimod_compile, ['NestedConRetainedArg', '-v0 -O1 -dcore-lint -dstg-lint -dcmm-lint'])
+test('NestedConRetainedArgO2',
+     [only_ways(['normal']), extra_files(['NestedConRetainedArg.hs'])],
+     multimod_compile, ['NestedConRetainedArg', '-v0 -O2 -dcore-lint -dstg-lint -dcmm-lint'])
+test('NestedConRetainedArgNoPre',
+     [only_ways(['normal']), extra_files(['NestedConRetainedArg.hs'])],
+     multimod_compile, ['NestedConRetainedArg', '-v0 -O1 -fno-pre-inlining -dcore-lint -dstg-lint -dcmm-lint'])
+test('RetainedInteriorConstraintMatch', normal, compile, ['-O0 -dcore-lint -dstg-lint'])
+test('RetainedInteriorConstraintMatchO2',
+     [only_ways(['normal']), extra_files(['RetainedInteriorConstraintMatch.hs'])],
+     multimod_compile, ['RetainedInteriorConstraintMatch', '-v0 -O2 -dcore-lint -dstg-lint'])
+test('RetainedLeadingReqForAllMatch', normal, compile, ['-O0 -dcore-lint -dstg-lint'])
+test('RetainedLeadingReqForAllMatchO2',
+     [only_ways(['normal']), extra_files(['RetainedLeadingReqForAllMatch.hs'])],
+     multimod_compile, ['RetainedLeadingReqForAllMatch', '-v0 -O2 -dcore-lint -dstg-lint'])
+test('RetainedGadtCastConArg', normal, compile, ['-O0 -dcore-lint -dstg-lint'])
+test('RetainedGadtCastConArgO2',
+     [only_ways(['normal']), extra_files(['RetainedGadtCastConArg.hs'])],
+     multimod_compile, ['RetainedGadtCastConArg', '-v0 -O2 -dcore-lint -dstg-lint'])
+test('SizedPrimTyLit',
+     [extra_files(['SizedPrimTyLitProv.hs'])],
+     multimod_compile, ['SizedPrimTyLit', '-v0 -O0 -dcore-lint -dstg-lint -dcmm-lint'])
+test('SizedPrimTyLitO2',
+     [only_ways(['normal']), extra_files(['SizedPrimTyLitProv.hs', 'SizedPrimTyLit.hs'])],
+     multimod_compile, ['SizedPrimTyLit', '-v0 -O2 -dcore-lint -dstg-lint -dcmm-lint'])
+test('TotalityTrustedOk',
+     [only_ways(['normal']),
+      extra_files(['TotalityTrustedProv.hs', 'TotalityTrustedModProv.hs', 'TotalityTrustedModWarnOrder.hs'])],
+     multimod_compile, ['TotalityTrustedOk', '-v0 -O0 -dcore-lint -dstg-lint -dcmm-lint -fwrite-interface -fwrite-totality -Werror=non-total'])
+test('TotalityTrustedOkO2',
+     [only_ways(['normal']),
+      extra_files(['TotalityTrustedProv.hs', 'TotalityTrustedModProv.hs', 'TotalityTrustedModWarnOrder.hs',
+                   'TotalityTrustedOk.hs'])],
+     multimod_compile, ['TotalityTrustedOk', '-v0 -O2 -dcore-lint -dstg-lint -dcmm-lint -fwrite-interface -fwrite-totality -Werror=non-total'])
+test('TotalityBootAcyclic',
+     [only_ways(['normal']),
+      extra_files(['TotalityBootAcyclicB.hs-boot', 'TotalityBootAcyclicA.hs', 'TotalityBootAcyclicB.hs'])],
+     multimod_compile, ['TotalityBootAcyclic', '-v0 -O0 -dcore-lint -dstg-lint -dcmm-lint -fwrite-interface -fwrite-totality -Werror=non-total -Werror=totality-pragmas'])
+test('TotalityBootAcyclicO2',
+     [only_ways(['normal']),
+      extra_files(['TotalityBootAcyclicB.hs-boot', 'TotalityBootAcyclicA.hs', 'TotalityBootAcyclicB.hs', 'TotalityBootAcyclic.hs'])],
+     multimod_compile, ['TotalityBootAcyclic', '-v0 -O2 -dcore-lint -dstg-lint -dcmm-lint -fwrite-interface -fwrite-totality -Werror=non-total -Werror=totality-pragmas'])

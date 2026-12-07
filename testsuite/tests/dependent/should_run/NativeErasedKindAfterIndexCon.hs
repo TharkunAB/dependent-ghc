@@ -1,7 +1,7 @@
 {-# LANGUAGE DependentTypes #-}
 -- A constructor with an erased type binder after a retained field whose kind
--- mentions that field, applied to a constructed index. Needs the C1.2 change
--- (existential type binders after retained fields) and the CorePrep cast.
+-- mentions that field, applied to a constructed index. This uses the CorePrep
+-- cast for constructed indices.
 module Main where
 
 import Data.Kind (Type)

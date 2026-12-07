@@ -91,9 +91,11 @@ import GHC.Core.TyCo.Ppr( pprTyVars )
 import GHC.Core.Class
 import GHC.Core.Coercion.Axiom
 import GHC.Core.Positivity
-  ( coinductiveStrictRecFields
+  ( PosFamEnv (..)
+  , coinductiveStrictRecFields
   , compareSpanAndName
   , computeDatatypeSccs
+  , defaultPosFamEnv
   , findNonPositiveDatatypes
   , isAlgDataTyCon
   , mkFamReachCache
@@ -6285,11 +6287,12 @@ checkRetainedConShape new_or_data telescope args res_ty
     plain_prefix PrefixConGADT{} = True
     plain_prefix _ = False
 
--- | A retained result has no erased binders or context.
+-- | A retained result permits prefix GADT constructors with outer quantifiers,
+-- leading existentials, and leading contexts.
 retainedResultAllowed :: HsOuterSigTyVarBndrs GhcRn
                       -> [LHsGadtTelescope GhcRn] -> HsConDeclGADTDetails GhcRn
                       -> Bool
-retainedResultAllowed HsOuterImplicit{} [] PrefixConGADT{} = True
+retainedResultAllowed _ _ PrefixConGADT{} = True
 retainedResultAllowed _ _ _ = False
 
 -- | The primitive equality of a homogeneous boxed equality in a context after
@@ -6455,10 +6458,10 @@ existential binders and class contexts. A retained result gets one EqSpec per
 result argument that uses a retained field, with no existential binders or
 class contexts.
 See Note [Retained constructor result equality] in GHC.Core.DataCon.
-Neither form permits strict fields or newtypes.
-Reject StrictData rather than changing its field evaluation rules.
-See Note [Retained constructor field telescopes] in GHC.Core.DataCon and
-Note [Source retained signatures] in GHC.Tc.Gen.HsType.
+Neither form permits newtypes. Strict fields and StrictData are accepted;
+see Note [Unpacked ordinary fields in retained constructors] in
+GHC.Core.DataCon. See also Note [Retained constructor field telescopes] in
+GHC.Core.DataCon and Note [Source retained signatures] in GHC.Tc.Gen.HsType.
 -}
 
 {- Note [GADT return types]
@@ -7419,8 +7422,7 @@ checkValidDataCon dflags existential_ok tc con
                        && all isTyVar ex_tvs
                        && valid_theta
                        && ((null theta && null ex_tvs)
-                           || (not (dataConHasRetainedResult con)
-                               && (user_tvs == expected_user_tvs || not (null tele))))
+                           || user_tvs == expected_user_tvs || not (null tele))
                        && valid_eq_spec && checkDataConTyVars con
                        && sizeVarSet (mkVarSet user_tvs) == length user_tvs) $
                  failWithTc $ TcRnRetainedQuantificationError RetainedPackageDeclaration
@@ -8443,6 +8445,11 @@ checkCoinductiveDatatypes tycl_groups = do
       unless (null valid_coind_tcs) $ do
         fam_envs <- tcGetFamInstEnvs
         let this_mod = tcg_semantic_mod tcg_env
+            pos_env = defaultPosFamEnv
+              { pfe_resolve = \tc -> case lookupTypeEnv type_env (tyConName tc) of
+                  Just (ATyCon tc') -> tc'
+                  _                 -> tc
+              }
             local_tcs =
               [ tc
               | tc <- tcg_tcs tcg_env
@@ -8450,14 +8457,14 @@ checkCoinductiveDatatypes tycl_groups = do
               , nameModule_maybe (tyConName tc) == Just this_mod
               ]
             non_pos_set = mkNameSet
-              (map tyConName (findNonPositiveDatatypes fam_envs this_mod (tcg_tcs tcg_env)))
-            fam_cache = mkFamReachCache fam_envs local_tcs
+              (map tyConName (findNonPositiveDatatypes pos_env fam_envs this_mod emptyNameSet (tcg_tcs tcg_env)))
+            fam_cache = mkFamReachCache pos_env fam_envs local_tcs
             scc_env = computeDatatypeSccs fam_cache fam_envs local_tcs
         forM_ valid_coind_tcs $ \tc -> do
           let tc_nm = tyConName tc
           when (tc_nm `elemNameSet` non_pos_set) $
             addErrAt (nameSrcSpan tc_nm) (TcRnNonPositiveCoinductiveDatatype tc_nm)
-          forM_ (coinductiveStrictRecFields fam_cache fam_envs scc_env tc) $
+          forM_ (coinductiveStrictRecFields pos_env fam_cache fam_envs scc_env tc) $
             \(dc, idx, field_ty) ->
               addErrAt (nameSrcSpan (dataConName dc))
                 (TcRnStrictCoinductiveField tc_nm dc idx field_ty)
@@ -8490,6 +8497,11 @@ checkSizedDatatypes tycl_groups = do
         addErrAt (nameSrcSpan (tyConName tc)) (TcRnSizedTypesDisabled (tyConName tc))
     fam_envs <- tcGetFamInstEnvs
     let this_mod = tcg_semantic_mod tcg_env
+        pos_env = defaultPosFamEnv
+          { pfe_resolve = \tc -> case lookupTypeEnv type_env (tyConName tc) of
+              Just (ATyCon tc') -> tc'
+              _                 -> tc
+          }
         local_tcs =
           [ tc
           | tc <- tcg_tcs tcg_env
@@ -8497,8 +8509,8 @@ checkSizedDatatypes tycl_groups = do
           , nameModule_maybe (tyConName tc) == Just this_mod
           ]
         non_pos_set = mkNameSet
-          (map tyConName (findNonPositiveDatatypes fam_envs this_mod (tcg_tcs tcg_env)))
-        fam_cache = mkFamReachCache fam_envs local_tcs
+          (map tyConName (findNonPositiveDatatypes pos_env fam_envs this_mod emptyNameSet (tcg_tcs tcg_env)))
+        fam_cache = mkFamReachCache pos_env fam_envs local_tcs
         scc_env = computeDatatypeSccs fam_cache fam_envs local_tcs
     forM_ sized_tcs $ \tc -> do
       let tc_nm = tyConName tc

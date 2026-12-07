@@ -13,8 +13,8 @@ methods", Henrique Santana de Almeida, 2024-10-07) and [#26247](https://gitlab.h
 ("RequiredTypeArguments doesn't work with classes"); GHC Proposal PR
 [#267](https://github.com/ghc-proposals/ghc-proposals/pull/267) "Class method headers
 (reordering class variables, visible forall in classes)", open, label "Needs revision".
-Status in the fork: not implemented (see [ROADMAP.md](../ROADMAP.md)).
-Date: 2026-11-30. This is a design specification. It changes no code.
+Status in the fork: implemented behind `-XClassMethodHeaders` (see [ROADMAP.md](../ROADMAP.md)).
+Date: 2026-11-30. This is the design specification of the implemented feature.
 
 ## 1. Problem
 
@@ -306,13 +306,13 @@ Lean's automatic default is alternative F in §7.
   a. Num a => a`), which #267 rule 10 forbids. Version 1 follows #267; allowing a header
   binder after other arguments would need the method's field type to change, which #267's
   "Limitations" rejects.
-- **Q2.** Default methods and `DefaultSignatures` (§4.4) are this spec's choice; #267 is
-  silent.
-- **Q3.** Instance equations: is the type argument a check (§4.3) or a type pattern? #267
-  says the type "must be identical"; a pattern would allow `bitSize _ = 64`. Recommendation:
-  allow `_` as well, as a check that always succeeds.
+- **Q2.** Default methods and `DefaultSignatures` (§4.4) are this spec's choice, and the
+  fork implements them. #267 is silent. Test: `VisibleClassVarsBadDefaultSig`.
+- **Q3.** Instance equations take a type pattern, and `_` is allowed (§4.3). #267 says the
+  type "must be identical". Tests: `VisibleClassVarsWildcards`, `VisibleClassVarsWildcardsFail`.
 - **Q4.** `foreach` class variables (dependent classes). Separate design.
-- **Q5.** `deriving` code generation (§4.5) must be checked for every deriving strategy.
+- **Q5.** `deriving` works with DeriveAnyClass, GeneralizedNewtypeDeriving and DerivingVia.
+  Tests: `VisibleClassVarsDeriveAnyClass`, `VisibleClassVarsGndClient`, `VisibleClassVariables`.
 - **Q6.** Template Haskell representation.
 
 ## 10. Test plan
@@ -349,5 +349,4 @@ should_run:
 - Order of commits: (1) store a header in `ClassOpItem`/`IfaceClassOp` with no syntax, so
   selector types are unchanged; (2) parser and renamer; (3) selector types and call sites;
   (4) instance and default method equations; (5) deriving; (6) TH; each with tests.
-- Stop-gap if Matti prefers no unaccepted syntax: alternative C as sugar (L, no interface
-  change).
+- The fork implemented the #267 syntax. Alternative C is not used.

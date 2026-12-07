@@ -17,7 +17,7 @@
 module GHC.Tc.Gen.Match
    ( tcFunBindMatches
    , tcCaseMatches, tcExprCaseMatches, tcIndexedCaseMatches, caseDependsOnIndex
-   , tcRetainedCase
+   , tcRetainedCase, tcRetainedCaseWithDomain, tcNormaliseRetainedScrutineeDomain
    , tcRetainedCallCase, tcEmptyRetainedScrutinee
    , tcLambdaMatches
    , tcMatches
@@ -58,14 +58,18 @@ import GHC.Tc.Utils.Env
 import GHC.Tc.Instance.Family ( tcGetFamInstEnvs, tcLookupDataFamInst_maybe )
 import GHC.Tc.Solver ( tcCheckGivens, tcNormalise, tcRewriteFamilyAxioms )
 import GHC.Tc.Solver.InertSet ( emptyInertSet )
-import GHC.Tc.Solver.Monad ( runTcSEqualities )
-import GHC.Tc.Solver.Rewrite ( rewriteFamilyAxioms )
-import GHC.Tc.Zonk.TcType ( zonkTcType )
+import GHC.Tc.Solver.Monad ( runTcS, runTcSEqualities )
+import GHC.Tc.Solver.Solve ( solveSimpleGivens )
+import GHC.Tc.Solver.Rewrite ( rewriteFamilyAxioms, rewriteTyConAppArgsNom )
+import GHC.Tc.Types.Constraint ( mkGivens )
+import GHC.Tc.Types.CtLoc ( ctLocEnv, ctLocLevel, mkGivenLoc )
+import GHC.Tc.Zonk.TcType ( zonkId, zonkTcType )
 import GHC.Tc.Gen.Pat
 import GHC.Tc.Gen.Head( tcCheckId )
 import GHC.Tc.Utils.TcMType
 import GHC.Tc.Utils.TcType
 import GHC.Tc.Gen.Bind
+import GHC.Tc.Gen.SourceTable ( sourceTableFamilyAppUse )
 import GHC.Tc.Utils.Concrete ( hasFixedRuntimeRep_syntactic )
 import GHC.Tc.Utils.Unify
 import GHC.Tc.Types.Origin
@@ -76,27 +80,33 @@ import GHC.Rename.Env ( irrefutableConLikeTc )
 import GHC.Core.Multiplicity
 import GHC.Core.UsageEnv
 import GHC.Core.TyCon
-import GHC.Core ( Expr(Var, App, Type), exprToNativeIndex, isNativeIndexedGadtCon )
+import GHC.Core ( Expr(Var, App, Cast, Type), exprToNativeIndex, isNativeIndexedGadtCon )
 import GHC.Core.Dependent ( hasNativeDependentExpr, hasNativeDepFunType )
-import GHC.Core.TyCo.Rep ( Type(DepDictTy, DepFunTy, ExistsTy, ForAllTy, FunTy, ft_af, ft_res, TermVarTy, TyConApp) )
+import GHC.Core.TyCo.Rep ( Type(DepDictTy, DepFunTy, ExistsTy, ForAllTy, FunTy, ft_af, ft_res, TermVarTy, TyConApp)
+                         , Coercion(SubCo) )
 import GHC.Core.Subst ( extendIdSubstWithClone )
 import qualified GHC.Core.TyCo.Subst as Subst
 import GHC.Core.Type ( coreFullView, expandTypeSynonyms, isFamFreeTy, isManyTy, splitTyConApp_maybe
                      , anyFreeVarsOfType, typeKind, isNativeIndexFunctionId, isNativeOpaqueValueId
+                     , isNativeOpaqueValueType, isNativeIndexType, isStrictRetainedRecordType
                      , isInvisibleForAllTyFlag, isNativeIndexId, nativeIndexDataConTyArgs
                      , isStrictRetainedRecordId, strictRetainedRecordDataConTyArgs
+                     , isNativeIndexType, isStrictRetainedRecordType
                      , splitFunTy_maybe, nativeCallSpine_maybe, isInferredRetainedBinder
-                     , mkDepFunTyWithVis )
+                     , mkCastTy, mkDepFunTyWithVis )
 import GHC.Core.Coercion ( CoercionR, MCoercion(MRefl, MCo), mkCoVarCo, mkCoCast, coercionType, isReflCo
                          , mkSymCo, mkSubCo, coercionKind, coercionLKind
                          , mkFunCo, mkFunResCo, mkHomoForAllCos
                          , mkTransCo, mkNomReflCo, mkRepReflCo, mkDepFunCoWithVis )
+import GHC.Core.TyCo.FVs ( tyCoVarsOfCoList )
 import GHC.Core.DataCon ( DataCon, dataConCannotMatch, dataConFieldLabels, dataConInStrictRetainedRecord
-                        , dataConName, dataConSourceArity, dataConTyCon, dataConUnivTyVars, dataConWorkId )
+                        , dataConName, dataConSourceArity, dataConTyCon, dataConUnivTyVars, dataConWorkId
+                        , dataConRepArgBinders, isNativeOpaquePlainCon
+                        , isNativeIndexedRetainedCon, isVanillaDataCon )
 import GHC.Types.FieldLabel ( flSelector )
 import GHC.Types.Var ( setVarName, tyVarKind )
 import GHC.Core.ConLike ( ConLike(RealDataCon) )
-import GHC.Core.Predicate ( getEqPredTys_maybe, mkNomEqPred )
+import GHC.Core.Predicate ( getClassPredTys_maybe, getEqPredTys_maybe, mkNomEqPred )
 import GHC.Core.Reduction ( Reduction(..) )
 import GHC.Core.Utils ( applyTypeToArgs, exprType, isEmptyTy )
 -- Create chunkified tuple types for monad comprehensions
@@ -126,7 +136,7 @@ import GHC.Types.Var.Env ( mkInScopeSetList, unitVarEnv )
 import GHC.Types.Var.Set ( mkVarSet )
 import GHC.Types.SrcLoc
 import GHC.Types.Basic( VisArity, RecFlag(NonRecursive), TypeOrKind(TypeLevel), Origin(Generated), GenReason(OtherExpansion), DoPmc(SkipPmc) )
-import GHC.Data.Bag ( listToBag, unionBags )
+import GHC.Data.Bag ( Bag, emptyBag, isEmptyBag, listToBag, unionBags )
 import GHC.Data.FastString ( fsLit )
 import GHC.Data.Pair ( pSnd )
 import GHC.Data.Maybe ( MaybeT, catMaybes, fromMaybe, isJust, isNothing, liftMaybeT, runMaybeT )
@@ -380,7 +390,8 @@ tcOpenImplicitPackageAt = tcOpenImplicitPackageWith False
 
 -- | Open checked implicit existential binders and, when @open_qual@ is True,
 -- qualified pairs @C /\\ t@, keeping the result type outside every scope.
--- See Note [Type synonyms in implicit existential openings].
+-- See Note [Type synonyms in implicit existential openings]
+-- and Note [Lazy implicit opening of qualified pairs].
 tcOpenImplicitPackageWith :: Bool -> Mult -> SrcSpan -> TcType -> LHsExpr GhcTc -> TcRhoType
                           -> (Id -> TcM (HsExpr GhcTc)) -> TcM (HsExpr GhcTc)
 tcOpenImplicitPackageWith open_qual mult loc schema checked result_ty check_body =
@@ -437,6 +448,48 @@ The synonym is equal to Bool, but its argument still refers to shape in
 Core. Expand synonyms in the payload before checking the reader. This
 keeps discarded arguments out of the inferred result. Any genuine use of
 the witness stays in scope for checking the reader.
+-}
+
+{- Note [Lazy implicit opening of qualified pairs]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+Draft GHC proposal #473 sketches an implicit-Given mechanism (IGiven) that
+exposes every in-scope qualified pair @C /\\ t@ to the constraint solver
+across the entire enclosing scope. GHC does not implement ambient IGiven
+scoping. Instead, GHC opens qualified pairs lazily at well-defined demand
+sites and relies on 'withEvidence' (or an explicit 'MkCPair' match) when a
+program needs broader evidence scope.
+
+Three design constraints motivate this choice:
+
+1. Laziness and forcing order:
+   A qualified pair @MkCPair d x@ is a lifted value. Evaluating the
+   projected dictionary @d@ (or unboxing an equality witness @(~)@) forces
+   the pair thunk. If the solver silently pulled an IGiven dictionary from
+   an arbitrary in-scope binding that the program never otherwise demands,
+   solver search order would decide which thunks are forced and could turn
+   a terminating lazy expression into bottom.
+
+2. Coherence and instance shadowing:
+   Opening every in-scope qualified pair eagerly puts local Given
+   dictionaries from unused bindings into scope. Those Givens would
+   silently shadow top-level class instances and make dictionary resolution
+   depend on unrelated parameters.
+
+3. Deterministic elaboration scope:
+   GHC opens qualified pairs only at explicit demand boundaries:
+   applications whose formal parameter demands a payload rather than
+   @C' /\\ t'@ ('GHC.Tc.Gen.App'), compound expressions (tuples, lists,
+   @if@ conditions, @case@ scrutinees, and singleton non-recursive @let@
+   RHSs in 'GHC.Tc.Gen.Expr'), function equations and lambdas
+   ('GHC.Tc.Gen.Match'), and nested constructor or literal patterns
+   ('GHC.Tc.Gen.Pat'). Each 'NativeExistsQualUnpack' then has a single
+   syntactic anchor and a deterministic lazy projection scope. See
+   Note [Lazy qualified pair unpacking] in GHC.HsToCore.Expr.
+
+When a program intentionally wants the constraint @C@ from a qualified
+pair in scope across an entire block or independent of payload demand,
+'withEvidence' or an explicit 'MkCPair' pattern states both the exact
+evaluation point and the exact lexical scope of the evidence.
 -}
 
 {- Note [Invisible retained definition patterns]
@@ -515,9 +568,9 @@ normalizeRetainedMatchGroup group@(MG { mg_alts = L loc rows })
 -- 'splitInteriorForAllMatches'. Non-constructor patterns return 'Nothing' so
 -- the split bails out rather than conflating distinct patterns.
 data PrefixPatShape
-  = ShapeWild
-  | ShapeVar
-  | ShapeCon Name [PrefixPatShape]
+  = ShapeLeaf
+  | ShapeBangLeaf
+  | ShapeCon Bool Name [PrefixPatShape]
   deriving Eq
 
 -- | Split multi-clause matches across an interior @forall@ or constraint suffix
@@ -530,17 +583,98 @@ splitInteriorForAllMatches
   :: VisArity -> Type -> MatchGroup GhcRn (LHsExpr GhcRn)
   -> TcM (Maybe (VisArity, MatchGroup GhcRn (LHsExpr GhcRn)))
 splitInteriorForAllMatches arity ty group@(MG { mg_alts = L loc rows, mg_ext = ext })
-  | Just prefix_arity <- interior_forall_prefix False 0 ty
+  | Just (prefix_arity, is_constraint) <- match_interior_prefix ty
   , prefix_arity > 0
-  , prefix_arity < arity || any (has_trailing_invis prefix_arity) rows
+  , prefix_arity < arity || (not is_constraint && any (has_trailing_invis prefix_arity) rows)
   , let vis_prefixes = [take prefix_arity (filter isVisArgLPat (hsLMatchPats r)) | r <- rows]
-  , any (any (not . isRetainedVarPat)) vis_prefixes
   , not (retainedCaseHasQuote group)
-  , Just grouped <- group_adjacent prefix_arity rows
-  , sound_split grouped
-  = Just . (prefix_arity,) <$> build_split grouped
+  = if any (any (not . isRetainedVarPat)) vis_prefixes
+    then if is_constraint
+            && (length rows < 2 || any (has_con_in_retained_prefix prefix_arity ty) rows)
+         then pure Nothing
+         else case group_adjacent prefix_arity rows of
+                Just grouped | sound_split grouped ->
+                  Just . (prefix_arity,) <$> build_split grouped
+                _ -> pure Nothing
+    else if (length rows >= 2
+             || if is_constraint
+                then any (has_con_in_retained_suffix prefix_arity ty) rows
+                else any (any isRetainedConPat . drop prefix_arity . filter isVisArgLPat . hsLMatchPats) rows)
+            && all (all is_plain_var_prefix) vis_prefixes
+            && not (any (has_invis_in_prefix prefix_arity) rows)
+    then Just . (prefix_arity,) <$> build_var_prefix_split prefix_arity rows
+    else pure Nothing
   | otherwise = pure Nothing
   where
+    match_interior_prefix sigma =
+      case interior_forall_prefix False 0 sigma of
+        Just k  -> Just (k, False)
+        Nothing -> (, True) <$> interior_constraint_prefix False 0 sigma
+
+    dep_cols :: Int -> Type -> [Int]
+    dep_cols col sigma = case coreFullView sigma of
+      DepFunTy DepFunVisible _ body     -> col : dep_cols (col + 1) body
+      ForAllTy _ (Bndr _ Required) body -> dep_cols (col + 1) body
+      ForAllTy _ _ body                 -> dep_cols col body
+      FunTy af _ _ _ body
+        | isVisibleFunArg af -> dep_cols (col + 1) body
+        | otherwise          -> dep_cols col body
+      _ -> []
+
+    has_con_in_retained_prefix k sigma row =
+      let rcols = filter (< k) (dep_cols 0 sigma)
+          vis   = filter isVisArgLPat (hsLMatchPats row)
+      in any (\c -> maybe False (not . isRetainedVarPat) (listToMaybe (drop c vis))) rcols
+
+    has_con_in_retained_suffix k sigma row =
+      let rcols = filter (>= k) (dep_cols 0 sigma)
+          vis   = filter isVisArgLPat (hsLMatchPats row)
+      in any (\c -> maybe False isRetainedConPat (listToMaybe (drop c vis))) rcols
+    -- Plain variable or wildcard prefix patterns without bang or signature
+    -- wrappers can share one outer binder across all equations without
+    -- altering strictness or clause order.
+    is_plain_var_prefix (L _ (ParPat _ p))    = is_plain_var_prefix p
+    is_plain_var_prefix (L _ (AsPat _ _ p))   = is_plain_var_prefix p
+    is_plain_var_prefix (L _ VarPat{})        = True
+    is_plain_var_prefix (L _ WildPat{})       = True
+    is_plain_var_prefix _                     = False
+
+    has_invis_in_prefix k m =
+      any (not . isVisArgLPat) (fst (split_at_vis k (hsLMatchPats m)))
+
+    build_var_prefix_split k rs = do
+      let splits   = [(r, split_at_vis k (hsLMatchPats r)) | r <- rs]
+          col_pats = transpose [pref | (_, (pref, _)) <- splits]
+      shared_nms <- forM col_pats $ \ps ->
+        case [ (locA nloc, nameOccName nm)
+             | p <- ps, (nloc, nm) <- pat_var_locs p ] of
+          (vspan, occ) : _ -> newNameAt occ vspan
+          []               -> newSysName (mkVarOcc "_")
+      let lam_var = case splits of
+            [(L _ m0, _)]
+              | GRHSs { grhssGRHSs = L _ (GRHS _ [] _) :| []
+                      , grhssLocalBinds = L _ EmptyLocalBinds{} } <- m_grhss m0
+              -> LamSingle
+            _ -> LamCases
+          mk_inner (L iloc im, (pref, suf)) =
+            let ren = [ (old, sh)
+                      | (p, sh) <- zip pref shared_nms
+                      , old <- pat_vars p, old /= sh ]
+                im' = renameRetainedMatch ren
+                        (im { m_ctxt = LamAlt lam_var
+                            , m_pats = L (getLoc (m_pats im)) suf })
+            in L iloc im'
+          L first_loc first_m = head rs
+          inner_alts = map mk_inner splits
+          lam_e = L first_loc (HsLam noAnn lam_var (MG { mg_alts = L loc inner_alts, mg_ext = ext }))
+          outer_m = first_m { m_pats  = L (getLoc (m_pats first_m)) (map nlVarPat shared_nms)
+                            , m_grhss = unguardedGRHSs (locA first_loc) lam_e noAnn }
+      pure (group { mg_alts = L loc [L first_loc outer_m] })
+
+    pat_var_locs (L _ (ParPat _ p))          = pat_var_locs p
+    pat_var_locs (L _ (AsPat _ (L l nm) p))  = (l, nm) : pat_var_locs p
+    pat_var_locs (L _ (VarPat _ (L l nm)))   = [(l, nm)]
+    pat_var_locs _                           = []
     interior_forall_prefix seen_rt k sigma = case coreFullView sigma of
       DepFunTy DepFunVisible _ body -> interior_forall_prefix True (k + 1) body
       FunTy af _ _ _ body
@@ -554,6 +688,20 @@ splitInteriorForAllMatches arity ty group@(MG { mg_alts = L loc rows, mg_ext = e
         | seen_rt            -> Just k
       _                      -> Nothing
 
+    -- Find the first interior constraint after a visible runtime binder so
+    -- variable-prefix equations can split into a lambda under that context.
+    interior_constraint_prefix seen_rt k sigma = case coreFullView sigma of
+      DepFunTy DepFunVisible _ body -> interior_constraint_prefix True (k + 1) body
+      FunTy af _ _ _ body
+        | isVisibleFunArg af -> interior_constraint_prefix True (k + 1) body
+        | seen_rt            -> Just k
+        | otherwise          -> interior_constraint_prefix False k body
+      ForAllTy _ (Bndr _ Required) body
+        | not seen_rt        -> interior_constraint_prefix False (k + 1) body
+        | otherwise          -> Nothing
+      ForAllTy{}             -> Nothing
+      _                      -> Nothing
+
     has_trailing_invis k m =
       not (null (snd (split_at_vis k (hsLMatchPats m))))
 
@@ -565,10 +713,22 @@ splitInteriorForAllMatches arity ty group@(MG { mg_alts = L loc rows, mg_ext = e
 
     build_split grouped = do
       outer_rows <- forM grouped $ \(_, (L mloc first_m, pref_pats), members) -> do
-        let (first_vars, _) = head members
-            mk_inner (vars, (L iloc im, suf_pats)) =
-              let ren = [(o, f) | (o, f) <- zip vars first_vars, o /= f]
-                  im' = renameRetainedMatch ren (im { m_pats = L (getLoc (m_pats im)) suf_pats })
+        (outer_pref, ren_per_member) <- case members of
+          [_] -> pure (pref_pats, [[]])
+          _   -> do
+            let slot_cols = transpose [slots | (slots, _) <- members]
+            shared_nms <- forM slot_cols $ \col ->
+              case concat col of
+                (vloc, nm) : _ -> newNameAt (nameOccName nm) (locA vloc)
+                []             -> newSysName (mkVarOcc "_")
+            let outer_pref' = fill_vis_slots shared_nms pref_pats
+                rens = [ [ (nm, sh)
+                         | (slot, sh) <- zip slots shared_nms
+                         , (_, nm) <- slot, nm /= sh ]
+                       | (slots, _) <- members ]
+            pure (outer_pref', rens)
+        let mk_inner (ren, (_, (L iloc im, suf_pats))) =
+              let im' = renameRetainedMatch ren (im { m_pats = L (getLoc (m_pats im)) suf_pats })
               in L iloc im'
             lam_var = case members of
               [(_, (L _ m0, _))]
@@ -576,10 +736,10 @@ splitInteriorForAllMatches arity ty group@(MG { mg_alts = L loc rows, mg_ext = e
                         , grhssLocalBinds = L _ EmptyLocalBinds{} } <- m_grhss m0
                 -> LamSingle
               _ -> LamCases
-            inner_alts = [mk_inner (v, (L il (im { m_ctxt = LamAlt lam_var }), sp))
-                         | (v, (L il im, sp)) <- members]
+            inner_alts = [mk_inner (ren, (v, (L il (im { m_ctxt = LamAlt lam_var }), sp)))
+                         | (ren, (v, (L il im, sp))) <- zip ren_per_member members]
             lam_e = L mloc (HsLam noAnn lam_var (MG { mg_alts = L loc inner_alts, mg_ext = ext }))
-            outer_m = first_m { m_pats  = L (getLoc (m_pats first_m)) pref_pats
+            outer_m = first_m { m_pats  = L (getLoc (m_pats first_m)) outer_pref
                               , m_grhss = unguardedGRHSs (locA mloc) lam_e noAnn }
         pure (L mloc outer_m)
       pure (group { mg_alts = L loc outer_rows })
@@ -591,21 +751,21 @@ splitInteriorForAllMatches arity ty group@(MG { mg_alts = L loc rows, mg_ext = e
       let (pref, suf) = split_at_vis k ps
           vis_pref    = filter isVisArgLPat pref
       key <- traverse pat_shape vis_pref
-      let vars = concatMap pat_vars vis_pref
-      (same, others) <- take_same k key (length vars) rest
+      let slots = concatMap pat_slots vis_pref
+      (same, others) <- take_same k key (length slots) rest
       more <- group_adjacent k others
-      pure ((key, (r, pref), (vars, (r, suf)) : same) : more)
+      pure ((key, (r, pref), (slots, (r, suf)) : same) : more)
 
     take_same _ _ _ [] = Just ([], [])
-    take_same k key nvars (cand@(L _ (Match { m_pats = L _ cps })) : rest) = do
+    take_same k key nslots (cand@(L _ (Match { m_pats = L _ cps })) : rest) = do
       let (cpref, csuf) = split_at_vis k cps
           cvis          = filter isVisArgLPat cpref
       ckey <- traverse pat_shape cvis
-      let cvars = concatMap pat_vars cvis
-      if ckey == key && length cvars == nvars
+      let cslots = concatMap pat_slots cvis
+      if ckey == key && length cslots == nslots
         then do
-          (more_same, others) <- take_same k key nvars rest
-          pure ((cvars, (cand, csuf)) : more_same, others)
+          (more_same, others) <- take_same k key nslots rest
+          pure ((cslots, (cand, csuf)) : more_same, others)
         else pure ([], cand : rest)
 
     -- An earlier group whose prefix can overlap a later group must have an
@@ -634,20 +794,90 @@ splitInteriorForAllMatches arity ty group@(MG { mg_alts = L loc rows, mg_ext = e
     prefixes_overlap ps qs =
       length ps == length qs && and (zipWith shapes_overlap ps qs)
 
-    shapes_overlap ShapeWild _ = True
-    shapes_overlap _ ShapeWild = True
-    shapes_overlap ShapeVar _  = True
-    shapes_overlap _ ShapeVar  = True
-    shapes_overlap (ShapeCon c1 as1) (ShapeCon c2 as2) =
+    shapes_overlap ShapeLeaf _ = True
+    shapes_overlap _ ShapeLeaf = True
+    shapes_overlap ShapeBangLeaf _ = True
+    shapes_overlap _ ShapeBangLeaf = True
+    shapes_overlap (ShapeCon _ c1 as1) (ShapeCon _ c2 as2) =
       c1 == c2 && length as1 == length as2 && and (zipWith shapes_overlap as1 as2)
 
     pat_shape :: LPat GhcRn -> Maybe PrefixPatShape
-    pat_shape p = case unLoc (strip_w (retainedConPat p)) of
-      WildPat{} -> Just ShapeWild
-      VarPat{}  -> Just ShapeVar
-      ConPat { pat_con = L _ cn, pat_args = PrefixCon _ subs } ->
-        ShapeCon (unwrapUserRdr cn) <$> traverse pat_shape subs
-      _ -> Nothing
+    pat_shape = go False False
+      where
+        go has_as is_bang p = case unLoc (retainedConPat p) of
+          ParPat _ inner       -> go has_as is_bang inner
+          BangPat _ inner      -> go has_as True inner
+          AsPat _ _ inner      -> go True is_bang inner
+          XPat (HsPatExpanded _ inner) -> go has_as is_bang (noLocA inner)
+          WildPat{}            -> Just (if is_bang then ShapeBangLeaf else ShapeLeaf)
+          VarPat{}             -> Just (if is_bang then ShapeBangLeaf else ShapeLeaf)
+          ConPat { pat_con = L _ cn, pat_args = PrefixCon _ subs }
+            | not is_bang      -> ShapeCon has_as (unwrapUserRdr cn) <$> traverse pat_shape subs
+          _                    -> Nothing
+
+    pat_slots :: LPat GhcRn -> [[(SrcSpanAnnN, Name)]]
+    pat_slots = go []
+      where
+        go as_acc p = case unLoc (retainedConPat p) of
+          ParPat _ inner       -> go as_acc inner
+          BangPat _ inner      -> go as_acc inner
+          AsPat _ (L nloc nm) inner -> go ((nloc, nm) : as_acc) inner
+          XPat (HsPatExpanded _ inner) -> go as_acc (noLocA inner)
+          WildPat{}            -> [reverse as_acc]
+          VarPat _ (L nloc nm) -> [reverse ((nloc, nm) : as_acc)]
+          ConPat { pat_args = PrefixCon _ subs } ->
+            let con_as = [reverse as_acc | not (null as_acc)]
+            in con_as ++ concatMap pat_slots subs
+          _                    -> []
+
+    fill_vis_slots :: [Name] -> [LPat GhcRn] -> [LPat GhcRn]
+    fill_vis_slots _ [] = []
+    fill_vis_slots nms (p : ps)
+      | isVisArgLPat p =
+          let (nms', p') = fill_pat nms p
+          in p' : fill_vis_slots nms' ps
+      | otherwise = p : fill_vis_slots nms ps
+
+    fill_pat :: [Name] -> LPat GhcRn -> ([Name], LPat GhcRn)
+    fill_pat nms p@(L ploc _) = case unLoc (retainedConPat p) of
+      ParPat x inner ->
+        let (nms', inner') = fill_pat nms inner
+        in (nms', L ploc (ParPat x inner'))
+      BangPat x inner ->
+        let (nms', inner') = fill_pat nms inner
+        in (nms', L ploc (BangPat x inner'))
+      AsPat x (L nloc _) inner
+        | is_con_inner inner ->
+            case nms of
+              sh : rest ->
+                let (rest', inner') = fill_pat rest inner
+                in (rest', L ploc (AsPat x (L nloc sh) inner'))
+              [] -> ([], p)
+        | otherwise -> fill_pat nms inner
+      XPat (HsPatExpanded _ inner) -> fill_pat nms (L ploc inner)
+      WildPat{} -> case nms of
+        sh : rest -> (rest, L ploc (VarPat noExtField (L (l2l ploc) sh)))
+        []        -> ([], p)
+      VarPat{} -> case nms of
+        sh : rest -> (rest, L ploc (VarPat noExtField (L (l2l ploc) sh)))
+        []        -> ([], p)
+      cp@ConPat { pat_args = PrefixCon ty_args subs } ->
+        let (nms', subs') = fill_pats nms subs
+        in (nms', L ploc (cp { pat_args = PrefixCon ty_args subs' }))
+      _ -> (nms, p)
+      where
+        fill_pats ns [] = (ns, [])
+        fill_pats ns (q : qs) =
+          let (ns1, q')  = fill_pat ns q
+              (ns2, qs') = fill_pats ns1 qs
+          in (ns2, q' : qs')
+
+        is_con_inner q = case unLoc (retainedConPat q) of
+          ParPat _ i             -> is_con_inner i
+          AsPat _ _ i            -> is_con_inner i
+          XPat (HsPatExpanded _ i) -> is_con_inner (noLocA i)
+          ConPat{}               -> True
+          _                      -> False
 
     pat_vars :: LPat GhcRn -> [Name]
     pat_vars p = case unLoc (retainedConPat p) of
@@ -659,13 +889,6 @@ splitInteriorForAllMatches arity ty group@(MG { mg_alts = L loc rows, mg_ext = e
       VarPat _ (L _ nm)  -> [nm]
       ConPat { pat_args = PrefixCon _ subs } -> concatMap pat_vars subs
       _ -> []
-
-    strip_w (L _ (ParPat _ p))             = strip_w p
-    strip_w (L _ (BangPat _ p))            = strip_w p
-    strip_w (L _ (SigPat _ p _))           = strip_w p
-    strip_w (L _ (AsPat _ _ p))            = strip_w p
-    strip_w (L loc (XPat (HsPatExpanded _ p))) = strip_w (retainedConPat (L loc p))
-    strip_w p                              = p
 
 -- | Check source patterns against an expected retained function telescope.
 -- See Note [Checked retained lambdas].
@@ -709,18 +932,19 @@ tcRetainedMatches herald ctxt mctxt arity invis_pat_tys ty raw_matches = do
            ; let names = mkNameSet (map dataConName constructors)
            ; case mg_alts matches of
                L loc rows@(_ : _)
-                 | Just alternatives <- indexed_rows names rows -> do
+                 | Just (lead_invis, alternatives) <- indexed_rows names rows -> do
                      name <- newSysName (getOccName binder)
                      let pat = L loc (VarPat noExtField (noLocA name))
+                         outer_pats = lead_invis ++ [pat]
                          scrutinee = L loc (HsVar noExtField (noLocA (noUserRdr name)))
-                         outer = mkSimpleMatch (LamAlt LamSingle) (L loc [pat]) scrutinee
+                         outer = mkSimpleMatch (LamAlt LamSingle) (L loc outer_pats) scrutinee
                          check_case _ result = do
                            index <- tcLookupId name
                            tcEmitBindingUsage (singleUsageUE index)
                            cases <- tcIndexedCaseMatches index CaseAlt (Scaled (idMult index) (varType index))
                                       (matches { mg_alts = L loc alternatives }) result
                            return (L loc (HsCase CaseAlt (nlHsVar index) cases))
-                     tcRetainedVarMatches herald ctxt ty [pat] $ \pat_tys rhs_ty _ _ ->
+                     tcRetainedVarMatches herald ctxt ty outer_pats $ \pat_tys rhs_ty _ _ ->
                        tcMatches mctxt check_case (invis_pat_tys ++ pat_tys) rhs_ty
                          (matches { mg_alts = L loc [outer] })
                _ -> tc_retained_general gadt_cols matches }
@@ -728,8 +952,8 @@ tcRetainedMatches herald ctxt mctxt arity invis_pat_tys ty raw_matches = do
 
     tc_retained_general gadt_cols matches
       | arity >= 1
-      , not (has_function_binder ty)
-      , plain_visible_arrows arity ty
+      , all_fun_cols_are_vars matches
+      , plain_visible_arrows_with_req arity ty
       , let ret_or_gadt = nub (retained_columns 0 ty ++ gadt_cols)
       -- Nested patterns in retained columns are checked in place.
       -- TODO: the shapes below still lower to case trees whose generated
@@ -751,32 +975,31 @@ tcRetainedMatches herald ctxt mctxt arity invis_pat_tys ty raw_matches = do
                Nothing -> failWithTc (TcRnRetainedQuantificationError RetainedConstructorArguments) }
       | [source_column] <- filter (`elem` constructor_columns matches) (retained_columns 0 ty)
       , source_column > 0
-      = do { (wrap, (pat_tys, plan, rhs_ty)) <- tcRetainedConArgs herald ctxt arity ty
-           ; let visible = filter (isRetainedSourceArg . snd) (zip [0..] plan)
-           ; case drop source_column visible of
+      , all_fun_cols_are_vars matches
+      = tcRetainedConArgs herald ctxt arity ty $ \pat_tys plan rhs_ty ->
+          let visible = filter (isRetainedSourceArg . snd) (zip [0..] plan)
+          in case drop source_column visible of
                (column, RetainedConIndex index) : _
                  | isNativeIndexId index || isStrictRetainedRecordId index
-                 -> do { checked <- tcRetainedLaterMatches (column, index) invis_pat_tys
-                                     pat_tys plan rhs_ty matches
-                       ; return (wrap, checked) }
-               _ -> function_pattern_error }
-      | DepFunTy DepFunVisible callback _ <- coreFullView ty
-      , isNativeIndexFunctionId callback
-      , cols@(_ : _ : _) <- constructor_columns matches
-      = do { (wrap, (pat_tys, plan, rhs_ty)) <- tcRetainedConArgs herald ctxt arity ty
-           ; let visible = filter (isRetainedSourceArg . snd) (zip [0..] plan)
-                 lookup_col c = case drop c visible of
-                   (idx_col, RetainedConIndex idx) : _
-                     | isNativeIndexId idx || isStrictRetainedRecordId idx -> Just (idx_col, idx)
-                   _ -> Nothing
-           ; case traverse lookup_col cols of
+                 -> tcRetainedLaterMatches (column, index) invis_pat_tys
+                      pat_tys plan rhs_ty matches
+               _ -> function_pattern_error
+      | cols@(_ : _ : _) <- filter (`elem` constructor_columns matches) (retained_columns 0 ty)
+      , head cols > 0
+      , all_fun_cols_are_vars matches
+      = tcRetainedConArgs herald ctxt arity ty $ \pat_tys plan rhs_ty ->
+          let visible = filter (isRetainedSourceArg . snd) (zip [0..] plan)
+              lookup_col c = case drop c visible of
+                (idx_col, RetainedConIndex idx) : _
+                  | isNativeIndexId idx || isStrictRetainedRecordId idx -> Just (idx_col, idx)
+                _ -> Nothing
+          in case traverse lookup_col cols of
                Just mat_cols@(_ : _ : _) ->
-                 do { checked <- tcRetainedMatrixMatches False mat_cols
-                                   invis_pat_tys pat_tys plan rhs_ty matches
-                    ; return (wrap, checked) }
-               _ -> function_pattern_error }
+                 tcRetainedMatrixMatches False mat_cols
+                   invis_pat_tys pat_tys plan rhs_ty matches
+               _ -> function_pattern_error
       | has_function_binder ty
-      , not (one_variable_equation matches)
+      , not (all_fun_cols_are_vars matches)
       = function_pattern_error
       | otherwise
       = case unLoc (mg_alts matches) of
@@ -795,11 +1018,15 @@ tcRetainedMatches herald ctxt mctxt arity invis_pat_tys ty raw_matches = do
               tcRetainedVarGroupMatches herald ctxt mctxt arity invis_pat_tys ty matches
           _ | (case coreFullView ty of { DepFunTy DepFunVisible _ _ -> True; _ -> starts_with_req_then_retained ty })
             , arity >= 1 ->
-              do { (wrap, (pat_tys, plan, rhs_ty)) <- tcRetainedConArgs herald ctxt arity ty
-                 ; result <- tcRetainedConEntry invis_pat_tys pat_tys plan rhs_ty matches
-                 ; return (wrap, result) }
+              tcRetainedConArgs herald ctxt arity ty $ \pat_tys plan rhs_ty ->
+                tcRetainedConEntry invis_pat_tys pat_tys plan rhs_ty matches
             | otherwise -> failWithTc $
                 TcRnRetainedQuantificationError RetainedConstructorCoverage
+
+    leading_req_count :: Type -> Int
+    leading_req_count sigma = case coreFullView sigma of
+      ForAllTy _ (Bndr _ Required) body -> 1 + leading_req_count body
+      _                                 -> 0
 
     starts_with_req_then_retained sigma
       | ForAllTy _ (Bndr _ Required) body <- coreFullView sigma = req_body body
@@ -819,15 +1046,58 @@ tcRetainedMatches herald ctxt mctxt arity invis_pat_tys ty raw_matches = do
 
     -- See Note [Equations over an indexed retained argument].
     indexed_rows names rs
-      | Just con_rows <- traverse (indexed_row names) rs
-      = Just con_rows
-      | not (null (init rs))
-      , Just init_rows <- traverse (indexed_row names) (init rs)
-      , L loc row@Match { m_pats = L pats_loc [source] } <- last rs
-      , let pat = stripParPat source
-      , isRetainedVarPat pat
-      = Just (init_rows ++ [L loc (row { m_pats = L pats_loc [pat] })])
+      | Just parsed <- traverse split_invis rs
+      , let invis_cols = map fst parsed
+      , all null invis_cols
+        || (not (retainedCaseHasQuote (MG { mg_alts = noLocA rs, mg_ext = (Generated OtherExpansion SkipPmc, noAnn) }))
+            && same_len invis_cols
+            && all (all is_simple_invis_pat) invis_cols)
+      , let (lead_invis, vis_rows) = unify_invis parsed
+      = (lead_invis,) <$> match_vis_rows vis_rows
       | otherwise = Nothing
+      where
+        split_invis (L loc row@Match { m_pats = L pats_loc raw_pats })
+          | (invis_ps, [source]) <- span (not . isVisArgLPat) raw_pats
+          , isVisArgLPat source
+          = Just (invis_ps, L loc (row { m_pats = L pats_loc [source] }))
+        split_invis _ = Nothing
+
+        same_len []       = True
+        same_len (x : xs) = all (equalLength x) xs
+
+        is_simple_invis_pat (L _ (InvisPat _ (HsTP _ (L _ HsTyVar{}))))    = True
+        is_simple_invis_pat (L _ (InvisPat _ (HsTP _ (L _ HsWildCardTy{})))) = True
+        is_simple_invis_pat _ = False
+
+        invis_pat_nm (L _ (InvisPat _ (HsTP _ (L _ (HsTyVar _ _ (L _ wn)))))) = Just (unwrapUserRdr wn)
+        invis_pat_nm _ = Nothing
+
+        unify_invis [] = ([], [])
+        unify_invis parsed@((first_invis, _) : _)
+          | all (null . fst) parsed = ([], map snd parsed)
+          | otherwise =
+              let by_col = transpose (map fst parsed)
+                  chosen = [ fromMaybe (head col) (find (isJust . invis_pat_nm) col)
+                           | col <- by_col ]
+                  chosen_nms = map invis_pat_nm chosen
+                  ren_row (ips, r) =
+                    let ren = [ (old, tgt)
+                              | (ip, Just tgt) <- zip ips chosen_nms
+                              , Just old <- [invis_pat_nm ip]
+                              , old /= tgt ]
+                    in if null ren then r else renameRetainedMatch ren r
+              in (if null first_invis then [] else chosen, map ren_row parsed)
+
+        match_vis_rows vrs
+          | Just con_rows <- traverse (indexed_row names) vrs
+          = Just con_rows
+          | not (null (init vrs))
+          , Just init_rows <- traverse (indexed_row names) (init vrs)
+          , L loc row@Match { m_pats = L pats_loc [source] } <- last vrs
+          , let pat = stripParPat source
+          , isRetainedVarPat pat
+          = Just (init_rows ++ [L loc (row { m_pats = L pats_loc [pat] })])
+          | otherwise = Nothing
 
     indexed_row names (L loc row@Match { m_pats = L pats_loc [source] })
       | let pat = stripParPat source
@@ -842,6 +1112,11 @@ tcRetainedMatches herald ctxt mctxt arity invis_pat_tys ty raw_matches = do
     indexed_con_name (L _ (SigPat _ p _)) = indexed_con_name p
     indexed_con_name (L _ (ConPat { pat_con = L _ con })) = Just (unwrapUserRdr con)
     indexed_con_name _ = Nothing
+
+    plain_visible_arrows_with_req 0 _ = True
+    plain_visible_arrows_with_req n sigma = case coreFullView sigma of
+      ForAllTy _ (Bndr _ Required) body -> plain_visible_arrows_with_req (n - 1) body
+      _                                 -> plain_visible_arrows n sigma
 
     plain_visible_arrows 0 _ = True
     plain_visible_arrows n sigma = case coreFullView sigma of
@@ -860,12 +1135,14 @@ tcRetainedMatches herald ctxt mctxt arity invis_pat_tys ty raw_matches = do
                         [p | (col, p) <- zip [0 :: Int ..] (filter isVisArgLPat (hsLMatchPats r)), col `elem` ret_cols])
                rows
 
-    -- Detect multi-column retained matrices where column 0 mixes variables and
-    -- constructors across equations (e.g. stepPN a Zero / stepPN Zero (Succ b)),
-    -- routing them to Maranget specialization in 'desugarDepClauseTree'.
+    -- Detect multi-column matrices where column 0 is a retained index mixing
+    -- variables and constructors across equations (e.g. stepPN a Zero /
+    -- stepPN Zero (Succ b), or tgt x LeRefl / tgt (Succ n) LeStep), routing
+    -- them to Maranget specialization in 'desugarDepClauseTree'.
     has_mixed_matrix_wildcards :: [Int] -> MatchGroup GhcRn (LHsExpr GhcRn) -> Bool
     has_mixed_matrix_wildcards ret_cols gp@(MG { mg_alts = L _ rows })
-      | 0 : later@(_ : _) <- filter (`elem` constructor_columns gp) ret_cols
+      | 0 `elem` ret_cols
+      , 0 : later@(_ : _) <- constructor_columns gp
       , length rows >= 2
       , all unguarded_row rows
       , let vis_rs = map (filter isVisArgLPat . hsLMatchPats) rows
@@ -875,7 +1152,14 @@ tcRetainedMatches herald ctxt mctxt arity invis_pat_tys ty raw_matches = do
                 -> reverse rev_init
               _ -> vis_rs
             col0_pats = [p | ps <- non_fb, p : _ <- [ps]]
+            -- When no later constructor column is retained (only ordinary GADT
+            -- columns follow), tcRetainedConMatches already handles all-con
+            -- rows followed by trailing var rows via one shared fail join point
+            -- without cloning the trailing row across unreachable constructors.
+            has_var_before_con =
+              any isRetainedConPat (dropWhile (not . isRetainedVarPat) col0_pats)
       = any isRetainedVarPat col0_pats && any isRetainedConPat col0_pats
+        && (any (`elem` ret_cols) later || has_var_before_con)
       | otherwise = False
 
     has_multi_arg_indexed_gadt_matches :: [Int] -> [Int] -> MatchGroup GhcRn (LHsExpr GhcRn) -> Bool
@@ -884,14 +1168,9 @@ tcRetainedMatches herald ctxt mctxt arity invis_pat_tys ty raw_matches = do
         && all unguarded_row rows
         && not (null c_cols)
         && any (`elem` gadt_cols) c_cols
-        && not first_col_is_vanilla_retained
       where
         c_cols = constructor_columns gp
         _ = all_ret_cols
-        first_col_is_vanilla_retained = case coreFullView ty of
-          DepFunTy DepFunVisible b _ ->
-            (isNativeIndexId b || isStrictRetainedRecordId b) && (0 `elem` c_cols)
-          _ -> False
 
     function_pattern_error = failWithTc $ TcRnRetainedQuantificationError RetainedFunctionPatterns
 
@@ -923,10 +1202,12 @@ tcRetainedMatches herald ctxt mctxt arity invis_pat_tys ty raw_matches = do
       FunTy _ _ _ _ body -> has_function_binder body
       _ -> False
 
-    one_variable_equation :: MatchGroup GhcRn (LHsExpr GhcRn) -> Bool
-    one_variable_equation (MG { mg_alts = L _ [L _ (Match { m_pats = L _ pats })] })
-      = variable_retained_patterns ty (filter isVisArgLPat pats)
-    one_variable_equation _ = False
+    all_fun_cols_are_vars :: MatchGroup GhcRn (LHsExpr GhcRn) -> Bool
+    all_fun_cols_are_vars gp =
+      let fun_cols = matching_dep_columns isNativeIndexFunctionId 0 ty
+      in null fun_cols
+         || all (\r -> all (\c -> maybe True isRetainedVarPat (listToMaybe (drop c r))) fun_cols)
+                (visible_rows gp)
 
     variable_retained_patterns :: Type -> [LPat GhcRn] -> Bool
     variable_retained_patterns _ [] = True
@@ -946,12 +1227,8 @@ tcRetainedMatches herald ctxt mctxt arity invis_pat_tys ty raw_matches = do
       | DepFunTy DepFunVisible _ _ <- coreFullView ty
       = maybe False isRetainedConPat (listToMaybe (filter isVisArgLPat pats))
       | starts_with_req_then_retained ty
-      = maybe False isRetainedConPat (listToMaybe (dropWhile is_req_ty_pat (filter isVisArgLPat pats)))
+      = maybe False isRetainedConPat (listToMaybe (drop (leading_req_count ty) (filter isVisArgLPat pats)))
       | otherwise = False
-
-    is_req_ty_pat (L _ (ParPat _ p)) = is_req_ty_pat p
-    is_req_ty_pat (L _ EmbTyPat{})   = True
-    is_req_ty_pat _                  = False
 
 {- Note [Equations over an indexed retained argument]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -996,14 +1273,73 @@ noMotiveLexEnv :: MotiveLexEnv
 noMotiveLexEnv = (Nothing, [])
 
 data DepCaseSpec
-  = DepVarScrut  Bool Mult Id
+  = DepVarScrut  Bool Mult Id TcCoercionN TcType (Bag EvBind)
   | DepCallScrut Type Id [Type] Type (LHsExpr GhcTc)
 
 -- | Elaborate a checked dependent @case@ on a local variable through a shared
 -- motive telescope. See Note [Source retained case refinement].
 tcRetainedCase :: Bool -> Mult -> Id -> MatchGroup GhcRn (LHsExpr GhcRn) -> ExpRhoType
                -> TcM (Maybe (HsExpr GhcTc))
-tcRetainedCase dependent scrut_mult index = tcDependentCaseWithMotive (DepVarScrut dependent scrut_mult index)
+tcRetainedCase dependent scrut_mult index
+  = tcDependentCaseWithMotive (DepVarScrut dependent scrut_mult index (mkNomReflCo domain) domain emptyBag)
+  where
+    domain = varType index
+
+-- | Elaborate a checked dependent @case@ on a local variable whose domain
+-- normalises via a nominal coercion to a supported algebraic index domain.
+-- See Note [Normalising open-family dependent case scrutinees].
+tcRetainedCaseWithDomain
+  :: Bool -> Mult -> Id -> TcCoercionN -> TcType -> Bag EvBind
+  -> MatchGroup GhcRn (LHsExpr GhcRn) -> ExpRhoType
+  -> TcM (Maybe (HsExpr GhcTc))
+tcRetainedCaseWithDomain dependent scrut_mult index fam_co norm_domain ev_binds
+  = tcDependentCaseWithMotive (DepVarScrut dependent scrut_mult index fam_co norm_domain ev_binds)
+
+-- | Normalise a scrutinee variable's type to a supported algebraic or strict
+-- retained record domain via family axioms and lexical nominal Givens.
+-- Returns 'Nothing' when the type is already normalised or does not reduce to
+-- a supported domain.
+-- See Note [Normalising open-family dependent case scrutinees].
+tcNormaliseRetainedScrutineeDomain :: Id -> TcM (Maybe (TcCoercionN, TcType, Bag EvBind))
+tcNormaliseRetainedScrutineeDomain index = do
+  ty0 <- liftZonkM (zonkTcType (varType index))
+  if not (isNativeOpaqueValueType ty0)
+    then pure Nothing
+    else if isNativeIndexType ty0 || isStrictRetainedRecordType ty0
+      then pure (Just (mkNomReflCo ty0, ty0, emptyBag))
+      else case tcSplitTyConApp_maybe (coreFullView ty0) of
+        Just (tc, _) | isTypeFamilyTyCon tc -> do
+          ct_loc <- getCtLocM PatCheckOrigin Nothing
+          Reduction co1 ty1 <- runTcSEqualities (rewriteFamilyAxioms ct_loc ty0)
+          if isNativeIndexType ty1 || isStrictRetainedRecordType ty1
+            then pure (Just (co1, ty1, emptyBag))
+            else refine_with_givens ct_loc co1 ty1
+        _ -> pure Nothing
+  where
+    refine_with_givens ct_loc co1 ty1 = case tcSplitTyConApp_maybe (coreFullView ty1) of
+      Just (tc, args) | isTypeFamilyTyCon tc -> do
+        givens <- filter (nominal_eq . varType) <$> getLexicalGivens
+        if null givens
+          then pure Nothing
+          else do
+            let given_loc = mkGivenLoc (ctLocLevel ct_loc) (getSkolemInfo unkSkol) (ctLocEnv ct_loc)
+            (Reduction co2 ty2, ev_binds) <- runTcS $ do
+              solveSimpleGivens (mkGivens given_loc givens)
+              Reduction ca ty_mid <- rewriteTyConAppArgsNom ct_loc tc args
+              Reduction cf ty_end <- rewriteFamilyAxioms ct_loc ty_mid
+              pure (Reduction (mkTransCo ca cf) ty_end)
+            if not (ty1 `tcEqType` ty2)
+               && isNativeOpaqueValueType ty2
+               && (isNativeIndexType ty2 || isStrictRetainedRecordType ty2)
+              then pure (Just (mkTransCo co1 co2, ty2, evBindMapBinds ev_binds))
+              else pure Nothing
+      _ -> pure Nothing
+
+    nominal_eq p
+      | not (isFamFreeTy p) = False
+      | Just (Nominal, _, _) <- getEqPredTys_maybe p = True
+      | Just (cls, _) <- getClassPredTys_maybe p = cls == eqClass || cls == heqClass
+      | otherwise = False
 
 -- | Elaborate a checked dependent @case@ on an opaque call through a strict
 -- alias and shared motive telescope. See Note [Source opaque call refinement].
@@ -1045,9 +1381,11 @@ tcDependentCaseWithMotiveNorm
 tcDependentCaseWithMotiveNorm _ _ (MG { mg_alts = L _ [] }) = pure Nothing
 tcDependentCaseWithMotiveNorm spec (Check result_ty) matches@(MG { mg_alts = L loc alternatives }) =
   case spec of
-    DepVarScrut dependent scrut_mult index -> do
-      -- See Note [Kind-dependent variables of a dependent case].
-      let domain  = varType index
+    DepVarScrut dependent scrut_mult index fam_co domain ev_binds -> do
+      -- See Note [Kind-dependent variables of a dependent case] and
+      -- Note [Normalising open-family dependent case scrutinees].
+      let domain0    = varType index
+          has_fam_co = not (isReflCo fam_co)
           kind_dependent = mentionsKindDependentTyVar index
           depends ty = anyFreeVarsOfType (== index) ty && not (kind_dependent ty)
           dep_givens = filter (depends . varType) <$> getNativeGivens
@@ -1073,6 +1411,7 @@ tcDependentCaseWithMotiveNorm spec (Check result_ty) matches@(MG { mg_alts = L l
                 let retained_worker_ty ty = case coreFullView ty of
                       DepFunTy DepFunVisible b body ->
                         (varType b `eqType` domain
+                         || varType b `eqType` domain0
                          || (dependent && anyFreeVarsOfType (const True) (varType b)))
                         && anyFreeVarsOfType (== b) body
                       ForAllTy _ _ body
@@ -1111,15 +1450,26 @@ tcDependentCaseWithMotiveNorm spec (Check result_ty) matches@(MG { mg_alts = L l
                   else do
                     complete <- completeRetainedCaseRows domain alternatives
                     known <- if complete then hasRetainedApplication known_local_app matches else pure False
-                    if not known || retainedCaseHasQuote matches
+                    if not known
                       then pure False
                       else if dependent then pure True
                            else (&&) <$> (null . snd <$> dep_captures []) <*> (null <$> dep_givens)
       givens <- if dependent then dep_givens else pure []
       (resolved_nms0, captures) <- if dependent then dep_captures givens else pure ([], [])
       need_eqv <- if dependent then case_mentions kind_dependent else pure False
-      let explicit = dependent && (not (null captures) || not (null givens) || depends result_ty
-                                   || need_eqv)
+      let explicit0 = dependent && (not (null captures) || not (null givens) || depends result_ty
+                                    || need_eqv)
+          grhss_list = map (m_grhss . unLoc) alternatives
+      -- Trigger branch refinement when a branch type annotation names the
+      -- scrutinee, if the alternatives form a supported constructor match.
+      ty_ann <- if dependent && not explicit0
+                   && isLiftedTypeKind (typeKind result_ty)
+                   && not (retainedCaseHasQuote matches)
+                   && hasVarTypeAnnotation (idName index) grhss_list
+                then isJust <$> tryTcDiscardingErrs (pure Nothing)
+                       (Just <$> resolve_case_rows (Scaled (idMult index) domain) True True)
+                else pure False
+      let explicit = explicit0 || ty_ann
       application <- if explicit || not (isTauTy result_ty)
                         || not (isLiftedTypeKind (typeKind result_ty))
                         || anyFreeVarsOfType (const True) result_ty
@@ -1136,22 +1486,40 @@ tcDependentCaseWithMotiveNorm spec (Check result_ty) matches@(MG { mg_alts = L l
           resolved_nms <- if dependent then pure resolved_nms0 else lookup_case_names
           constructors <- resolve_case_rows (Scaled idx_mult domain) (not application) True
           motive_idx   <- newSysLocalId (occNameFS (getOccName index)) idx_mult domain
+          -- When the scrutinee domain needed zonking or family reduction,
+          -- zonk the index metadata and dependent types so TermVarTy kinds
+          -- match fam_co during motive substitution.
+          let need_zonk = has_fam_co || not (domain0 `eqType` domain)
+          (index_ty_var, result_ty_z, cap_tys_z, given_tys_z) <-
+            if need_zonk
+              then liftZonkM $ do
+                iz  <- zonkId index
+                rz  <- zonkTcType result_ty
+                czs <- mapM (zonkTcType . varType) captures
+                gzs <- mapM (zonkTcType . varType) givens
+                pure (iz, rz, czs, gzs)
+              else pure (index, result_ty, map varType captures, map varType givens)
           let in_scope = mkInScopeSetList
-                (motive_idx : tyCoVarsOfTypesList (result_ty : map varType (index : givens ++ captures)))
-              subst0   = Subst.mkIdSubst in_scope (unitVarEnv index (Var motive_idx))
-              used_as_idx v = any (anyFreeVarsOfType (== v)) (result_ty : map varType (captures ++ givens))
-              bind_cap scope v = do
+                (motive_idx : tyCoVarsOfCoList fam_co
+                  ++ tyCoVarsOfTypesList (result_ty_z : varType index_ty_var : given_tys_z ++ cap_tys_z))
+              motive_expr
+                | has_fam_co = Cast (Var motive_idx) (SubCo (mkSymCo fam_co))
+                | otherwise  = Var motive_idx
+              subst0   = Subst.mkIdSubst in_scope (unitVarEnv index motive_expr)
+              used_as_idx v = any (anyFreeVarsOfType (== v)) (result_ty_z : cap_tys_z ++ given_tys_z)
+              bind_cap scope (v, v_ty) = do
                 nm <- newSysName (nameOccName (idName v))
-                let sh = mkLocalId nm (idMult v) (Subst.substTy scope (varType v))
+                let sh = mkLocalId nm (idMult v) (Subst.substTy scope v_ty)
                 pure (extendIdSubstWithClone scope v sh, sh)
-          (cap_subst, shared) <- mapAccumLM bind_cap subst0 captures
+          (cap_subst, shared) <- mapAccumLM bind_cap subst0 (zip captures cap_tys_z)
           let generalize = Subst.substTy cap_subst
-          dictionaries <- newEvVars (map (generalize . varType) givens)
+          dictionaries <- newEvVars (map generalize given_tys_z)
           -- The scrutinee is equal to the motive index. Each branch gets this
           -- equality at its constructor.
           -- See Note [Kind-dependent variables of a dependent case].
+          let motive_cast = mkCastTy (TermVarTy motive_idx) (mkSymCo fam_co)
           eqv <- if need_eqv
-                 then Just <$> newEvVar (mkNomEqPred (TermVarTy index) (TermVarTy motive_idx))
+                 then Just <$> newEvVar (mkNomEqPred (TermVarTy index_ty_var) motive_cast)
                  else pure Nothing
           let all_dicts    = dictionaries ++ maybeToList eqv
               shared_names = map idName shared
@@ -1167,20 +1535,21 @@ tcDependentCaseWithMotiveNorm spec (Check result_ty) matches@(MG { mg_alts = L l
                              ++ map RetainedConDict all_dicts
           checked <- maybe id (const (withMotiveScrutinee index)) eqv $
                      tcRetainedConEntryWithEnv lex_env [] arg_tys plan
-                       (mkCheckExpType (if kind_dependent result_ty then result_ty
-                                        else generalize result_ty)) matches'
+                       (mkCheckExpType (if kind_dependent result_ty_z then result_ty_z
+                                        else generalize result_ty_z)) matches'
           mapM_ (\v -> tcEmitBindingUsage (scaleUE (idMult v) (singleUsageUE v))) captures
           -- The checked alternatives keep their contexts. LamCases makes
           -- the pattern-match checker treat them as case alternatives.
           -- See Note [Refuting absurd foreach branches via GADT indices].
           let fun     = HsLam noAnn LamCases checked
-              idx_arg = noLocA (HsVar noExtField (noLocA index))
+              idx_arg = noLocA (mkHsWrap (mkWpCastN fam_co) (HsVar noExtField (noLocA index)))
               args    = map (noLocA . HsVar noExtField . noLocA) captures
               applied = foldl' (\f a -> HsApp noExtField (noLocA f) a)
                                (HsApp noExtField (noLocA fun) idx_arg) args
               evidence = map (EvExpr . evId) givens
-                         ++ [evCoercion (mkNomReflCo (TermVarTy index)) | isJust eqv]
-          pure (Just (mkHsWrap (mkWpEvApps evidence) applied))
+                         ++ [evCoercion (mkNomReflCo (TermVarTy index_ty_var)) | isJust eqv]
+              ev_wrap  = if isEmptyBag ev_binds then idHsWrapper else mkWpLet (EvBinds ev_binds)
+          pure (Just (mkHsWrap (ev_wrap <.> mkWpEvApps evidence) applied))
 
     DepCallScrut call_ty fun indices domain scrut -> do
       let call_ids = filter (\v -> isId v && not (isCoVar v)) (tyCoVarsOfTypeList call_ty)
@@ -1208,78 +1577,132 @@ tcDependentCaseWithMotiveNorm spec (Check result_ty) matches@(MG { mg_alts = L l
               pure (Just (nm, v))
           _ -> pure Nothing
       let captures = nub (map snd resolved_caps)
+          -- Refine a complete case on a dependent call when a branch uses a
+          -- GADT or retained constructor and the result or a referenced local
+          -- mentions the call's variables (for example Sorted cmp (x : y : ys)
+          -- containing NotGT (cmp x y) inside SCons).
+          gadt_call_trigger = do
+            dflags <- getDynFlags
+            if not (isLiftedTypeKind (typeKind result_ty)
+                    && isTauTy result_ty
+                    && (isNativeIndexType domain || isStrictRetainedRecordType domain)
+                    && all (== Breakpoints) (ticks_passes (initTicksConfig dflags))
+                    && not (sccProfilingEnabled dflags)
+                    && not (retainedCaseHasQuote matches))
+              then pure False
+              else do
+                let nms = nameSetElemsStable (retainedCaseNames matches)
+                uses_gadt <- anyM is_indexed_con_name nms
+                if not uses_gadt
+                  then pure False
+                  else if null call_ids || any (\v -> anyFreeVarsOfType (== v) result_ty) call_ids
+                       then pure True
+                       else anyM (local_mentions_call_ids call_ids) nms
+          is_indexed_con_name nm
+            | isDataOcc (nameOccName nm) = do
+                mb_cl <- tryTcDiscardingErrs (pure Nothing) (Just <$> tcLookupGlobal nm)
+                pure $ case mb_cl of
+                  Just (AConLike (RealDataCon dc)) ->
+                    not (isVanillaDataCon dc) || not (null (dataConRepArgBinders dc))
+                  _ -> False
+            | otherwise = pure False
+          local_mentions_call_ids cids nm = do
+            thing <- tcLookupLcl_maybe nm
+            pure $ case thing of
+              Just (ATcId { tct_id = v })
+                | isLocalId v, not (isCoVar v)
+                -> any (\c -> anyFreeVarsOfType (== c) (varType v)) cids
+              _ -> False
       givens <- getNativeGivens >>= filterM (depends . varType)
       result_depends <- depends result_ty
       kind_trigger <- case_mentions kind_dependent
       let existing_trigger = not (null captures) || not (null givens) || kind_trigger
                              || result_depends || hasCallTypeAnnotation fun indices matches
-      metadata_trigger <- if existing_trigger || retainedCaseHasQuote matches
+      metadata_trigger <- if existing_trigger
                           then pure False
                           else do
                             complete <- completeRetainedCaseRows domain alternatives
                             if complete
-                              then hasRetainedApplication (namedCallWorkerApp domain depends) matches
+                              then do
+                                worker_hit <- hasRetainedApplication (namedCallWorkerApp domain depends) matches
+                                if worker_hit
+                                  then pure True
+                                  else gadt_call_trigger
                               else pure False
       if not (existing_trigger || metadata_trigger)
         then pure Nothing
-        else setSrcSpanA loc $ do
-          check_common_preconditions
-          constructors <- resolve_case_rows (Scaled ManyTy domain) False False
-          dflags <- getDynFlags
-          unless (all (== Breakpoints) (ticks_passes (initTicksConfig dflags))
-                  && not (sccProfilingEnabled dflags)) $
-            failWithTc (TcRnRetainedQuantificationError RetainedCallInstrumentation)
-          alias <- newSysLocalId (fsLit "call_index") ManyTy domain
-          proof <- newEvVar (mkNomEqPred (TermVarTy alias) call_ty)
-          let alias_co = mkSymCo (mkCoVarCo proof)
-              transport ty = do
-                Reduction fam_co fam_ty <- family_view ty
-                mkTransCo fam_co <$> tcRetainedCallCoercion call_ty alias_co fam_ty
-          result_co   <- if kind_dependent result_ty then pure (mkNomReflCo result_ty)
-                         else transport result_ty
-          capture_cos <- mapM (transport . varType) captures
-          given_cos   <- mapM (transport . varType) givens
-          motive_idx  <- newSysLocalId (fsLit "call_motive") ManyTy domain
-          let in_scope = mkInScopeSetList
-                (alias : motive_idx : tyCoVarsOfTypesList
-                  (call_ty : result_ty : map varType (givens ++ captures)))
-              subst0     = Subst.mkIdSubst in_scope (unitVarEnv alias (Var motive_idx))
-              generalize = Subst.substTy subst0 . pSnd . coercionKind
-          motive_proof     <- newEvVar (mkNomEqPred (TermVarTy motive_idx) call_ty)
-          old_dictionaries <- newEvVars (map generalize given_cos)
-          shared_names     <- mapM (newSysName . nameOccName . idName) captures
-          let dictionaries = motive_proof : old_dictionaries
-              aliases_of c = nub (idName c : [nm | (nm, u) <- resolved_caps, u == c])
-              lex_env      = (Nothing, [(aliases_of c, sh_nm) | (c, sh_nm) <- zip captures shared_names])
-              matches'     = prepare_motive_alts (Just (fun, indices)) False shared_names constructors
-              pat_tys      = map (mkCheckExpFunPatTy . Scaled ManyTy)
-                               (domain : map varType dictionaries ++ map generalize capture_cos)
-              plan         = RetainedConIndex motive_idx
-                             : map RetainedConDict dictionaries
-                             ++ map (const RetainedConValue) captures
-          checked <- tcRetainedConEntryWithEnv lex_env [] pat_tys plan
-                       (mkCheckExpType (generalize result_co)) matches'
-          strict <- xoptM LangExt.Strict
-          mapM_ (tcEmitBindingUsage . singleUsageUE) captures
-          let protect_row (L rloc row@(Match { m_pats = L ploc (first : rest) }))
-                = L rloc (row { m_pats = L ploc (first : map (noLocA . LazyPat noExtField) rest) })
-              protect_row row = row
-              checked' | strict, MG { mg_alts = L gloc rows } <- checked
-                       = checked { mg_alts = L gloc (map protect_row rows) }
-                       | otherwise = checked
-              motive     = HsLam noAnn LamCases checked'
-              alias_arg  = noLocA (HsVar noExtField (noLocA alias))
-              ev_args    = zipWith (\g co -> if isCoVar g
-                                             then evCoercion (mkCoCast (mkCoVarCo g) (mkSubCo co))
-                                             else evCast (Var g) (mkSubCo co))
-                                   givens given_cos
-              with_ev    = mkHsWrap (mkWpEvApps (evCoercion (mkCoVarCo proof) : ev_args))
-                             (HsApp noExtField (noLocA motive) alias_arg)
-              cap_args   = zipWith (\v co -> mkLHsWrapCo co (noLocA (HsVar noExtField (noLocA v))))
-                                   captures capture_cos
-              applied    = foldl' (\f a -> HsApp noExtField (noLocA f) a) with_ev cap_args
-              transported = mkHsWrapCo (mkSymCo result_co) applied
-          pure (Just (XExpr (NativeCaseAlias scrut alias proof result_ty (noLocA transported))))
+        else do
+          -- Record the source table before emitting NativeCaseAlias so
+          -- pruneUnusedIndexedLookups retains the local table and its owner's
+          -- SourceTableId, and reject rule-rewritten tables cleanly.
+          table_ok <- case call_ty of
+            TyConApp table args
+              | isJust (sourceTableTermOcc (nameOccName (tyConName table)))
+              -> if existing_trigger
+                   then True <$ setSrcSpanA loc (sourceTableFamilyAppUse table args)
+                   else tryTcDiscardingErrs (pure False)
+                          (True <$ setSrcSpanA loc (sourceTableFamilyAppUse table args))
+            _ -> pure True
+          if not table_ok
+            then pure Nothing
+            else setSrcSpanA loc $ do
+              check_common_preconditions
+              constructors <- resolve_case_rows (Scaled ManyTy domain) False False
+              dflags <- getDynFlags
+              unless (all (== Breakpoints) (ticks_passes (initTicksConfig dflags))
+                      && not (sccProfilingEnabled dflags)) $
+                failWithTc (TcRnRetainedQuantificationError RetainedCallInstrumentation)
+              alias <- newSysLocalId (fsLit "call_index") ManyTy domain
+              proof <- newEvVar (mkNomEqPred (TermVarTy alias) call_ty)
+              let alias_co = mkSymCo (mkCoVarCo proof)
+                  transport ty = do
+                    Reduction fam_co fam_ty <- family_view ty
+                    mkTransCo fam_co <$> tcRetainedCallCoercion call_ty alias_co fam_ty
+              result_co   <- if kind_dependent result_ty then pure (mkNomReflCo result_ty)
+                             else transport result_ty
+              capture_cos <- mapM (transport . varType) captures
+              given_cos   <- mapM (transport . varType) givens
+              motive_idx  <- newSysLocalId (fsLit "call_motive") ManyTy domain
+              let in_scope = mkInScopeSetList
+                    (alias : motive_idx : tyCoVarsOfTypesList
+                      (call_ty : result_ty : map varType (givens ++ captures)))
+                  subst0     = Subst.mkIdSubst in_scope (unitVarEnv alias (Var motive_idx))
+                  generalize = Subst.substTy subst0 . pSnd . coercionKind
+              motive_proof     <- newEvVar (mkNomEqPred (TermVarTy motive_idx) call_ty)
+              old_dictionaries <- newEvVars (map generalize given_cos)
+              shared_names     <- mapM (newSysName . nameOccName . idName) captures
+              let dictionaries = motive_proof : old_dictionaries
+                  aliases_of c = nub (idName c : [nm | (nm, u) <- resolved_caps, u == c])
+                  lex_env      = (Nothing, [(aliases_of c, sh_nm) | (c, sh_nm) <- zip captures shared_names])
+                  matches'     = prepare_motive_alts (Just (fun, indices)) False shared_names constructors
+                  pat_tys      = map (mkCheckExpFunPatTy . Scaled ManyTy)
+                                   (domain : map varType dictionaries ++ map generalize capture_cos)
+                  plan         = RetainedConIndex motive_idx
+                                 : map RetainedConDict dictionaries
+                                 ++ map (const RetainedConValue) captures
+              checked <- tcRetainedConEntryWithEnv lex_env [] pat_tys plan
+                           (mkCheckExpType (generalize result_co)) matches'
+              strict <- xoptM LangExt.Strict
+              mapM_ (tcEmitBindingUsage . singleUsageUE) captures
+              let protect_row (L rloc row@(Match { m_pats = L ploc (first : rest) }))
+                    = L rloc (row { m_pats = L ploc (first : map (noLocA . LazyPat noExtField) rest) })
+                  protect_row row = row
+                  checked' | strict, MG { mg_alts = L gloc rows } <- checked
+                           = checked { mg_alts = L gloc (map protect_row rows) }
+                           | otherwise = checked
+                  motive     = HsLam noAnn LamCases checked'
+                  alias_arg  = noLocA (HsVar noExtField (noLocA alias))
+                  ev_args    = zipWith (\g co -> if isCoVar g
+                                                 then evCoercion (mkCoCast (mkCoVarCo g) (mkSubCo co))
+                                                 else evCast (Var g) (mkSubCo co))
+                                       givens given_cos
+                  with_ev    = mkHsWrap (mkWpEvApps (evCoercion (mkCoVarCo proof) : ev_args))
+                                 (HsApp noExtField (noLocA motive) alias_arg)
+                  cap_args   = zipWith (\v co -> mkLHsWrapCo co (noLocA (HsVar noExtField (noLocA v))))
+                                       captures capture_cos
+                  applied    = foldl' (\f a -> HsApp noExtField (noLocA f) a) with_ev cap_args
+                  transported = mkHsWrapCo (mkSymCo result_co) applied
+              pure (Just (XExpr (NativeCaseAlias scrut alias proof result_ty (noLocA transported))))
   where
     -- Does the case use a value or a type variable whose type satisfies p,
     -- or is the result type such a type?
@@ -1301,8 +1724,6 @@ tcDependentCaseWithMotiveNorm spec (Check result_ty) matches@(MG { mg_alts = L l
       _                 -> False
 
     check_common_preconditions = do
-      when (retainedCaseHasQuote matches) $
-        failWithTc (TcRnRetainedQuantificationError RetainedCaseQuotation)
       unless (isLiftedTypeKind (typeKind result_ty)) $
         failWithTc (TcRnRetainedQuantificationError (RetainedResultKind result_ty))
 
@@ -1436,6 +1857,21 @@ through the interior forall split of a function equation, so this needs a
 second form of the motive. The per-branch assumption above is the rule of the
 thesis, and it is a smaller change.
 -}
+
+-- | Detect whether a renamed AST contains a type annotation naming @target@.
+hasVarTypeAnnotation :: Data a => Name -> a -> Bool
+hasVarTypeAnnotation target = go
+  where
+    go :: Data b => b -> Bool
+    go thing
+      | Just HsTypedBracket{}   <- (cast thing :: Maybe (HsExpr GhcRn)) = False
+      | Just HsUntypedBracket{} <- (cast thing :: Maybe (HsExpr GhcRn)) = False
+      | Just ty <- (cast thing :: Maybe (HsType GhcRn))
+      = target `elemNameSet` retainedCaseNames ty
+      | Just _ <- (cast thing :: Maybe Name)    = False
+      | Just _ <- (cast thing :: Maybe NameSet) = False
+      | Just _ <- (cast thing :: Maybe Type)    = False
+      | otherwise = or (gmapQ go thing)
 
 -- | Detect whether a renamed AST contains a type annotation spelling the exact
 -- checked opaque call @fun indices@.
@@ -1619,17 +2055,20 @@ hasRetainedApplication check thing
   where
     children = anyM id (gmapQ (hasRetainedApplication check) thing)
 
--- | Collect resolved names outside quotations and stored free-name sets.
+-- | Collect resolved names that are typechecked in a dependent case branch.
+-- Typed quotations and pending splices inside untyped quotations are typechecked
+-- in the branch environment; un-typechecked untyped quote bodies are skipped.
+-- See Note [Dependent case refinement and Template Haskell quotations].
 retainedCaseNames :: Data a => a -> NameSet
 retainedCaseNames thing
-  | Just HsTypedBracket{}   <- (cast thing :: Maybe (HsExpr GhcRn)) = emptyNameSet
-  | Just HsUntypedBracket{} <- (cast thing :: Maybe (HsExpr GhcRn)) = emptyNameSet
+  | Just (HsUntypedBracket ps _) <- (cast thing :: Maybe (HsExpr GhcRn))
+  = retainedCaseNames ps
   | Just name <- cast thing                                         = unitNameSet name
   | Just _ <- (cast thing :: Maybe NameSet)                         = emptyNameSet
   | Just _ <- (cast thing :: Maybe Type)                            = emptyNameSet
   | otherwise = unionNameSets (gmapQ retainedCaseNames thing)
 
--- | Detect quotations before lexical index or variable aliasing enters scope.
+-- | Detect quotations before SYB renaming rewrites a match group.
 retainedCaseHasQuote :: Data a => a -> Bool
 retainedCaseHasQuote = isJust . retainedMatchQuotation
 
@@ -1663,6 +2102,53 @@ retainedMatchQuotation thing
     is_quote HsUntypedBracket{} = True
     is_quote _                  = False
 
+-- | Find a quotation whose syntax mentions one of the renamed names.
+-- See Note [Dependent case refinement and Template Haskell quotations].
+retainedQuoteMentions :: Data a => NameSet -> a -> Maybe SrcSpan
+retainedQuoteMentions renamed
+  | isEmptyNameSet renamed = const Nothing
+  | otherwise              = go
+  where
+    go :: Data b => b -> Maybe SrcSpan
+    go thing
+      | Just (L loc expr) <- (cast thing :: Maybe (LHsExpr GhcRn))
+      , is_quote expr
+      = if any_name expr then Just (locA loc) else Nothing
+      | Just _ <- (cast thing :: Maybe Name)    = Nothing
+      | Just _ <- (cast thing :: Maybe NameSet) = Nothing
+      | Just _ <- (cast thing :: Maybe Type)    = Nothing
+      | otherwise = msum (gmapQ go thing)
+
+    is_quote :: HsExpr GhcRn -> Bool
+    is_quote HsTypedBracket{}   = True
+    is_quote HsUntypedBracket{} = True
+    is_quote _                  = False
+
+    any_name :: Data b => b -> Bool
+    any_name thing
+      | Just nm <- (cast thing :: Maybe Name)     = nm `elemNameSet` renamed
+      | Just fvs <- (cast thing :: Maybe NameSet) = not (isEmptyNameSet (fvs `intersectNameSet` renamed))
+      | Just _ <- (cast thing :: Maybe Type)      = False
+      | otherwise = or (gmapQ any_name thing)
+
+{- Note [Dependent case refinement and Template Haskell quotations]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+'tcDependentCaseWithMotive' refines branch bindings lexically through
+'MotiveLexEnv' (see Note [Source retained case refinement]) instead of
+rewriting branch ASTs with SYB. Consequently, quotations inside dependent
+case branches do not suffer AST name corruption:
+
+* 'retainedCaseNames' traverses 'HsTypedBracket' and the 'PendingRnSplice'
+  list of 'HsUntypedBracket' (which carries both explicit splices and implicit
+  cross-stage lifts) so captured locals mentioned inside quotations receive
+  branch-refined types in 'MotiveLexEnv'.
+* Un-typechecked untyped quote bodies (such as name quotes @''Int@) are
+  skipped by 'retainedCaseNames' and left untouched.
+* Paths that still perform SYB renaming ('renameRetainedMatch') across
+  constructor equations use 'retainedQuoteMentions' to reject only quotations
+  that actually mention a renamed binder, allowing unrelated quotations.
+-}
+
 {- Note [Source retained case refinement]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 'tcDependentCaseWithMotive' elaborates a dependent @case@ on a local variable
@@ -1681,6 +2167,36 @@ lexical 'MotiveLexEnv' around each branch's 'tcGRHSs':
   in 'TcLclEnv', preserving 'bind_fvs' and source spans without AST mutation.
 The checked motive lambda is then applied to @x@, the captured locals, and the
 enclosing Given evidence.
+-}
+
+{- Note [Normalising open-family dependent case scrutinees]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+A local variable bound by a polymorphic constructor pattern can have an
+unnormalized type-family domain, such as @p :: SCarrier (ProdSetoid a b)@
+where a type family instance reduces @SCarrier (ProdSetoid a b)@ to
+@(SCarrier a, SCarrier b)@. Its raw type is not yet an algebraic index
+domain, so 'isNativeIndexId' returns 'False'.
+
+'tcNormaliseRetainedScrutineeDomain' zonks the variable's type and reduces
+leading type-family applications with 'rewriteFamilyAxioms' (falling back to
+lexical nominal Givens when needed). When the reduced type @norm_dom@ is a
+supported algebraic index domain or strict retained record domain, the nominal
+coercion @fam_co :: dom0 ~N norm_dom@ bridges the motive and the scrutinee:
+
+1. The motive binder @motive_idx@ has type @norm_dom@.
+2. Motive abstraction replaces occurrences of @TermVarTy index@ in captures,
+   Givens, and the result type by @CastTy (TermVarTy motive_idx) (Sym fam_co)@
+   (represented in the substitution by @Cast (Var motive_idx) (SubCo (Sym fam_co))@).
+   Because @fam_co@ does not mention @motive_idx@, 'abstractNativeIndices'
+   transports that cast through each branch proof @motive_idx ~# 'K fields@.
+3. The motive is applied to @Cast (Var index) (SubCo fam_co)@. Its retained
+   argument index is @CastTy (TermVarTy index) fam_co@, so substituting
+   @motive_idx@ collapses @CastTy (CastTy (TermVarTy index) fam_co) (Sym fam_co)@
+   back to @TermVarTy index@ via 'mkCastTy'.
+4. Any lexical Given evidence bindings used by @fam_co@ wrap the whole motive
+   application via 'mkWpLet'.
+
+See Note [Nominal native index casts] in GHC.Core.
 -}
 
 {- Note [Source opaque call refinement]
@@ -1942,29 +2458,33 @@ isRetainedRuntimeArg RetainedConErasedType = False
 isRetainedRuntimeArg _ = True
 
 -- | Collect shared binders in telescope order without counting evidence as values.
+-- Run the continuation inside the skolem scope introduced by leading required
+-- @forall@ binders so their skolems do not escape 'matchExpectedFunTys'.
 tcRetainedConArgs :: ExpectedFunTyCtxt -> UserTypeCtxt -> Int -> Type
-                  -> TcM (HsWrapper, ([ExpPatType], [RetainedConArg], ExpRhoType))
+                  -> ([ExpPatType] -> [RetainedConArg] -> ExpRhoType -> TcM a)
+                  -> TcM (HsWrapper, a)
 tcRetainedConArgs herald ctxt = go [] []
   where
-    go acc argument_plan n ty
+    go acc argument_plan n ty thing_inside
       | (theta, tau) <- tcSplitPhiTy ty, not (null theta)
       = do { givens <- newEvVars theta
            ; let pat_tys = map (mkCheckExpFunPatTy . Scaled ManyTy . varType) givens
            ; (wrap, result) <- go (reverse pat_tys ++ acc)
-                (reverse (map RetainedConDict givens) ++ argument_plan) n tau
+                (reverse (map RetainedConDict givens) ++ argument_plan) n tau thing_inside
            ; let wrap' = case wrap of
                    WpCast co -> mkWpCastR (foldr (mkFunResCo Representational unmatchableDataConTy) co givens)
                    _ -> wrap
            ; return (wrap', result) }
       | n == 0
-      = return (idHsWrapper, (reverse acc, reverse argument_plan, mkCheckExpType ty))
+      = do { result <- thing_inside (reverse acc) (reverse argument_plan) (mkCheckExpType ty)
+           ; return (idHsWrapper, result) }
       | ForAllTy _ (Bndr _ Required) _ <- coreFullView ty
       , not (any isRetainedRuntimeArg argument_plan)
       = do { (wrap, (inner_wrap, result)) <- matchExpectedFunTys herald ctxt 1 (mkCheckExpType ty) $
                \pat_tys rhs_ty -> do
                  rhs_ty' <- readExpType rhs_ty
                  let plan_entries = [RetainedConErasedType | p <- pat_tys, isVisibleExpPatType p]
-                 go (reverse pat_tys ++ acc) (reverse plan_entries ++ argument_plan) (n - 1) rhs_ty'
+                 go (reverse pat_tys ++ acc) (reverse plan_entries ++ argument_plan) (n - 1) rhs_ty' thing_inside
            ; return (wrap <.> inner_wrap, result) }
       | ForAllTy _ binder _ <- coreFullView ty
       , isInvisibleForAllTyFlag (binderFlag binder)
@@ -1974,11 +2494,11 @@ tcRetainedConArgs herald ctxt = go [] []
            ; let index = mkLocalId name (idMult binder) (varType binder)
                  pat_ty = mkCheckExpFunPatTy (Scaled (idMult binder) (varType binder))
            ; (wrap, result) <- go (pat_ty : acc) (RetainedConIndex index : argument_plan) (n-1)
-                                  (applyTypeToArgs ty [Var index])
+                                  (applyTypeToArgs ty [Var index]) thing_inside
            ; return (liftRetainedLambdaWrap index wrap, result) }
       | FunTy { ft_af = af } <- coreFullView ty
       = do { (ma_co, arg_ty, rhs_ty) <- matchRetainedLambdaArrow herald (n, ty) ty
-           ; (wrap, result) <- go (mkCheckExpFunPatTy arg_ty : acc) (RetainedConValue : argument_plan) (n-1) rhs_ty
+           ; (wrap, result) <- go (mkCheckExpFunPatTy arg_ty : acc) (RetainedConValue : argument_plan) (n-1) rhs_ty thing_inside
            ; wrap' <- liftOrdinaryLambdaWrap af ma_co arg_ty rhs_ty wrap
            ; return (wrap', result) }
       | otherwise
@@ -1986,7 +2506,7 @@ tcRetainedConArgs herald ctxt = go [] []
                \pat_tys rhs_ty ->
                  do { rhs_ty <- readExpType rhs_ty
                     ; go (reverse pat_tys ++ acc)
-                         (map (const RetainedConValue) pat_tys ++ argument_plan) (n-1) rhs_ty }
+                         (map (const RetainedConValue) pat_tys ++ argument_plan) (n-1) rhs_ty thing_inside }
            ; unless (isIdHsWrapper wrap) $
                failWithTc (TcRnRetainedQuantificationError RetainedResultWrapper)
            ; return (wrap <.> inner_wrap, result) }
@@ -2082,11 +2602,10 @@ tcRetainedVarGroupMatches herald ctxt mctxt arity invis_pat_tys ty
                   | (Just shared_nm, p) <- zip shared_names vis_rpats
                   , (_, old_nm) <- pat_var_locs p
                   , old_nm /= shared_nm ]
-    unless (null renames) $
-      case retainedMatchQuotation rm of
-        Nothing -> pure ()
-        Just sp -> setSrcSpan sp $
-          failWithTc (TcRnRetainedQuantificationError RetainedConstructorQuotation)
+    case retainedQuoteMentions (mkNameSet (map fst renames)) rm of
+      Nothing -> pure ()
+      Just sp -> setSrcSpan sp $
+        failWithTc (TcRnRetainedQuantificationError RetainedConstructorQuotation)
     let rm1@(Match { m_pats = L ploc1 rpats1 }) = renameRetainedMatch renames rm
         rpats2 = rewrite_vis shared_names rpats1
     pure (L rloc (rm1 { m_pats = L ploc1 rpats2 }))
@@ -2288,9 +2807,28 @@ tcRetainedMatrixMatchesWithEnv lex_env is_split cols invis_pat_tys pat_tys plan 
 
     resolve index pat = setSrcSpanA (getLoc pat) $
       do { con <- tcRetainedConScaled (Scaled (idMult index) (varType index)) pat
-         ; (dc, fields) <- maybe pattern_error pure con
+         ; (dc, fields) <- maybe (refinement_error index) pure con
          ; nested <- nestedRetainedCons fields pat
          ; pure (dc, fields, nested) }
+
+    -- If a constructor of a type with retained constructors prevents any
+    -- refinement, name it. Otherwise the equations are the cause.
+    -- See Note [Opaque evidence for retained constructors] in GHC.Core.DataCon.
+    refinement_error index
+      | is_one_col
+      , let ty = varType index
+            cons = domain_cons index
+      , not (isNativeIndexType ty || isStrictRetainedRecordType ty)
+      , any (not . null . dataConRepArgBinders) cons
+      , dc : _ <- filter (not . refinable_con) cons
+      = failWithTc (TcRnRetainedQuantificationError
+                      (RetainedConstructorRefinement (dataConName dc) (getName (dataConTyCon dc))))
+      | otherwise = pattern_error
+      where
+        refinable_con dc
+          = isNativeOpaquePlainCon dc
+            || isNativeIndexedRetainedCon dc
+            || (null (dataConRepArgBinders dc) && isNativeIndexedGadtCon dc)
 
     constructors position (L match_loc match@(Match { m_grhss = grhss }))
       = setSrcSpanA match_loc $
@@ -2460,10 +2998,10 @@ checkRetainedRows (mb_motive_alias, capture_aliases) allow_linear allow_empty is
     value_alt drop_k shared ctxt ([(_, _, (_, fields))], L row_loc source@Match { m_pats = L pats_loc pats })
       | length pats >= drop_k
       = do { let names = [(idName own, idName common) | (own, common) <- zipEqual fields shared, own /= common]
-           ; case retainedMatchQuotation source of
-               Just sp | not (null names) -> setSrcSpan sp $
+           ; case retainedQuoteMentions (mkNameSet (map fst names)) source of
+               Just sp -> setSrcSpan sp $
                  failWithTc (TcRnRetainedQuantificationError RetainedConstructorQuotation)
-               _ -> pure ()
+               Nothing -> pure ()
            ; pure (L row_loc (renameRetainedMatch names
                      (source { m_ctxt = ctxt, m_pats = L pats_loc (drop drop_k pats) }))) }
     value_alt _ _ _ (_, L row_loc _) = setSrcSpanA row_loc argument_error
@@ -2554,11 +3092,10 @@ checkRetainedRows (mb_motive_alias, capture_aliases) allow_linear allow_empty is
            ; match@(Match { m_pats = L _ pats }) <-
                if is_split then split_second_col (drop 1 arg_cos) source_match else pure source_match
            ; names <- check_columns [column | (column, _, _) <- row] 0 plan (filter isVisArgLPat pats)
-           ; when (null row || not (null names)) $
-               case retainedMatchQuotation source_match of
-                 Nothing -> pure ()
-                 Just sp -> setSrcSpan sp $
-                   failWithTc (TcRnRetainedQuantificationError RetainedConstructorQuotation)
+           ; case retainedQuoteMentions (mkNameSet (map fst names)) source_match of
+               Nothing -> pure ()
+               Just sp -> setSrcSpan sp $
+                 failWithTc (TcRnRetainedQuantificationError RetainedConstructorQuotation)
            ; let refined_rt_domains = zipWith3 (\argument (Scaled mult ty) co ->
                                    Scaled mult (case argument of
                                      RetainedConValue -> pSnd (coercionKind co)
@@ -3084,7 +3621,11 @@ caseDependsOnIndex index expected matches = case expected of
             if dep_local
               then pure True
               else if idName index `elemNameSet` nms
-                then anyM dep_fun_name nm_list
+                then if isManyTy (idMult index)
+                        && hasVarTypeAnnotation (idName index)
+                             (map (m_grhss . unLoc) (unLoc (mg_alts matches)))
+                       then pure True
+                       else anyM dep_fun_name nm_list
                 else pure False
   Infer _ -> pure False
   where
@@ -3323,7 +3864,7 @@ mkDepJoinBinds dep_vars raw_preds res_ty fb_rhs = do
 -- See Note [Dependent clause-tree compilation with join points].
 compileDepClauseCols
   :: MatchGroupAnn
-  -> (LHsExpr GhcRn -> (LHsExpr GhcRn -> LHsExpr GhcRn) -> TcM (LHsExpr GhcRn))
+  -> (LHsExpr GhcRn -> (LHsExpr GhcRn -> LHsExpr GhcRn) -> MaybeT TcM (LHsExpr GhcRn))
   -> [(Name, Bool)]
   -> [(([LPat GhcRn], LHsExpr GhcRn), Bool)]
   -> Bool
@@ -3376,7 +3917,7 @@ compileDepClauseCols mg_ann mk_join ((v, can_alias) : vs) cur_rows has_outer_fb
            Nothing -> pure (build_case, total_uses)
            Just local_fb
              | total_uses <= 1 -> pure (const (build_case local_fb), 0)
-             | otherwise       -> (, 0) . const <$> liftMaybeT (mk_join local_fb build_case) }
+             | otherwise       -> (, 0) . const <$> mk_join local_fb build_case }
   where
     collect_var_and_as p = collectPatAsNames p ++ case unLoc (stripClausePatWrappers p) of
       VarPat _ (L _ nm) -> [nm]
@@ -3577,7 +4118,7 @@ desugarDepCaseAlts scrut_id raw_alts = do
                _ -> mzero }
       | otherwise = mzero
 
-    mk_untyped_join local_fb plug = do
+    mk_untyped_join local_fb plug = liftMaybeT $ do
       join_nm <- newSysName (mkVarOcc "dep_sub_join")
       let binds = HsValBinds noAnn (XValBindsLR (HsVBG [(NonRecursive, [genSimpleFunBind join_nm [nlWildPatName] local_fb])] []))
       pure (wrapGenSpan (genHsLet (wrapGenSpan binds) (plug (wrapGenSpan (genHsApps join_nm [genLHsVar (dataConName unitDataCon)])))))
@@ -3613,12 +4154,17 @@ desugarDepClauseTree mctxt arity ty group@(MG { mg_alts = L loc rows })
           col_has_con   = map (any (not . isRetainedVarPat)) col_pats_by_c
       arg_specs <- liftMaybeT $ zipWith3M choose_col_name [1 .. arity] col_pats_by_c (col_ty_infos arity ty)
       let (peeled_args, rhs_ty) = peel_dep_sig (zip arg_specs col_has_con) ty
+          has_leading_req = case coreFullView ty of
+            ForAllTy _ (Bndr _ Required) _ -> True
+            _                              -> False
           root_ids = [aid | (True, True, aid) <- peeled_args, anyFreeVarsOfType (== aid) rhs_ty]
           dep_vars = [(is_dep, aid) | not (null root_ids), (is_dep, _, aid) <- peeled_args
                                     , aid `elem` root_ids || anyFreeVarsOfType (`elem` root_ids) (varType aid)]
-          mk_join local_fb plug = do
-            (jb, jc) <- mkDepJoinBinds dep_vars [] rhs_ty local_fb
-            pure (wrapGenSpan (genHsLet (wrapGenSpan jb) (plug jc)))
+          mk_join local_fb plug
+            | has_leading_req = mzero
+            | otherwise = do
+                (jb, jc) <- liftMaybeT $ mkDepJoinBinds dep_vars [] rhs_ty local_fb
+                pure (wrapGenSpan (genHsLet (wrapGenSpan jb) (plug jc)))
       (plug_body, _) <- compileDepClauseCols (snd (mg_ext group)) mk_join arg_specs
                           [(r, has_hole (snd r)) | r <- parsed] False
       let vis_arg_pats = map (nlVarPat . fst) arg_specs

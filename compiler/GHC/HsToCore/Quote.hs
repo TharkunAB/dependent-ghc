@@ -38,7 +38,7 @@ import qualified GHC.Boot.TH.Syntax as TH
 
 import GHC.Hs
 import qualified GHC.Hs.Decls as HsDecls
-import GHC.Hs.Type (HsTypeGhcRnExt(HsTypeLetRn, HsTypeCaseAliasRn, HsTypeCaseRn, HsTypeLambdaQuoteRn), isTypeLetPairOcc)
+import GHC.Hs.Type (HsTypeGhcRnExt(HsTypeLetRn, HsTypeLetProductCheckRn, HsTypeCaseAliasRn, HsTypeCaseRn, HsTypeLambdaQuoteRn), typeLetProductCheckPrefix, typeLetQuoteOcc_maybe)
 import GHC.Hs.Decls.Overlap ( OverlapMode(..) )
 import GHC.Rename.HsType ( isInferredForEachBndr, splitForEachBndrModifiers )
 
@@ -1045,6 +1045,7 @@ rep_sig (L _   (TerminatingSig {}))  = notHandled ThTerminatingPragmas
 rep_sig (L _   (TotalSig {}))        = notHandled ThTotalPragmas
 rep_sig (L _   (PartialSig {}))      = notHandled ThPartialPragmas
 rep_sig (L _   (CoinductiveSig {}))  = notHandled ThCoinductivePragmas
+rep_sig (L _   (TrustedSig {}))      = notHandled ThTrustedPragmas
 rep_sig (L loc (CompleteMatchSig _ cls mty))
   = rep_complete_sig cls mty (locA loc)
 rep_sig d@(L _ (XSig {}))             = pprPanic "rep_sig IdSig" (ppr d)
@@ -1582,12 +1583,47 @@ repLTyAt tyki (L _ (XHsType (HsTypeCaseRn scrutinee rows))) = do
       rep2 typeCaseAltName [pat', rhs']
 repLTyAt _ (L loc (XHsType HsTypeCaseAliasRn{})) =
   notHandledL (locA loc) ThTypeCase
+-- See Note [Quoting product patterns in type lets].
+repLTyAt tyki (L _ (XHsType (HsTypeLetProductCheckRn (L _ con) arity rhs))) = do
+  u <- lift newUnique
+  let marker = mkSystemName u (mkTyVarOcc typeLetProductCheckPrefix)
+  platform <- getPlatform
+  con' <- lookupOcc con >>= repPromotedDataCon
+  arity_lit <- rep2 numTyLitName [mkIntegerExpr platform (toInteger arity)]
+  arity_ty <- repTLit arity_lit
+  MkC check_rhs <- repTapp con' arity_ty
+  addSimpleTyVarBinds FreshNamesOnly [marker] $ do
+    MkC name' <- lookupOcc marker
+    MkC rhs' <- repLTyAt tyki rhs
+    rep2 letTName [name', check_rhs, rhs']
 repLTyAt tyki (L _ (XHsType (HsTypeLetRn _ (L _ name) rhs body))) = do
   MkC rhs' <- repLTyAt tyki rhs
   addSimpleTyVarBinds FreshNamesOnly [name] $ do
     MkC name' <- lookupOcc name
     MkC body' <- repLTyAt tyki body
     rep2 letTName [name', rhs', body']
+
+{- Note [Quoting product patterns in type lets]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+A constructor pattern in a type let, such as @let (Con a b) = rhs in body@,
+splits during renaming into private @let@ bindings and an
+'HsTypeLetProductCheckRn' node that validates the constructor, arity, and
+scrutinee kind (see Note [Ordered type let bindings] in GHC.Hs.Type).
+
+Template Haskell has no dedicated AST constructor for 'HsTypeLetProductCheck'.
+To support quoting and splicing without changing the @template-haskell@ AST:
+
+1. 'repLTyAt' encodes @HsTypeLetProductCheckRn con arity rhs@ as
+   @LetT marker (AppT (PromotedT con) (LitT (NumTyLit arity))) rhs@ where
+   @marker@ is a fresh name with base 'typeLetProductCheckPrefix'.
+2. 'wrapGenSyms' maps the other private binders (@$type-let-pair:@,
+   @$type-let-product@, @$type-let-witness:@, @$type-let-split:@) through
+   'typeLetQuoteOcc_maybe' to valid Haskell base spellings while keeping
+   'typeLetProductCheckPrefix' untouched.
+3. 'GHC.ThToHs.cvtTypeKind' recognizes a 'TH.LetT' with
+   'typeLetProductCheckPrefix' and reconstructs 'HsTypeLetProductCheck',
+   so splicing runs the exact same constructor, arity, and kind checks.
+-}
 repLTyAt tyki (L _ (XHsType (HsTypeLambdaQuoteRn binders body))) = do
   let bndr_names = mapMaybe hsLTyVarLocName binders
   addSimpleTyVarBinds FreshNamesOnly (map unLoc bndr_names) $ do
@@ -2782,9 +2818,9 @@ wrapGenSyms binds body@(MkC b)
                       gensym_app (MkC (Lam id body')) }
 
     -- A splice checks the spelling of a fresh name. Use a valid spelling
-    -- for the private pair binder. Keep the original Name in DsMetaEnv.
-    quoteOcc name | isTypeLetPairOcc (occName name) = mkTyVarOcc "pair"
-                  | otherwise = occName name
+    -- for private type-let binders while keeping DsMetaEnv keyed by Name.
+    -- See Note [Quoting product patterns in type lets].
+    quoteOcc name = fromMaybe (occName name) (typeLetQuoteOcc_maybe (occName name))
 
 occNameLit :: OccName -> DsM (Core String)
 occNameLit name = coreStringLit (occNameFS name)

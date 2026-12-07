@@ -995,12 +995,22 @@ matchWrapper ctxt scrs (MG { mg_alts = L _ matches
                  pmcMatches origin (DsMatchContext ctxt locn) (map scaledThing arg_tys) new_vars matches
 
             -- When we're not doing PM checks on the match group,
-            -- we still need to propagate long-distance information.
-            -- See Note [Long-distance information in matchWrapper]
+            -- we still need to propagate long-distance information
+            -- (including GADT pattern evidence from skipped dependent dispatches).
+            -- See Note [Long-distance information in matchWrapper] and
+            -- Note [Pattern evidence in skipped match groups] in GHC.HsToCore.Pmc.
             else do { ldi_nablas <- getLdiNablas
-                    ; pure $ initNablasMatches ldi_nablas matches }
+                    ; if needToRunPmCheck dflags FromSource
+                      then initNablasMatchesWithPatEvs ldi_nablas matches
+                      else pure (initNablasMatches ldi_nablas matches) }
 
-        ; eqns_info   <- zipWithM mk_eqn_info matches matches_nablas
+        -- See Note [Coverage checking under total arguments] in GHC.HsToCore.Pmc.
+        ; assume_total <- dsAssumeTotalArgs
+        ; let total_arg_vars
+                | assume_total, isTotalArgMatchCtxt ctxt = new_vars
+                | otherwise                              = []
+        ; eqns_info   <- addDsTotalVars total_arg_vars $
+                         zipWithM mk_eqn_info matches matches_nablas
 
         -- See Note [Implicit absurd clauses of retained matches] in
         -- GHC.HsToCore.Pmc.Utils.
@@ -1031,6 +1041,10 @@ matchWrapper ctxt scrs (MG { mg_alts = L _ matches
       if requiresPMC orig
       then id
       else discardWarningsDs
+
+    isTotalArgMatchCtxt FunRhs{} = True
+    isTotalArgMatchCtxt LamAlt{} = True
+    isTotalArgMatchCtxt _        = False
 
 {- Note [Long-distance information in matchWrapper]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~

@@ -26,9 +26,6 @@ instance Diagnostic DsMessage where
   diagnosticMessage opts = \case
     DsUnknownMessage (UnknownDiagnostic f _ m)
       -> diagnosticMessage (f opts) m
-    DsRetainedPackagePatterns
-      -> mkSimpleDecorated $
-           text "Retained package matches require prefix patterns with bare variable retained fields and unrestricted multiplicity."
     DsLinearRetainedPackageRows
       -> mkSimpleDecorated $
            vcat [ text "These equations require separate matches of a linear retained package."
@@ -185,6 +182,8 @@ instance Diagnostic DsMessage where
                -> mkMsg "PARTIAL pragmas" empty
              ThCoinductivePragmas
                -> mkMsg "COINDUCTIVE pragmas" empty
+             ThTrustedPragmas
+               -> mkMsg "TRUSTED pragmas" empty
              ThNoUserInline
                -> mkMsg "NOUSERINLINE" empty
              ThTypeCase
@@ -280,20 +279,46 @@ instance Diagnostic DsMessage where
     DsNonTotalBinding name reason -> mkSimpleDecorated $
       text "Binding" <+> quotes (ppr name)
         <+> text "could not be verified as total:" <+> reason <> dot
-    DsAssumedTermination name assumed -> mkSimpleDecorated $
-      text "Binding" <+> quotes (ppr name)
-        <+> text "is total assuming TERMINATING"
-        <> (if null assumed
-            then empty
-            else space <> parens (pprWithCommas (quotes . ppr) assumed))
-        <> dot
+    DsAssumedTermination name assumed mb_reason -> mkSimpleDecorated $ case mb_reason of
+      Nothing ->
+        text "Binding" <+> quotes (ppr name)
+          <+> text "is total assuming TERMINATING"
+          <> (if null assumed
+              then empty
+              else space <> parens (pprWithCommas (quotes . ppr) assumed))
+          <> dot
+      Just reason ->
+        text "Binding" <+> quotes (ppr name)
+          <+> text "has a TERMINATING pragma, but could not be verified as total:"
+          <+> reason <> dot
+    DsAssumedTrusted subject assumed mb_reason -> mkSimpleDecorated $ case subject of
+      TrustedModule mod_nm ->
+        text "Module" <+> quotes (ppr mod_nm) <+> text "carries a TRUSTED pragma."
+      TrustedTyCon name ->
+        text "Datatype" <+> quotes (ppr name)
+          <+> text "is positive assuming TRUSTED"
+          <> (if null assumed
+              then empty
+              else space <> parens (pprWithCommas (quotes . ppr) assumed))
+          <> dot
+      TrustedBinding name -> case mb_reason of
+        Nothing ->
+          text "Binding" <+> quotes (ppr name)
+            <+> text "is total assuming TRUSTED"
+            <> (if null assumed
+                then empty
+                else space <> parens (pprWithCommas (quotes . ppr) assumed))
+            <> dot
+        Just reason ->
+          text "Binding" <+> quotes (ppr name)
+            <+> text "has a TRUSTED pragma, but could not be verified as total:"
+            <+> reason <> dot
     DsTotalPragmaFailed name reason -> mkSimpleDecorated $
       text "Binding" <+> quotes (ppr name)
         <+> text "has a TOTAL pragma, but could not be verified as total:" <+> reason <> dot
 
   diagnosticReason = \case
     DsUnknownMessage m          -> diagnosticReason m
-    DsRetainedPackagePatterns   -> ErrorWithoutFlag
     DsLinearRetainedPackageRows -> ErrorWithoutFlag
     DsRetainedInlinePragma{}    -> ErrorWithoutFlag
     DsEmptyEnumeration          -> WarningWithFlag Opt_WarnEmptyEnumerations
@@ -325,11 +350,11 @@ instance Diagnostic DsMessage where
     DsNonPositiveDatatype{}                     -> WarningWithFlag Opt_WarnNonPositiveDatatypes
     DsNonTotalBinding{}                         -> WarningWithFlag Opt_WarnNonTotalBindings
     DsAssumedTermination{}                      -> WarningWithFlag Opt_WarnTerminatingPragmas
+    DsAssumedTrusted{}                          -> WarningWithFlag Opt_WarnTrustedPragmas
     DsTotalPragmaFailed{}                       -> ErrorWithoutFlag
 
   diagnosticHints = \case
     DsUnknownMessage m          -> diagnosticHints m
-    DsRetainedPackagePatterns   -> noHints
     DsLinearRetainedPackageRows -> noHints
     DsRetainedInlinePragma{}    -> noHints
     DsEmptyEnumeration          -> noHints
@@ -367,6 +392,7 @@ instance Diagnostic DsMessage where
     DsNonPositiveDatatype{}                     -> noHints
     DsNonTotalBinding{}                         -> noHints
     DsAssumedTermination{}                      -> noHints
+    DsAssumedTrusted{}                          -> noHints
     DsTotalPragmaFailed{}                       -> noHints
 
   diagnosticCode = constructorCode @GHC

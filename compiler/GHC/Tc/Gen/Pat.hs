@@ -1506,7 +1506,6 @@ tcDataConPatWithIndex index (L con_span con_name) data_con pat_ty_scaled
             if has_rep_binders
             then setSrcSpanA con_span $
               do { unless (all isTyVar ex_tvs
-                           && (not (dataConHasRetainedResult data_con) || (null ex_tvs && null theta))
                            && rep_binders `equalLength` arg_tys
                            && not (pe_lazy penv) && not (inPatBind penv)) bad_pkg_pat
                  ; unless (null ex_tvs && null eq_spec && null theta
@@ -1571,18 +1570,78 @@ tcDataConPatWithIndex index (L con_span con_name) data_con pat_ty_scaled
                 = tcConValArgs con_like tys penv pats $
                     tcConTyArgs tenv penv (concatMap snd late_ty_args) action
 
+              -- Check the branch under the proof scrut ~ K args fields, when
+              -- the actual fields give a well-kinded promoted constructor.
+              -- The binders before the fields come first.
+              -- See Note [Native indexed branch evidence] in GHC.Core.
+              indexed_body scrut prior names = do
+                fields <- traverse tcLookupId names
+                actual <- traverse zonk_field fields
+                rep_tys <- liftZonkM (zonkTcTypes ctxt_res_tys)
+                let rep_domain = mkTyConApp tycon rep_tys
+                case nativeIndexedCon_maybe rep_domain data_con (prior ++ actual) of
+                  Just con
+                    | typeKind con `eqType` varType scrut -> do
+                        proof <- newEvVar (mkNomEqPred (TermVarTy scrut) con)
+                        -- Scope proof_binds over the entire branch
+                        -- (where bindings, guards, and RHSs) via cpt_ordered_binds.
+                        (proof_binds, result) <- checkConstraints skol [] [proof] (thing_inside (Just proof))
+                        return (Just (proof, proof_binds), result)
+                  _ -> (Nothing,) <$> thing_inside Nothing
+
+              -- Check a retained constructor branch under its proof, assembling
+              -- worker-order binders (interleaved telescope CoVars and trailing
+              -- EqSpec CoVars) before reconstructing the promoted constructor.
+              -- See Note [Opaque evidence for retained constructors] in GHC.Core.DataCon.
+              indexed_rep_body scrut names all_givens = do
+                let tele = dataConTeleBndrs data_con
+                    (tele_evs, eq_evs) = splitAt (count (not . isTyVar . ctb_var) tele) all_givens
+                fields <- traverse tcLookupId names
+                actual <- traverse zonk_field fields
+                tele_zonked <- traverse zonk_field tele_evs
+                eq_zonked   <- traverse zonk_field eq_evs
+                let worker_binders
+                      = ex_tvs'
+                        ++ interleaveAt (zip (map ctb_after tele) tele_zonked) actual
+                        ++ eq_zonked
+                rep_tys <- liftZonkM (zonkTcTypes ctxt_res_tys)
+                let rep_domain = mkTyConApp tycon rep_tys
+                case nativeIndexedCon_maybe rep_domain data_con worker_binders of
+                  Just con
+                    | typeKind con `eqType` varType scrut -> do
+                        proof <- newEvVar (mkNomEqPred (TermVarTy scrut) con)
+                        -- Scope proof_binds over the entire branch
+                        -- (where bindings, guards, and RHSs) via cpt_ordered_binds.
+                        (proof_binds, result) <- checkConstraints skol [] [proof] (thing_inside (Just proof))
+                        return (Just (proof, proof_binds), result)
+                  _ -> (Nothing,) <$> thing_inside Nothing
+
         ; (early_wrap, cpt_tvs', cpt_dicts', ev_binds, ordered_binds, arg_pats', res) <-
             tcConTyArgs tenv penv univ_ty_args $
             if has_rep_binders
             then setSrcSpanA con_span $
-              do { let PrefixCon ann pats = val_arg_pats
-                       check_rep = tc_rep_fields late_ty_args mc tenv [] 1 (zipEqual rep_binders arg_tys) pats
+              do { let PrefixCon ann raw_pats = val_arg_pats
+                 -- See Note [Opaque evidence for retained constructors] in GHC.Core.DataCon.
+                 ; (pats, rep_end, has_indexed) <- case index of
+                     Just scrut
+                       | isIdHsWrapper wrap
+                       , null ex_tvs && null theta
+                       , isNativeIndexedGadtCon data_con
+                       , Just prepare <- traverse indexed_field raw_pats
+                       -> do { (names, named_pats) <- mapAndUnzipM id prepare
+                             ; return (named_pats, indexed_rep_body scrut names, not (null names)) }
+                     _ -> return (raw_pats, const ((Nothing,) <$> thing_inside Nothing), False)
+                 ; when has_indexed $ tcSubMult (pe_orig penv) ManyTy pat_mult
+                 ; let rep_mult  = if has_indexed then ManyTy else pat_mult
+                       check_rep = tc_rep_fields rep_mult rep_end late_ty_args mc tenv [] 1
+                                     (zipEqual rep_binders arg_tys) pats
                  ; if null ex_tvs' && null theta
                    then do { (pats', (givens, late_tvs, groups, binds, r)) <- check_rep
                            -- Telescope coercions between fields need ordered groups.
                            -- See Note [Constructor telescope after the fields] in GHC.Core.DataCon.
                            ; let (end_binds, ordered)
                                    | null groups = (binds, [])
+                                   | EvBinds{} <- binds, isEmptyTcEvBinds binds = (emptyTcEvBinds, groups)
                                    | otherwise   = (emptyTcEvBinds, groups ++ [(length rep_binders, binds)])
                            ; pure (idHsWrapper, late_tvs, givens, end_binds, ordered, PrefixCon ann pats', r) }
                    else do { when (any isEqClassPred theta) warnMonoLocalBinds
@@ -1639,20 +1698,8 @@ tcDataConPatWithIndex index (L con_span con_name) data_con pat_ty_scaled
               -- See Note [Native indexed branch evidence] in GHC.Core.
               ; let check_body = case indexed_fields of
                       Just (scrut, names) -> do
-                        fields <- traverse tcLookupId names
-                        actual <- traverse zonk_field fields
                         given_zonked <- traverse zonk_field given
-                        rep_tys <- liftZonkM (zonkTcTypes ctxt_res_tys)
-                        let rep_domain = mkTyConApp tycon rep_tys
-                        case nativeIndexedCon_maybe rep_domain data_con (ex_tvs' ++ given_zonked ++ actual) of
-                          Just con
-                            | typeKind con `eqType` varType scrut -> do
-                                proof <- newEvVar (mkNomEqPred (TermVarTy scrut) con)
-                                -- Scope proof_binds over the entire branch
-                                -- (where bindings, guards, and RHSs) via cpt_ordered_binds.
-                                (proof_binds, result) <- checkConstraints skol [] [proof] (thing_inside (Just proof))
-                                return (Just (proof, proof_binds), result)
-                          _ -> (Nothing,) <$> thing_inside Nothing
+                        indexed_body scrut (ex_tvs' ++ given_zonked) names
                       Nothing -> (Nothing,) <$> thing_inside Nothing
               ; (ew, eb, ob, ap', (extra_proof_info, r)) <- case source_order of
                   OrderedConArgs (_ : groups) -> do
@@ -1720,6 +1767,7 @@ tcDataConPatWithIndex index (L con_span con_name) data_con pat_ty_scaled
 
     zonk_field field = setIdType field <$> liftZonkM (zonkTcType (idType field))
 
+    -- See Note [Retained constructor patterns are prefix].
     split_rep_args rep_binders (InfixCon _ left right) =
       split_rep_args rep_binders (PrefixCon noExtField [left, right])
     split_rep_args rep_binders (PrefixCon ann raw_pats) =
@@ -1834,9 +1882,13 @@ tcDataConPatWithIndex index (L con_span con_name) data_con pat_ty_scaled
     -- A telescope coercion between fields scopes over the later fields. Its
     -- group records the number of fields before it.
     -- See Note [Constructor telescope after the fields] in GHC.Core.DataCon.
-    tc_rep_fields tps _ subst _ pos [] []
+    tc_rep_fields _ end tps _ subst _ pos [] []
       | null end_tvs, null end_preds, null result_proofs
-      = do { r <- thing_inside Nothing; pure ([], ([], [], [], emptyTcEvBinds, r)) }
+      = do { (proof, r) <- end []
+           ; let (givens, groups) = case proof of
+                   Just (p, pb) -> ([p], [(pos - 1, pb)])
+                   Nothing      -> ([], [])
+           ; pure ([], (givens, [], groups, emptyTcEvBinds, r)) }
       | otherwise
       = do { let mc = case pe_ctxt penv of { LamPat c -> c; LetPat {} -> PatBindRhs }
            ; skol <- mkSkolemInfo (PatSkol (RealDataCon data_con) mc)
@@ -1844,15 +1896,21 @@ tcDataConPatWithIndex index (L con_span con_name) data_con pat_ty_scaled
            ; tele_givens <- newEvVars (substTheta subst' end_preds)
            ; (_, proof_givens) <- freshenCoVarBndrsX subst' result_proofs
            ; let givens = tele_givens ++ proof_givens
-           ; (binds, r) <- checkConstraints (getSkolemInfo skol) tvs givens $
-                             tcConTyArgs subst' penv (tele_ty_pats tps (pos - 1)) (thing_inside Nothing)
-           ; pure ([], (givens, tvs, [], binds, r)) }
+           ; (binds, (proof, r)) <- checkConstraints (getSkolemInfo skol) tvs givens $
+                                      tcConTyArgs subst' penv (tele_ty_pats tps (pos - 1)) $
+                                        if null end_tvs && null result_proofs
+                                          then end givens
+                                          else (Nothing,) <$> thing_inside Nothing
+           ; let (end_binds, extra_givens, extra_groups) = case proof of
+                   Just (p, pb) -> (emptyTcEvBinds, [p], [(pos - 1, binds), (pos - 1, pb)])
+                   Nothing      -> (binds, [], [])
+           ; pure ([], (givens ++ extra_givens, tvs, extra_groups, end_binds, r)) }
       where
         (_, _, eq_spec, _, _, _) = dataConFullSig data_con
         (end_tvs, tele_end) = tele_at (pos - 1)
         result_proofs = dataConRetainedResultProofs data_con
         end_preds = tele_end ++ [ pred_ty | null result_proofs, pred_ty <- eqSpecPreds eq_spec ]
-    tc_rep_fields tps mc subst refs pos args pats
+    tc_rep_fields rep_mult end tps mc subst refs pos args pats
       | not (null args)
       , (tvs0, preds) <- tele_at (pos - 1)
       , not (null tvs0 && null preds)
@@ -1862,9 +1920,9 @@ tcDataConPatWithIndex index (L con_span con_name) data_con pat_ty_scaled
            ; (binds, (pats', (later, later_tvs, groups, end_binds, r))) <-
                checkConstraints (getSkolemInfo skol) tvs givens $
                  tcConTyArgs subst' penv (tele_ty_pats tps (pos - 1)) $
-                 tc_rep_field tps mc subst' refs pos args pats
+                 tc_rep_field rep_mult (\later_ev -> end (givens ++ later_ev)) tps mc subst' refs pos args pats
            ; pure (pats', (givens ++ later, tvs ++ later_tvs, (pos - 1, binds) : groups, end_binds, r)) }
-      | otherwise = tc_rep_field tps mc subst refs pos args pats
+      | otherwise = tc_rep_field rep_mult end tps mc subst refs pos args pats
 
     -- The type patterns of the telescope type binders after n fields.
     tele_ty_pats tps n = fromMaybe [] (lookup n tps)
@@ -1873,18 +1931,18 @@ tcDataConPatWithIndex index (L con_span con_name) data_con pat_ty_scaled
     tele_at n = ( [v | ConTeleBndr p v _ <- dataConTeleBndrs data_con, p == n, isTyVar v]
                 , [varType v | ConTeleBndr p v _ <- dataConTeleBndrs data_con, p == n, not (isTyVar v)] )
 
-    tc_rep_field tps mc subst refs pos ((Nothing, arg_ty) : args) (pat : pats)
+    tc_rep_field rep_mult end tps mc subst refs pos ((Nothing, arg_ty) : args) (pat : pats)
       = setSrcSpanA (getLoc pat) $
-        do { let orig_ty = scaleScaled (scaledMult pat_ty_scaled) (substScaledTy subst arg_ty)
+        do { let orig_ty = scaleScaled rep_mult (substScaledTy subst arg_ty)
            ; co <- refine_rep_type (isRetainedVarPat pat) refs (scaledThing orig_ty)
            ; let scaled_ty = Scaled (scaledMult orig_ty) (pSnd (coercionKind co))
                  wrap_pat (L loc checked) = L loc (mkHsWrapPat (mkWpCastN co) checked (scaledThing orig_ty))
            ; (pat', (pats', r)) <- tcConArg (RealDataCon data_con) penv (pos, pat, scaled_ty) $
-                                     tc_rep_fields tps mc subst refs (pos + 1) args pats
+                                     tc_rep_fields rep_mult end tps mc subst refs (pos + 1) args pats
            ; pure (wrap_pat pat' : pats', r) }
-    tc_rep_field tps mc subst refs pos ((Just template, arg_ty) : args) (pat : pats)
+    tc_rep_field rep_mult end tps mc subst refs pos ((Just template, arg_ty) : args) (pat : pats)
       = setSrcSpanA (getLoc pat) $
-        do { let orig_ty = scaleScaled (scaledMult pat_ty_scaled) (substScaledTy subst arg_ty)
+        do { let orig_ty = scaleScaled rep_mult (substScaledTy subst arg_ty)
                  as_pat  = split_alias pat
            ; mb_field <- bind_rep_leaf id pat
            ; name <- case mb_field of
@@ -1897,7 +1955,7 @@ tcDataConPatWithIndex index (L con_span con_name) data_con pat_ty_scaled
            ; case mb_field of
                Just (_, field) ->
                  do { (pat', (pats', r)) <- tcConArg (RealDataCon data_con) penv (pos, field, orig_ty) $
-                                              tc_rep_fields tps mc subst' refs (pos + 1) args pats
+                                              tc_rep_fields rep_mult end tps mc subst' refs (pos + 1) args pats
                     ; pure (pat' : pats', r) }
                Nothing ->
                  do { unless (isNativeIndexId idx) $
@@ -1908,9 +1966,9 @@ tcDataConPatWithIndex index (L con_span con_name) data_con pat_ty_scaled
                             -- The kind of a later telescope type binder can mention the
                             -- field, also when the pattern does not name it: MkIx Z @t q.
                             tcExtendIdEnv [idx] $
-                            tc_rep_fields tps mc subst' (refs ++ new_refs) (pos + 1) args pats
+                            tc_rep_fields rep_mult end tps mc subst' (refs ++ new_refs) (pos + 1) args pats
                     ; pure (pat' : pats', r) } }
-    tc_rep_field _ _ _ _ _ _ _ = bad_pkg_pat
+    tc_rep_field _ _ _ _ _ _ _ _ _ = bad_pkg_pat
 
     tc_rep_con_field
       :: HsMatchContextRn -> ConLike -> Int -> Maybe (LocatedN Name) -> Id -> LPat GhcRn
@@ -2074,6 +2132,25 @@ McBride & McKinna 2006; Cockx, Devriese & Piessens, ICFP 2014; GHC Proposal
    families (checking constrained family domains and rewriting family-free
    arguments under lexical nominal Givens when stuck) so a closed or open type
    family returning a dependent package matches directly.
+-}
+
+{- Note [Retained constructor patterns are prefix]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+The typechecker gives each pattern of a retained constructor in prefix form,
+with one pattern for each source field. A constructor is retained when its
+'dataConRepArgBinders' list is not empty. 'tcDataConPatWithIndex' uses this
+test, and the desugarer uses the same test.
+
+'split_rep_args' changes an infix pattern to prefix form. It changes a record
+pattern to prefix form, or reports RetainedRecordPatternOrder. It reports
+RetainedPackagePattern for every other form. Both successful paths build
+PrefixCon. 'check_con_pat_arity' makes sure that there is one pattern for
+each source field.
+
+The desugarer relies on this invariant. 'desugarConPatOut' in
+GHC.HsToCore.Pmc.Desugar and 'matchOneConLike' in GHC.HsToCore.Match.Constructor
+panic if a retained pattern is not in prefix form, or if its patterns do not
+fit the field telescope.
 -}
 
 {- Note [Wrappers of retained constructor patterns]
@@ -2457,19 +2534,28 @@ tcPatSynPat (L con_span con_name) pat_syn pat_ty penv arg_pats thing_inside
 
         ; traceTc "checkConstraints {" Outputable.empty
         ; prov_dicts' <- newEvVars prov_theta'
-        ; (ev_binds, (val_arg_pats', res))
+        ; let late_steps = psLateSteps pat_syn
+              (early_prov_dicts', late_prov_dicts') = splitPatSynProvided late_steps prov_dicts'
+        ; (ev_binds, (val_arg_pats', ordered_binds, res))
              <- -- See Note [Type applications in patterns] (W4)
-                tcConTyArgs tenv penv univ_ty_args                             $
-                checkConstraints (getSkolemInfo skol_info) ex_tvs' prov_dicts' $
-                tcConTyArgs tenv penv ex_ty_args                               $
-                case psLateBndrGroups pat_syn of
-                  [] -> tcConValArgs con_like arg_tys_scaled penv val_arg_pats thing_inside
-                  groups -> do
-                    let ordered = concatMap (\(n, m) -> [ConValueArgs n, ConTypeArgs m]) groups
-                          ++ [ConValueArgs (length arg_tys_scaled - sum (map fst groups))]
-                    (pats, _, result) <- tcOrderedConArgs con_like penv tenv
-                      (getSkolemInfo skol_info) ordered arg_tys_scaled val_arg_pats late_ty_args [] thing_inside
-                    pure (pats, result)
+                tcConTyArgs tenv penv univ_ty_args                                   $
+                checkConstraints (getSkolemInfo skol_info) ex_tvs' early_prov_dicts' $
+                tcConTyArgs tenv penv ex_ty_args                                     $
+                case late_steps of
+                  [] -> do
+                    (pats, result) <- tcConValArgs con_like arg_tys_scaled penv val_arg_pats thing_inside
+                    pure (pats, [], result)
+                  steps -> do
+                    let trailing_vals = length arg_tys_scaled - sum [n | PatSynLateVal n <- steps]
+                        ordered = map step_to_group steps
+                               ++ [ConValueArgs trailing_vals | trailing_vals > 0]
+                        step_to_group (PatSynLateVal n)  = ConValueArgs n
+                        step_to_group (PatSynLateUniv m) = ConTypeArgs m
+                        step_to_group (PatSynLateEx m)   = ConTypeArgs m
+                        step_to_group (PatSynLateProv k) = ConContextArgs k
+                    tcOrderedConArgs con_like penv tenv
+                      (getSkolemInfo skol_info) ordered arg_tys_scaled val_arg_pats
+                      late_ty_args late_prov_dicts' thing_inside
         ; traceTc "checkConstraints }" (ppr ev_binds)
 
         ; let res_pat = ConPat { pat_con   = L con_span $ PatSynCon pat_syn
@@ -2478,7 +2564,7 @@ tcPatSynPat (L con_span con_name) pat_syn pat_ty penv arg_pats thing_inside
                                  { cpt_tvs   = ex_tvs'
                                  , cpt_dicts = prov_dicts'
                                  , cpt_binds = ev_binds
-                                 , cpt_ordered_binds = []
+                                 , cpt_ordered_binds = ordered_binds
                                  , cpt_arg_tys = mkTyVarTys univ_tvs'
                                  , cpt_wrap  = req_wrap
                                  }
@@ -2996,10 +3082,11 @@ zipConPatsBndrs con_like pats
        ; (value_pats, later_pairs) <- zip_groups remaining late groups
        ; return (early_pairs, value_pats, later_pairs) }
   | PatSynCon ps <- con_like
-  , groups@(_ : _) <- psLateBndrGroups ps
-  , let (early, late) = splitPatSynUniversals groups (patSynUnivTyVarBinders ps)
-  = do { (early_pairs, remaining) <- zipPatsBndrs pats (early ++ patSynExTyVarBinders ps)
-       ; (value_pats, later_pairs) <- zip_groups remaining late groups
+  , steps@(_ : _) <- psLateSteps ps
+  , let (early_univ, late_univ) = splitPatSynUniversals   steps (patSynUnivTyVarBinders ps)
+        (early_ex,   late_ex)   = splitPatSynExistentials steps (patSynExTyVarBinders ps)
+  = do { (early_pairs, remaining) <- zipPatsBndrs pats (early_univ ++ early_ex)
+       ; (value_pats, later_pairs) <- zip_steps remaining late_univ late_ex steps
        ; return (early_pairs, value_pats, later_pairs) }
   | otherwise
   = do { (pairs, value_pats) <- zipPatsBndrs pats (conLikeUserTyVarBinders con_like)
@@ -3012,6 +3099,25 @@ zipConPatsBndrs con_like pats
       (pairs, remaining) <- zipPatsBndrs ty_pats this_group
       (values, later) <- zip_groups remaining other_binders groups
       return (value_pats ++ values, (n, pairs) : later)
+
+    zip_steps ps [] [] [] = return (ps, [])
+    zip_steps ps us es (PatSynLateVal n : rest) = do
+      let (value_pats, after) = span_value_pats n ps
+      (more_vals, later) <- zip_steps after us es rest
+      return (value_pats ++ more_vals, later)
+    zip_steps ps us es (PatSynLateUniv m : rest) = do
+      let (this_group, us') = splitAt m us
+      (pairs, after) <- zipPatsBndrs ps this_group
+      (more_vals, later) <- zip_steps after us' es rest
+      return (more_vals, (0, pairs) : later)
+    zip_steps ps us es (PatSynLateEx m : rest) = do
+      let (this_group, es') = splitAt m es
+      (pairs, after) <- zipPatsBndrs ps this_group
+      (more_vals, later) <- zip_steps after us es' rest
+      return (more_vals, (0, pairs) : later)
+    zip_steps ps us es (PatSynLateProv _ : rest) =
+      zip_steps ps us es rest
+    zip_steps _ _ _ [] = panic "zipConPatsBndrs: unplaced late binders"
 
     -- An invalid invisible pattern does not occupy a value field.
     span_value_pats 0 ps = ([], ps)
