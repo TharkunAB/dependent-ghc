@@ -507,30 +507,6 @@ rnRetainedTelescope env rn_body bndrs body
       = Nothing
 
 -- | Test whether an invisible @foreach@ binder annotation was written in braces @{...}@.
-isInferredForEachAnn :: AnnTyVarBndr -> Bool
-isInferredForEachAnn xb = case atv_tv xb of
-  EpTok (EpaDelta _ (SameLine n) _) -> n == 1 || n == 3 || n == 5
-  _                                 -> False
-
--- | Test whether an invisible @foreach@ binder was written in braces @{...}@.
-isInferredForEachBndr :: HsTyVarBndr () (GhcPass p) -> Bool
-isInferredForEachBndr = isInferredForEachAnn . tvb_ext
-
--- | Extract optional multiplicity modifiers and the domain kind from a @foreach@ binder.
--- See Note [Multiplicity annotations on retained foreach binders].
-splitForEachBndrModifiers
-  :: HsTyVarBndr () (GhcPass p)
-  -> ([LHsModifier (GhcPass p)], HsBndrKind (GhcPass p))
-splitForEachBndrModifiers b = case atv_tv (tvb_ext b) of
-  EpTok (EpaDelta _ (SameLine n) _)
-    | n == 2 || n == 3
-    , HsBndrKind _ (L _ (HsFunTy _ (HsModifiedFunArr _ mods _) dom _)) <- tvb_kind b
-    -> (mods, HsBndrKind noExtField dom)
-    | n == 4 || n == 5
-    , HsBndrKind _ (L _ (HsFunTy _ (HsModifiedFunArr _ mods _) _ _)) <- tvb_kind b
-    -> (mods, HsBndrNoKind noExtField)
-  _ -> ([], tvb_kind b)
-
 -- | Rebuild a @foreach@ binder with optional renamed multiplicity modifiers.
 rebuildForEachBndr
   :: SrcSpanAnnA

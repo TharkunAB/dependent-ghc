@@ -383,7 +383,19 @@ impliedXFlags
 
     , (LangExt.ExplicitLevelImports, Off LangExt.ImplicitStagePersistence)
     , (LangExt.LinearTypes, On LangExt.Modifiers)
+    , (LangExt.DependentTypes, On LangExt.GADTs)
+    , (LangExt.DependentTypes, On LangExt.DataKinds)
+    , (LangExt.DependentTypes, On LangExt.PolyKinds)
+    , (LangExt.DependentTypes, On LangExt.TypeOperators)
+    , (LangExt.DependentTypes, On LangExt.RankNTypes)
+    , (LangExt.DependentTypes, On LangExt.ScopedTypeVariables)
+    , (LangExt.DependentTypes, On LangExt.TypeApplications)
+    , (LangExt.DependentTypes, On LangExt.TypeAbstractions)
+    , (LangExt.DependentTypes, On LangExt.StandaloneKindSignatures)
+    , (LangExt.DependentTypes, On LangExt.EmptyCase)
+    , (LangExt.DependentTypes, On LangExt.Modifiers)
     , (LangExt.DependentTypes, On LangExt.RequiredTypeArguments)
+    , (LangExt.DependentTypes, On LangExt.ExplicitNamespaces)
     , (LangExt.ClassMethodHeaders, On LangExt.RequiredTypeArguments)
   ]
 

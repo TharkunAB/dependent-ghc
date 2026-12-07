@@ -2746,26 +2746,12 @@ makeExtensionFlags ext = [ makeExtensionFlag name depr ext | (depr, name) <- ext
 xFlagsDeps :: [(Deprecation, FlagSpec LangExt.Extension)]
 xFlagsDeps = concatMap makeExtensionFlags [minBound .. maxBound]
 
--- | Enable the core dependent-types extension bundle.
+-- | Enable default source-equation output when -XDependentTypes is turned on.
+-- Pure extension implications live in 'GHC.Driver.Flags.impliedXFlags'.
 -- See Note [Proposal #378 DependentTypes bundle and telescopes].
 setDependentTypesBundle :: TurnOnFlag -> DynP ()
 setDependentTypesBundle False = return ()
-setDependentTypesBundle True  = do
-  mapM_ setExtensionFlag
-    [ LangExt.GADTs
-    , LangExt.DataKinds
-    , LangExt.PolyKinds
-    , LangExt.TypeOperators
-    , LangExt.RankNTypes
-    , LangExt.ScopedTypeVariables
-    , LangExt.TypeApplications
-    , LangExt.TypeAbstractions
-    , LangExt.StandaloneKindSignatures
-    , LangExt.EmptyCase
-    , LangExt.Modifiers
-    , LangExt.RequiredTypeArguments
-    , LangExt.ExplicitNamespaces
-    ]
+setDependentTypesBundle True  =
   upd $ \dflags ->
     let in_ghc_internal =
           homeUnitId_ dflags == ghcInternalUnitId ||
@@ -2780,7 +2766,9 @@ GHC Proposal #378 (Section 4.12) and GHC Proposal #102 specify one umbrella
 extension, -XDependentTypes. -XExistentialTypes and -XExtendedLet are alternate
 names for -XDependentTypes (GHC.Driver.Flags.extensionAlternateNames) so that
 all three share one state bit and activate the standard dependent-types
-extension bundle in setDependentTypesBundle. It does not disable ListTuplePuns:
+extension bundle through 'GHC.Driver.Flags.impliedXFlags', while
+'setDependentTypesBundle' enables default source-equation output. It does not
+disable ListTuplePuns:
 a module that adds -XDependentTypes keeps its list and tuple syntax, such as
 `main :: IO ()`. #378 says only that programmers "may find it convenient to
 avoid punning". A module that writes list and tuple values in types enables
