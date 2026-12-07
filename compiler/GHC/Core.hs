@@ -2824,11 +2824,6 @@ stripTransparentNativeTicks (Tick tick body)
   | isTransparentNativeTick tick = stripTransparentNativeTicks body
 stripTransparentNativeTicks expr = expr
 
-hasTransparentNativeTickHead :: CoreExpr -> Bool
-hasTransparentNativeTickHead (Tick tick _) = isTransparentNativeTick tick
-hasTransparentNativeTickHead (Cast body _) = hasTransparentNativeTickHead body
-hasTransparentNativeTickHead _             = False
-
 hasTransparentNativeTick :: CoreExpr -> Bool
 hasTransparentNativeTick (Tick tick body) =
   isTransparentNativeTick tick || hasTransparentNativeTick body
@@ -2841,7 +2836,7 @@ hasTransparentNativeTick _ = False
 -- See Note [Source calls in retained arguments].
 nativeSourceCallIndex :: CoreExpr -> Maybe Type
 nativeSourceCallIndex expr
-  | (Var fun, _ : _) <- collectArgs (strip_casts_and_ticks expr)
+  | (Var fun, _ : _, _) <- collectArgsTicks isTransparentNativeTick (strip_casts_and_ticks expr)
   , Just _ <- sourceTableId_maybe fun
   = snd <$> computedIndexExpr expr
   | otherwise = Nothing
@@ -2864,19 +2859,17 @@ hasComputedIndexSyntax :: CoreExpr -> Bool
 hasComputedIndexSyntax (Tick tick body)
   | isTransparentNativeTick tick = hasComputedIndexSyntax body
 hasComputedIndexSyntax (Cast body _) = hasComputedIndexSyntax body
-hasComputedIndexSyntax expr = case collectArgs expr of
-  (Var fun, args@(_ : _)) ->
+hasComputedIndexSyntax expr = case collectArgsTicks isTransparentNativeTick expr of
+  (Var fun, args@(_ : _), _) ->
     isJust (sourceTableId_maybe fun)
     || isJust (uninterpTableId_maybe fun)
     || any hasComputedIndexSyntax args
-  (Tick tick fun, args@(_ : _))
-    | isTransparentNativeTick tick ->
-      hasComputedIndexSyntax (mkApps fun args)
   _ -> False
 
 lexicalCallCaseIndex :: CoreExpr -> Maybe Type
 lexicalCallCaseIndex expr
-  | App (Var _) _ <- stripTransparentNativeTicks expr
+  | App hd _ <- stripTransparentNativeTicks expr
+  , Var _ <- stripTransparentNativeTicks hd
   , Just index <- exprToNativeCaseIndex expr
   , Just{} <- nativeCallSpine_maybe index
   = Just index
@@ -2901,11 +2894,11 @@ nativeDeferredArgIndex e
   | otherwise = deferred_fallback
   where
     deferred_fallback
-      | (_, args) <- collectArgs (stripTransparentNativeTicks e)
+      | (_, args, _) <- collectArgsTicks isTransparentNativeTick e
       , any isValArg args
       , Just index <- nativeSourceFunctionArgIndex e = Just index
       | Just index <- nativeClassSelectorIndex e = Just index
-      | hasTransparentNativeTickHead e
+      | hasTransparentNativeTick e
       , Just index <- nativeIndexFunctionArgIndex e = Just index
       | otherwise = Nothing
 
@@ -2930,6 +2923,13 @@ computedIndexExpr = nativeIndexExprWith False extra
       = do { (body', index) <- computedIndexExpr body
            ; guard (sameNativeIndexDomain source (typeKind index))
            ; return (Cast body' (SubCo delta), mkCastTy index delta) }
+    -- Strip transparent source-note or profiling ticks from the application
+    -- spine so polymorphic constructor heads and certified calls recover their
+    -- index under -g and -fprof-auto.
+    extra expr
+      | (fun, args@(_ : _), ticks@(_ : _)) <- collectArgsTicks isTransparentNativeTick expr
+      = do { (expr', index) <- computedIndexExpr (mkApps fun args)
+           ; return (foldr Tick expr' ticks, index) }
     extra expr
       | (Var fun, args@(_:_)) <- collectArgs expr
       , Just family <- sourceTableId_maybe fun <|> uninterpTableId_maybe fun
@@ -3034,7 +3034,7 @@ nativeClassSelectorTys selector insts = do
 -- See Note [Superclass projection for scoped class selectors].
 nativeClassSelectorIndex :: CoreExpr -> Maybe Type
 nativeClassSelectorIndex expr
-  | (Var selector, all_args) <- collectArgs (stripTransparentNativeTicks expr)
+  | (Var selector, all_args, _) <- collectArgsTicks isTransparentNativeTick expr
   , (class_args@(_ : _), dict_arg : method_call) <- span isTypeArg all_args
   , (method_args, arg_expr : rest) <- span isTypeArg method_call
   , Just (class_bndrs, _, _, _) <- nativeClassSelectorBinders selector
@@ -3073,12 +3073,16 @@ nativeClassSelectorIndex expr
       | isTransparentNativeTick tick = dict_root_maybe e
     dict_root_maybe (Var d) = Just d
     dict_root_maybe e
-      | (Var sc_sel, args) <- collectArgs e
+      | (Var sc_sel, args, _) <- collectArgsTicks isTransparentNativeTick e
       , isGlobalId sc_sel
       , (_, [inner]) <- span isTypeArg args
       = dict_root_maybe inner
       | otherwise = Nothing
 
+    same_sc_expr (Tick t e1) e2
+      | isTransparentNativeTick t        = same_sc_expr e1 e2
+    same_sc_expr e1 (Tick t e2)
+      | isTransparentNativeTick t        = same_sc_expr e1 e2
     same_sc_expr (Var d1) (Var d2)       = d1 == d2
     same_sc_expr (Type t1) (Type t2)     = t1 `eqType` t2
     same_sc_expr (App f1 a1) (App f2 a2) = same_sc_expr f1 f2 && same_sc_expr a1 a2
@@ -3266,7 +3270,7 @@ nativeSourceFunctionArgIndex :: CoreExpr -> Maybe Type
 nativeSourceFunctionArgIndex arg
   -- The defining module still represents a checked source owner as a
   -- LocalId here. Use the same index before and after interface loading.
-  | (Var fun, args) <- collectArgs (stripTransparentNativeTicks arg)
+  | (Var fun, args, _) <- collectArgsTicks isTransparentNativeTick arg
   , isExternalName (idName fun)
   , Just family <- sourceTableId_maybe fun
   , let (type_args, values) = span isTypeArg args
@@ -3306,7 +3310,7 @@ exprToNativeCaseIndex expr
 exprToPreparedNativeCaseIndex :: Maybe Type -> CoreExpr -> Maybe Type
 exprToPreparedNativeCaseIndex expected expr
   | Just rhs <- expected
-  , (Var fun, _) <- collectArgs (strip_casts_and_ticks expr)
+  , (Var fun, _, _) <- collectArgsTicks isTransparentNativeTick (strip_casts_and_ticks expr)
   , isNativeNamedOpaqueFunctionId fun || isJust (sourceTableId_maybe fun)
   , Just index <- nativeSourceCallIndex expr
   , index `eqType` rhs
@@ -3385,7 +3389,7 @@ exprToNativeCaseIndexWith _ expr
     -- After simplification cancels sym fam_co ; fam_co, a case scrutinee on a
     -- known data-family constructor can be an uncast representation worker app.
     uncast_datafam_con_index e = do
-      (Var worker, args) <- Just (collectArgs e)
+      (Var worker, args, _) <- Just (collectArgsTicks isTransparentNativeTick e)
       con <- isDataConWorkId_maybe worker
       let rep = dataConTyCon con
       guard (isDataFamInstTyCon rep && isBoxedDataTyCon rep && not (isTypeDataTyCon rep))

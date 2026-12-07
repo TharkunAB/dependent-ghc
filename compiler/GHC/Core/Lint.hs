@@ -1840,8 +1840,8 @@ lintRetainedArgument b body arg
        ; ensureEqTys (varType b) (typeKind index) unsupported
        ; case index of
            TermVarTy{} -> return ()
-           _ -> case (index, collectArgs arg) of
-                  (TyConApp{}, (Var fun, _)) -> lint_source_owner fun
+           _ -> case (index, collectArgsTicks isTransparentNativeTick arg) of
+                  (TyConApp{}, (Var fun, _, _)) -> lint_source_owner fun
                   _ -> return () }
   | not (isNativeIndexFunctionId b), isNativeOpaqueValueId b
   = do { lintL (isJust (retainedArgIndex arg)) unsupported
@@ -1851,9 +1851,9 @@ lintRetainedArgument b body arg
     lint_source_owners (Tick tick body)
       | isTransparentNativeTick tick = lint_source_owners body
     lint_source_owners (Cast body _) = lint_source_owners body
-    lint_source_owners expr = case collectArgs expr of
+    lint_source_owners expr = case collectArgsTicks isTransparentNativeTick expr of
       -- See Note [Linting source certificate owners].
-      (Var fun, args@(_:_)) -> do
+      (Var fun, args@(_:_), _) -> do
         lint_source_owner fun
         mapM_ lint_source_owners args
       _ -> return ()

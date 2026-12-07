@@ -1067,3 +1067,6 @@ test('RetainedPolyFloatBindO1',
 test('RetainedPolyFloatBindO2',
      [only_ways(['normal']), extra_files(['RetainedPolyFloatBind.hs'])],
      multimod_compile, ['RetainedPolyFloatBind', '-v0 -O2 -dcore-lint -dstg-lint -dcmm-lint'])
+test('NativeTickHeadRetained',
+     [only_ways(['normal'])],
+     compile, ['-O1 -fprof-auto -fprof-late -g2 -dcore-lint -dstg-lint -dcmm-lint'])

@@ -562,16 +562,22 @@ dsExpr (HsPragE _ (HsPragSCC _ cc) expr)
 dsExpr (HsCase ctxt discrim matches)
   = do { core_discrim <- dsLExpr discrim
        ; ([discrim_var], matching_code) <- matchWrapper ctxt (Just [core_discrim]) matches
-       ; return $ case core_discrim of
-           Var index | any indexed_row (unLoc (mg_alts matches)) ->
+       ; return $ case collect_ticks core_discrim of
+           (ticks, Var index) | any indexed_row (unLoc (mg_alts matches)) ->
              -- Keep the actual scrutinee named in the branch proof. The
              -- checked operand is already a variable, so it stays shared.
+             -- Preserve transparent source-note or profiling ticks outside the case.
              let scope = mkInScopeSet (extendVarSet (exprFreeVars matching_code) index)
                  subst = CoreSubst.extendIdSubstWithClone (CoreSubst.mkEmptySubst scope)
                                                         discrim_var index
-             in CoreSubst.substExpr subst matching_code
+             in foldr Tick (CoreSubst.substExpr subst matching_code) ticks
            _ -> bindNonRec discrim_var core_discrim matching_code }
   where
+    collect_ticks (Tick tick body)
+      | isTransparentNativeTick tick =
+          let (ticks, inner) = collect_ticks body
+          in (tick : ticks, inner)
+    collect_ticks expr = ([], expr)
     indexed_row match =
       case hsLMatchPats match of
         [pat] -> indexed_pat (unLoc pat)
