@@ -13,6 +13,8 @@ module GHC.Core.Size
   , sizeGraphHasContradiction
   , solveSizeOrd
   , entailsSizeOrd
+  , entailsSizeStrictDecrease
+  , entailsSizeWeakDecrease
   , splitSizeUp
   , mkSizeUps
 
@@ -25,16 +27,20 @@ module GHC.Core.Size
   , composeSizeVariance
   , inferSizeVariances
   , freshSizeTyVar
+  , freshExtSizeTyVar
   , expandDelayedBody
   , expandClosedPure
   , checkSizedDatatypeRecDecrease
   , SizeInspectionFailure(..)
   , findSizeInspection
+  , CloseCoFailure(..)
+  , checkCloseCoTarget
   ) where
 
 import GHC.Prelude
 
-import GHC.Builtin.KnownKeys (size0TyConKey, sizeMaxTyConKey, sizeUpTyConKey, hasKey)
+import GHC.Builtin.KnownKeys
+  ( finTyConKey, inftyTyConKey, size0TyConKey, sizeMaxTyConKey, sizeUpTyConKey, hasKey )
 import GHC.Builtin.Uniques (mkBuiltinUnique)
 import GHC.Builtin.WiredIn.Size
 import GHC.Builtin.WiredIn.Types (liftedRepTy, manyDataConTy, unmatchableDataConTy)
@@ -57,6 +63,7 @@ import GHC.Core.TyCon
   , closedFamilyTyConCoAxiom_maybe
   , isAbstractTyCon
   , isAlgTyCon
+  , isAssumedTrustedTyCon
   , isClassTyCon
   , isCoinductiveTyCon
   , isFamilyTyCon
@@ -177,8 +184,8 @@ mkSizeUps base n
 -- Core evidence combinator builders
 -- ---------------------------------------------------------------------------
 
-evReflLe :: Type -> CoreExpr
-evReflLe i = Var sizeReflLeId `mkTyApps` [i]
+evReflLe :: Type -> Type -> CoreExpr
+evReflLe k i = Var sizeReflLeId `mkTyApps` [k, i]
 
 evZeroLe :: Type -> CoreExpr
 evZeroLe i = Var sizeZeroLeId `mkTyApps` [i]
@@ -186,17 +193,17 @@ evZeroLe i = Var sizeZeroLeId `mkTyApps` [i]
 evUpLt :: Type -> CoreExpr
 evUpLt i = Var sizeUpLtId `mkTyApps` [i]
 
-evTransLe :: Type -> Type -> Type -> CoreExpr -> CoreExpr -> CoreExpr
-evTransLe i j k p1 p2 =
-  Var sizeTransLeId `mkTyApps` [i, j, k] `App` p1 `App` p2
+evTransLe :: Type -> Type -> Type -> Type -> CoreExpr -> CoreExpr -> CoreExpr
+evTransLe k i j m p1 p2 =
+  Var sizeTransLeId `mkTyApps` [k, i, j, m] `App` p1 `App` p2
 
-evTransLtLe :: Type -> Type -> Type -> CoreExpr -> CoreExpr -> CoreExpr
-evTransLtLe i j k p1 p2 =
-  Var sizeTransLtLeId `mkTyApps` [i, j, k] `App` p1 `App` p2
+evTransLtLe :: Type -> Type -> Type -> Type -> CoreExpr -> CoreExpr -> CoreExpr
+evTransLtLe k i j m p1 p2 =
+  Var sizeTransLtLeId `mkTyApps` [k, i, j, m] `App` p1 `App` p2
 
-evTransLeLt :: Type -> Type -> Type -> CoreExpr -> CoreExpr -> CoreExpr
-evTransLeLt i j k p1 p2 =
-  Var sizeTransLeLtId `mkTyApps` [i, j, k] `App` p1 `App` p2
+evTransLeLt :: Type -> Type -> Type -> Type -> CoreExpr -> CoreExpr -> CoreExpr
+evTransLeLt k i j m p1 p2 =
+  Var sizeTransLeLtId `mkTyApps` [k, i, j, m] `App` p1 `App` p2
 
 evLtToLe :: Type -> Type -> CoreExpr -> CoreExpr
 evLtToLe i j p = Var sizeLtToLeId `mkTyApps` [i, j] `App` p
@@ -223,11 +230,42 @@ evMaxLubLe :: Type -> Type -> Type -> CoreExpr -> CoreExpr -> CoreExpr
 evMaxLubLe a b k p1 p2 =
   Var sizeMaxLubLeId `mkTyApps` [a, b, k] `App` p1 `App` p2
 
-evMaxLubLt :: Type -> Type -> Type -> CoreExpr -> CoreExpr -> CoreExpr
-evMaxLubLt a b k p1 p2 =
-  Var sizeMaxLubLtId `mkTyApps` [a, b, k] `App` p1 `App` p2
+evMaxLubLt :: Type -> Type -> Type -> Type -> CoreExpr -> CoreExpr -> CoreExpr
+evMaxLubLt kd a b m p1 p2 =
+  Var sizeMaxLubLtId `mkTyApps` [kd, a, b, m] `App` p1 `App` p2
 
--- | Convert @p :: a <# b@ into @SizeUp a <=# b@.
+evFinInf :: Type -> CoreExpr
+evFinInf i = Var sizeFinInfId `mkTyApps` [i]
+
+evLeInf :: Type -> CoreExpr
+evLeInf s = Var sizeLeInfId `mkTyApps` [s]
+
+evExtZeroLe :: Type -> CoreExpr
+evExtZeroLe s = Var sizeExtZeroLeId `mkTyApps` [s]
+
+evFinMonoLe :: Type -> Type -> CoreExpr -> CoreExpr
+evFinMonoLe i j p = Var sizeFinMonoLeId `mkTyApps` [i, j] `App` p
+
+evFinUnpackLe :: Type -> Type -> CoreExpr -> CoreExpr
+evFinUnpackLe i j p = Var sizeFinUnpackLeId `mkTyApps` [i, j] `App` p
+
+evFinLt :: Type -> Type -> CoreExpr -> CoreExpr
+evFinLt i j p = Var sizeFinLtId `mkTyApps` [i, j] `App` p
+
+evFinUnpackLt :: Type -> Type -> CoreExpr -> CoreExpr
+evFinUnpackLt i j p = Var sizeFinUnpackLtId `mkTyApps` [i, j] `App` p
+
+evExtUpLe :: Type -> Type -> CoreExpr -> CoreExpr
+evExtUpLe i s p = Var sizeExtUpLeId `mkTyApps` [i, s] `App` p
+
+evExtLtToUpLe :: Type -> Type -> CoreExpr -> CoreExpr
+evExtLtToUpLe i s p = Var sizeExtLtToUpLeId `mkTyApps` [i, s] `App` p
+
+evExtMaxLubLe :: Type -> Type -> Type -> CoreExpr -> CoreExpr -> CoreExpr
+evExtMaxLubLe a b s p1 p2 =
+  Var sizeExtMaxLubLeId `mkTyApps` [a, b, s] `App` p1 `App` p2
+
+-- | Convert @p :: a <# b@ (bounded @Size@) into @SizeUp a <=# b@.
 ltToUpLe :: Type -> Type -> CoreExpr -> CoreExpr
 ltToUpLe a b p = evLtUp (mkSizeUpTy a) b (evUpMonoLt a b p)
 
@@ -258,7 +296,8 @@ peelUpLe k a b p
           p1 = evLtUp a' b' (evUpLe a' (mkSizeUpTy b') p)
       in peelUpLe (k - 1) a b p1
 
--- | Weaken an edge proof @EdgeProof u v w1@ to @EdgeProof u v w2@ where @w1 <= w2@.
+-- | Weaken a bounded @Size@ edge proof @EdgeProof u v w1@ to @EdgeProof u v w2@
+-- where @w1 <= w2@.
 weakenEdgeProof :: Type -> Type -> Int -> Int -> CoreExpr -> CoreExpr
 weakenEdgeProof u v w1 w2 p
   | w1 >= w2  = p
@@ -270,7 +309,7 @@ weakenEdgeProof u v w1 w2 p
                 let rhs_cur  = mkSizeUps v cur_w
                     rhs_next = mkSizeUpTy rhs_cur
                     step     = evLtToLe rhs_cur rhs_next (evUpLt rhs_cur)
-                in step_proof (cur_w + 1) (evTransLe u rhs_cur rhs_next cur_p step)
+                in step_proof (cur_w + 1) (evTransLe sizeTy u rhs_cur rhs_next cur_p step)
       in step_proof w1 p
   | otherwise =
       -- p :: u + (-w1) <=# v; strip one SizeUp on LHS (via u + (k-1) <=# u + k <=# v)
@@ -279,36 +318,47 @@ weakenEdgeProof u v w1 w2 p
           lhs_prev = mkSizeUps u (k - 1)
           lhs_cur  = mkSizeUpTy lhs_prev
           step     = evLtToLe lhs_prev lhs_cur (evUpLt lhs_prev)
-          p_next   = evTransLe lhs_prev lhs_cur v step p
+          p_next   = evTransLe sizeTy lhs_prev lhs_cur v step p
       in weakenEdgeProof u v (w1 + 1) w2 p_next
 
--- | Compose @EdgeProof u m w1@ and @EdgeProof m v w2@ into @EdgeProof u v (w1 + w2)@.
+-- | Lift a bounded @Size@ edge proof @EdgeProof a b w_cur@ to a proof of
+-- @(a + c_a) <=# (b + c_b)@, given @w_cur <= c_b - c_a@ and @c_a, c_b >= 0@.
+liftEdgeToOffsets :: Type -> Type -> Int -> Int -> Int -> CoreExpr -> CoreExpr
+liftEdgeToOffsets a b w_cur c_a c_b p =
+  let w_target = c_b - c_a
+      p_req    = weakenEdgeProof a b w_cur w_target p
+  in if w_target >= 0
+       then liftUpLe c_a a (mkSizeUps b w_target) p_req
+       else liftUpLe c_b (mkSizeUps a (-w_target)) b p_req
+
+-- | Compose bounded @Size@ @EdgeProof u m w1@ and @EdgeProof m v w2@ into
+-- @EdgeProof u v (w1 + w2)@.
 composeEdgeProof :: Type -> Type -> Type -> Int -> Int -> CoreExpr -> CoreExpr -> CoreExpr
 composeEdgeProof u m v w1 w2 p1 p2
   | w1 >= 0 && w2 >= 0 =
       let p2' = liftUpLe w1 m (mkSizeUps v w2) p2
-      in evTransLe u (mkSizeUps m w1) (mkSizeUps v (w1 + w2)) p1 p2'
+      in evTransLe sizeTy u (mkSizeUps m w1) (mkSizeUps v (w1 + w2)) p1 p2'
   | w1 < 0 && w2 < 0 =
       let p1' = liftUpLe (-w2) (mkSizeUps u (-w1)) m p1
-      in evTransLe (mkSizeUps u (-(w1 + w2))) (mkSizeUps m (-w2)) v p1' p2
+      in evTransLe sizeTy (mkSizeUps u (-(w1 + w2))) (mkSizeUps m (-w2)) v p1' p2
   | w1 >= 0 && w2 < 0 =
       let w = w1 + w2
       in if w >= 0
            then let p2' = liftUpLe w (mkSizeUps m (-w2)) v p2
-                in evTransLe u (mkSizeUps m w1) (mkSizeUps v w) p1 p2'
+                in evTransLe sizeTy u (mkSizeUps m w1) (mkSizeUps v w) p1 p2'
            else let d   = -w
                     p1' = liftUpLe d u (mkSizeUps m w1) p1
-                in evTransLe (mkSizeUps u d) (mkSizeUps m (-w2)) v p1' p2
+                in evTransLe sizeTy (mkSizeUps u d) (mkSizeUps m (-w2)) v p1' p2
   | otherwise =
       -- w1 < 0 && w2 >= 0
-      let p12 = evTransLe (mkSizeUps u (-w1)) m (mkSizeUps v w2) p1 p2
+      let p12 = evTransLe sizeTy (mkSizeUps u (-w1)) m (mkSizeUps v w2) p1 p2
           k   = min (-w1) w2
       in if w1 + w2 >= 0
            then peelUpLe k u (mkSizeUps v (w1 + w2)) p12
            else peelUpLe k (mkSizeUps u (-(w1 + w2))) v p12
 
 -- ---------------------------------------------------------------------------
--- Difference-constraint graph
+-- Difference-constraint graph (unified Size + ExtSize)
 -- ---------------------------------------------------------------------------
 
 data SizeEdge = SizeEdge
@@ -318,7 +368,16 @@ data SizeEdge = SizeEdge
   , se_proof  :: CoreExpr
   }
 
--- | Local weighted directed graph of normalized @Size@ difference constraints.
+-- | Local weighted directed graph of normalized @Size@ and @ExtSize@
+-- difference constraints.
+--
+-- Every node has kind @Size@ or @ExtSize@ (never @Fin _@; @Fin (u + c)@ is
+-- represented by the @Size@ node @u@ with offset @c@). Edge proofs satisfy the
+-- four-quadrant invariant:
+--   * @Size -> Size@: @w >= 0@ means @u <=# v + w@; @w < 0@ means @u + (-w) <=# v@.
+--   * @Size -> ExtSize@: @w <= 0@ and @Fin (u + (-w)) <=# v@.
+--   * @ExtSize -> Size@: @w >= 0@ and @u <=# Fin (v + w)@.
+--   * @ExtSize -> ExtSize@: @w == 0@ and @u <=# v@.
 data SizeGraph = SizeGraph
   { sg_count   :: !Int
   , sg_nodes   :: !(IM.IntMap Type)
@@ -353,8 +412,6 @@ internNode raw_ty gb =
          in case splitTyConApp_maybe ty of
               Just (tc, [a, b])
                 | tc `hasKey` sizeMaxTyConKey ->
-                    -- Also intern children and add a <=# SizeMax a b, b <=# SizeMax a b
-                    -- when a and b are base nodes (or add normalized edges!).
                     let (a_base, a_c) = splitSizeUp a
                         (b_base, b_c) = splitSizeUp b
                         (ia, gb2) = internNode a_base gb1
@@ -372,62 +429,175 @@ addRawEdge u v w p gb =
   gb { gb_edges = SizeEdge u v w p : gb_edges gb }
 
 -- | Add a Given constraint @(rel, lhs, rhs, ev)@ to the builder, decomposing
--- outer @SizeMax@ on the left conjunctively.
+-- outer @SizeMax@ on the left conjunctively and unpacking @Fin@ wrappers.
 addGivenFact :: SizeOrdGiven -> GraphBuilder -> GraphBuilder
-addGivenFact (rel, lhs0, rhs0, ev0) gb =
-  let lhs = coreFullView lhs0
-      rhs = coreFullView rhs0
-      (u, c1) = splitSizeUp lhs
-      (v, c2) = splitSizeUp rhs
-  in case splitTyConApp_maybe u of
-       Just (tc, [a, b])
-         | tc `hasKey` sizeMaxTyConKey ->
-             let lhs_a = mkSizeUps a c1
-                 lhs_b = mkSizeUps b c1
-                 le_a  = liftUpLe c1 a u (evMaxL a b)
-                 le_b  = liftUpLe c1 b u (evMaxR a b)
-                 ev_a  = case rel of
-                           SizeLe -> evTransLe   lhs_a lhs rhs le_a ev0
-                           SizeLt -> evTransLeLt lhs_a lhs rhs le_a ev0
-                 ev_b  = case rel of
-                           SizeLe -> evTransLe   lhs_b lhs rhs le_b ev0
-                           SizeLt -> evTransLeLt lhs_b lhs rhs le_b ev0
-             in addGivenFact (rel, lhs_b, rhs, ev_b)
-              $ addGivenFact (rel, lhs_a, rhs, ev_a) gb
-       _ ->
-         let (c1', le_ev) = case rel of
-               SizeLe -> (c1, ev0)
-               SizeLt -> (c1 + 1, ltToUpLe lhs rhs ev0)
-             k  = min c1' c2
-             w  = c2 - c1'
-             ep = if w >= 0
-                    then peelUpLe k u (mkSizeUps v w) le_ev
-                    else peelUpLe k (mkSizeUps u (-w)) v le_ev
-             (iu, gb1) = internNode u gb
-             (iv, gb2) = internNode v gb1
-         in addRawEdge iu iv w ep gb2
+addGivenFact (rel, lhs0, rhs0, ev0) gb
+  | not (isAnySizeKind k_l && isAnySizeKind k_r) = gb
+  -- Both Size
+  | isSizeKind k_l && isSizeKind k_r =
+      let (u, c1) = splitSizeUp lhs
+          (v, c2) = splitSizeUp rhs
+      in case splitTyConApp_maybe u of
+           Just (tc, [a, b])
+             | tc `hasKey` sizeMaxTyConKey ->
+                 let lhs_a = mkSizeUps a c1
+                     lhs_b = mkSizeUps b c1
+                     le_a  = liftUpLe c1 a u (evMaxL a b)
+                     le_b  = liftUpLe c1 b u (evMaxR a b)
+                     ev_a  = case rel of
+                               SizeLe -> evTransLe   sizeTy lhs_a lhs rhs le_a ev0
+                               SizeLt -> evTransLeLt sizeTy lhs_a lhs rhs le_a ev0
+                     ev_b  = case rel of
+                               SizeLe -> evTransLe   sizeTy lhs_b lhs rhs le_b ev0
+                               SizeLt -> evTransLeLt sizeTy lhs_b lhs rhs le_b ev0
+                 in addGivenFact (rel, lhs_b, rhs, ev_b)
+                  $ addGivenFact (rel, lhs_a, rhs, ev_a) gb
+           _ ->
+             let (c1', le_ev) = case rel of
+                   SizeLe -> (c1, ev0)
+                   SizeLt -> (c1 + 1, ltToUpLe lhs rhs ev0)
+                 k  = min c1' c2
+                 w  = c2 - c1'
+                 ep = if w >= 0
+                        then peelUpLe k u (mkSizeUps v w) le_ev
+                        else peelUpLe k (mkSizeUps u (-w)) v le_ev
+                 (iu, gb1) = internNode u gb
+                 (iv, gb2) = internNode v gb1
+             in addRawEdge iu iv w ep gb2
+
+  -- Size <# ExtSize
+  | SizeLt <- rel
+  , isSizeKind k_l && isExtSizeKind k_r =
+      case splitFinTy_maybe rhs of
+        Just r_fin ->
+          addGivenFact (SizeLt, lhs, r_fin, evFinUnpackLt lhs r_fin ev0) gb
+        Nothing
+          | isInftyTy rhs ->
+              let (u, _) = splitSizeUp lhs
+                  (_, gb1) = internNode u gb
+                  (_, gb2) = internNode inftyTy gb1
+              in gb2
+          | otherwise ->
+              let (u, c1) = splitSizeUp lhs
+              in case splitTyConApp_maybe u of
+                   Just (tc, [a, b])
+                     | tc `hasKey` sizeMaxTyConKey ->
+                         let lhs_a = mkSizeUps a c1
+                             lhs_b = mkSizeUps b c1
+                             le_a  = liftUpLe c1 a u (evMaxL a b)
+                             le_b  = liftUpLe c1 b u (evMaxR a b)
+                             ev_a  = evTransLeLt extSizeTy lhs_a lhs rhs le_a ev0
+                             ev_b  = evTransLeLt extSizeTy lhs_b lhs rhs le_b ev0
+                         in addGivenFact (SizeLt, lhs_b, rhs, ev_b)
+                          $ addGivenFact (SizeLt, lhs_a, rhs, ev_a) gb
+                   _ ->
+                     let ev_up     = evExtLtToUpLe lhs rhs ev0
+                         (iu, gb1) = internNode u gb
+                         (is, gb2) = internNode rhs gb1
+                     in addRawEdge iu is (-(c1 + 1)) ev_up gb2
+
+  -- ExtSize <=# ExtSize
+  | SizeLe <- rel
+  , isExtSizeKind k_l && isExtSizeKind k_r =
+      case (splitFinTy_maybe lhs, splitFinTy_maybe rhs) of
+        (Just l_fin, Just r_fin) ->
+          addGivenFact (SizeLe, l_fin, r_fin, evFinUnpackLe l_fin r_fin ev0) gb
+        (Just l_fin, Nothing)
+          | isInftyTy rhs ->
+              let (u, _) = splitSizeUp l_fin
+                  (_, gb1) = internNode u gb
+                  (_, gb2) = internNode inftyTy gb1
+              in gb2
+          | otherwise ->
+              let (u, c1) = splitSizeUp l_fin
+              in case splitTyConApp_maybe u of
+                   Just (tc, [a, b])
+                     | tc `hasKey` sizeMaxTyConKey ->
+                         let l_a  = mkSizeUps a c1
+                             l_b  = mkSizeUps b c1
+                             le_a = evFinMonoLe l_a l_fin (liftUpLe c1 a u (evMaxL a b))
+                             le_b = evFinMonoLe l_b l_fin (liftUpLe c1 b u (evMaxR a b))
+                             ev_a = evTransLe extSizeTy (mkFinTy l_a) lhs rhs le_a ev0
+                             ev_b = evTransLe extSizeTy (mkFinTy l_b) lhs rhs le_b ev0
+                         in addGivenFact (SizeLe, mkFinTy l_b, rhs, ev_b)
+                          $ addGivenFact (SizeLe, mkFinTy l_a, rhs, ev_a) gb
+                   _ ->
+                     let (iu, gb1) = internNode u gb
+                         (is, gb2) = internNode rhs gb1
+                     in addRawEdge iu is (-c1) ev0 gb2
+        (Nothing, Just r_fin) ->
+          let (v, c2)   = splitSizeUp r_fin
+              (is, gb1) = internNode lhs gb
+              (iv, gb2) = internNode v gb1
+          in addRawEdge is iv c2 ev0 gb2
+        (Nothing, Nothing)
+          | lhs `tcEqType` rhs || isInftyTy rhs ->
+              let (_, gb1) = internNode lhs gb
+                  (_, gb2) = internNode rhs gb1
+              in gb2
+          | otherwise ->
+              let (is1, gb1) = internNode lhs gb
+                  (is2, gb2) = internNode rhs gb1
+              in addRawEdge is1 is2 0 ev0 gb2
+
+  | otherwise = gb
+  where
+    lhs = coreFullView lhs0
+    rhs = coreFullView rhs0
+    k_l = typeKind lhs
+    k_r = typeKind rhs
 
 -- | Build a difference-constraint graph from Given size ordering constraints.
 mkSizeGraph :: [SizeOrdGiven] -> SizeGraph
 mkSizeGraph givens =
   let gb0 = foldl' (flip addGivenFact) emptyBuilder givens
       (zero_idx, gb1) = internNode size0Ty gb0
-      -- Add Size0 <=# v for every node v /= Size0.
+      -- Add Size0 <=# v for Size nodes and Fin Size0 <=# s for ExtSize nodes.
       gb2 = IM.foldlWithKey'
               (\acc idx ty ->
                  if idx == zero_idx
                    then acc
-                   else addRawEdge zero_idx idx 0 (evZeroLe ty) acc)
+                   else if isSizeKind (typeKind ty)
+                     then addRawEdge zero_idx idx 0 (evZeroLe ty) acc
+                     else if isExtSizeKind (typeKind ty)
+                       then addRawEdge zero_idx idx 0 (evExtZeroLe ty) acc
+                       else acc)
               gb1 (gb_nodes gb1)
+      -- When Infty is present in the graph, add s <=# Infty for every ExtSize node s /= Infty.
+      gb3 = case lookupTypeMap (gb_index gb2) inftyTy of
+              Nothing -> gb2
+              Just inf_idx ->
+                IM.foldlWithKey'
+                  (\acc idx ty ->
+                     if idx /= inf_idx && isExtSizeKind (typeKind ty)
+                       then addRawEdge idx inf_idx 0 (evLeInf ty) acc
+                       else acc)
+                  gb2 (gb_nodes gb2)
+      unsat = hasNegativeCycle (gb_count gb3) (gb_edges gb3)
+                || inftyReachesSizeNode (gb_nodes gb3) (gb_index gb3) (gb_edges gb3)
       base_g = SizeGraph
-        { sg_count = gb_count gb2
-        , sg_nodes = gb_nodes gb2
-        , sg_index = gb_index gb2
-        , sg_edges = gb_edges gb2
-        , sg_maxs  = gb_maxs gb2
-        , sg_unsat = hasNegativeCycle (gb_count gb2) (gb_edges gb2)
+        { sg_count = gb_count gb3
+        , sg_nodes = gb_nodes gb3
+        , sg_index = gb_index gb3
+        , sg_edges = gb_edges gb3
+        , sg_maxs  = gb_maxs gb3
+        , sg_unsat = unsat
         }
   in closeSizeMaxUpperBounds base_g
+
+-- | Return 'True' when @Infty@ has a directed path to any bounded @Size@ node
+-- (proving @Infty <=# Fin (u + c)@, which is contradictory for every @c@).
+inftyReachesSizeNode :: IM.IntMap Type -> TypeMap Int -> [SizeEdge] -> Bool
+inftyReachesSizeNode nodes idx_map edges = case lookupTypeMap idx_map inftyTy of
+  Nothing      -> False
+  Just inf_idx -> bfs (IS.singleton inf_idx) [inf_idx]
+  where
+    adj = foldl' (\m (SizeEdge u v _ _) -> IM.insertWith (++) u [v] m) IM.empty edges
+    bfs _ [] = False
+    bfs seen (cur : queue) =
+      let nexts = filter (`IS.notMember` seen) (IM.findWithDefault [] cur adj)
+      in any (\nxt -> isSizeKind (typeKind (nodes IM.! nxt))) nexts
+           || bfs (foldl' (flip IS.insert) seen nexts) (queue ++ nexts)
 
 -- | Build a difference-constraint graph without synthesizing real Core terms
 -- (for boolean entailment queries in datatype checking and SizeChange).
@@ -435,7 +605,8 @@ mkSizeGraphPure :: [(SizeOrdRel, Type, Type)] -> SizeGraph
 mkSizeGraphPure facts =
   mkSizeGraph [ (rel, l, r, Var sizeTokenId) | (rel, l, r) <- facts ]
 
--- | Return 'True' when the Given size constraints have a negative cycle.
+-- | Return 'True' when the Given size constraints have a contradiction
+-- (either a negative cycle or @Infty@ reaching a bounded @Size@ node).
 sizeGraphHasContradiction :: SizeGraph -> Bool
 sizeGraphHasContradiction = sg_unsat
 
@@ -460,7 +631,7 @@ hasNegativeCycle n edges
                 IM.findWithDefault 0 u final_dist + w < IM.findWithDefault 0 v final_dist)
              edges
 
--- | Derive upper bounds @SizeMax a b <=# t + w@ (and @SizeUp (SizeMax a b) <=# t@)
+-- | Derive upper bounds @SizeMax a b <=# t + w@ (and @Fin (SizeMax a b) <=# s@)
 -- when both branches @a@ and @b@ already have paths to @t@.
 closeSizeMaxUpperBounds :: SizeGraph -> SizeGraph
 closeSizeMaxUpperBounds g0
@@ -469,29 +640,39 @@ closeSizeMaxUpperBounds g0
   where
     go 0 g = g
     go k g =
-      let new_edges =
+      let nodes = sg_nodes g
+          new_edges =
             [ SizeEdge m_id t_id w_lub lub_p
             | (m_id, a_id, b_id) <- sg_maxs g
             , t_id <- [0 .. sg_count g - 1]
             , t_id /= m_id
-            , Just (wa, pa) <- [shortestPath g a_id t_id]
-            , Just (wb, pb) <- [shortestPath g b_id t_id]
+            , let t_ty = nodes IM.! t_id
+                  t_is_ext = isExtSizeKind (typeKind t_ty)
+            , Just (wa, ca) <- [shortestPathChain g a_id t_id]
+            , Just (wb, cb) <- [shortestPathChain g b_id t_id]
             , let w_raw = max wa wb
                   w_lub = max (-1) w_raw
-                  a_ty  = sg_nodes g IM.! a_id
-                  b_ty  = sg_nodes g IM.! b_id
-                  t_ty  = sg_nodes g IM.! t_id
-                  m_ty  = sg_nodes g IM.! m_id
-                  pa'   = weakenEdgeProof a_ty t_ty wa w_lub pa
-                  pb'   = weakenEdgeProof b_ty t_ty wb w_lub pb
+            , not t_is_ext || w_lub <= 0
+            , Just pa' <- [composePathToReq nodes a_id t_id w_lub ca]
+            , Just pb' <- [composePathToReq nodes b_id t_id w_lub cb]
+            , let a_ty  = nodes IM.! a_id
+                  b_ty  = nodes IM.! b_id
+                  m_ty  = nodes IM.! m_id
                   lub_p
+                    | t_is_ext =
+                        if w_lub == 0
+                          then evExtMaxLubLe a_ty b_ty t_ty pa' pb'
+                          else let lt_a = evExtUpLe a_ty t_ty pa'
+                                   lt_b = evExtUpLe b_ty t_ty pb'
+                                   lt_m = evMaxLubLt extSizeTy a_ty b_ty t_ty lt_a lt_b
+                               in evExtLtToUpLe m_ty t_ty lt_m
                     | w_lub >= 0 =
                         evMaxLubLe a_ty b_ty (mkSizeUps t_ty w_lub) pa' pb'
                     | otherwise =
                         -- w_lub == -1: pa' :: SizeUp a <=# t, pb' :: SizeUp b <=# t
                         let lt_a = evUpLe a_ty t_ty pa'
                             lt_b = evUpLe b_ty t_ty pb'
-                            lt_m = evMaxLubLt a_ty b_ty t_ty lt_a lt_b
+                            lt_m = evMaxLubLt sizeTy a_ty b_ty t_ty lt_a lt_b
                         in ltToUpLe m_ty t_ty lt_m
             , not (hasBetterOrEqEdge g m_id t_id w_lub)
             ]
@@ -499,20 +680,20 @@ closeSizeMaxUpperBounds g0
            then g
            else let edges' = new_edges ++ sg_edges g
                     unsat' = hasNegativeCycle (sg_count g) edges'
+                               || inftyReachesSizeNode (sg_nodes g) (sg_index g) edges'
                     g'     = g { sg_edges = edges', sg_unsat = unsat' }
                 in if unsat' then g' else go (k - 1) g'
 
     hasBetterOrEqEdge g u v w =
-      case shortestPath g u v of
+      case shortestPathChain g u v of
         Just (w0, _) -> w0 <= w
         Nothing      -> False
 
--- | Single-source Bellman-Ford shortest path from @src@ to @dst@,
--- reconstructing the exact Core 'EdgeProof' only along the final simple path.
-shortestPath :: SizeGraph -> Int -> Int -> Maybe (Int, CoreExpr)
-shortestPath g src dst
-  | src == dst =
-      Just (0, evReflLe (sg_nodes g IM.! src))
+-- | Single-source Bellman-Ford shortest path from @src@ to @dst@, returning
+-- the total weight and edge list without synthesizing proofs yet.
+shortestPathChain :: SizeGraph -> Int -> Int -> Maybe (Int, [SizeEdge])
+shortestPathChain g src dst
+  | src == dst = Just (0, [])
   | otherwise =
       let n = sg_count g
           edges = sg_edges g
@@ -535,51 +716,354 @@ shortestPath g src dst
       in do
         total_w <- IM.lookup dst final_d
         chain <- collectChain IS.empty final_p src dst []
-        proof <- composeChain (sg_nodes g) chain
-        pure (total_w, proof)
+        pure (total_w, chain)
   where
     collectChain :: IS.IntSet -> IM.IntMap SizeEdge -> Int -> Int -> [SizeEdge] -> Maybe [SizeEdge]
     collectChain visited pred_map s cur acc
-      | cur == s              = Just acc
+      | cur == s                = Just acc
       | cur `IS.member` visited = Nothing
       | otherwise = do
           e <- IM.lookup cur pred_map
           collectChain (IS.insert cur visited) pred_map s (se_from e) (e : acc)
 
-    composeChain :: IM.IntMap Type -> [SizeEdge] -> Maybe CoreExpr
-    composeChain _ [] = Nothing
-    composeChain nodes (e0 : rest) = Just (go (se_from e0) (se_to e0) (se_weight e0) (se_proof e0) rest)
-      where
-        go _ _ _ p [] = p
-        go u m w1 p1 (SizeEdge _ v w2 p2 : es) =
-          let p12 = composeEdgeProof (nodes IM.! u) (nodes IM.! m) (nodes IM.! v) w1 w2 p1 p2
-          in go u v (w1 + w2) p12 es
+-- | Collapse a simple path in the unified @Size + ExtSize@ graph and synthesize
+-- a Core-Lint-valid edge proof for target weight @req_w@:
+--   * @Size -> Size@: @EdgeProof src dst req_w@
+--   * @Size -> ExtSize@ (@req_w <= 0@): @Fin (src + (-req_w)) <=# dst@
+--   * @ExtSize -> Size@ (@req_w >= 0@): @src <=# Fin (dst + req_w)@
+--   * @ExtSize -> ExtSize@ (@req_w == 0@): @src <=# dst@
+composePathToReq :: IM.IntMap Type -> Int -> Int -> Int -> [SizeEdge] -> Maybe CoreExpr
+composePathToReq nodes src dst req_w raw_chain
+  | null raw_chain =
+      let src_ty = nodes IM.! src
+      in if src /= dst
+           then Nothing
+           else if isSizeKind (typeKind src_ty)
+             then if req_w >= 0
+                    then Just (weakenEdgeProof src_ty src_ty 0 req_w (evReflLe sizeTy src_ty))
+                    else Nothing
+             else if req_w == 0
+               then Just (evReflLe extSizeTy src_ty)
+               else Nothing
+  | otherwise = do
+      reduced <- reduceChain raw_chain
+      finalize reduced
+  where
+    isExtIdx i = isExtSizeKind (typeKind (nodes IM.! i))
 
--- | Prove @lhs <# rhs@ or @lhs <=# rhs@ from the difference-constraint graph
--- and synthesize a Core-Lint-valid zero-bit evidence term.
+    -- Step 1: merge adjacent ExtSize->ExtSize edges, collapse interior
+    -- Size->ExtSize->Size bridges into Size->Size edges, and merge adjacent
+    -- Size->Size edges.
+    reduceChain :: [SizeEdge] -> Maybe [SizeEdge]
+    reduceChain = mergeSizeRuns . collapseBridges . mergeExtRuns
+
+    mergeExtRuns :: [SizeEdge] -> [SizeEdge]
+    mergeExtRuns [] = []
+    mergeExtRuns (e1 : e2 : rest)
+      | isExtIdx (se_from e1) && isExtIdx (se_to e1) && isExtIdx (se_to e2)
+      , se_weight e1 == 0 && se_weight e2 == 0 =
+          let u = nodes IM.! se_from e1
+              m = nodes IM.! se_to e1
+              v = nodes IM.! se_to e2
+              e12 = SizeEdge (se_from e1) (se_to e2) 0 (evTransLe extSizeTy u m v (se_proof e1) (se_proof e2))
+          in mergeExtRuns (e12 : rest)
+    mergeExtRuns (e : rest) = e : mergeExtRuns rest
+
+    collapseBridges :: [SizeEdge] -> [SizeEdge]
+    collapseBridges [] = []
+    collapseBridges (e1 : e2 : rest)
+      | isExtIdx (se_from e1) && isExtIdx (se_to e1) && not (isExtIdx (se_to e2))
+      , se_weight e1 == 0 && se_weight e2 >= 0 =
+          let s1 = nodes IM.! se_from e1
+              s2 = nodes IM.! se_to e1
+              v  = nodes IM.! se_to e2
+              rhs_fin = mkFinTy (mkSizeUps v (se_weight e2))
+              e12 = SizeEdge (se_from e1) (se_to e2) (se_weight e2)
+                      (evTransLe extSizeTy s1 s2 rhs_fin (se_proof e1) (se_proof e2))
+          in collapseBridges (e12 : rest)
+      | not (isExtIdx (se_from e1)) && isExtIdx (se_to e1) && isExtIdx (se_to e2)
+      , se_weight e1 <= 0 && se_weight e2 == 0 =
+          let u = nodes IM.! se_from e1
+              m = nodes IM.! se_to e1
+              v = nodes IM.! se_to e2
+              lhs_fin = mkFinTy (mkSizeUps u (-(se_weight e1)))
+              e12 = SizeEdge (se_from e1) (se_to e2) (se_weight e1)
+                      (evTransLe extSizeTy lhs_fin m v (se_proof e1) (se_proof e2))
+          in collapseBridges (e12 : rest)
+      | not (isExtIdx (se_from e1)) && isExtIdx (se_to e1) && not (isExtIdx (se_to e2))
+      , se_weight e1 <= 0 && se_weight e2 >= 0 =
+          let u   = nodes IM.! se_from e1
+              s   = nodes IM.! se_to e1
+              v   = nodes IM.! se_to e2
+              c1  = -(se_weight e1)
+              c2  = se_weight e2
+              u'  = mkSizeUps u c1
+              v'  = mkSizeUps v c2
+              p_fin = evTransLe extSizeTy (mkFinTy u') s (mkFinTy v') (se_proof e1) (se_proof e2)
+              p_sz  = evFinUnpackLe u' v' p_fin
+              k     = min c1 c2
+              w     = c2 - c1
+              p_ep  = if w >= 0
+                        then peelUpLe k u (mkSizeUps v w) p_sz
+                        else peelUpLe k (mkSizeUps u (-w)) v p_sz
+              e12   = SizeEdge (se_from e1) (se_to e2) w p_ep
+          in collapseBridges (e12 : rest)
+    collapseBridges (e : rest) = e : collapseBridges rest
+
+    mergeSizeRuns :: [SizeEdge] -> Maybe [SizeEdge]
+    mergeSizeRuns [] = Just []
+    mergeSizeRuns (e1 : e2 : rest)
+      | not (isExtIdx (se_from e1)) && not (isExtIdx (se_to e1)) && not (isExtIdx (se_to e2)) =
+          let u   = nodes IM.! se_from e1
+              m   = nodes IM.! se_to e1
+              v   = nodes IM.! se_to e2
+              p12 = composeEdgeProof u m v (se_weight e1) (se_weight e2) (se_proof e1) (se_proof e2)
+              e12 = SizeEdge (se_from e1) (se_to e2) (se_weight e1 + se_weight e2) p12
+          in mergeSizeRuns (e12 : rest)
+    mergeSizeRuns (e : rest) = (e :) <$> mergeSizeRuns rest
+
+    finalize :: [SizeEdge] -> Maybe CoreExpr
+    -- Form 1: Size -> Size
+    finalize [SizeEdge u_id v_id w p]
+      | not (isExtIdx u_id) && not (isExtIdx v_id)
+      , w <= req_w =
+          Just (weakenEdgeProof (nodes IM.! u_id) (nodes IM.! v_id) w req_w p)
+
+    -- Form 2: ExtSize -> ExtSize (pure ExtSize path)
+    finalize [SizeEdge s1_id s2_id 0 p]
+      | isExtIdx s1_id && isExtIdx s2_id
+      , req_w == 0 =
+          Just p
+
+    -- Form 3a: Size -> ExtSize (direct)
+    finalize [SizeEdge u_id s_id w_end p_end]
+      | not (isExtIdx u_id) && isExtIdx s_id
+      , w_end <= req_w && req_w <= 0 =
+          let u = nodes IM.! u_id
+              s = nodes IM.! s_id
+              c = -req_w
+              k = -w_end
+              p_sz = liftEdgeToOffsets u u 0 c k (evReflLe sizeTy u)
+              u_c  = mkSizeUps u c
+              u_k  = mkSizeUps u k
+          in Just (evTransLe extSizeTy (mkFinTy u_c) (mkFinTy u_k) s (evFinMonoLe u_c u_k p_sz) p_end)
+
+    -- Form 3b: Size -> Size -> ExtSize
+    finalize [SizeEdge u_id b_id w_mid p_mid, SizeEdge _ s_id w_end p_end]
+      | not (isExtIdx u_id) && not (isExtIdx b_id) && isExtIdx s_id
+      , w_mid + w_end <= req_w && req_w <= 0 && w_end <= 0 =
+          let u = nodes IM.! u_id
+              b = nodes IM.! b_id
+              s = nodes IM.! s_id
+              c = -req_w
+              k = -w_end
+              p_sz = liftEdgeToOffsets u b w_mid c k p_mid
+              u_c  = mkSizeUps u c
+              b_k  = mkSizeUps b k
+          in Just (evTransLe extSizeTy (mkFinTy u_c) (mkFinTy b_k) s (evFinMonoLe u_c b_k p_sz) p_end)
+
+    -- Form 4a: ExtSize -> Size (direct)
+    finalize [SizeEdge s_id v_id w_0 p_0]
+      | isExtIdx s_id && not (isExtIdx v_id)
+      , w_0 >= 0 && w_0 <= req_w =
+          let s = nodes IM.! s_id
+              v = nodes IM.! v_id
+              p_sz = liftEdgeToOffsets v v 0 w_0 req_w (evReflLe sizeTy v)
+              v_0  = mkSizeUps v w_0
+              v_r  = mkSizeUps v req_w
+          in Just (evTransLe extSizeTy s (mkFinTy v_0) (mkFinTy v_r) p_0 (evFinMonoLe v_0 v_r p_sz))
+
+    -- Form 4b: ExtSize -> Size -> Size
+    finalize [SizeEdge s_id a_id w_0 p_0, SizeEdge _ v_id w_mid p_mid]
+      | isExtIdx s_id && not (isExtIdx a_id) && not (isExtIdx v_id)
+      , w_0 >= 0 && req_w >= 0 && w_0 + w_mid <= req_w =
+          let s = nodes IM.! s_id
+              a = nodes IM.! a_id
+              v = nodes IM.! v_id
+              p_sz = liftEdgeToOffsets a v w_mid w_0 req_w p_mid
+              a_0  = mkSizeUps a w_0
+              v_r  = mkSizeUps v req_w
+          in Just (evTransLe extSizeTy s (mkFinTy a_0) (mkFinTy v_r) p_0 (evFinMonoLe a_0 v_r p_sz))
+
+    -- Form 5a: ExtSize -> Size -> ExtSize
+    finalize [SizeEdge s1_id a_id w_0 p_0, SizeEdge _ s2_id w_end p_end]
+      | isExtIdx s1_id && not (isExtIdx a_id) && isExtIdx s2_id
+      , req_w == 0 && w_0 >= 0 && w_end <= 0 && w_0 + w_end <= 0 =
+          let s1 = nodes IM.! s1_id
+              a  = nodes IM.! a_id
+              s2 = nodes IM.! s2_id
+              k  = -w_end
+              p_sz = liftEdgeToOffsets a a 0 w_0 k (evReflLe sizeTy a)
+              a_0  = mkSizeUps a w_0
+              a_k  = mkSizeUps a k
+              p1   = evTransLe extSizeTy s1 (mkFinTy a_0) (mkFinTy a_k) p_0 (evFinMonoLe a_0 a_k p_sz)
+          in Just (evTransLe extSizeTy s1 (mkFinTy a_k) s2 p1 p_end)
+
+    -- Form 5b: ExtSize -> Size -> Size -> ExtSize
+    finalize [SizeEdge s1_id a_id w_0 p_0, SizeEdge _ b_id w_mid p_mid, SizeEdge _ s2_id w_end p_end]
+      | isExtIdx s1_id && not (isExtIdx a_id) && not (isExtIdx b_id) && isExtIdx s2_id
+      , req_w == 0 && w_0 >= 0 && w_end <= 0 && w_0 + w_mid + w_end <= 0 =
+          let s1 = nodes IM.! s1_id
+              a  = nodes IM.! a_id
+              b  = nodes IM.! b_id
+              s2 = nodes IM.! s2_id
+              k  = -w_end
+              p_sz = liftEdgeToOffsets a b w_mid w_0 k p_mid
+              a_0  = mkSizeUps a w_0
+              b_k  = mkSizeUps b k
+              p1   = evTransLe extSizeTy s1 (mkFinTy a_0) (mkFinTy b_k) p_0 (evFinMonoLe a_0 b_k p_sz)
+          in Just (evTransLe extSizeTy s1 (mkFinTy b_k) s2 p1 p_end)
+
+    finalize _ = Nothing
+
+-- | Prove @lhs <# rhs@ or @lhs <=# rhs@ (for @Size@ or @ExtSize@) from the
+-- difference-constraint graph and synthesize a Core-Lint-valid zero-bit
+-- evidence term.
 solveSizeOrd :: SizeGraph -> SizeOrdRel -> Type -> Type -> Maybe CoreExpr
 solveSizeOrd g rel lhs0 rhs0 = go (16 :: Int) rel (coreFullView lhs0) (coreFullView rhs0)
   where
+    nodes = sg_nodes g
+
+    proveInftyLe :: Type -> Maybe CoreExpr
+    proveInftyLe s = do
+      inf_idx <- lookupTypeMap (sg_index g) inftyTy
+      s_idx   <- lookupTypeMap (sg_index g) s
+      (w, chain) <- shortestPathChain g inf_idx s_idx
+      if w <= 0 then composePathToReq nodes inf_idx s_idx 0 chain else Nothing
+
     go :: Int -> SizeOrdRel -> Type -> Type -> Maybe CoreExpr
     go fuel _ _ _ | fuel <= 0 = Nothing
-    go _ SizeLe l r | l `tcEqType` r = Just (evReflLe l)
-    go _ SizeLe l r
-      | Just (tc, []) <- splitTyConApp_maybe l
-      , tc `hasKey` size0TyConKey
-      = Just (evZeroLe r)
+    go fuel r_rel l r
+      | not (isAnySizeKind k_l && isAnySizeKind k_r) = Nothing
+      | SizeLe <- r_rel, not (k_l `eqType` k_r)      = Nothing
+      | SizeLt <- r_rel, not (isSizeKind k_l)        = Nothing
 
-    go fuel r_rel l r =
+      -- Reflexivity (Size or ExtSize)
+      | SizeLe <- r_rel, l `tcEqType` r = Just (evReflLe k_r l)
+
+      -- Top ordinal Infty axioms (S-LeInf, S-FinInf)
+      | SizeLe <- r_rel, isInftyTy r = Just (evLeInf l)
+      | SizeLt <- r_rel, isInftyTy r = Just (evFinInf l)
+
+      -- Bottom ordinal Size0 / Fin Size0 axioms
+      | SizeLe <- r_rel, isSizeKind k_r
+      , Just (tc, []) <- splitTyConApp_maybe l
+      , tc `hasKey` size0TyConKey = Just (evZeroLe r)
+
+      | SizeLe <- r_rel, isExtSizeKind k_r
+      , Just l_in <- splitFinTy_maybe l
+      , Just (tc, []) <- splitTyConApp_maybe (coreFullView l_in)
+      , tc `hasKey` size0TyConKey = Just (evExtZeroLe r)
+
+      -- ExtSize: Fin l_in <=# Fin r_in
+      | SizeLe <- r_rel, isExtSizeKind k_r
+      , Just l_in <- splitFinTy_maybe l
+      , Just r_in <- splitFinTy_maybe r =
+          evFinMonoLe l_in r_in <$> go (fuel - 1) SizeLe (coreFullView l_in) (coreFullView r_in)
+
+      -- ExtSize: l <# Fin r_in
+      | SizeLt <- r_rel, isExtSizeKind k_r
+      , Just r_in <- splitFinTy_maybe r =
+          evFinLt l r_in <$> go (fuel - 1) SizeLt l (coreFullView r_in)
+
+      -- ExtSize: l <=# s (where s is not Fin and not Infty)
+      | SizeLe <- r_rel, isExtSizeKind k_r
+      , isNothing (splitFinTy_maybe r) =
+          (evTransLe extSizeTy l inftyTy r (evLeInf l) <$> proveInftyLe r)
+            <|> solveExtLeVar fuel l r
+
+      -- ExtSize: s <=# Fin r_in (where s is not Fin)
+      | SizeLe <- r_rel, isExtSizeKind k_r
+      , isNothing (splitFinTy_maybe l)
+      , Just r_in <- splitFinTy_maybe r =
+          solveExtVarLeFin fuel l (coreFullView r_in)
+
+      -- ExtSize: l <# s (where s is not Fin and not Infty)
+      | SizeLt <- r_rel, isExtSizeKind k_r
+      , isNothing (splitFinTy_maybe r) =
+          (evTransLtLe extSizeTy l inftyTy r (evFinInf l) <$> proveInftyLe r)
+            <|> solveExtLtVar fuel l r
+
+      -- Bounded Size: existing Phase 1 rules
+      | otherwise = solveBounded fuel r_rel l r
+      where
+        k_l = typeKind l
+        k_r = typeKind r
+
+    solveExtLeVar :: Int -> Type -> Type -> Maybe CoreExpr
+    solveExtLeVar fuel l s = case splitFinTy_maybe l of
+      Just l_in ->
+        let (u, c1) = splitSizeUp (coreFullView l_in)
+        in case splitTyConApp_maybe u of
+             Just (tc, [a, b])
+               | tc `hasKey` sizeMaxTyConKey && c1 == 0 ->
+                   evExtMaxLubLe a b s
+                     <$> go (fuel - 1) SizeLe (mkFinTy a) s
+                     <*> go (fuel - 1) SizeLe (mkFinTy b) s
+             _ -> do
+               iu <- lookupTypeMap (sg_index g) u
+               is <- lookupTypeMap (sg_index g) s
+               (w, chain) <- shortestPathChain g iu is
+               if w <= (-c1)
+                 then composePathToReq nodes iu is (-c1) chain
+                 else Nothing
+      Nothing -> do
+        il <- lookupTypeMap (sg_index g) l
+        is <- lookupTypeMap (sg_index g) s
+        (w, chain) <- shortestPathChain g il is
+        if w <= 0 then composePathToReq nodes il is 0 chain else Nothing
+
+    solveExtVarLeFin :: Int -> Type -> Type -> Maybe CoreExpr
+    solveExtVarLeFin fuel s r_in =
+      let (v, c2) = splitSizeUp r_in
+          direct = do
+            is <- lookupTypeMap (sg_index g) s
+            iv <- lookupTypeMap (sg_index g) v
+            (w, chain) <- shortestPathChain g is iv
+            if w <= c2 then composePathToReq nodes is iv c2 chain else Nothing
+          via_max = case splitTyConApp_maybe v of
+            Just (tc, [a, b])
+              | tc `hasKey` sizeMaxTyConKey ->
+                  let r_a  = mkSizeUps a c2
+                      r_b  = mkSizeUps b c2
+                      le_a = evFinMonoLe r_a r_in (liftUpLe c2 a v (evMaxL a b))
+                      le_b = evFinMonoLe r_b r_in (liftUpLe c2 b v (evMaxR a b))
+                  in ((\p -> evTransLe extSizeTy s (mkFinTy r_a) (mkFinTy r_in) p le_a)
+                        <$> go (fuel - 1) SizeLe s (mkFinTy r_a))
+                     <|> ((\p -> evTransLe extSizeTy s (mkFinTy r_b) (mkFinTy r_in) p le_b)
+                            <$> go (fuel - 1) SizeLe s (mkFinTy r_b))
+            _ -> Nothing
+      in direct <|> via_max
+
+    solveExtLtVar :: Int -> Type -> Type -> Maybe CoreExpr
+    solveExtLtVar fuel l s =
+      let (u, c1) = splitSizeUp l
+      in case splitTyConApp_maybe u of
+           Just (tc, [a, b])
+             | tc `hasKey` sizeMaxTyConKey && c1 == 0 ->
+                 evMaxLubLt extSizeTy a b s
+                   <$> go (fuel - 1) SizeLt a s
+                   <*> go (fuel - 1) SizeLt b s
+           _ -> do
+             iu <- lookupTypeMap (sg_index g) u
+             is <- lookupTypeMap (sg_index g) s
+             (w, chain) <- shortestPathChain g iu is
+             let req_w = -(c1 + 1)
+             if w <= req_w
+               then evExtUpLe l s <$> composePathToReq nodes iu is req_w chain
+               else Nothing
+
+    solveBounded :: Int -> SizeOrdRel -> Type -> Type -> Maybe CoreExpr
+    solveBounded fuel r_rel l r =
       let (u, c1) = splitSizeUp l
           (v, c2) = splitSizeUp r
-      in -- 1. Strip matching SizeUps if outer structures involve SizeMax
-         if c1 > 0 && c2 > 0
+      in if c1 > 0 && c2 > 0
            then let k = min c1 c2
                     l' = mkSizeUps u (c1 - k)
                     r' = mkSizeUps v (c2 - k)
                 in case r_rel of
                      SizeLe -> liftUpLe k l' r' <$> go (fuel - 1) SizeLe l' r'
                      SizeLt -> liftUpLt k l' r' <$> go (fuel - 1) SizeLt l' r'
-         -- 2. SizeMax on the left splits conjunctively
          else case splitTyConApp_maybe u of
            Just (tc, [a, b])
              | tc `hasKey` sizeMaxTyConKey ->
@@ -587,12 +1071,10 @@ solveSizeOrd g rel lhs0 rhs0 = go (16 :: Int) rel (coreFullView lhs0) (coreFullV
                    then case r_rel of
                      SizeLe -> evMaxLubLe a b r <$> go (fuel - 1) SizeLe a r
                                                 <*> go (fuel - 1) SizeLe b r
-                     SizeLt -> evMaxLubLt a b r <$> go (fuel - 1) SizeLt a r
-                                                <*> go (fuel - 1) SizeLt b r
-                   else -- SizeUp^c1 (SizeMax a b) rel r:
-                        -- For c1 == 1 and SizeLe: prove a <# r and b <# r, then ltToUpLe.
-                        if c1 == 1 && r_rel == SizeLe
-                          then (\pa pb -> ltToUpLe u r (evMaxLubLt a b r pa pb))
+                     SizeLt -> evMaxLubLt sizeTy a b r <$> go (fuel - 1) SizeLt a r
+                                                       <*> go (fuel - 1) SizeLt b r
+                   else if c1 == 1 && r_rel == SizeLe
+                          then (\pa pb -> ltToUpLe u r (evMaxLubLt sizeTy a b r pa pb))
                                  <$> go (fuel - 1) SizeLt a r
                                  <*> go (fuel - 1) SizeLt b r
                           else tryGraphOrMaxR fuel r_rel l r u c1 v c2
@@ -610,8 +1092,8 @@ solveSizeOrd g rel lhs0 rhs0 = go (16 :: Int) rel (coreFullView lhs0) (coreFullV
                 le_a  = liftUpLe c2 a v (evMaxL a b)
                 le_b  = liftUpLe c2 b v (evMaxR a b)
                 wrap sub_rhs le_sub p = case r_rel of
-                  SizeLe -> evTransLe   l sub_rhs rhs p le_sub
-                  SizeLt -> evTransLtLe l sub_rhs rhs p le_sub
+                  SizeLe -> evTransLe   sizeTy l sub_rhs rhs p le_sub
+                  SizeLt -> evTransLtLe sizeTy l sub_rhs rhs p le_sub
             in (wrap rhs_a le_a <$> go (fuel - 1) r_rel l rhs_a)
                <|> (wrap rhs_b le_b <$> go (fuel - 1) r_rel l rhs_b)
       _ -> Nothing
@@ -621,28 +1103,27 @@ solveSizeOrd g rel lhs0 rhs0 = go (16 :: Int) rel (coreFullView lhs0) (coreFullV
       let req_w = case r_rel of
             SizeLe -> c2 - c1
             SizeLt -> c2 - c1 - 1
-          mb_base_proof
+          mb_req_proof
             | u `tcEqType` v && req_w >= 0 =
-                Just (0, evReflLe u)
+                Just (weakenEdgeProof u v 0 req_w (evReflLe sizeTy u))
             | Just (tc, []) <- splitTyConApp_maybe u
             , tc `hasKey` size0TyConKey
             , req_w >= 0 =
-                Just (0, evZeroLe v)
+                Just (weakenEdgeProof u v 0 req_w (evZeroLe v))
             | otherwise = do
                 iu <- lookupTypeMap (sg_index g) u
                 iv <- lookupTypeMap (sg_index g) v
-                (w, p) <- shortestPath g iu iv
-                if w <= req_w then Just (w, p) else Nothing
+                (w, chain) <- shortestPathChain g iu iv
+                if w <= req_w then composePathToReq nodes iu iv req_w chain else Nothing
       in do
-        (w, p0) <- mb_base_proof
-        let p_req = weakenEdgeProof u v w req_w p0
+        p_req <- mb_req_proof
         pure $ if req_w >= 0
           then case r_rel of
                  SizeLe -> liftUpLe c1 u (mkSizeUps v req_w) p_req
                  SizeLt ->
-                   let p1 = liftUpLe c1 u (mkSizeUps v req_w) p_req
+                   let p1  = liftUpLe c1 u (mkSizeUps v req_w) p_req
                        mid = mkSizeUps v (c2 - 1)
-                   in evTransLeLt (mkSizeUps u c1) mid (mkSizeUps v c2) p1 (evUpLt mid)
+                   in evTransLeLt sizeTy (mkSizeUps u c1) mid (mkSizeUps v c2) p1 (evUpLt mid)
           else case r_rel of
                  SizeLe -> liftUpLe c2 (mkSizeUps u (-req_w)) v p_req
                  SizeLt ->
@@ -652,6 +1133,59 @@ solveSizeOrd g rel lhs0 rhs0 = go (16 :: Int) rel (coreFullView lhs0) (coreFullV
 -- | Boolean entailment test using 'solveSizeOrd'.
 entailsSizeOrd :: SizeGraph -> SizeOrdRel -> Type -> Type -> Bool
 entailsSizeOrd g rel lhs rhs = isJust (solveSizeOrd g rel lhs rhs)
+
+-- | Return 'True' when @arg_ty@ is strictly smaller than @param_ty@ under @g@
+-- (supporting both @Size@ and @ExtSize@ parameters). Returns 'False' if @g@
+-- has a contradiction.
+entailsSizeStrictDecrease :: SizeGraph -> Type -> Type -> Bool
+entailsSizeStrictDecrease g arg0 param0
+  | sizeGraphHasContradiction g = False
+  | isSizeKind k_arg && isAnySizeKind k_param =
+      entailsSizeOrd g SizeLt arg param
+  | isExtSizeKind k_arg && isAnySizeKind k_param =
+      case splitFinTy_maybe arg of
+        Just j  -> entailsSizeOrd g SizeLt (coreFullView j) param
+        Nothing
+          | isInftyTy arg -> False
+          | otherwise ->
+              case (lookupTypeMap (sg_index g) arg, paramNode) of
+                (Just i_arg, Just (i_param, c_param)) ->
+                  case shortestPathChain g i_arg i_param of
+                    Just (w, _) -> w < c_param
+                    Nothing     -> False
+                _ -> False
+  | otherwise = False
+  where
+    arg     = coreFullView arg0
+    param   = coreFullView param0
+    k_arg   = typeKind arg
+    k_param = typeKind param
+    paramNode
+      | isSizeKind k_param =
+          let (v, c) = splitSizeUp param
+          in (, c) <$> lookupTypeMap (sg_index g) v
+      | Just p_in <- splitFinTy_maybe param =
+          let (v, c) = splitSizeUp (coreFullView p_in)
+          in (, c) <$> lookupTypeMap (sg_index g) v
+      | otherwise = (, 0) <$> lookupTypeMap (sg_index g) param
+
+-- | Return 'True' when @arg_ty <=# param_ty@ under @g@ (supporting @Size@ and
+-- @ExtSize@ parameters). Returns 'False' if @g@ has a contradiction.
+entailsSizeWeakDecrease :: SizeGraph -> Type -> Type -> Bool
+entailsSizeWeakDecrease g arg0 param0
+  | sizeGraphHasContradiction g = False
+  | isSizeKind k_arg && isSizeKind k_param =
+      entailsSizeOrd g SizeLe arg param
+  | isExtSizeKind k_arg && isExtSizeKind k_param =
+      entailsSizeOrd g SizeLe arg param
+  | isSizeKind k_arg && isExtSizeKind k_param =
+      entailsSizeOrd g SizeLe (mkFinTy arg) param
+  | otherwise = False
+  where
+    arg     = coreFullView arg0
+    param   = coreFullView param0
+    k_arg   = typeKind arg
+    k_param = typeKind param
 
 -- ---------------------------------------------------------------------------
 -- Directional size subtyping (SizeSub#) solver
@@ -689,9 +1223,11 @@ solveSizeSub fam_envs ord_givens0 sub_givens rep0 lhs0 rhs0 =
           ev_a <- go (fuel - 1) ord_givens graph r1 a2 a1
           ev_b <- go (fuel - 1) ord_givens graph r2 b1 b2
           pure (Var sizeSubFunId `mkTyApps` [r1, r2, m1, a1, a2, b1, b2] `App` ev_a `App` ev_b)
-      | Just (tc1, [i, f]) <- splitTyConApp_maybe t1
-      , Just (tc2, [j, g]) <- splitTyConApp_maybe t2
-      , isDelayedTyCon tc1, isDelayedTyCon tc2 = do
+      | Just (tc1, [k1, i, f]) <- splitTyConApp_maybe t1
+      , Just (tc2, [k2, j, g]) <- splitTyConApp_maybe t2
+      , isDelayedTyCon tc1, isDelayedTyCon tc2
+      , k1 `tcEqType` k2
+      , isAnySizeKind k1 = do
           ev_le <- solveSizeOrd graph SizeLe j i
           let ord_fvs = foldl' (\s (_, l, r, _) -> s `unionVars` tyCoVarsOfType l `unionVars` tyCoVarsOfType r)
                                emptyVarSet ord_givens
@@ -699,7 +1235,7 @@ solveSizeSub fam_envs ord_givens0 sub_givens rep0 lhs0 rhs0 =
                           `unionVars` tyCoVarsOfType f `unionVars` tyCoVarsOfType g
               k_tv    = freshSizeTyVar avoid
               k_ty    = mkTyVarTy k_tv
-              lt_ty   = mkSizeLtPred k_ty j
+              lt_ty   = mkSizeLtPred k1 k_ty j
               ev_lt   = mkLocalId (mkSystemName (mkBuiltinUnique (9500 + fuel)) (mkVarOcc "$size_lt"))
                                   manyDataConTy lt_ty
               fk      = mkAppTy f k_ty
@@ -715,7 +1251,7 @@ solveSizeSub fam_envs ord_givens0 sub_givens rep0 lhs0 rhs0 =
               let cast_co = mkTyConAppCo Representational sizeSubTyCon
                               [mkNomReflCo liftedRepTy, mkSymCo co_f, mkSymCo co_g]
               pure (mkCast ev_inner cast_co)
-          pure (Var sizeSubDelayId `mkTyApps` [i, j, f, g] `App` ev_le
+          pure (Var sizeSubDelayId `mkTyApps` [k1, i, j, f, g] `App` ev_le
                   `App` Lam k_tv (Lam ev_lt ev_body))
       | Just (tc1, args1) <- splitTyConApp_maybe t1
       , Just (tc2, args2) <- splitTyConApp_maybe t2
@@ -758,9 +1294,10 @@ solveSizeSub fam_envs ord_givens0 sub_givens rep0 lhs0 rhs0 =
           step :: ([Type], Maybe CoreExpr) -> (Int, TyVar, Type, Type) -> Maybe ([Type], Maybe CoreExpr)
           step (cur_args, acc_ev) (idx, tv, a1, a2)
             | a1 `tcEqType` a2 = Just (cur_args, acc_ev)
-            | not (isSizeKind (tyVarKind tv)) = Nothing
+            | not (isAnySizeKind (tyVarKind tv)) = Nothing
             | otherwise =
-                let var_v = tyConSizeVariance tc idx
+                let sk    = tyVarKind tv
+                    var_v = tyConSizeVariance tc idx
                     next_args = take idx cur_args ++ [a2] ++ drop (idx + 1) cur_args
                     prev_ty = mkTyConApp tc cur_args
                     next_ty = mkTyConApp tc next_args
@@ -771,19 +1308,19 @@ solveSizeSub fam_envs ord_givens0 sub_givens rep0 lhs0 rhs0 =
                 in case (coind, var_v) of
                      (False, SizeCovariant) -> do
                        ev_le <- solveSizeOrd graph SizeLe a1 a2
-                       let ev_step = Var sizeSubCovId `mkTyApps` [rep, prev_ty, next_ty, a1, a2] `App` ev_le
+                       let ev_step = Var sizeSubCovId `mkTyApps` [rep, sk, prev_ty, next_ty, a1, a2] `App` ev_le
                        pure (next_args, Just (combine ev_step))
                      (False, SizeIrrelevant) -> do
                        ev_le <- solveSizeOrd graph SizeLe a1 a2
-                       let ev_step = Var sizeSubCovId `mkTyApps` [rep, prev_ty, next_ty, a1, a2] `App` ev_le
+                       let ev_step = Var sizeSubCovId `mkTyApps` [rep, sk, prev_ty, next_ty, a1, a2] `App` ev_le
                        pure (next_args, Just (combine ev_step))
                      (True, SizeContravariant) -> do
                        ev_le <- solveSizeOrd graph SizeLe a2 a1
-                       let ev_step = Var sizeSubContraId `mkTyApps` [rep, prev_ty, next_ty, a1, a2] `App` ev_le
+                       let ev_step = Var sizeSubContraId `mkTyApps` [rep, sk, prev_ty, next_ty, a1, a2] `App` ev_le
                        pure (next_args, Just (combine ev_step))
                      (True, SizeIrrelevant) -> do
                        ev_le <- solveSizeOrd graph SizeLe a2 a1
-                       let ev_step = Var sizeSubContraId `mkTyApps` [rep, prev_ty, next_ty, a1, a2] `App` ev_le
+                       let ev_step = Var sizeSubContraId `mkTyApps` [rep, sk, prev_ty, next_ty, a1, a2] `App` ev_le
                        pure (next_args, Just (combine ev_step))
                      _ -> Nothing
       (_, mb_ev) <- foldM step (args1, Nothing) (zip4 [0 ..] tc_tvs args1 args2)
@@ -846,6 +1383,15 @@ freshSizeTyVar avoid = go 1
           tv = mkTyVar nm sizeTy
       in if tv `elemVarSet` avoid then go (n + 1) else tv
 
+-- | Create a fresh @ExtSize@ 'TyVar' not colliding with @avoid@.
+freshExtSizeTyVar :: VarSet -> TyVar
+freshExtSizeTyVar avoid = go 1
+  where
+    go !n =
+      let nm = mkSystemName (mkBuiltinUnique (9200 + n)) (mkTyVarOcc "$extsize_arg")
+          tv = mkTyVar nm extSizeTy
+      in if tv `elemVarSet` avoid then go (n + 1) else tv
+
 -- | Apply the function argument @f@ of @Delayed i f@ to a fresh @Size@ 'TyVar'
 -- @j@ and expand closed type-family lambdas / type synonyms.
 expandDelayedBody :: Maybe FamInstEnvs -> VarSet -> Type -> (TyVar, Type)
@@ -890,29 +1436,29 @@ inferSizeVariances :: [TyCon] -> Name -> [SizeVariance]
 inferSizeVariances group_tcs =
   let init_env = mkNameEnv [ (tyConName tc, initOne tc) | tc <- group_tcs, isAlgTyCon tc ]
       total_size_vars = sum
-        [ length [ tv | tv <- tyConTyVars tc, isSizeKind (tyVarKind tv) ]
+        [ length [ tv | tv <- tyConTyVars tc, isAnySizeKind (tyVarKind tv) ]
         | tc <- group_tcs
         , isAlgTyCon tc
         ]
-      -- Each Size parameter climbs a lattice of height 2 (Irr -> Cov/Contra -> Inv),
+      -- Each Size/ExtSize parameter climbs a lattice of height 2 (Irr -> Cov/Contra -> Inv),
       -- so 2 * total_size_vars + 1 iterations suffice to reach the fixed point.
       fuel = max 2 (3 * total_size_vars + 2)
       final_env = fixpoint fuel init_env
   in \nm -> fromMaybe [] (lookupNameEnv final_env nm)
   where
     initOne tc
-      | not (any (isSizeKind . tyVarKind) (tyConTyVars tc)) = []
+      | not (any (isAnySizeKind . tyVarKind) (tyConTyVars tc)) = []
       | isAbstractTyCon tc =
-          [ if isSizeKind (tyVarKind tv)
+          [ if isAnySizeKind (tyVarKind tv)
               then if isCoinductiveTyCon tc then SizeContravariant else SizeCovariant
               else SizeIrrelevant
           | tv <- tyConTyVars tc ]
       | otherwise = replicate (length (tyConTyVars tc)) SizeIrrelevant
 
     failClosedOne tc
-      | not (any (isSizeKind . tyVarKind) (tyConTyVars tc)) = []
+      | not (any (isAnySizeKind . tyVarKind) (tyConTyVars tc)) = []
       | otherwise =
-          [ if isSizeKind (tyVarKind tv) then SizeInvariant else SizeIrrelevant
+          [ if isAnySizeKind (tyVarKind tv) then SizeInvariant else SizeIrrelevant
           | tv <- tyConTyVars tc ]
 
     fixpoint 0 _ =
@@ -931,11 +1477,11 @@ inferSizeVariances group_tcs =
 
     stepOne :: NameEnv [SizeVariance] -> TyCon -> [SizeVariance]
     stepOne env tc
-      | not (any (isSizeKind . tyVarKind) (tyConTyVars tc)) = []
+      | not (any (isAnySizeKind . tyVarKind) (tyConTyVars tc)) = []
       | isAbstractTyCon tc = initOne tc
       | otherwise =
           let tc_tvs     = tyConTyVars tc
-              size_tvs   = mkVarSet [ tv | tv <- tc_tvs, isSizeKind (tyVarKind tv) ]
+              size_tvs   = mkVarSet [ tv | tv <- tc_tvs, isAnySizeKind (tyVarKind tv) ]
               idx_of tv  = lookup tv (zip tc_tvs [0 :: Int ..])
               start_vec0 = IM.fromList [ (i, SizeIrrelevant) | i <- [0 .. length tc_tvs - 1] ]
               -- Any Size parameter occurring in another parameter's kind is invariant.
@@ -1041,7 +1587,7 @@ inferSizeVariances group_tcs =
 
           TyConApp tc args
             | isDelayedTyCon tc
-            , [s_arg, f_arg] <- args ->
+            , [_, s_arg, f_arg] <- args ->
                 let (j_tv, body) = expandDelayedBody Nothing active f_arg
                     acc1 = walkTy env tc_tvs idx_of seen active (flipSizeVariance amb) s_arg acc
                 in walkTy env tc_tvs idx_of seen (delVarSet active j_tv) amb body acc1
@@ -1052,8 +1598,10 @@ inferSizeVariances group_tcs =
             | Just _ <- splitSizeSubPred_maybe ty0 ->
                 walkPred env tc_tvs idx_of seen active amb ty0 acc
 
-            | tc `hasKey` sizeUpTyConKey || tc `hasKey` sizeMaxTyConKey ->
+            | tc `hasKey` sizeUpTyConKey || tc `hasKey` sizeMaxTyConKey || tc `hasKey` finTyConKey ->
                 foldl' (\m a -> walkTy env tc_tvs idx_of seen active amb a m) acc args
+
+            | tc `hasKey` inftyTyConKey -> acc
 
             | isTypeSynonymTyCon tc
             , not (tyConName tc `elemNameSet` seen) ->
@@ -1072,7 +1620,7 @@ inferSizeVariances group_tcs =
                 let tc_tvs' = tyConTyVars tc
                     svs     = fromMaybe (tyConSizeVariances tc) (lookupNameEnv env (tyConName tc))
                     arg_var i tv =
-                      if isSizeKind (tyVarKind tv)
+                      if isAnySizeKind (tyVarKind tv)
                         then case drop i svs of
                                v : _ -> v
                                []    -> SizeInvariant
@@ -1180,7 +1728,7 @@ typeParamPolarity seen tc param_idx
                                 then SizeInvariant else SizeIrrelevant)
                              (go_ty seen' tv amb inner)
           TyConApp tc' args
-            | isDelayedTyCon tc', [s_arg, f_arg] <- args ->
+            | isDelayedTyCon tc', [_, s_arg, f_arg] <- args ->
                 let s_pol = if tv `elemVarSet` tyCoVarsOfType s_arg
                               then SizeInvariant else SizeIrrelevant
                     (_, body) = expandDelayedBody Nothing (extendVarSet (tyCoVarsOfType f_arg) tv) f_arg
@@ -1223,7 +1771,7 @@ checkSizedDatatypeRecDecrease fam_envs scc_names tc
   | otherwise = concatMap checkCon (tyConDataCons tc)
   where
     tc_tvs      = tyConTyVars tc
-    tc_size_tvs = [ tv | tv <- tc_tvs, isSizeKind (tyVarKind tv) ]
+    tc_size_tvs = [ tv | tv <- tc_tvs, isAnySizeKind (tyVarKind tv) ]
     coind       = isCoinductiveTyCon tc
 
     checkCon dc =
@@ -1241,11 +1789,11 @@ checkSizedDatatypeRecDecrease fam_envs scc_names tc
       case coreFullView ty0 of
         TyConApp hd args
           | isDelayedTyCon hd
-          , [s_arg, f_arg] <- args ->
+          , [_, s_arg, f_arg] <- args ->
               let (j_tv, body) = expandDelayedBody (Just fam_envs) (avoid `unionVarSet` tyCoVarsOfType ty0) f_arg
                   givens'      = (SizeLt, mkTyVarTy j_tv, s_arg) : givens
                   g            = mkSizeGraphPure givens
-                  guard_ok     = any (\i_tv -> entailsSizeOrd g SizeLe s_arg (mkTyVarTy i_tv)) tc_size_tvs
+                  guard_ok     = any (\i_tv -> entailsSizeWeakDecrease g s_arg (mkTyVarTy i_tv)) tc_size_tvs
               in walkField dc True (under_guard || guard_ok) givens' (extendVarSet avoid j_tv) body
 
           | tyConName hd `elemNameSet` scc_names ->
@@ -1253,16 +1801,16 @@ checkSizedDatatypeRecDecrease fam_envs scc_names tc
                   rec_size_args =
                     [ arg
                     | (tv, arg) <- zip hd_tvs args
-                    , isSizeKind (tyVarKind tv)
+                    , isAnySizeKind (tyVarKind tv)
                     ]
                   g = mkSizeGraphPure givens
                   decreases =
                     not (null rec_size_args)
-                    && all (\s_arg -> any (\i_tv -> entailsSizeOrd g SizeLt s_arg (mkTyVarTy i_tv)) tc_size_tvs)
+                    && all (\s_arg -> any (\i_tv -> entailsSizeStrictDecrease g s_arg (mkTyVarTy i_tv)) tc_size_tvs)
                            rec_size_args
                   ok = decreases && (not coind || under_guard)
                   nested = concatMap (walkField dc field_lazy under_guard givens avoid)
-                                     [ arg | (tv, arg) <- zip hd_tvs args, not (isSizeKind (tyVarKind tv)) ]
+                                     [ arg | (tv, arg) <- zip hd_tvs args, not (isAnySizeKind (tyVarKind tv)) ]
               in ([ (dc, ty0) | not ok ] ++ nested)
 
           | isFamilyTyCon hd ->
@@ -1318,8 +1866,8 @@ data SizeInspectionFailure
   = SizeNonVarPattern !Type  -- ^ Pattern matches @Size0@, @SizeUp@, or @SizeMax@
   | SizeNonLinearVar  !TyVar -- ^ Same @Size@ variable occurs more than once in LHS
 
--- | Check whether any @Size@-kinded subterm in a list of LHS patterns matches
--- a concrete size constructor or repeats a @Size@ variable non-linearly.
+-- | Check whether any @Size@ or @ExtSize@ subterm in a list of LHS patterns
+-- matches a concrete size constructor or repeats a size variable non-linearly.
 findSizeInspection :: [Type] -> Maybe SizeInspectionFailure
 findSizeInspection pats = case foldM checkTy emptyVarSet pats of
   Left err -> Just err
@@ -1328,7 +1876,7 @@ findSizeInspection pats = case foldM checkTy emptyVarSet pats of
     checkTy :: VarSet -> Type -> Either SizeInspectionFailure VarSet
     checkTy seen ty0 =
       let ty = coreFullView ty0
-      in if isSizeKind (typeKind ty)
+      in if isAnySizeKind (typeKind ty)
            then case getTyVar_maybe ty of
                   Just tv
                     | tv `elemVarSet` seen -> Left (SizeNonLinearVar tv)
@@ -1344,3 +1892,56 @@ findSizeInspection pats = case foldM checkTy emptyVarSet pats of
                   DepDictTy d b      -> checkTy seen (varType d) >>= (`checkTy` b)
                   CastTy inner _     -> checkTy seen inner
                   _                  -> Right seen
+
+-- ---------------------------------------------------------------------------
+-- Coinductive limit introduction (closeCo) target validation
+-- ---------------------------------------------------------------------------
+
+-- | Why the target family @c :: ExtSize %U -> Type@ of @closeCo@ is rejected.
+data CloseCoFailure
+  = CloseCoNotCoinductiveApp !Type
+    -- ^ @c s@ does not reduce to an application of a concrete @CoinductiveData@ 'TyCon'
+  | CloseCoNonContravariantParam !TyCon !Int !SizeVariance
+    -- ^ @s@ appears in an @ExtSize@ parameter slot whose variance is not @-@ or @irr@
+  | CloseCoInvalidParamUse !TyCon !Type
+    -- ^ @s@ appears in a payload argument or nested inside a compound argument
+
+-- | Verify that @c :: ExtSize %U -> Type@ reduces (at a fresh @s :: ExtSize@)
+-- to a concrete, non-trusted @CoinductiveData@ 'TyCon' application where @s@
+-- occurs only directly in contravariant (@-@) or irrelevant (@irr@) @ExtSize@
+-- parameter slots.
+checkCloseCoTarget :: Maybe FamInstEnvs -> Type -> Either CloseCoFailure ()
+checkCloseCoTarget mb_fam_envs c_ty =
+  let s_tv  = freshExtSizeTyVar (tyCoVarsOfType c_ty)
+      s_ty  = mkTyVarTy s_tv
+      app   = mkAppTy c_ty s_ty
+      body0 = case mb_fam_envs of
+                Just fam_envs -> reductionReducedType (normaliseTypeWithFuel 16 fam_envs Nominal app)
+                Nothing       -> expandClosedPure 16 app
+      body  = expandTypeSynonyms (coreFullView body0)
+  in case splitTyConApp_maybe body of
+       Just (tc, args)
+         | isAlgTyCon tc
+         , not (isClassTyCon tc)
+         , not (isAbstractTyCon tc)
+         , not (isAssumedTrustedTyCon tc)
+         , isCoinductiveTyCon tc
+         , length args >= length (tyConTyVars tc) ->
+             let tc_tvs     = tyConTyVars tc
+                 extra_args = drop (length tc_tvs) args
+                 check_arg (idx, tv, arg)
+                   | not (s_tv `elemVarSet` tyCoVarsOfType arg) = Right ()
+                   | not (isExtSizeKind (typeKind arg) && (isExtSizeKind (tyVarKind tv) || isDelayedTyCon tc))
+                     || not (coreFullView arg `eqType` s_ty) =
+                       Left (CloseCoInvalidParamUse tc arg)
+                   | otherwise =
+                       let sv = tyConSizeVariance tc idx
+                       in if sv == SizeContravariant || sv == SizeIrrelevant
+                            then Right ()
+                            else Left (CloseCoNonContravariantParam tc idx sv)
+                 check_extra arg
+                   | s_tv `elemVarSet` tyCoVarsOfType arg = Left (CloseCoInvalidParamUse tc arg)
+                   | otherwise                            = Right ()
+             in mapM_ check_arg (zip3 [0 :: Int ..] tc_tvs args)
+                >> mapM_ check_extra extra_args
+       _ -> Left (CloseCoNotCoinductiveApp body)

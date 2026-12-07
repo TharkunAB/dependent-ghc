@@ -235,7 +235,7 @@ import GHC.Core.Reduction (reductionReducedType)
 import GHC.Core.InstEnv (LookupInstanceErrReason, ClsInst, DFunId)
 import GHC.Core.PatSyn (PatSyn)
 import GHC.Core.Predicate (EqRel, Pred(..), classifyPredType, getEqPredTys, predTypeEqRel)
-import GHC.Core.Size (SizeInspectionFailure(..))
+import GHC.Core.Size (CloseCoFailure(..), SizeInspectionFailure(..))
 import GHC.Core.TyCon (TyCon, FamTyConFlav, AlgTyConRhs, DataFixpoint, SizeVariance)
 import GHC.Core.Type (Kind, Type, ThetaType, PredType, ErrorMsgType, ForAllTyFlag, ForAllTyBinder, splitTyConAppNoView_maybe)
 
@@ -4066,6 +4066,27 @@ data TcRnMessage where
   TcRnIllegalSizeInspection :: !TyCon
                             -> !SizeInspectionFailure
                             -> TcRnMessage
+
+  {-| TcRnInvalidCloseCo is an error indicating that closeCo is applied to a
+    type family that does not reduce to a strictly positive contravariant
+    coinductive datatype application.
+
+    Test cases:
+      SizedExtCloseCoFail
+  -}
+  TcRnInvalidCloseCo :: !(Maybe Type)
+                     -> !CloseCoFailure
+                     -> TcRnMessage
+
+  {-| TcRnInvalidSizeKindArg is an error indicating that (<#), (<=#), or
+    Delayed is instantiated at a kind other than Size or ExtSize.
+
+    Test cases:
+      SizedExtKindFail
+  -}
+  TcRnInvalidSizeKindArg :: !TyCon
+                         -> !Kind
+                         -> TcRnMessage
 
   {-| TcRnRoleAnnotationsDisabled is an error indicating that a role
     annotation was declared while the extension RoleAnnotations was disabled.

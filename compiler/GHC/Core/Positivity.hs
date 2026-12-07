@@ -947,7 +947,7 @@ paramPositiveInTyCon fam_envs rec_tcs tc param_tv =
             | isPromotedDataCon tc'
             -> all (pos_in seen active) args
             | isDelayedTyCon tc'
-            , [s_arg, f_arg] <- args
+            , [_, s_arg, f_arg] <- args
             -> isEmptyVarSet (tyCoVarsOfType s_arg `intersectVarSet` active)
                  && let avoid = active `unionVarSet` tyCoVarsOfType f_arg
                         (j_tv, body) = expandDelayedBody (Just fam_envs) avoid f_arg
@@ -1075,7 +1075,7 @@ strictlyPositiveInSet pos_env fam_cache fam_envs scc_eq_specs_clean safe_kinds
             | isPromotedDataCon tc
             -> all (go same_rec rec_tcs pos_tvs risky_tvs) args
             | isDelayedTyCon tc
-            , [s_arg, f_arg] <- args
+            , [_, s_arg, f_arg] <- args
             -> no_risk rec_tcs pos_tvs risky_tvs s_arg
                  && let avoid = pos_tvs `unionVarSet` risky_tvs `unionVarSet` tyCoVarsOfType f_arg
                         (j_tv, body) = expandDelayedBody (Just fam_envs) avoid f_arg

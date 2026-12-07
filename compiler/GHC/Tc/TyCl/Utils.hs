@@ -34,7 +34,7 @@ import GHC.Tc.Gen.SourceTable (publishPlainRecordFieldSelector, publishRetainedR
 import GHC.Tc.Utils.TcType
 
 import GHC.Builtin.WiredIn.Types( unitTy, unmatchableDataConTy )
-import GHC.Builtin.KnownKeys ( sizeTyConKey, hasKey )
+import GHC.Builtin.KnownKeys ( extSizeTyConKey, sizeTyConKey, hasKey )
 import GHC.Builtin.Uniques ( mkBuiltinUnique )
 
 import GHC.Hs
@@ -526,7 +526,7 @@ initialRoleEnv1 hsc_src annots_env tc
         default_roles = build_default_roles bndrs role_annots
 
         is_size_bndr bndr = case splitTyConApp_maybe (coreFullView (tyVarKind (binderVar bndr))) of
-          Just (k_tc, []) -> k_tc `hasKey` sizeTyConKey
+          Just (k_tc, []) -> k_tc `hasKey` sizeTyConKey || k_tc `hasKey` extSizeTyConKey
           _               -> False
 
         build_default_roles (bndr : bs) (m_annot : ras)
@@ -591,7 +591,7 @@ irTyCon tc
          do { mapM_ (updateRole Nominal)
                 [ tv | tv <- tyConTyVars tc
                      , Just (k_tc, []) <- [splitTyConApp_maybe (coreFullView (tyVarKind tv))]
-                     , k_tc `hasKey` sizeTyConKey ]
+                     , k_tc `hasKey` sizeTyConKey || k_tc `hasKey` extSizeTyConKey ]
             ; mapM_ (irType emptyVarSet) (tyConStupidTheta tc)  -- See #8958
             ; whenIsJust (tyConClass_maybe tc) irClass
             ; mapM_ irDataCon (visibleDataCons $ algTyConRhs tc) }}

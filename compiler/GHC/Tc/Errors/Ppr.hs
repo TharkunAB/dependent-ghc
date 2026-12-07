@@ -66,7 +66,7 @@ import GHC.Core.TyCo.Ppr (pprWithInvisibleBitsWhen, pprSourceTyCon,
 import GHC.Core.PatSyn ( patSynName, pprPatSynType, PatSyn )
 import GHC.Core.TyCo.Tidy
 import GHC.Core.Predicate
-import GHC.Core.Size (SizeInspectionFailure(..))
+import GHC.Core.Size (CloseCoFailure(..), SizeInspectionFailure(..))
 import GHC.Core.Type
 import GHC.Core.FVs( orphNamesOfTypes )
 import GHC.CoreToIface
@@ -1985,13 +1985,30 @@ instance Diagnostic TcRnMessage where
                then text "Guard coinductive recursive occurrences under 'Delayed i' or a lazy 'forall j. (j <# i) =>' field."
                else text "Bind an existential size 'j' with '(j <# i) =>' and pass 'j' to the recursive occurrence." ]
     TcRnIllegalSizeInspection tc failure -> mkSimpleDecorated $
-      vcat [ text "Illegal inspection of 'Size' in instance or family equation for" <+> quotes (ppr tc) <> dot
+      vcat [ text "Illegal inspection of 'Size' or 'ExtSize' in instance or family equation for" <+> quotes (ppr tc) <> dot
            , case failure of
                SizeNonVarPattern pat ->
-                 text "Pattern" <+> quotes (ppr pat) <+> text "matches a Size constructor or expression."
+                 text "Pattern" <+> quotes (ppr pat) <+> text "matches a size constructor or expression."
                SizeNonLinearVar tv ->
                  text "Size variable" <+> quotes (ppr tv) <+> text "appears more than once in the pattern."
            , text "Size parameters must be linear type variables." ]
+    TcRnInvalidCloseCo mb_c_ty failure -> mkSimpleDecorated $
+      vcat [ case mb_c_ty of
+               Just c_ty -> text "Invalid target family" <+> quotes (ppr c_ty) <+> text "in call to 'closeCo'."
+               Nothing   -> text "Invalid uninstantiated use of 'closeCo'."
+           , case failure of
+               CloseCoNotCoinductiveApp body ->
+                 text "Target" <+> quotes (ppr body) <+> text "is not an application of a concrete COINDUCTIVE datatype."
+               CloseCoNonContravariantParam tc idx sv ->
+                 text "ExtSize parameter" <+> int (idx + 1) <+> text "of" <+> quotes (ppr tc)
+                   <+> text "has variance" <+> quotes (ppr sv) <+> text "instead of contravariant (-) or irrelevant."
+               CloseCoInvalidParamUse tc arg ->
+                 text "Size argument" <+> quotes (ppr arg) <+> text "in" <+> quotes (ppr tc)
+                   <+> text "must occur directly in a contravariant ExtSize parameter position."
+           , text "'closeCo' requires a strictly positive, contravariant COINDUCTIVE datatype target." ]
+    TcRnInvalidSizeKindArg tc k -> mkSimpleDecorated $
+      vcat [ text "Invalid kind argument" <+> quotes (ppr k) <+> text "for sized primitive" <+> quotes (ppr tc) <> dot
+           , text "Expected kind 'Size' or 'ExtSize'." ]
     TcRnRoleAnnotationsDisabled  tc -> mkSimpleDecorated $
       text "Illegal role annotation for" <+> ppr tc
     TcRnIncoherentRoles _ -> mkSimpleDecorated $
@@ -2943,6 +2960,10 @@ instance Diagnostic TcRnMessage where
       -> ErrorWithoutFlag
     TcRnIllegalSizeInspection{}
       -> ErrorWithoutFlag
+    TcRnInvalidCloseCo{}
+      -> ErrorWithoutFlag
+    TcRnInvalidSizeKindArg{}
+      -> ErrorWithoutFlag
     TcRnRoleAnnotationsDisabled{}
       -> ErrorWithoutFlag
     TcRnIncoherentRoles{}
@@ -3729,6 +3750,10 @@ instance Diagnostic TcRnMessage where
     TcRnNonDecreasingSizedRec{}
       -> noHints
     TcRnIllegalSizeInspection{}
+      -> noHints
+    TcRnInvalidCloseCo{}
+      -> noHints
+    TcRnInvalidSizeKindArg{}
       -> noHints
     TcRnRoleAnnotationsDisabled{}
       -> [suggestExtension LangExt.RoleAnnotations]

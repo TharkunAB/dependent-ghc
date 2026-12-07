@@ -47,7 +47,8 @@ import GHC.Tc.Zonk.TcType
 
 import GHC.Builtin.WiredIn.Types
 import GHC.Builtin.KnownKeys
-import GHC.Builtin.Modules( gHC_CLASSES )
+import GHC.Builtin.Modules( gHC_CLASSES, gHC_INTERNAL_SIZE )
+import GHC.Builtin.WiredIn.Size( isAnySizeKind )
 import GHC.Builtin.Uniques  ( mkAlphaTyVarUnique )
 
 import GHC.Core.Type
@@ -1551,6 +1552,13 @@ check_type ve ty@(TyConApp tc tys)
          -- See Note [Checking for DataKinds].
          unless (isKindTyCon tc || isTypeDataTyCon tc) $
          checkDataKinds ve ty
+       ; when (tc `hasKey` sizeLtTyConKey || tc `hasKey` sizeLeTyConKey || tc `hasKey` delayedTyConKey) $
+           case tys of
+             k : _ -> do
+               this_mod <- fmap tcg_mod getGblEnv
+               unless (this_mod == gHC_INTERNAL_SIZE || isAnySizeKind k) $
+                 addErrTc (TcRnInvalidSizeKindArg tc k)
+             [] -> pure ()
        ; mapM_ (check_arg_type False ve) tys }
 
 check_type ve ty@(LitTy {}) =

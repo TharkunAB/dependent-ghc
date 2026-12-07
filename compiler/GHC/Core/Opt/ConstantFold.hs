@@ -2207,7 +2207,7 @@ builtinRules
     , mkBasicRule (fsLit "coerceSize#")
                   coerceSizePrimIdKey 5 coerceSizeRule
     , mkBasicRule (fsLit "forceDelay#")
-                  forcePrimIdKey 5 forceDelayRule
+                  forcePrimIdKey 6 forceDelayRule
     ]
  ++ builtinBignumRules
 {-# NOINLINE builtinRules #-}
@@ -2231,10 +2231,11 @@ coerceSizeRule = do
 -- shared 'Var' binding of a 'Delayed' thunk, so call-by-need sharing holds.
 forceDelayRule :: RuleM CoreExpr
 forceDelayRule = do
-  [Type i, Type j, Type f, ev, d] <- getArgs
+  [Type k, Type i, Type j, Type f, ev, d] <- getArgs
   case collectArgs d of
-    (Var del, [Type i', Type f', g])
+    (Var del, [Type k', Type i', Type f', g])
       | del `hasKey` delayPrimIdKey
+      , k' `eqType` k
       , i' `eqType` i
       , f' `eqType` f
       -> return (g `App` Type j `App` ev)

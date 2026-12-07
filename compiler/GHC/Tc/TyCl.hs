@@ -66,7 +66,7 @@ import GHC.Tc.Types.Origin
 import GHC.Tc.Types.ErrCtxt( ReportRedundantConstraints(..) )
 
 import GHC.Builtin.Modules ( gHC_INTERNAL_TYPENATS )
-import GHC.Builtin.WiredIn.Size ( isSizeKind )
+import GHC.Builtin.WiredIn.Size ( isAnySizeKind )
 import GHC.Builtin.WiredIn.Types ( oneDataConTy, unitTy, makeRecoveryTyCon
                                , boolTy, promotedTrueDataCon, promotedFalseDataCon
                                , consDataCon, nilDataCon, tupleDataCon
@@ -8488,7 +8488,7 @@ checkSizedDatatypes tycl_groups = do
         , isAlgTyCon tc
         , not (isClassTyCon tc)
         , not (isWiredInName (tyConName tc))
-        , any (isSizeKind . tyVarKind) (tyConTyVars tc)
+        , any (isAnySizeKind . tyVarKind) (tyConTyVars tc)
         ]
   unless (null sized_tcs) $ do
     sized_enabled <- xoptM LangExt.SizedTypes
@@ -8520,7 +8520,7 @@ checkSizedDatatypes tycl_groups = do
       unless (isAbstractTyCon tc) $
         forM_ (tyConDataCons tc) $ \dc -> do
           let (_, _, eq_spec, theta, _, _) = dataConFullSig dc
-              bad_eq_spec = any (\s -> isSizeKind (tyVarKind (eqSpecTyVar s))) eq_spec
+              bad_eq_spec = any (\s -> isAnySizeKind (tyVarKind (eqSpecTyVar s))) eq_spec
               bad_theta_eq = any is_size_eq_pred theta
           when (bad_eq_spec || bad_theta_eq) $
             addErrAt (nameSrcSpan (dataConName dc)) (TcRnNonUniformSizeParam tc_nm dc)
@@ -8529,7 +8529,7 @@ checkSizedDatatypes tycl_groups = do
         addErrAt (nameSrcSpan tc_nm) (TcRnNonPositiveSizedDatatype tc_nm)
       -- 3. Polarized size variance
       forM_ (zip (tyConTyVars tc) svs) $ \(tv, sv) ->
-        when (isSizeKind (tyVarKind tv)) $ do
+        when (isAnySizeKind (tyVarKind tv)) $ do
           let ok_var = case fixpoint of
                 InductiveData   -> sv == SizeCovariant || sv == SizeIrrelevant
                 CoinductiveData -> sv == SizeContravariant || sv == SizeIrrelevant
@@ -8544,7 +8544,7 @@ checkSizedDatatypes tycl_groups = do
             (TcRnNonDecreasingSizedRec tc_nm dc (isCoinductiveTyCon tc) bad_ty)
   where
     is_size_eq_pred p = case classifyPredType p of
-      EqPred _ t1 t2 -> isSizeKind (typeKind t1) || isSizeKind (typeKind t2)
+      EqPred _ t1 t2 -> isAnySizeKind (typeKind t1) || isAnySizeKind (typeKind t2)
       _              -> False
 
 addTyConCtxt :: TyCon -> TcM a -> TcM a

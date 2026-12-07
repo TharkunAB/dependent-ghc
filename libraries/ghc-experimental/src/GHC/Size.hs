@@ -12,6 +12,9 @@
 -- | Public sized-type primitives and unbounded wrappers for @-XSizedTypes@.
 module GHC.Size
   ( Size
+  , ExtSize
+  , Fin
+  , Infty
   , Size0
   , SizeUp
   , SizeMax
@@ -25,6 +28,8 @@ module GHC.Size
   , delay#
   , force
   , force#
+  , closeCo
+  , closeCo#
   , CoInf(..)
   , IndInf
   ) where

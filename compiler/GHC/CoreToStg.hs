@@ -56,7 +56,7 @@ import GHC.Unit.Module
 import GHC.Platform        ( Platform )
 import GHC.Platform.Ways
 
-import GHC.Builtin.KnownKeys ( coerceSizePrimIdKey, delayPrimIdKey, forcePrimIdKey )
+import GHC.Builtin.KnownKeys ( closeCoPrimIdKey, coerceSizePrimIdKey, delayPrimIdKey, forcePrimIdKey )
 import GHC.Builtin.PrimOps
 import GHC.Builtin.WiredIn.Ids ( coercionTokenId )
 import GHC.Builtin.WiredIn.Size
@@ -677,8 +677,23 @@ coreToStgApp fun core_args app_ticks res_ty
                                           (foldr add_tick app_expr all_ticks)
                                           (x_binds ++ rest_binds)) }
 
+             | f `hasKey` closeCoPrimIdKey
+             , Type _c : x : rest <- core_args
+             -> if null rest
+                  then do { stg_x <- coreToStgExpr x
+                          ; return (foldr add_tick stg_x app_ticks) }
+                  else do { (stg_xs, x_ticks, x_binds) <- coreToStgArgs [x]
+                          ; (stg_rest, rest_ticks, rest_binds) <- coreToStgArgs rest
+                          ; let app_expr = case stg_xs of
+                                  [StgVarArg x'] -> StgApp x' stg_rest
+                                  _              -> pprPanic "coreToStgApp: over-saturated closeCo#" (ppr x)
+                                all_ticks = app_ticks ++ x_ticks ++ rest_ticks
+                          ; return (foldr (StgLet noExtFieldSilent)
+                                          (foldr add_tick app_expr all_ticks)
+                                          (x_binds ++ rest_binds)) }
+
              | f `hasKey` delayPrimIdKey
-             , [Type _i, Type _f, g] <- core_args
+             , [Type _k, Type _i, Type _f, g] <- core_args
              -> do { (stg_gs, g_ticks, g_binds) <- coreToStgArgs [g]
                    ; uniq <- getCtsUnique
                    ; let thunk_ty   = anyTypeOfKind liftedTypeKind
@@ -694,12 +709,12 @@ coreToStgApp fun core_args app_ticks res_ty
                    ; return (foldr (StgLet noExtFieldSilent) body_expr g_binds) }
 
              | f `hasKey` forcePrimIdKey
-             , Type i_ty : Type j_ty : Type f_ty : _ev : d : rest <- core_args
+             , Type k_ty : Type i_ty : Type j_ty : Type f_ty : _ev : d : rest <- core_args
              -> do { stg_d <- coreToStgExpr d
                    ; (stg_rest, rest_ticks, rest_binds) <- coreToStgArgs rest
                    ; u1 <- getCtsUnique
                    ; u2 <- getCtsUnique
-                   ; let del_ty    = mkDelayedTy i_ty f_ty
+                   ; let del_ty    = mkDelayedTy k_ty i_ty f_ty
                          thunk_ty  = mkAppTy f_ty j_ty
                          case_bndr = mkSysLocal (fsLit "delayed_val") u1 ManyTy del_ty
                          thunk     = mkSysLocal (fsLit "delayed_thunk") u2 ManyTy thunk_ty

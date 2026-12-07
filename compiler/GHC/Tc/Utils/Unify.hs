@@ -118,7 +118,7 @@ import GHC.Core.Reduction
 
 import qualified GHC.LanguageExtensions as LangExt
 
-import GHC.Builtin.WiredIn.Size ( isDelayedTyCon, isSizeKind, mkSizeSubPred )
+import GHC.Builtin.WiredIn.Size ( isAnySizeKind, isDelayedTyCon, mkSizeSubPred )
 import GHC.Builtin.WiredIn.Types
 import GHC.Core.Size ( expandClosedPure, freshSizeTyVar )
 import GHC.Types.Name
@@ -6965,7 +6965,7 @@ tcTryRigidSizeSub unify inst_orig actual0 expected0 = do
 
     hasFlexiSizeMeta :: TcType -> Bool
     hasFlexiSizeMeta ty =
-      any (\tv -> isMetaTyVar tv && isSizeKind (tyVarKind tv))
+      any (\tv -> isMetaTyVar tv && isAnySizeKind (tyVarKind tv))
           (nonDetEltsUniqSet (tyCoVarsOfType ty))
 
     obviouslyIncompatible :: TcType -> TcType -> Bool
@@ -6993,8 +6993,10 @@ tcTryRigidSizeSub unify inst_orig actual0 expected0 = do
           (TyConApp tc1 args1, TyConApp tc2 args2)
             | isDelayedTyCon tc1
             , isDelayedTyCon tc2
-            , [i, f] <- args1
-            , [j, g] <- args2 ->
+            , [k1, i, f] <- args1
+            , [k2, j, g] <- args2
+            , k1 `tcEqType` k2
+            , isAnySizeKind k1 ->
                 let size_diff = not (i `tcEqType` j)
                 in if f `tcEqType` g
                      then Just (size_diff, [])
@@ -7051,7 +7053,7 @@ tcTryRigidSizeSub unify inst_orig actual0 expected0 = do
 
         split_args (tv:tvs) (a1:as1) (a2:as2) =
           let (ds, ps) = split_args tvs as1 as2
-          in if isSizeKind (tyVarKind tv)
+          in if isAnySizeKind (tyVarKind tv)
                then (not (a1 `tcEqType` a2) : ds, ps)
                else (ds, (a1, a2) : ps)
         split_args [] as1 as2 = ([], zip as1 as2)

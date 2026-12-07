@@ -336,13 +336,17 @@ follows polarized structural congruence with **no symmetry rule**::
   widening an inductive value or narrowing a coinductive value (for example,
   in ``diffs`` or ``Delay`` ``bind``). Type inference remains purely
   unification-based.
-* **Phase 2 (Agda-aligned implicit subtyping):** Extend GHC's bidirectional
-  subsumption checker (``GHC.Tc.Utils.Unify.tcSubType``) so that when an
-  inferred type ``actual`` and checked type ``expected`` share the same outer
-  structure and differ only in ``Size`` arguments at polarized positions, the
-  typechecker emits a Wanted ``SizeSub# actual expected`` constraint and
-  elaborates a ``coerceSize#`` wrapper automatically. Explicit ``coerceSize``
-  remains available for ambiguous higher-rank or polymorphic sites.
+* **Phase 2a (Rigid-size implicit subtyping):** Extend GHC's bidirectional
+  subsumption checker (``GHC.Tc.Utils.Unify.tcSubType``) via
+  ``tcTryRigidSizeSub`` so that when an inferred type ``actual`` and checked
+  type ``expected`` share the same outer structure, contain no unsolved
+  flexible ``Size`` / ``ExtSize`` meta-variables, and differ only in rigid
+  size arguments at polarized positions, the typechecker emits a Wanted
+  ``SizeSub# actual expected`` constraint and elaborates a ``WpSizeCoerce``
+  wrapper (desugaring to zero-cost ``coerceSize#``) automatically. Explicit
+  ``coerceSize`` remains available for ambiguous higher-rank or polymorphic
+  sites, while flexible size meta-variable solving (Phase 2b, using Agda's
+  ``WarshallSolver``) is deferred.
 
 Two-kind extension with ``ExtSize`` and ``Infty`` (Phase 3)
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -360,9 +364,10 @@ kind ``ExtSize`` (ordinals ``<= Omega``)::
     type Fin   :: Size -> ExtSize        -- Embedding of bounded ordinals (< Omega)
     type Infty :: ExtSize                -- Limit top ordinal Omega
 
-    -- Generalized ordering kinds:
-    type (<#)  :: Size    -> ExtSize -> CONSTRAINT ZeroBitRep
-    type (<=#) :: ExtSize -> ExtSize -> CONSTRAINT ZeroBitRep
+    -- Kind-generalized ordering and Delayed (k restricted to Size or ExtSize):
+    type (<#)    :: forall {k :: Type}. Size -> k -> CONSTRAINT ZeroBitRep
+    type (<=#)   :: forall {k :: Type}. k    -> k -> CONSTRAINT ZeroBitRep
+    type Delayed :: forall {k :: Type}. k -> (Size %U -> Type) -> Type
 
     -- Additional entailment axioms:
     (S-FinInf)   --------------------------     (S-LeInf)   ---------------------
@@ -374,27 +379,36 @@ kind ``ExtSize`` (ordinals ``<= Omega``)::
 
 Because the left-hand side of ``(<#)`` has kind ``Size`` (never ``ExtSize``)
 and ``SizeUp :: Size -> Size`` accepts only bounded ``Size``, **both
-``Infty <# Infty`` and ``SizeUp Infty`` are kind errors**.
+``Infty <# Infty`` and ``SizeUp Infty`` are kind errors**. GHC's type
+validity checker (``GHC-92856``) and Core Lint additionally reject instantiating
+``{k}`` on ``(<#)``, ``(<=#)``, or ``Delayed`` to any kind other than ``Size``
+or ``ExtSize``. Both ``Size`` and ``ExtSize`` enforce mandatory ``Nominal``
+roles and parametric non-inspection.
 
 Datatypes parameterized by ``(s :: ExtSize)`` gain two sound limit rules:
 
 1. **Inductive limit unfolding** (``mu^Infty F = union_{j < Infty} mu^j F``):
    Pattern matching a recursive constructor on ``xs :: SList Infty a`` unpacks
    a fresh bounded ``j :: Size`` with ``j <# Infty`` and ``xs' :: SList (Fin j) a``.
-   Any bounded recursive function can therefore consume ``SList Infty a`` after
-   one match.
+   Any recursive function over ``SList s a`` can therefore consume
+   ``SList Infty a`` directly, and Phase 2a implicit subtyping automatically
+   widens ``SList (Fin i) a`` to ``SList Infty a`` via ``Fin i <=# Infty``.
 2. **Coinductive limit introduction** (``nu^Infty F = inter_{j < Infty} nu^j F``):
    A wired-in zero-cost combinator::
 
        closeCo :: forall (c :: ExtSize %U -> Type).
                   (forall (i :: Size). c (Fin i)) -> c Infty
 
-   Core Lint verifies that ``c`` is a strictly positive, contravariant
-   ``CoinductiveData`` application (upper semi-continuous by definition) and
-   erases ``closeCo`` to the identity in ``CoreToStg``. For example::
+   Both the typechecker (``GHC.Tc.Module.checkCloseCoUses``, ``GHC-92855``)
+   and Core Lint (``lintCloseCoApp``) verify that ``c`` reduces to a concrete,
+   strictly positive, contravariant ``CoinductiveData`` application (upper
+   semi-continuous by definition), and ``CoreToStg`` erases ``closeCo#`` to the
+   identity while preserving top-level CAF ``O(n)`` sharing. Phase 2a implicit
+   subtyping automatically narrows ``Stream Infty a`` to ``Stream (Fin i) a``.
+   For example::
 
        tailInf :: Stream Infty a -> Stream Infty a
-       tailInf s = closeCo (\ @i -> force @Infty @i (stail s))
+       tailInf s = closeCo @(\t -> Stream t a) (\ @i -> force @Infty @i (stail s))
 
 Phase 3 may additionally allow invisible ``Fin`` coercion in surface type
 applications when a ``Size`` variable is supplied at an ``ExtSize`` slot,
@@ -1076,24 +1090,29 @@ Lint at ``-O0`` and ``-O2``, plus full GHC testsuite regression checks.
    ``filterStep``, and ``bisimTrans``; confirm rejection of Agda #1946, #2820,
    #3026, ``evens :: Stream i a -> Stream i a``, and ``coerce`` shrinking.
 3. **Phase 2: Agda-aligned ergonomics.**
-   Add ``forall (j <# i).`` and ``forall (j <=# i).`` parser/renamer sugar,
-   implicit ``SizeSub#`` elaboration in ``GHC.Tc.Utils.Unify.tcSubType``,
-   Simplifier constructor-commuting rules for ``coerceSize#``, and optional
-   boxed ``SizeLt`` / ``SizeLe`` unary classes.
+   * **Phase 2a (implemented):** Rigid-size implicit ``SizeSub#`` elaboration
+     in ``GHC.Tc.Utils.Unify.tcSubType`` (``WpSizeCoerce`` wrapper desugaring
+     to zero-cost ``coerceSize#``), keeping ``Coercible`` strictly nominal and
+     zero overhead when ``-XSizedTypes`` is disabled.
+   * **Phase 2b (follow-up):** Flexible size meta-variable solving via Agda's
+     ``WarshallSolver`` all-pairs closure, ``forall (j <# i).`` /
+     ``forall (j <=# i).`` surface sugar, Simplifier constructor-commuting
+     rules for ``coerceSize#``, and optional boxed ``SizeLt`` / ``SizeLe``
+     unary classes.
 4. **Phase 3: ExtSize, Infty, and deep System DE integration.**
-   Add ``ExtSize``, ``Fin``, ``Infty``, generalized ``(<#)`` / ``(<=#)``,
-   inductive ``Infty`` unfolding, and Core-Lint-checked ``closeCo``; add
-   checked ``{-# POSITIVE F #-}`` contracts on ``IfaceFamily``; connect
-   ``VerdictTotal`` / ``VerdictProductive`` to ``GHC.Core.Termination`` and
-   ``reflectEq``; enforce the two-tier TCB split by retiring brittle Core
-   heuristics (``GHC.Tc.Gen.CallbackSubterms``, parametric callback inference,
-   rebuilt-constructor/``Acc`` heuristics, and ``guardedCoinductiveScc``) from
-   ``%L`` while retaining simple structural SCT for ordinary unsized
-   ``-Wnon-total`` / ``{-# TOTAL #-}`` modules; integrate ``{-# TRUSTED #-}`` /
-   ``-Wtrusted-pragmas``
-   provenance boundaries; support mixed mutual inductive-coinductive SCCs; and
-   place ``Size`` / ``ExtSize`` in ``SizeUniv`` alongside System DE universe
-   stratification.
+   * **Phase 3 core (implemented):** Two-kind size algebra (``ExtSize``,
+     ``Fin``, ``Infty``), kind-generalized ``(<#)`` / ``(<=#)`` / ``Delayed``
+     with kind restriction to ``{Size, ExtSize}``, unified Bellman-Ford solver
+     with ``Infty <=# Fin t`` and ``j <# Fin Size0`` PMC contradiction checks,
+     inductive ``Infty`` unfolding, typechecker- and Core-Lint-checked
+     ``closeCo`` / ``closeCo#`` with identity STG lowering preserving ``O(n)``
+     CAF sharing, and Phase 2a + Phase 3 implicit subtyping composition.
+   * **System DE follow-ups:** Add checked ``{-# POSITIVE F #-}`` contracts on
+     ``IfaceFamily``; connect ``VerdictTotal`` / ``VerdictProductive`` to
+     ``GHC.Core.Termination`` and ``reflectEq``; enforce the two-tier TCB split
+     by retiring brittle Core heuristics from ``%L``; support mixed mutual
+     inductive-coinductive SCCs; and place ``Size`` / ``ExtSize`` in
+     ``SizeUniv`` alongside System DE universe stratification.
 
 References
 ----------

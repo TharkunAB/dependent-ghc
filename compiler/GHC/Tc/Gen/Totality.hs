@@ -16,7 +16,7 @@ module GHC.Tc.Gen.Totality
 import GHC.Prelude
 
 import GHC.Builtin.KnownKeys
-  ( coerceSizeIdKey, delayIdKey, forceIdKey
+  ( closeCoIdKey, coerceSizeIdKey, delayIdKey, forceIdKey
   , patErrorIdKey, recConErrorIdKey, recSelErrorIdKey, typeErrorIdKey, unpackCStringAppendIdKey
   , unpackCStringAppendUtf8IdKey, unpackCStringFoldrIdKey, unpackCStringFoldrUtf8IdKey
   , unpackCStringIdKey, unpackCStringUtf8IdKey, cstringLengthIdKey
@@ -25,9 +25,9 @@ import GHC.Builtin.Modules (gHC_INTERNAL_ERR, gHC_TYPES)
 import GHC.Builtin.PrimOps (PrimOp (..), isComparisonPrimOp)
 import GHC.Builtin.WiredIn.Size
   ( SizeOrdRel (..)
+  , isAnySizeKind
   , isSizeEvidenceId
   , isSizeEvidencePredTy
-  , isSizeKind
   , isSizeLoweredPrimId
   , splitSizeOrdPred_maybe
   )
@@ -71,7 +71,8 @@ import GHC.Core.Predicate (Pred (..), classifyPredType, getClassPredTys_maybe, i
 import GHC.Core.Rules (RuleBase, RuleEnv (..), emptyRuleEnv, getRules)
 import GHC.Core.Rules.Trust (bootRuleUnit, ruleReach, trustedClosedRule)
 import GHC.Core.SimpleOpt (SimpleOpts(so_eta_red), simpleOptExpr)
-import GHC.Core.Size (entailsSizeOrd, mkSizeGraphPure, sizeGraphHasContradiction)
+import GHC.Core.Size
+  ( entailsSizeStrictDecrease, entailsSizeWeakDecrease, mkSizeGraphPure, sizeGraphHasContradiction )
 import GHC.Core.Subst (extendSubstList, mkEmptySubst, substCo, substExprSC)
 import GHC.Core.Utils (exprType)
 import GHC.Core.Dependent (hasExistentialExpr, hasNativeDependentExpr)
@@ -1904,7 +1905,7 @@ buildLocalDFunSummary ctx status_env dfun_summaries ldf status
           , we_checked    = True
           , we_allow_type_error = False
           , we_bound      = mkVarSet own_ids
-          , we_size_params = [ tv | tv <- filter isTyVar (ldf_bndrs ldf), isSizeKind (tyVarKind tv) ]
+          , we_size_params = [ tv | tv <- filter isTyVar (ldf_bndrs ldf), isAnySizeKind (tyVarKind tv) ]
           , we_size_givens = [ ord | v <- own_ids, Just ord <- [splitSizeOrdPred_maybe (idType v)] ]
           }
       , nd_extra       = []
@@ -3980,11 +3981,11 @@ analyseUnit ctx status_env dfun_summaries members =
 
     sizePositions :: [Var] -> [Int]
     sizePositions bndrs =
-      [ pos | (pos, tv) <- zip [0 :: Int ..] (filter isTyVar bndrs), isSizeKind (tyVarKind tv) ]
+      [ pos | (pos, tv) <- zip [0 :: Int ..] (filter isTyVar bndrs), isAnySizeKind (tyVarKind tv) ]
 
     ownSizeParams :: [Var] -> [TyVar]
     ownSizeParams bndrs =
-      [ tv | tv <- filter isTyVar bndrs, isSizeKind (tyVarKind tv) ]
+      [ tv | tv <- filter isTyVar bndrs, isAnySizeKind (tyVarKind tv) ]
 
     sizeGivensOfIds :: [Id] -> [(SizeOrdRel, Type, Type)]
     sizeGivensOfIds ids =
@@ -4732,9 +4733,9 @@ walkNodeWithUsage ctx status_env dfun_summaries top_shapes mb_usage def = case m
           | (i, param_tv) <- zip [0 ..] (we_size_params env)
           , let param_ty = mkTyVarTy param_tv
           , (j, arg_ty) <- zip [0 ..] callee_size_args
-          , Just rel <- [ if entailsSizeOrd graph SizeLt arg_ty param_ty
+          , Just rel <- [ if entailsSizeStrictDecrease graph arg_ty param_ty
                             then Just SctStrict
-                            else if entailsSizeOrd graph SizeLe arg_ty param_ty
+                            else if entailsSizeWeakDecrease graph arg_ty param_ty
                               then Just SctEq
                               else Nothing ]
           ]
@@ -5067,7 +5068,8 @@ walkNodeWithUsage ctx status_env dfun_summaries top_shapes mb_usage def = case m
       | v `hasKey` recSelErrorIdKey = bad (PartialSelector (idName (we_self env)))
       | v `hasKey` unsafeEqualityProofIdKey || v `hasKey` unsafeCoercePrimIdKey = bad (UnsafeId name)
       | isSizeEvidenceId v || isSizeLoweredPrimId v
-        || v `hasKey` coerceSizeIdKey || v `hasKey` delayIdKey || v `hasKey` forceIdKey = mempty
+        || v `hasKey` coerceSizeIdKey || v `hasKey` delayIdKey || v `hasKey` forceIdKey
+        || v `hasKey` closeCoIdKey = mempty
       | isExternalName name
       , hasUntrustedRule v =
           if nameModule_maybe name == Just this_mod
@@ -5214,9 +5216,9 @@ walkNodeWithUsage ctx status_env dfun_summaries top_shapes mb_usage def = case m
     withNode env (b, shape) = env { we_nodes = extendVarEnv (we_nodes env) b shape }
 
     sizePositionsLocal bndrs =
-      [ pos | (pos, tv) <- zip [0 :: Int ..] (filter isTyVar bndrs), isSizeKind (tyVarKind tv) ]
+      [ pos | (pos, tv) <- zip [0 :: Int ..] (filter isTyVar bndrs), isAnySizeKind (tyVarKind tv) ]
     ownSizeParamsLocal bndrs =
-      [ tv | tv <- filter isTyVar bndrs, isSizeKind (tyVarKind tv) ]
+      [ tv | tv <- filter isTyVar bndrs, isAnySizeKind (tyVarKind tv) ]
     sizeGivensOfIdsLocal ids =
       [ ord | v <- ids, Just ord <- [splitSizeOrdPred_maybe (idType v)] ]
 
