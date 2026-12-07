@@ -365,6 +365,7 @@ initTcGblEnv hsc_env hsc_src keep_rn_syntax mod loc =
   do { keep_var             <- newIORef emptyNameSet
      ; has_dep_imports      <- newIORef False
      ; has_logical_imports  <- newIORef False
+     ; has_close_co         <- newIORef False
      ; used_gre_var         <- newIORef []
      ; source_check         <- newIORef emptySourceCheckState
      ; terminating_var      <- newIORef emptyNameSet
@@ -449,6 +450,7 @@ initTcGblEnv hsc_env hsc_src keep_rn_syntax mod loc =
           , tcg_used_gres          = used_gre_var
           , tcg_has_dep_imports    = has_dep_imports
           , tcg_has_logical_imports = has_logical_imports
+          , tcg_has_close_co       = has_close_co
           , tcg_source_check        = source_check
           , tcg_terminating         = terminating_var
           , tcg_total               = total_var

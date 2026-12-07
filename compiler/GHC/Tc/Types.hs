@@ -830,6 +830,9 @@ data TcGblEnv
         tcg_has_logical_imports :: !(TcRef Bool),
           -- ^ @True@ once an imported interface with logical-mode constructs is loaded.
 
+        tcg_has_close_co :: !(TcRef Bool),
+          -- ^ @True@ once @closeCo@ or @closeCo#@ is referenced while typechecking.
+
         tcg_source_check :: !(TcRef SourceCheckState),
           -- ^ Accumulated source-equation, evaluated-term, and rewrite-rule
           -- dependencies for this module.

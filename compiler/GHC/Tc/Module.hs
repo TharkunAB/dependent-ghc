@@ -6452,26 +6452,32 @@ checkCloseCoUses :: TcGblEnv -> TcM ()
 checkCloseCoUses tcg_env
   | tcg_mod tcg_env == gHC_INTERNAL_SIZE = return ()
   | otherwise = do
-      let uses = collectCloseCoUses (tcg_binds tcg_env)
-      unless (null uses) $ do
-        fam_envs <- tcGetFamInstEnvs
-        forM_ uses $ \(sp, mb_c_ty) -> case mb_c_ty of
-          Nothing ->
-            addErrAt sp (TcRnInvalidCloseCo Nothing (CloseCoNotCoinductiveApp extSizeTy))
-          Just c_ty ->
-            case checkCloseCoTarget (Just fam_envs) c_ty of
-              Right ()         -> pure ()
-              Left fail_reason -> addErrAt sp (TcRnInvalidCloseCo (Just c_ty) fail_reason)
+      has_close_co <- readTcRef (tcg_has_close_co tcg_env)
+      when has_close_co $ do
+        let uses = collectCloseCoUses (tcg_binds tcg_env)
+        unless (null uses) $ do
+          fam_envs <- tcGetFamInstEnvs
+          forM_ uses $ \(sp, mb_c_ty) -> case mb_c_ty of
+            Nothing ->
+              addErrAt sp (TcRnInvalidCloseCo Nothing (CloseCoNotCoinductiveApp extSizeTy))
+            Just c_ty ->
+              case checkCloseCoTarget (Just fam_envs) c_ty of
+                Right ()         -> pure ()
+                Left fail_reason -> addErrAt sp (TcRnInvalidCloseCo (Just c_ty) fail_reason)
   where
     collectCloseCoUses :: Data a => a -> [(SrcSpan, Maybe Type)]
     collectCloseCoUses x
-      | Just (_ :: Type)       <- cast x = []
-      | Just (_ :: Coercion)   <- cast x = []
-      | Just (_ :: Name)       <- cast x = []
-      | Just (_ :: Id)         <- cast x = []
-      | Just (_ :: SrcSpan)    <- cast x = []
-      | Just (_ :: FastString) <- cast x = []
-      | Just (_ :: HsWrapper)  <- cast x = []
+      | Just (_ :: Type)          <- cast x = []
+      | Just (_ :: Coercion)      <- cast x = []
+      | Just (_ :: Name)          <- cast x = []
+      | Just (_ :: Id)            <- cast x = []
+      | Just (_ :: SrcSpan)       <- cast x = []
+      | Just (_ :: SrcSpanAnnA)   <- cast x = []
+      | Just (_ :: SrcSpanAnnN)   <- cast x = []
+      | Just (_ :: EpAnnComments) <- cast x = []
+      | Just (_ :: TcEvBinds)     <- cast x = []
+      | Just (_ :: FastString)    <- cast x = []
+      | Just (_ :: HsWrapper)     <- cast x = []
       | Just (L sp expr :: LHsExpr GhcTc) <- cast x =
           case peelCloseCo (locA sp) [] expr of
             Just res -> [res]
