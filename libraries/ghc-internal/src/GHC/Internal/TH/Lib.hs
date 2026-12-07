@@ -191,6 +191,14 @@ orP :: Quote m => (NonEmpty (m Pat)) -> m Pat
 orP ps = do ps' <- sequenceA ps
             pure (OrP ps')
 
+-- | Annotate a pattern with @-XModifiers@ prefixes.
+-- See Note [Class method header and modifier wrappers] in GHC.Internal.TH.Syntax.
+modifiedP :: Quote m => [m Type] -> m Pat -> m Pat
+modifiedP mods p = do
+  mods' <- sequenceA mods
+  p' <- p
+  pure (ModifiedP mods' p')
+
 fieldPat :: Quote m => Name -> m Pat -> m FieldPat
 fieldPat n p = do p' <- p
                   pure (n, p')
@@ -713,6 +721,21 @@ implicitParamBindD n e =
     e' <- e
     pure $ ImplicitParamBindD n e'
 
+-- | Wrap a class method signature with an explicit @-XClassMethodHeaders@ header.
+-- See Note [Class method header and modifier wrappers] in GHC.Internal.TH.Syntax.
+classMethodHeaderD :: Quote m => [(BndrVis, Name)] -> m Dec -> m Dec
+classMethodHeaderD hdr d = do
+  d' <- d
+  pure (ClassMethodHeaderD hdr d')
+
+-- | Annotate a declaration with @-XModifiers@ prefixes.
+-- See Note [Class method header and modifier wrappers] in GHC.Internal.TH.Syntax.
+modifiedD :: Quote m => [m Type] -> m Dec -> m Dec
+modifiedD mods d = do
+  mods' <- sequenceA mods
+  d' <- d
+  pure (ModifiedD mods' d')
+
 tySynEqn :: Quote m => (Maybe [m (TyVarBndr ())]) -> m Type -> m Type -> m TySynEqn
 tySynEqn mb_bndrs lhs rhs =
   do
@@ -797,6 +820,14 @@ gadtRequiredArgs ma tvs = GadtRequiredArgs <$> ma <*> sequenceA tvs
 -- | Build a context group in an ordered GADT signature.
 gadtContextArgs :: Quote m => m Cxt -> m RetainedGadtArg
 gadtContextArgs = fmap GadtContextArgs
+
+-- | Annotate a data constructor with @-XModifiers@ prefixes.
+-- See Note [Class method header and modifier wrappers] in GHC.Internal.TH.Syntax.
+modifiedC :: Quote m => [m Type] -> m Con -> m Con
+modifiedC mods con = do
+  mods' <- sequenceA mods
+  con' <- con
+  pure (ModifiedC mods' con')
 
 -------------------------------------------------------------------------------
 -- *   Type
@@ -1194,6 +1225,8 @@ withDecDoc doc dec = do
     doc_loc (DefaultSigD _ _)        = Nothing
     doc_loc (ImplicitParamBindD _ _) = Nothing
     doc_loc (DefaultD _)             = Nothing
+    doc_loc (ClassMethodHeaderD _ d) = doc_loc d
+    doc_loc (ModifiedD _ d)          = doc_loc d
 
 -- | Variant of 'withDecDoc' that applies the same documentation to
 -- multiple declarations. Useful for documenting quoted declarations.

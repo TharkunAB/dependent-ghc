@@ -7474,6 +7474,8 @@ data ConversionFailReason
   | IllegalSumArity !TH.SumArity
   | MalformedType !TypeOrKind !TH.Type
   | InvalidForallMatchabilityWrapper !String
+  | InvalidClassMethodHeaderWrapper
+  | InvalidModifiedDecl
   | IllegalLastStatement !HsDoFlavour !(LStmt GhcPs (LHsExpr GhcPs))
   | KindSigsOnlyAllowedOnGADTs
   | IllegalDeclaration !THDeclDescriptor !IllegalDecls

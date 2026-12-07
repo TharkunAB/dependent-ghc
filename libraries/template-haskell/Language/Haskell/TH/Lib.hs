@@ -34,7 +34,7 @@ module Language.Haskell.TH.Lib (
     -- *** Patterns
         litP, varP, tupP, unboxedTupP, unboxedSumP, conP, uInfixP, parensP,
         infixP, tildeP, bangP, asP, wildP, recP,
-        listP, sigP, viewP, typeP, invisP,
+        listP, sigP, viewP, typeP, invisP, modifiedP,
         fieldPat,
 
     -- *** Pattern Guards
@@ -77,7 +77,7 @@ module Language.Haskell.TH.Lib (
     -- **** Constructors
     normalC, recC, infixC, forallC, forallMatchC, gadtC, recGadtC,
     retainedGadtC, gadtValueArg, gadtIndexArg,
-    gadtInvisibleArgs, gadtRequiredArgs, gadtContextArgs,
+    gadtInvisibleArgs, gadtRequiredArgs, gadtContextArgs, modifiedC,
 
     -- *** Kinds
     varK, conK, tupleK, arrowK, listK, appK, starK, constraintK,
@@ -102,6 +102,7 @@ module Language.Haskell.TH.Lib (
     -- **** Class
     classD, instanceD, instanceWithOverlapD, Overlap(..),
     sigD, kiSigD, standaloneDerivD, standaloneDerivWithStrategyD, defaultSigD,
+    classMethodHeaderD, modifiedD,
 
     -- **** Role annotations
     roleAnnotD,

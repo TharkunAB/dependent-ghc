@@ -92,7 +92,9 @@ import GHC.Rename.Fixity ( lookupFixityRn_help )
 import GHC.Rename.HsType
 
 import GHC.Core.Class
-import GHC.Core.Predicate ( classOpSelectorArgs, getClassPredTys_maybe )
+import GHC.Core.Predicate
+  ( classOpHasExplicitHeader, classOpHeaderBinders, classOpSelectorArgs
+  , getClassPredTys_maybe )
 import GHC.Core.TyCon
 import GHC.Core.Coercion.Axiom
 import GHC.Core.PatSyn
@@ -2856,6 +2858,7 @@ reifyClass cls
   where
     (_, fds, theta, _, ats, op_stuff) = classExtraBigSig cls
     fds' = map reifyFunDep fds
+    in_scope_cls_tvs = closeOverKinds (mkVarSet (tyConVisibleTyVars (classTyCon cls)))
     reify_op (op, def_meth)
       = do { let (_, _, ty) = tcSplitMethodTy (idType op)
                -- Use tcSplitMethodTy to get rid of the extraneous class
@@ -2863,11 +2866,25 @@ reifyClass cls
                -- (see #15551).
            ; ty' <- reifyType ty
            ; let nm' = reifyName op
+                 cls_tvs = classTyVars cls
+                 -- 'reifyTyConBinders' emits kind annotations on visible class
+                 -- variables, so every kind variable in their kinds becomes an
+                 -- explicit variable in the reified class header and must
+                 -- appear in 'ClassMethodHeaderD' for round-trip splicing.
+                 th_hdr
+                   | classOpHasExplicitHeader cls op
+                   = [ (if isVisibleForAllTyFlag flag then TH.BndrReq else TH.BndrInvis, reifyName tv)
+                     | (idx, flag) <- classOpHeaderBinders cls op
+                     , let tv = cls_tvs !! idx
+                     , tv `elemVarSet` in_scope_cls_tvs ]
+                   | otherwise
+                   = []
+                 wrap_hdr = if null th_hdr then id else TH.ClassMethodHeaderD th_hdr
            ; case def_meth of
                 Just (_, GenericDM gdm_ty) ->
                   do { gdm_ty' <- reifyType gdm_ty
-                     ; return [TH.SigD nm' ty', TH.DefaultSigD nm' gdm_ty'] }
-                _ -> return [TH.SigD nm' ty'] }
+                     ; return [wrap_hdr (TH.SigD nm' ty'), wrap_hdr (TH.DefaultSigD nm' gdm_ty')] }
+                _ -> return [wrap_hdr (TH.SigD nm' ty')] }
 
     reifyAT :: ClassATItem -> TcM [TH.Dec]
     reifyAT (ATI tycon def) = do

@@ -33,7 +33,7 @@ module Language.Haskell.TH where
   type CodeQ :: forall (r :: GHC.Internal.Types.RuntimeRep). TYPE r -> *
   type CodeQ = Code Q
   type Con :: *
-  data Con = NormalC Name [BangType] | RecC Name [VarBangType] | InfixC BangType Name BangType | ForallC [TyVarBndr Specificity] Cxt Con | GadtC [Name] [BangType] Type | RecGadtC [Name] [VarBangType] Type | ForallMatchC Type Con | RetainedGadtC [Name] [RetainedGadtArg] Type
+  data Con = NormalC Name [BangType] | RecC Name [VarBangType] | InfixC BangType Name BangType | ForallC [TyVarBndr Specificity] Cxt Con | GadtC [Name] [BangType] Type | RecGadtC [Name] [VarBangType] Type | ForallMatchC Type Con | RetainedGadtC [Name] [RetainedGadtArg] Type | ModifiedC [Type] Con
   type ConQ :: *
   type ConQ = Q Con
   type Cxt :: *
@@ -68,6 +68,8 @@ module Language.Haskell.TH where
     | PatSynD Name PatSynArgs PatSynDir Pat
     | PatSynSigD Name PatSynType
     | ImplicitParamBindD GHC.Internal.Base.String Exp
+    | ClassMethodHeaderD [(BndrVis, Name)] Dec
+    | ModifiedD [Type] Dec
   type DecQ :: *
   type DecQ = Q Dec
   type DecidedStrictness :: *
@@ -333,7 +335,7 @@ module Language.Haskell.TH where
   type ParentName :: *
   type ParentName = Name
   type Pat :: *
-  data Pat = LitP Lit | VarP Name | TupP [Pat] | UnboxedTupP [Pat] | UnboxedSumP Pat SumAlt SumArity | ConP Name [Type] [Pat] | InfixP Pat Name Pat | UInfixP Pat Name Pat | ParensP Pat | TildeP Pat | BangP Pat | AsP Name Pat | WildP | RecP Name [FieldPat] | ListP [Pat] | SigP Pat Type | ViewP Exp Pat | TypeP Type | InvisP Type | OrP (GHC.Internal.Base.NonEmpty Pat)
+  data Pat = LitP Lit | VarP Name | TupP [Pat] | UnboxedTupP [Pat] | UnboxedSumP Pat SumAlt SumArity | ConP Name [Type] [Pat] | InfixP Pat Name Pat | UInfixP Pat Name Pat | ParensP Pat | TildeP Pat | BangP Pat | AsP Name Pat | WildP | RecP Name [FieldPat] | ListP [Pat] | SigP Pat Type | ViewP Exp Pat | TypeP Type | InvisP Type | OrP (GHC.Internal.Base.NonEmpty Pat) | ModifiedP [Type] Pat
   type PatQ :: *
   type PatQ = Q Pat
   type PatSynArgs :: *
@@ -503,6 +505,7 @@ module Language.Haskell.TH where
   charPrimL :: GHC.Internal.Types.Char -> Lit
   charTyLit :: forall (m :: * -> *). Quote m => GHC.Internal.Types.Char -> m TyLit
   classD :: forall (m :: * -> *). Quote m => m Cxt -> Name -> [TyVarBndr BndrVis] -> [FunDep] -> [m Dec] -> m Dec
+  classMethodHeaderD :: forall (m :: * -> *). Quote m => [(BndrVis, Name)] -> m Dec -> m Dec
   classP :: forall (m :: * -> *). Quote m => Name -> [m Type] -> m Pred
   clause :: forall (m :: * -> *). Quote m => [m Pat] -> m Body -> [m Dec] -> m Clause
   closedTypeFamilyD :: forall (m :: * -> *). Quote m => Name -> [TyVarBndr BndrVis] -> FamilyResultSig -> GHC.Internal.Maybe.Maybe InjectivityAnn -> [m TySynEqn] -> m Dec
@@ -624,6 +627,9 @@ module Language.Haskell.TH where
   mdoE :: forall (m :: * -> *). Quote m => [m Stmt] -> m Exp
   mkBytes :: GHC.Internal.ForeignPtr.ForeignPtr GHC.Internal.Word.Word8 -> GHC.Internal.Types.Word -> GHC.Internal.Types.Word -> GHC.Internal.TH.Syntax.Bytes
   mkName :: GHC.Internal.Base.String -> Name
+  modifiedC :: forall (m :: * -> *). Quote m => [m Type] -> m Con -> m Con
+  modifiedD :: forall (m :: * -> *). Quote m => [m Type] -> m Dec -> m Dec
+  modifiedP :: forall (m :: * -> *). Quote m => [m Type] -> m Pat -> m Pat
   moduleAnnotation :: AnnTarget
   mulArrowT :: forall (m :: * -> *). Quote m => m Type
   multiIfE :: forall (m :: * -> *). Quote m => [m (Guard, Exp)] -> m Exp
@@ -1057,6 +1063,7 @@ module Language.Haskell.TH.Lib where
   charPrimL :: GHC.Internal.Types.Char -> GHC.Internal.TH.Syntax.Lit
   charTyLit :: forall (m :: * -> *). GHC.Internal.TH.Monad.Quote m => GHC.Internal.Types.Char -> m GHC.Internal.TH.Syntax.TyLit
   classD :: forall (m :: * -> *). GHC.Internal.TH.Monad.Quote m => m GHC.Internal.TH.Syntax.Cxt -> GHC.Internal.TH.Syntax.Name -> [GHC.Internal.TH.Syntax.TyVarBndr GHC.Internal.TH.Syntax.BndrVis] -> [GHC.Internal.TH.Syntax.FunDep] -> [m GHC.Internal.TH.Syntax.Dec] -> m GHC.Internal.TH.Syntax.Dec
+  classMethodHeaderD :: forall (m :: * -> *). GHC.Internal.TH.Monad.Quote m => [(GHC.Internal.TH.Syntax.BndrVis, GHC.Internal.TH.Syntax.Name)] -> m GHC.Internal.TH.Syntax.Dec -> m GHC.Internal.TH.Syntax.Dec
   classP :: forall (m :: * -> *). GHC.Internal.TH.Monad.Quote m => GHC.Internal.TH.Syntax.Name -> [m GHC.Internal.TH.Syntax.Type] -> m GHC.Internal.TH.Syntax.Pred
   clause :: forall (m :: * -> *). GHC.Internal.TH.Monad.Quote m => [m GHC.Internal.TH.Syntax.Pat] -> m GHC.Internal.TH.Syntax.Body -> [m GHC.Internal.TH.Syntax.Dec] -> m GHC.Internal.TH.Syntax.Clause
   closedTypeFamilyD :: forall (m :: * -> *). GHC.Internal.TH.Monad.Quote m => GHC.Internal.TH.Syntax.Name -> [GHC.Internal.TH.Syntax.TyVarBndr GHC.Internal.TH.Syntax.BndrVis] -> GHC.Internal.TH.Syntax.FamilyResultSig -> GHC.Internal.Maybe.Maybe GHC.Internal.TH.Syntax.InjectivityAnn -> [m GHC.Internal.TH.Syntax.TySynEqn] -> m GHC.Internal.TH.Syntax.Dec
@@ -1165,6 +1172,9 @@ module Language.Haskell.TH.Lib where
   match :: forall (m :: * -> *). GHC.Internal.TH.Monad.Quote m => m GHC.Internal.TH.Syntax.Pat -> m GHC.Internal.TH.Syntax.Body -> [m GHC.Internal.TH.Syntax.Dec] -> m GHC.Internal.TH.Syntax.Match
   mdoE :: forall (m :: * -> *). GHC.Internal.TH.Monad.Quote m => [m GHC.Internal.TH.Syntax.Stmt] -> m GHC.Internal.TH.Syntax.Exp
   mkBytes :: GHC.Internal.ForeignPtr.ForeignPtr GHC.Internal.Word.Word8 -> GHC.Internal.Types.Word -> GHC.Internal.Types.Word -> GHC.Internal.TH.Syntax.Bytes
+  modifiedC :: forall (m :: * -> *). GHC.Internal.TH.Monad.Quote m => [m GHC.Internal.TH.Syntax.Type] -> m GHC.Internal.TH.Syntax.Con -> m GHC.Internal.TH.Syntax.Con
+  modifiedD :: forall (m :: * -> *). GHC.Internal.TH.Monad.Quote m => [m GHC.Internal.TH.Syntax.Type] -> m GHC.Internal.TH.Syntax.Dec -> m GHC.Internal.TH.Syntax.Dec
+  modifiedP :: forall (m :: * -> *). GHC.Internal.TH.Monad.Quote m => [m GHC.Internal.TH.Syntax.Type] -> m GHC.Internal.TH.Syntax.Pat -> m GHC.Internal.TH.Syntax.Pat
   moduleAnnotation :: GHC.Internal.TH.Syntax.AnnTarget
   mulArrowT :: forall (m :: * -> *). GHC.Internal.TH.Monad.Quote m => m GHC.Internal.TH.Syntax.Type
   multiIfE :: forall (m :: * -> *). GHC.Internal.TH.Monad.Quote m => [m (GHC.Internal.TH.Syntax.Guard, GHC.Internal.TH.Syntax.Exp)] -> m GHC.Internal.TH.Syntax.Exp
@@ -1485,7 +1495,7 @@ module Language.Haskell.TH.Syntax where
   type Code :: (* -> *) -> forall (r :: GHC.Internal.Types.RuntimeRep). TYPE r -> *
   newtype Code m a = Code {examineCode :: m (TExp a)}
   type Con :: *
-  data Con = NormalC Name [BangType] | RecC Name [VarBangType] | InfixC BangType Name BangType | ForallC [TyVarBndr Specificity] Cxt Con | GadtC [Name] [BangType] Type | RecGadtC [Name] [VarBangType] Type | ForallMatchC Type Con | RetainedGadtC [Name] [RetainedGadtArg] Type
+  data Con = NormalC Name [BangType] | RecC Name [VarBangType] | InfixC BangType Name BangType | ForallC [TyVarBndr Specificity] Cxt Con | GadtC [Name] [BangType] Type | RecGadtC [Name] [VarBangType] Type | ForallMatchC Type Con | RetainedGadtC [Name] [RetainedGadtArg] Type | ModifiedC [Type] Con
   type Cxt :: *
   type Cxt = [Pred]
   type Dec :: *
@@ -1516,6 +1526,8 @@ module Language.Haskell.TH.Syntax where
     | PatSynD Name PatSynArgs PatSynDir Pat
     | PatSynSigD Name PatSynType
     | ImplicitParamBindD GHC.Internal.Base.String Exp
+    | ClassMethodHeaderD [(BndrVis, Name)] Dec
+    | ModifiedD [Type] Dec
   type DecidedStrictness :: *
   data DecidedStrictness = DecidedLazy | DecidedStrict | DecidedUnpack
   type DerivClause :: *
@@ -1771,7 +1783,7 @@ module Language.Haskell.TH.Syntax where
   type ParentName :: *
   type ParentName = Name
   type Pat :: *
-  data Pat = LitP Lit | VarP Name | TupP [Pat] | UnboxedTupP [Pat] | UnboxedSumP Pat SumAlt SumArity | ConP Name [Type] [Pat] | InfixP Pat Name Pat | UInfixP Pat Name Pat | ParensP Pat | TildeP Pat | BangP Pat | AsP Name Pat | WildP | RecP Name [FieldPat] | ListP [Pat] | SigP Pat Type | ViewP Exp Pat | TypeP Type | InvisP Type | OrP (GHC.Internal.Base.NonEmpty Pat)
+  data Pat = LitP Lit | VarP Name | TupP [Pat] | UnboxedTupP [Pat] | UnboxedSumP Pat SumAlt SumArity | ConP Name [Type] [Pat] | InfixP Pat Name Pat | UInfixP Pat Name Pat | ParensP Pat | TildeP Pat | BangP Pat | AsP Name Pat | WildP | RecP Name [FieldPat] | ListP [Pat] | SigP Pat Type | ViewP Exp Pat | TypeP Type | InvisP Type | OrP (GHC.Internal.Base.NonEmpty Pat) | ModifiedP [Type] Pat
   type PatSynArgs :: *
   data PatSynArgs = PrefixPatSyn [Name] | InfixPatSyn Name Name | RecordPatSyn [Name]
   type PatSynDir :: *

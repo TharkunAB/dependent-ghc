@@ -794,6 +794,7 @@ data Pat
   | TypeP Type                      -- ^ @{ type p }@
   | InvisP Type                     -- ^ @{ @p }@
   | OrP (NonEmpty Pat)              -- ^ @{ p1; p2 }@
+  | ModifiedP [Type] Pat            -- ^ @{ %m1 %m2 p }@
   deriving( Show, Eq, Ord, Generic )
 
 -- | A (field name, pattern) pair. See 'RecP'.
@@ -1028,6 +1029,17 @@ data Dec
       --
       -- Implicit parameter binding declaration. Can only be used in let
       -- and where clauses which consist entirely of implicit bindings.
+
+  | ClassMethodHeaderD [(BndrVis, Name)] Dec
+      -- ^ A class method signature with an explicit @-XClassMethodHeaders@
+      -- header. The binder list gives the visibility and class type variable
+      -- name of each header binder in source order. The inner declaration
+      -- must be a 'SigD' or 'DefaultSigD'.
+      -- See Note [Class method header and modifier wrappers].
+
+  | ModifiedD [Type] Dec
+      -- ^ A declaration annotated with one or more @-XModifiers@ prefixes.
+      -- See Note [Class method header and modifier wrappers].
   deriving( Show, Eq, Ord, Generic )
 
 -- | A way to specify a namespace to look in when GHC needs to find
@@ -1332,6 +1344,9 @@ data Con =
     -- ^ A prefix GADT constructor with a retained index or late group.
     -- The argument list is in source order. A trailing forall and its
     -- context can also wrap the result type.
+  | ModifiedC [Type] Con
+    -- ^ A data constructor annotated with one or more @-XModifiers@ prefixes.
+    -- See Note [Class method header and modifier wrappers].
         deriving (Show, Eq, Ord, Generic)
 
 -- | An argument or group in the ordered signature of a prefix GADT constructor.
@@ -1485,6 +1500,24 @@ kind keeps omitted annotations contextual until splice formation checks its
 declaration prefix. Empty context-only groups remain unwrapped.
 -}
 
+{- Note [Class method header and modifier wrappers]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+'ClassMethodHeaderD', 'ModifiedD', 'ModifiedC', and 'ModifiedP' keep the
+arities of existing 'Dec', 'Con', and 'Pat' constructors unchanged.
+
+'ClassMethodHeaderD' wraps one immediate 'SigD' or 'DefaultSigD' inside a
+class declaration. Its binder list must be nonempty. Each pair gives the
+visibility ('BndrReq' or 'BndrInvis') and name of a class type variable in
+source order. Reification emits this wrapper only when the class method header
+changes binder order or visibility relative to the class declaration.
+
+'ModifiedD', 'ModifiedC', and 'ModifiedP' carry @-XModifiers@ type prefixes on
+declarations, data constructors, and patterns. Quotation emits a modifier
+wrapper only when the modifier list is nonempty. Splice conversion flattens
+nested 'ModifiedD' wrappers and checks that the wrapped declaration supports
+modifiers.
+-}
+
 -- | The specificity of a type variable in a @forall ...@.
 data Specificity = SpecifiedSpec          -- ^ @a@
                  | InferredSpec           -- ^ @{a}@
@@ -1605,9 +1638,11 @@ get_cons_names (RecC n _)        = [n]
 get_cons_names (InfixC _ n _)    = [n]
 get_cons_names (ForallC _ _ con) = get_cons_names con
 get_cons_names (ForallMatchC _ con) = get_cons_names con
+get_cons_names (ModifiedC _ con)    = get_cons_names con
 -- GadtC can have multiple names, e.g
 -- > data Bar a where
 -- >   MkBar1, MkBar2 :: a -> Bar a
 -- Will have one GadtC with [MkBar1, MkBar2] as names
-get_cons_names (GadtC ns _ _)    = ns
-get_cons_names (RecGadtC ns _ _) = ns
+get_cons_names (GadtC ns _ _)         = ns
+get_cons_names (RecGadtC ns _ _)      = ns
+get_cons_names (RetainedGadtC ns _ _) = ns

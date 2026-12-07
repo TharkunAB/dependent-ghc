@@ -1307,3 +1307,5 @@ test('TotalitySealedLawPosFail',
      [grep_errmsg(r'(Datatype .(?:BadEqPoly|BadEqNoEqSpec|BadEqSingleField|BadAssoc|BadAssocNoEqSpec|BadChain|BadRetained|BadExArrow|BadBox|WrapAssoc|EqMor|InitialMor). is not strictly positive)', [1])],
      compile_fail, ['-O0 -Werror=non-total'])
 test('ThCrossStageIndexFail', req_th, compile_fail, [''])
+test('ThBadClassMethodHeaderFail', req_th, compile_fail, [''])
+test('ThBadModifiedDeclFail', req_th, compile_fail, [''])
