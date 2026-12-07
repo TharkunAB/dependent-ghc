@@ -264,3 +264,18 @@ UnrelatedRulesFinalCoreSourceTableNoCode:
 	sed 's/negate (helper x) = negate x - 1/appendVec VNil x = x/' UnrelatedRulesFinalCoreSourceTableProv.hs > bad/UnrelatedRulesFinalCoreSourceTableProv.hs
 	'$(TEST_HC)' $(TEST_HC_OPTS) -v0 -Wno-inline-rule-shadowing -O0 -fno-code -fwrite-interface -outputdir bad -c bad/UnrelatedRulesFinalCoreSourceTableProv.hs
 	! '$(TEST_HC)' $(TEST_HC_OPTS) --show-iface bad/UnrelatedRulesFinalCoreSourceTableProv.hi | grep -Fq 'T:appendVec'
+
+# Check that computational method and superclass slots of a dependent class
+# inline and specialise across modules via synthesised ClassOp auto-rules
+# while dependent law slots stay unexposed.
+DependentClassOpInline:
+	mkdir -p prov client
+	'$(TEST_HC)' $(TEST_HC_OPTS) -v0 -O2 -dcore-lint -dstg-lint -dcmm-lint -outputdir prov -c DependentClassOpInlineProv.hs
+	'$(TEST_HC)' $(TEST_HC_OPTS) --show-iface prov/DependentClassOpInlineProv.hi > prov.iface
+	grep -Fq '"ClassOp stepAdd' prov.iface
+	grep -Fq '"ClassOp baseTag' prov.iface
+	grep -Fq '"ClassOp $$p1LawfulStep' prov.iface
+	! grep -Fq '"ClassOp stepLaw' prov.iface
+	! grep -Fq '"ClassOp baseLaw' prov.iface
+	'$(TEST_HC)' $(TEST_HC_OPTS) -v0 -O2 -dcore-lint -dstg-lint -dcmm-lint -ddump-simpl -dsuppress-uniques -i -iprov -c DependentClassOpInline.hs > client.simpl
+	! grep -Eq '\b(stepAdd|baseTag|\$fLawfulStep|\$fBaseStep)\b' client.simpl

@@ -1101,3 +1101,7 @@ test('UnrelatedRulesFinalCoreSourceTableNoCode',
      [only_ways(['normal']),
       extra_files(['UnrelatedRulesFinalCoreSourceTableProv.hs', 'UnrelatedRulesFinalCoreSourceTable.hs'])],
      makefile_test, ['UnrelatedRulesFinalCoreSourceTableNoCode'])
+test('DependentClassOpInline',
+     [only_ways(['normal']),
+      extra_files(['DependentClassOpInlineProv.hs', 'DependentClassOpInline.hs'])],
+     makefile_test, ['DependentClassOpInline'])
