@@ -66,6 +66,7 @@ import GHC.Core.TyCon
   , isOpenFamilyTyCon
   , isPromotedDataCon
   , isTypeSynonymTyCon
+  , tyConArity
   , tyConDataCons
   , tyConName
   , tyConResKind
@@ -261,12 +262,12 @@ import GHC.Utils.Error (mkMsgEnvelope)
 import GHC.Utils.Logger (DumpFormat (FormatText), logHasDumpFlag, putDumpFileMaybe')
 import GHC.Types.Id.Info (IdDetails (..), setTotalityInfo, totalityInfo)
 import GHC.Utils.Misc (equalLength)
-import GHC.Utils.Panic (GhcException)
+import GHC.Utils.Panic (GhcException (Signal))
 import GHC.Utils.Outputable
 
 import Control.Concurrent.MVar (readMVar)
 import Control.DeepSeq (rnf)
-import Control.Exception (bracket, catch, evaluate)
+import Control.Exception (bracket, catch, evaluate, throwIO)
 import Control.Monad (foldM, mfilter, unless, when)
 import qualified Data.ByteString.Char8 as BS8
 import Data.Char (isSpace)
@@ -1104,7 +1105,9 @@ checkModuleTotality hsc_env tcg_env mb_shared = do
             then evaluate (forceVerdicts (mkNameEnv
                    [ (tbName tb, totalityInfoForBind ctx dfun_summaries dm_rhss (tbPolyId tb) status)
                    | (tb, status) <- results, should_attach tb ]))
-                 `catch` \(_ :: GhcException) -> pure emptyNameEnv
+                 `catch` \e -> case e of
+                   Signal {} -> throwIO e
+                   _         -> pure emptyNameEnv
             else pure emptyNameEnv
         return (results, verdicts')
       else return ([], emptyNameEnv)
@@ -6585,14 +6588,14 @@ isOpaqueFamilyWith :: PosFamEnv -> TyCon -> Bool
 isOpaqueFamilyWith pos_env tc0 =
   let tc = pfe_resolve pos_env tc0
   in isFamilyTyCon tc
+       && (case closedTypeFamily_maybe tc of
+             Just (CTF (Just _))     -> False
+             Just (CTF_Scoped _ _ _) -> False
+             Just (CTF Nothing)      -> isOpaqueEmptyClosed pos_env tc
+             Just CTF_Abstract       -> True
+             Just (CTF_BuiltIn _)    -> True
+             Nothing                 -> True)
        && kindHoldsTypes (tyConResKind tc)
-       && case closedTypeFamily_maybe tc of
-            Just (CTF (Just _))     -> False
-            Just (CTF_Scoped _ _ _) -> False
-            Just (CTF Nothing)      -> isOpaqueEmptyClosed pos_env tc
-            Just CTF_Abstract       -> True
-            Just (CTF_BuiltIn _)    -> True
-            Nothing                 -> True
 
 -- | True if an equationless closed family ('CTF Nothing') can stand for
 -- hidden equations (withheld @T:@ tables, @P1:/P2:@ placeholders, @hs-boot@
@@ -6622,17 +6625,18 @@ isOpaqueEmptyClosed pos_env tc
 kindHoldsTypes :: Kind -> Bool
 kindHoldsTypes = fst . kindHoldsTypesState emptyNameSet
 
--- | Variant of 'kindHoldsTypes' that threads a set of nullary algebraic
--- 'TyCon's already proven not to hold types across repeated checks.
+-- | Variant of 'kindHoldsTypes' that threads a set of algebraic 'TyCon's
+-- already proven not to hold types when applied to type-free arguments.
 kindHoldsTypesState :: NameSet -> Kind -> (Bool, NameSet)
 kindHoldsTypesState known_safe k0 = case go emptyNameSet known_safe k0 of
   (True, _)      -> (True, known_safe)
   res@(False, _) -> res
   where
-    -- @seen@ tracks parameterised algebraic TyCons on the current path;
-    -- @no_types@ tracks nullary algebraic TyCons already proven not to hold
-    -- types within this traversal, avoiding exponential re-walks of mutually
-    -- recursive first-order syntax datatypes.
+    -- @seen@ tracks algebraic TyCons on the current path when their arguments
+    -- can hold types or are unsaturated; @no_types@ caches algebraic TyCons
+    -- already proven not to hold types on type-free saturated arguments,
+    -- avoiding exponential re-walks of mutually recursive first-order syntax
+    -- datatypes.
     go :: NameSet -> NameSet -> Kind -> (Bool, NameSet)
     go seen no_types k = case coreFullView k of
       TyVarTy tv -> go seen no_types (varType tv)
@@ -6642,11 +6646,20 @@ kindHoldsTypesState known_safe k0 = case go emptyNameSet known_safe k0 of
           || isAbstractTyCon tc || isTypeSynonymTyCon tc
         -> (True, no_types)
         | isAlgTyCon tc
-        -> if null args
-             then if tyConName tc `elemNameSet` no_types
-                    then (False, no_types)
-                    else let no_types' = extendNameSet no_types (tyConName tc)
-                         in anyState (conHoldsTypes seen []) no_types' (tyConDataCons tc)
+        -> if length args == tyConArity tc
+             then case anyState (go seen) no_types args of
+                    (False, no_types1)
+                      | tyConName tc `elemNameSet` no_types1
+                      -> (False, no_types1)
+                      | otherwise
+                      -> let no_types2 = extendNameSet no_types1 (tyConName tc)
+                         in anyState (conHoldsTypes seen args) no_types2 (tyConDataCons tc)
+                    (True, _)
+                      | tyConName tc `elemNameSet` seen
+                      -> (True, no_types)
+                      | otherwise
+                      -> let seen' = extendNameSet seen (tyConName tc)
+                         in anyState (conHoldsTypes seen' args) no_types (tyConDataCons tc)
              else if tyConName tc `elemNameSet` seen
                     then anyState (go seen) no_types args
                     else let seen' = extendNameSet seen (tyConName tc)
