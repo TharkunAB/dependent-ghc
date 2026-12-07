@@ -68,6 +68,7 @@ module GHC.Core.Type (
         isNativeIndexTyConUncached, isNativeClosedIndexTyConUncached,
         isNativeIndexGenericTyConUncached,
         isStrictRetainedRecordType, strictRetainedRecordDataConTyArgs, isStrictRetainedRecordId,
+        isValidRetainedRecordParamKind,
         isLiftedDataOrNewTyCon,
         primFamilyPatFieldKind, isPrimFamilyPatBinderKind, isPrimFamilyPatBinder,
         hasConstraintPremise,
@@ -2735,10 +2736,12 @@ nativeIndexTypeWith use_cache structural_fields root_ty =
       | otherwise = noFreeVarsOfType arg && isTauTy arg
                     && isNativeOpaqueValueType arg
 
-    -- A checked root package alone can use an ordinary higher-kinded
-    -- parameter. Its domain may name an earlier type parameter.
+    -- A checked root package alone can use a lifted data-kinded or ordinary
+    -- higher-kinded parameter. Its domain may name an earlier type parameter.
     package_argument parameters actuals tv arg
       | tcIsLiftedTypeKind (tyVarKind tv) = argument arg
+      | isValidRetainedRecordParamKind (tyVarKind tv)
+      = typeKind arg `eqType` substTyWith parameters actuals (tyVarKind tv)
       | Just (_, _, _, domain, range) <- splitFunTy_maybe (tyVarKind tv)
       , range `eqType` liftedTypeKind
       , nativeIndexTypeWith use_cache False domain
@@ -2839,6 +2842,21 @@ nativeIndexDataConTyArgs domain con
   = Just args
   | otherwise = Nothing
 
+-- | Check whether a datatype parameter kind is allowed on a dependent record.
+-- Accepts 'Type' and lifted non-arrow data kinds (such as @Nat@), while
+-- rejecting unlifted, representation-polymorphic, constraint, and arrow kinds.
+isValidRetainedRecordParamKind :: Kind -> Bool
+isValidRetainedRecordParamKind k0
+  | k `eqType` liftedTypeKind = True
+  | isTypeLikeKind k          = False
+  | isConstraintLikeKind k    = False
+  | isFunTy k                 = False
+  | Just (tc, _) <- splitTyConApp_maybe k
+  = not (isTypeFamilyTyCon tc) && tcIsLiftedTypeKind (typeKind k)
+  | otherwise = False
+  where
+    k = coreFullView k0
+
 -- | Test whether a lifted algebraic type is a strict or unpacked retained
 -- record domain.
 -- See Note [Unpacked ordinary fields in retained constructors] in GHC.Core.DataCon.
@@ -2850,8 +2868,13 @@ isStrictRetainedRecordType domain
   , tyConArity tc == length args
   , tcIsLiftedTypeKind (typeKind domain)
   , null (tyConStupidTheta tc)
-  , all (tcIsLiftedTypeKind . tyVarKind) (tyConTyVars tc)
-  , all isNativeOpaqueValueType args
+  , let tvs = tyConTyVars tc
+        valid_arg tv arg
+          | tcIsLiftedTypeKind (tyVarKind tv) = isNativeOpaqueValueType arg
+          | isValidRetainedRecordParamKind (tyVarKind tv)
+          = typeKind arg `eqType` substTyWith tvs args (tyVarKind tv)
+          | otherwise = False
+  , and (zipWith valid_arg tvs args)
   = True
   | otherwise = False
 

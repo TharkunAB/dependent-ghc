@@ -3858,7 +3858,7 @@ retainedWitnessType ty = do
     let witness_matches con = case dataConOrigArgTys con of
           witness : _ -> result `eqType` substTyWith (dataConUnivTyVars con) args (scaledThing witness)
           []          -> False
-    guard (all (isLiftedTypeKind . varType) (binderVars binders) &&
+    guard (all (isValidRetainedRecordParamKind . varType) (binderVars binders) &&
            eqTypes args (mkTyVarTys (binderVars binders)) &&
            (null binders || all (not . null . dataConFieldLabels) cons) &&
            isRetainedCaseRoot domain tc && all witness_matches cons)
