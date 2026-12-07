@@ -279,3 +279,17 @@ DependentClassOpInline:
 	! grep -Fq '"ClassOp baseLaw' prov.iface
 	'$(TEST_HC)' $(TEST_HC_OPTS) -v0 -O2 -dcore-lint -dstg-lint -dcmm-lint -ddump-simpl -dsuppress-uniques -i -iprov -c DependentClassOpInline.hs > client.simpl
 	! grep -Eq '\b(stepAdd|baseTag|\$fLawfulStep|\$fBaseStep)\b' client.simpl
+
+# Check that -ferase-total-proofs erases proven-total proof calls and
+# cascading combinators in Core (not only in CoreToStg), while retaining
+# calls with unknown proof variables and respecting -fno-erase-total-proofs.
+TotalityEraseProofCore:
+	mkdir -p prov
+	'$(TEST_HC)' $(TEST_HC_OPTS) -v0 -O1 -fwrite-totality -dcore-lint -dstg-lint -dcmm-lint -outputdir prov -c TotalityEraseProofCoreProv.hs
+	'$(TEST_HC)' $(TEST_HC_OPTS) -v0 -O1 -ferase-total-proofs -dcore-lint -dstg-lint -dcmm-lint -ddump-simpl -dsuppress-uniques -fforce-recomp -i -iprov -c TotalityEraseProofCore.hs > erased.simpl
+	! grep -Fq 'plusZeroR' erased.simpl
+	! grep -Fq 'symZeroR' erased.simpl
+	grep -Fq 'symEq' erased.simpl
+	'$(TEST_HC)' $(TEST_HC_OPTS) -v0 -O1 -fno-erase-total-proofs -dcore-lint -dstg-lint -dcmm-lint -ddump-simpl -dsuppress-uniques -fforce-recomp -i -iprov -c TotalityEraseProofCore.hs > kept.simpl
+	grep -Fq 'plusZeroR' kept.simpl
+	grep -Fq 'symZeroR' kept.simpl

@@ -1105,3 +1105,7 @@ test('DependentClassOpInline',
      [only_ways(['normal']),
       extra_files(['DependentClassOpInlineProv.hs', 'DependentClassOpInline.hs'])],
      makefile_test, ['DependentClassOpInline'])
+test('TotalityEraseProofCore',
+     [only_ways(['normal']),
+      extra_files(['TotalityEraseProofCoreProv.hs', 'TotalityEraseProofCore.hs'])],
+     makefile_test, ['TotalityEraseProofCore'])
