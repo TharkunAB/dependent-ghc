@@ -3699,7 +3699,7 @@ retainedDeclaredDomains supplied = go supplied emptyVarSet
       = let (domains, result, masked) = go remaining (extendVarSet bound dict) body
         in (domains, result, DepDictTy dict masked)
     go _ _ ty@(DepFunTy DepFunInvisible _ _) = ([], Nothing, ty)
-    go remaining bound (DepFunTy vis@VisibleDepFun{} binder body)
+    go remaining bound (DepFunTy vis@(VisibleDepFun _) binder body)
       = let domain = independent bound True (varType binder)
             (rest, result, masked) = go (remaining - 1) (extendVarSet bound binder) body
         in (domain : rest, result, DepFunTy vis binder masked)
@@ -4477,13 +4477,13 @@ tcValArg _ _ _ (ERetainedArg vis loc (Scaled mult _) _ res_ty co (Just (checked,
   = do { tcScalingUsage mult (tcEmitBindingUsage arg_ue)
        ; return (ERetainedArg vis loc noExtField
                    (maybe checked (`mkLHsWrapCo` checked) co) res_ty noExtField noExtField) }
-tcValArg do_ql pos rn_head (ERetainedArg vis@VisibleDepFun{} loc (Scaled mult ty) arg res_ty co Nothing)
+tcValArg do_ql pos rn_head (ERetainedArg vis@(VisibleDepFun _) loc (Scaled mult ty) arg res_ty co Nothing)
   = withAppUnpackState Nothing $
     do { let checked_ty = maybe ty coercionLKind co
        ; checked <- tcValArgExpr do_ql pos rn_head loc (Scaled mult checked_ty) arg
        ; return (ERetainedArg vis loc noExtField
                    (maybe checked (`mkLHsWrapCo` checked) co) res_ty noExtField noExtField) }
-tcValArg _ pos rn_head (ERetainedArg vis@InvisibleDepFun{} loc (Scaled mult ty) arg res_ty co Nothing)
+tcValArg _ pos rn_head (ERetainedArg vis@(InvisibleDepFun _ _) loc (Scaled mult ty) arg res_ty co Nothing)
   = withAppUnpackState Nothing $
     addArgCtxt pos rn_head arg $
     do { let checked_ty = maybe ty coercionLKind co
@@ -4829,7 +4829,7 @@ tcInstFunWithPrefix look_arg prefix_only prefix retained_holes_ref expected_rho 
     n_val_args = prefix_values + count isHsValArg rn_args
     prefix_values = count consumed_value prefix
     consumed_value EValArg{} = True
-    consumed_value ERetainedArg{ ea_retained_vis = VisibleDepFun{} } = True
+    consumed_value ERetainedArg{ ea_retained_vis = VisibleDepFun _ } = True
     consumed_value _ = False
 
     -- The diagnostic count above tracks visible arguments. The logical

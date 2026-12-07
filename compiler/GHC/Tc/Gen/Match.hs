@@ -1258,7 +1258,7 @@ McBride & McKinna 2006):
 -- | Find a retained binder after ordinary arrows and erased foralls.
 hasRetainedFunTy :: Type -> Bool
 hasRetainedFunTy ty = case coreFullView ty of
-  DepFunTy VisibleDepFun{} _ _ -> True
+  DepFunTy (VisibleDepFun _) _ _ -> True
   ForAllTy _ binder result
     | isInferredForAllTyFlag (binderFlag binder)
     , DepFunTy DepFunInvisible _ _ <- coreFullView result -> True
