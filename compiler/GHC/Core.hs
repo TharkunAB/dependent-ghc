@@ -36,6 +36,7 @@ module GHC.Core (
         varToCoreExpr, varsToCoreExprs, exprToBoolIndex,
         exprToNativeIndex, normaliseNativeIndexExpr, mapNativeIndex, mapNativeIndexWithNatural,
         nativeSourceCallIndex, nativeComputedIndex, retainedArgIndex, nativeDeferredArgIndex,
+        isTransparentNativeTick,
         exprToNativeCaseIndex, exprToPreparedNativeCaseIndex,
         isNativeIndexedCaseScrutinee,
         termVar_maybe, nativeIndexFunctionVar_maybe, nativeIndexFunctionArgIndex,
@@ -2809,38 +2810,73 @@ mkCoBind cv co      = NonRec cv (Coercion co)
 exprToNativeIndex :: CoreExpr -> Maybe Type
 exprToNativeIndex expr = snd <$> normaliseNativeIndexExpr expr
 
+-- | Check whether a tick preserves value denotation and binds no Core
+-- variables, so retained index recovery can look through it.
+-- See Note [Source calls in retained arguments].
+isTransparentNativeTick :: CoreTickish -> Bool
+isTransparentNativeTick HpcTick{}    = True
+isTransparentNativeTick ProfNote{}   = True
+isTransparentNativeTick SourceNote{} = True
+isTransparentNativeTick Breakpoint{} = False
+
+stripTransparentNativeTicks :: CoreExpr -> CoreExpr
+stripTransparentNativeTicks (Tick tick body)
+  | isTransparentNativeTick tick = stripTransparentNativeTicks body
+stripTransparentNativeTicks expr = expr
+
+hasTransparentNativeTickHead :: CoreExpr -> Bool
+hasTransparentNativeTickHead (Tick tick _) = isTransparentNativeTick tick
+hasTransparentNativeTickHead (Cast body _) = hasTransparentNativeTickHead body
+hasTransparentNativeTickHead _             = False
+
+hasTransparentNativeTick :: CoreExpr -> Bool
+hasTransparentNativeTick (Tick tick body) =
+  isTransparentNativeTick tick || hasTransparentNativeTick body
+hasTransparentNativeTick (Cast body _) = hasTransparentNativeTick body
+hasTransparentNativeTick (App fun arg) =
+  hasTransparentNativeTick fun || hasTransparentNativeTick arg
+hasTransparentNativeTick _ = False
+
 -- | Compute the index of a saturated certified call at the expression root.
 -- See Note [Source calls in retained arguments].
 nativeSourceCallIndex :: CoreExpr -> Maybe Type
 nativeSourceCallIndex expr
-  | (Var fun, _ : _) <- collectArgs (strip_casts expr)
+  | (Var fun, _ : _) <- collectArgs (strip_casts_and_ticks expr)
   , Just _ <- sourceTableId_maybe fun
   = snd <$> computedIndexExpr expr
   | otherwise = Nothing
   where
-    strip_casts (Cast body _) = strip_casts body
-    strip_casts body = body
+    strip_casts_and_ticks (Cast body _) = strip_casts_and_ticks body
+    strip_casts_and_ticks (Tick tick body)
+      | isTransparentNativeTick tick = strip_casts_and_ticks body
+    strip_casts_and_ticks body = body
 
 -- | Compute a checked source call, retained constructor tree, or lexical call index.
 -- See Note [Source calls in retained arguments].
 nativeComputedIndex :: CoreExpr -> Maybe Type
 nativeComputedIndex expr
   | hasComputedIndexSyntax expr = snd <$> computedIndexExpr expr
+  | hasTransparentNativeTick expr
+  , Just (_, index) <- computedIndexExpr expr = Just index
   | otherwise = lexicalCallCaseIndex expr
 
 hasComputedIndexSyntax :: CoreExpr -> Bool
-hasComputedIndexSyntax (Tick HpcTick{} _) = True
+hasComputedIndexSyntax (Tick tick body)
+  | isTransparentNativeTick tick = hasComputedIndexSyntax body
 hasComputedIndexSyntax (Cast body _) = hasComputedIndexSyntax body
 hasComputedIndexSyntax expr = case collectArgs expr of
   (Var fun, args@(_ : _)) ->
     isJust (sourceTableId_maybe fun)
     || isJust (uninterpTableId_maybe fun)
     || any hasComputedIndexSyntax args
+  (Tick tick fun, args@(_ : _))
+    | isTransparentNativeTick tick ->
+      hasComputedIndexSyntax (mkApps fun args)
   _ -> False
 
 lexicalCallCaseIndex :: CoreExpr -> Maybe Type
 lexicalCallCaseIndex expr
-  | App (Var _) _ <- expr
+  | App (Var _) _ <- stripTransparentNativeTicks expr
   , Just index <- exprToNativeCaseIndex expr
   , Just{} <- nativeCallSpine_maybe index
   = Just index
@@ -2854,6 +2890,9 @@ nativeDeferredArgIndex e
   = case computedIndexExpr e of
       Just (_, index) -> Just index
       Nothing         -> deferred_fallback
+  | hasTransparentNativeTick e
+  , Just (_, index) <- computedIndexExpr e
+  = Just index
   | containsIndexedOperand (\con -> isJust (nativeIndexedOperandSignature_maybe con)
                                  || isNativeDataFamilyCon con) e
   , Just (_, index) <- computedIndexExpr e
@@ -2862,17 +2901,20 @@ nativeDeferredArgIndex e
   | otherwise = deferred_fallback
   where
     deferred_fallback
-      | (_, args) <- collectArgs e
+      | (_, args) <- collectArgs (stripTransparentNativeTicks e)
       , any isValArg args
       , Just index <- nativeSourceFunctionArgIndex e = Just index
-      | otherwise = nativeClassSelectorIndex e
+      | Just index <- nativeClassSelectorIndex e = Just index
+      | hasTransparentNativeTickHead e
+      , Just index <- nativeIndexFunctionArgIndex e = Just index
+      | otherwise = Nothing
 
 -- | Reuse structural constructor checks with checked nominal casts, without beta conversion.
 computedIndexExpr :: CoreExpr -> Maybe (CoreExpr, Type)
 computedIndexExpr = nativeIndexExprWith False extra
   where
     extra (Tick tick body)
-      | case tick of { HpcTick{} -> True; SourceNote{} -> True; _ -> False } = do
+      | isTransparentNativeTick tick = do
       (body', index) <- computedIndexExpr body
       return (Tick tick body', index)
     extra (Cast body co)
@@ -2992,7 +3034,7 @@ nativeClassSelectorTys selector insts = do
 -- See Note [Superclass projection for scoped class selectors].
 nativeClassSelectorIndex :: CoreExpr -> Maybe Type
 nativeClassSelectorIndex expr
-  | (Var selector, all_args) <- collectArgs expr
+  | (Var selector, all_args) <- collectArgs (stripTransparentNativeTicks expr)
   , (class_args@(_ : _), dict_arg : method_call) <- span isTypeArg all_args
   , (method_args, arg_expr : rest) <- span isTypeArg method_call
   , Just (class_bndrs, _, _, _) <- nativeClassSelectorBinders selector
@@ -3027,6 +3069,8 @@ nativeClassSelectorIndex expr
       = Just dict
     selector_dict _ _ = Nothing
 
+    dict_root_maybe (Tick tick e)
+      | isTransparentNativeTick tick = dict_root_maybe e
     dict_root_maybe (Var d) = Just d
     dict_root_maybe e
       | (Var sc_sel, args) <- collectArgs e
@@ -3190,6 +3234,8 @@ nativeLocalFunctionArgIndex = nativeFunctionArgIndex $ \arg -> do
   pure fun
 
 nativeFunctionArgIndex :: (CoreExpr -> Maybe Id) -> CoreExpr -> Maybe Type
+nativeFunctionArgIndex read_var (Tick tick body)
+  | isTransparentNativeTick tick = nativeFunctionArgIndex read_var body
 nativeFunctionArgIndex read_var (Cast body co) = do
   delta <- nativeIndexCastCo_maybe co
   let source = coercionLKind delta
@@ -3204,6 +3250,8 @@ nativeFunctionArgIndex read_var arg = TermVarTy <$> read_var arg
 -- | Reify the argument of a checked retained function application.
 -- See Note [Named retained callbacks] in GHC.Tc.Gen.App.
 nativeIndexFunctionArgIndex :: CoreExpr -> Maybe Type
+nativeIndexFunctionArgIndex (Tick tick body)
+  | isTransparentNativeTick tick = nativeIndexFunctionArgIndex body
 nativeIndexFunctionArgIndex arg
   | Just index <- nativeSourceFunctionArgIndex arg = Just index
   | Just local <- nativeFunctionArgIndex nativeIndexFunctionVar_maybe arg = Just local
@@ -3218,7 +3266,7 @@ nativeSourceFunctionArgIndex :: CoreExpr -> Maybe Type
 nativeSourceFunctionArgIndex arg
   -- The defining module still represents a checked source owner as a
   -- LocalId here. Use the same index before and after interface loading.
-  | (Var fun, args) <- collectArgs arg
+  | (Var fun, args) <- collectArgs (stripTransparentNativeTicks arg)
   , isExternalName (idName fun)
   , Just family <- sourceTableId_maybe fun
   , let (type_args, values) = span isTypeArg args
@@ -3258,7 +3306,7 @@ exprToNativeCaseIndex expr
 exprToPreparedNativeCaseIndex :: Maybe Type -> CoreExpr -> Maybe Type
 exprToPreparedNativeCaseIndex expected expr
   | Just rhs <- expected
-  , (Var fun, _) <- collectArgs expr
+  , (Var fun, _) <- collectArgs (strip_casts_and_ticks expr)
   , isNativeNamedOpaqueFunctionId fun || isJust (sourceTableId_maybe fun)
   , Just index <- nativeSourceCallIndex expr
   , index `eqType` rhs
@@ -3267,6 +3315,10 @@ exprToPreparedNativeCaseIndex expected expr
   where
     read_var (Var f) | isNativeIndexFunctionId f = Just f
     read_var _ = Nothing
+    strip_casts_and_ticks (Cast body _) = strip_casts_and_ticks body
+    strip_casts_and_ticks (Tick tick body)
+      | isTransparentNativeTick tick = strip_casts_and_ticks body
+    strip_casts_and_ticks body = body
 
 {- Note [Named heads in prepared native cases]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -3280,16 +3332,23 @@ equality. Other uses of the strict-case reader keep their lexical policy.
 -}
 
 exprToNativeCaseIndexWith :: (CoreExpr -> Maybe Type) -> CoreExpr -> Maybe Type
+exprToNativeCaseIndexWith read_head (Tick tick body)
+  | isTransparentNativeTick tick
+  = exprToNativeCaseIndexWith read_head body
 exprToNativeCaseIndexWith read_head expr@App{}
   | Just call <- read_call expr
   , Just{} <- nativeCallSpine_maybe call
   = Just call
   where
     -- See Note [Cases on a cast callback result] in GHC.Tc.Gen.Expr.
+    read_call (Tick tick body)
+      | isTransparentNativeTick tick = read_call body
     read_call (App prefix arg) = do
       fun <- read_call prefix
       (domain, _) <- nativeIndexFunctionTypeTys_maybe (typeKind fun)
-      index <- exprToNativeIndex arg
+      index <- case exprToNativeIndex arg of
+        Just idx -> Just idx
+        Nothing  -> snd <$> computedIndexExpr arg
       mkAppTy fun index <$ guard (typeKind index `eqType` domain)
     read_call (Cast prefix@App{} co) = do
       fun <- read_call prefix
@@ -3315,6 +3374,7 @@ exprToNativeCaseIndexWith read_head (Cast inner fam_co)
   = Just index
 exprToNativeCaseIndexWith _ expr
   | Just index <- exprToNativeIndex expr
+                  <|> (guard (hasTransparentNativeTick expr) >> (snd <$> computedIndexExpr expr))
   , isNativeIndexType (typeKind index) || isNativeCaseValueIndex index
     || isBoxedLiteralIndex index
   = Just index

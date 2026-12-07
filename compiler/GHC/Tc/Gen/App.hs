@@ -5062,6 +5062,9 @@ tcExprToRetainedCore mode0 lexpr0 = runMaybeT (go mode0 lexpr0)
        -> MaybeT TcM (Core.CoreExpr, [Id], [(EvVar, Id, Id, Maybe Id)])
     go mode (L _ expr) = case expr of
       HsPar _ body -> go mode body
+      HsPragE _ (HsPragSCC{}) body
+        | RCM_OptionalLet <- mode -> mzero
+        | otherwise               -> go mode body
       XExpr (ExpandedThingTc (HSE _ body)) -> go mode body
       XExpr (WrapExpr WpHole body) -> go mode (noLocA body)
       XExpr (WrapExpr (WpSubType w) body)
@@ -7335,6 +7338,9 @@ tcCheckRetainedScalarArgM expected_mult0 reify domain0 arg0
           HsPar _ inner -> do
             (core, inner_tc) <- resolve_with_args env m_here expected later inner
             return (core, L loc (HsPar noExtField inner_tc))
+          HsPragE _ prag@(HsPragSCC{}) inner -> do
+            (core, inner_tc) <- resolve_with_args env m_here expected later inner
+            return (core, L loc (HsPragE noExtField (tcExprPrag prag) inner_tc))
           XExpr (ExpandedThingRn (HSE ctxt inner)) -> do
             mb_dot <- case ctxt of
               ExprCtxt (HsGetField _ recv (L _ dfo))

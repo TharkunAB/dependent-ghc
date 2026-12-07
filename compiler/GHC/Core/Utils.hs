@@ -79,7 +79,7 @@ import GHC.Core.Ppr
 import GHC.Core.FVs( exprFreeVars, exprsFreeVars, bindFreeVars )
 import GHC.Core.DataCon
 import GHC.Core.Type as Type
-import GHC.Core.TyCo.Rep ( Type(DepDictTy, DepFunTy, ForAllTy, FunTy, ft_af, ft_ma, ft_mult, ft_arg, ft_res) )
+import GHC.Core.TyCo.Rep ( Type(CoercionTy, DepDictTy, DepFunTy, ForAllTy, FunTy, LitTy, TyConApp, ft_af, ft_ma, ft_mult, ft_arg, ft_res) )
 import GHC.Core.TyCo.Subst ( hasRuntimeIdTy, substNativeIndexBndr )
 import GHC.Core.Predicate( isEqPred )
 import GHC.Core.Predicate( isUnaryClass )
@@ -923,11 +923,49 @@ mkTickNoHNF t e
 
 -- push a tick into the arguments of a HNF (call or constructor app)
 tickHNFArgs :: CoreTickish -> CoreExpr -> CoreExpr
-tickHNFArgs t e = push t e
+tickHNFArgs t e
+  | (fun, args) <- collectArgs e
+  , may_have_dep_binder (exprType fun)
+  = go_spine (exprType fun) fun args
+  | otherwise = push t e
  where
   push t (App f (Type u)) = App (push t f) (Type u)
   push t (App f arg) = App (push t f) (mkTick t arg)
   push _t e = e
+
+  may_have_dep_binder ty = case coreFullView ty of
+    DepDictTy{}         -> True
+    DepFunTy{}          -> True
+    ForAllTy _ _ body   -> may_have_dep_binder body
+    FunTy{ft_res = res} -> may_have_dep_binder res
+    TyConApp tc _       -> isTypeFamilyTyCon tc
+    LitTy{}             -> False
+    CoercionTy{}        -> False
+    _                   -> True
+
+  go_spine _ acc [] = acc
+  go_spine ty acc (arg : rest) = case arg of
+    Type{}     -> next (App acc arg) arg
+    Coercion{} -> next (App acc arg) arg
+    _ -> case coreFullView ty of
+      -- DepDictTy requires a bare dictionary Var; never wrap it in a Tick.
+      DepDictTy{} -> next (App acc arg) arg
+      DepFunTy _ b body
+        | isVacuousRetainedBinder b body || isTransparentNativeTick t ->
+            let arg' = mkTick t arg
+            in next (App acc arg') arg'
+        | otherwise ->
+            next (App acc arg) arg
+      FunTy{ft_res = res} -> case rest of
+        [] -> App acc (mkTick t arg)
+        _  -> go_spine res (App acc (mkTick t arg)) rest
+      _ ->
+        let arg' = mkTick t arg
+        in next (App acc arg') arg'
+    where
+      next acc' arg' = case rest of
+        [] -> acc'
+        _  -> go_spine (applyTypeToArgs ty [arg']) acc' rest
 
 -- | Strip ticks satisfying a predicate from top of an expression
 stripTicksTop :: (CoreTickish -> Bool) -> Expr b -> ([CoreTickish], Expr b)

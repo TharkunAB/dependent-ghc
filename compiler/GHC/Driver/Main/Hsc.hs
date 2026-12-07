@@ -197,11 +197,6 @@ checkNativeDependentModule hsc_env binds rules tycons = do
       unsupported "compilation without an object or bytecode backend"
     when (backendUseJSLinker (backend dflags) || platformArch (targetPlatform dflags) == ArchJavaScript) $
       unsupported "the JavaScript backend"
-    when (profAuto dflags /= NoProfAuto
-          || not (null (callerCcFilters dflags))
-          || any (`gopt` dflags) [ Opt_ProfLateInlineCcs, Opt_ProfLateCcs
-                                , Opt_ProfLateOverloadedCcs, Opt_ProfLateoverloadedCallsCCs ]) $
-      unsupported "automatic or late cost-centre insertion (-fprof-auto, -fprof-callers or -fprof-late)"
     when (usesOptimizedFlags dflags && isNothing opt_level) $
       unsupported "these optimisation flags (use -O0, or -O1 or -O2 with a native object backend)"
   return native

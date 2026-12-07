@@ -2396,13 +2396,14 @@ CorePrep disables speculation on the native path. Core and STG Lint run
 only under -dcore-lint and -dstg-lint; see Note [Native Core Lint is opt-in].
 Repeat the option check at the object and bytecode entries for direct API
 callers.
-Reject module plugins, profiling, JavaScript code generation, and
--fwrite-if-simplified-core before those paths can consume dependent Core.
-Report such an option as a user error (DriverUnsupportedRetainedOption),
-not as an unimplemented feature.
-GHCi declarations, loaded source modules, and -fbyte-code -no-link share
-the checked CorePrep and STG pipeline. The optional .gbc writer serializes
-the resulting bytecode.
+Reject JavaScript code generation before that path can consume dependent Core.
+Report such an option as a user error (DriverUnsupportedRetainedOption), not
+as an unimplemented feature.
+GHCi declarations, loaded source modules, -fbyte-code -no-link, profiling
+instrumentation, and -fwrite-if-simplified-core share the checked CorePrep
+and STG pipeline. The optional .gbc writer serializes the resulting bytecode,
+and -fwrite-if-simplified-core stores tidied Core in mi_simplified_core for
+lazy bytecode generation.
 
 Include retained constructor worker types from the module's type constructors
 in each option check. A declaration-only module can have no native explicit

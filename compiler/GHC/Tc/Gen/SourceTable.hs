@@ -169,7 +169,7 @@ import GHC.Types.Name.Set
   , unionNameSet, unionNameSets, unitNameSet )
 import GHC.Types.SourceFile (hscSourceToIsBoot, isHsBootOrSig)
 import GHC.Types.SrcLoc
-import GHC.Types.Tickish (CoreTickish, GenTickish(Breakpoint))
+import GHC.Types.Tickish (CoreTickish, GenTickish(Breakpoint, ProfNote, SourceNote))
 import GHC.Types.TyThing (TyThing(..))
 import GHC.Types.TypeEnv (TypeEnv, extendTypeEnvList, extendTypeEnvWithIds, lookupTypeEnv, typeEnvElts, typeEnvIds)
 import GHC.Types.Unique (hasKey, minLocalUnique)
@@ -4439,8 +4439,14 @@ isFinalSourceListTable table = isJust $ do
       , Just (rec_fam, _) <- splitTyConApp_maybe tail_ty = rec_fam == fam
     isAppendBranches _ _ = False
 
+-- | Ticks that do not change pure value semantics or strictness, so Core
+-- source-equation validation can look through them. 'HpcTick' stays excluded
+-- to preserve the HPC soundness guard in
+-- Note [Fallback for uncertified local source functions].
 isSourceBreakpoint :: CoreTickish -> Bool
 isSourceBreakpoint Breakpoint{} = True
+isSourceBreakpoint SourceNote{} = True
+isSourceBreakpoint ProfNote{}   = True
 isSourceBreakpoint _            = False
 
 sourceMapperType :: Type -> Bool
