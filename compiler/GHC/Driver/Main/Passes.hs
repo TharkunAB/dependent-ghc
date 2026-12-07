@@ -105,7 +105,8 @@ import GHC.Iface.Ext.Debug  ( diffFile, validateScopes )
 import qualified GHC.ByteCode.Serialize as ByteCode
 
 import GHC.Core
-import GHC.Core.Dependent ( hasExistentialExpr, hasNativeDependentExpr, rejectNativeDependentExpr
+import GHC.Core.Dependent ( hasExistentialExpr, hasNativeDependentExpr, hasNativeDependentProgram
+                          , rejectNativeDependentExpr
                           , hasScopedDictionaryExpr, hasScopedDictionaryProgram, supportsScopedDictionaryCore
                           , supportsNativeGentle, supportsNativeRuleBinds, supportsLocalUserRule
                           , supportsNativeUserUnfolding )
@@ -1105,22 +1106,20 @@ hscDesugarAndSimplify summary (FrontendTypecheck tc_result) tc_warnings mb_old_h
             produces_iface = gopt Opt_WriteInterface dflags || not (isOneShot (ghcMode dflags))
             want_source_iface = produces_iface &&
                                 gopt Opt_WriteSourceEquations dflags &&
-                                null (tcg_rules tc_result) &&
                                 not (gopt Opt_Hpc dflags)
             want_closures = want_source_iface
         checked_tc <- case mb_desugar of
           Just guts
-            | let no_rules = null (mg_rules guts)
-                  can_publish_methods = want_source_iface && no_rules &&
+            | let can_publish_methods = want_source_iface &&
                                         not (null (tcg_insts tc_result))
-                  can_publish_closures = want_closures && no_rules &&
+                  can_publish_closures = want_closures &&
                                          hasCheckedSourceClosureCandidates (tcg_exports tc_result) (mg_binds guts)
                   has_mappers = not (null (finalCoreMappers (mg_binds guts)))
             , has_mappers || has_early_lookups || has_local_eval_plugins ||
               can_publish_methods || can_publish_closures -> do
                 let retained = hasNativeDependentModuleBody (mg_binds guts) [] (mg_tcs guts)
                     need_opt = has_early_lookups || has_local_eval_plugins ||
-                               (has_mappers && no_rules) ||
+                               has_mappers ||
                                can_publish_methods || can_publish_closures
                 active_opt <- if not need_opt
                   then pure Nothing
@@ -1140,12 +1139,12 @@ hscDesugarAndSimplify summary (FrontendTypecheck tc_result) tc_warnings mb_old_h
                 -- See Note [Withdrawing source tables after the Simplifier].
                 when has_mappers $
                   checkUsedSourceTableWithdrawals hsc_env hsc_src logger print_config diag_opts tc_result
-                    (mg_binds guts) (snd (invalidSourceMappers emptyNameSet guts (if no_rules then active_opt else Nothing)))
+                    (mg_binds guts) (snd (invalidSourceMappers emptyNameSet guts active_opt))
                 let checked_mappers_tc
-                      | has_mappers = validateSimpleSourceTables guts (if no_rules then active_opt else Nothing) tc_result
+                      | has_mappers = validateSimpleSourceTables guts active_opt tc_result
                       | otherwise   = tc_result
                 case active_opt of
-                  Just opt_guts | null (mg_rules opt_guts) ->
+                  Just opt_guts ->
                     liftIO $ finalizeNoCodeSourceTables hsc_env hsc_src can_publish_methods
                                can_publish_closures guts opt_guts checked_mappers_tc
                   _ -> pure checked_mappers_tc
@@ -1217,15 +1216,15 @@ wrapper, an indexed GADT traversal, or a derived comparison method.
 GHC keeps one-shot `-fno-code` without `-fwrite-interface` on the fast path
 because no consumer reads the resulting `ModIface`. Ordinary modules with
 `Opt_WriteSourceEquations` disabled also keep their existing `-fno-code`
-candidate set. When a typecheck-only module produces a source-equation
-interface and has no local `RULES`, coverage ticks (`Opt_Hpc`), or active
-late plugins:
+candidate set. When a typecheck-only module produces a source-equation interface and has no
+coverage ticks (`Opt_Hpc`):
 
   1. `sourceTableTyCons` and `sourceCaseTables` in `GHC.Tc.Gen.SourceTable`
      propose the same provisional `FinalCoreSourceTable` candidates as code
-     generation.
+     generation, filtering local `RULES` per binding rather than module-wide.
   2. `hscDesugarAndSimplify` simplifies the desugared `ModGuts` and validates
-     all provisional tables through `validateSimpleSourceTables`.
+     all provisional tables through `validateSimpleSourceTables`, which withdraws
+     only tables affected by active `RULES`.
   3. On retained modules at `-O0` that do not enter `simplifyRetainedGentle`,
      `validateRetainedSourceBodies` validates against `simpleOptNativeProgram`
      (after any active Core plugin passes), matching `hscSimplifyWithPluginMutations`.
@@ -1344,7 +1343,8 @@ externaliseExportedMethodWorkers name_cache mod tcs binds
 validateRetainedSourceBodies :: Maybe (IORef NameSet) -> HscEnv -> ModGuts -> IO (Maybe ModGuts)
 validateRetainedSourceBodies mb_mut_ref env guts
   | supportsNativeGentle simplified = do
-      gentle <- simplifyRetainedGentle no_rules_env result
+      gentle0 <- simplifyRetainedGentle no_rules_env (result { mg_rules = [] })
+      let gentle = gentle0 { mg_rules = mg_rules guts }
       after_plugins <- if hasActiveCorePlugins no_rules_env
         then runRetainedCorePluginPassesWithPluginMutations mb_mut_ref no_rules_env gentle
         else pure gentle
@@ -1360,8 +1360,7 @@ validateRetainedSourceBodies mb_mut_ref env guts
                 || supportsScopedDictionaryCore (mg_binds after_plugins)
              then Just after_plugins
              else Nothing
-  | no_binder_rules = pure (Just result)
-  | otherwise = pure Nothing
+  | otherwise = pure (Just result)
   where
     simplified = simpleOptNativeProgram (mg_binds guts)
     result = guts { mg_binds = simplified }
@@ -1373,12 +1372,13 @@ validateRetainedLookupBodies :: Maybe (IORef NameSet) -> HscEnv -> ModGuts -> IO
 validateRetainedLookupBodies mb_mut_ref env guts
   | platformNcgSupported (targetPlatform dflags)
   , Just _ <- nativeOptLevel (dflags { backend = ncgBackend })
-  , null (mg_rules guts)
-  , supportsNativeRuleBinds simplified
-  = Just <$> core2coreRetainedWithPluginMutations mb_mut_ref env
-                               (guts { mg_binds = simplified })
+  , supportsNativeRuleBinds simplified = do
+      rules_ok <- and <$> mapM (checkImportedPackageRule env (mg_module guts) simplified) (mg_rules guts)
+      if rules_ok
+        then Just <$> core2coreRetainedWithPluginMutations mb_mut_ref env
+                        (guts { mg_binds = simplified })
+        else pure Nothing
   | not (any (\(levels, flag) -> 0 `notElem` levels && gopt flag dflags) optLevelFlags)
-  , null (mg_rules guts)
   = validateRetainedSourceBodies mb_mut_ref env guts
   | otherwise = pure Nothing
   where
@@ -2235,16 +2235,23 @@ hscSimplifyWithPluginMutations mb_mut_ref plugins ds_result = do
                 check_binds_supported supportsNativeRuleBinds level
                   (stripSupportedAutoRules (mg_binds optimized))
               return optimized
-            Nothing | null rules && needs_retained_gentle && supportsNativeGentle simplified -> do
-              gentle <- simplifyRetainedGentle hsc_env_with_plugins result
-              endPassHscEnvIO hsc_env_with_plugins name_ppr_ctx CoreDesugarOpt (mg_binds gentle) rules
-              if hasActiveCorePlugins hsc_env_with_plugins
-                then do
-                  optimized <- runRetainedCorePluginPassesWithPluginMutations mb_mut_ref hsc_env_with_plugins gentle
-                  endPassHscEnvIO hsc_env_with_plugins name_ppr_ctx CoreDesugarOpt (mg_binds optimized) (mg_rules optimized)
-                  check_binds_supported supportsNativeGentle 0 (mg_binds optimized)
-                  return optimized
-                else return gentle
+            Nothing
+              | (null rules || not (gopt Opt_EnableRewriteRules dflags)
+                 || not (hasNativeDependentProgram [] rules))
+              , needs_retained_gentle
+              , supportsNativeGentle simplified -> do
+                  let hide_rules = not (null rules) && not (gopt Opt_EnableRewriteRules dflags)
+                      gentle_in  = if hide_rules then result { mg_rules = [] } else result
+                  gentle0 <- simplifyRetainedGentle hsc_env_with_plugins gentle_in
+                  let gentle = if hide_rules then gentle0 { mg_rules = rules } else gentle0
+                  endPassHscEnvIO hsc_env_with_plugins name_ppr_ctx CoreDesugarOpt (mg_binds gentle) rules
+                  if hasActiveCorePlugins hsc_env_with_plugins
+                    then do
+                      optimized <- runRetainedCorePluginPassesWithPluginMutations mb_mut_ref hsc_env_with_plugins gentle
+                      endPassHscEnvIO hsc_env_with_plugins name_ppr_ctx CoreDesugarOpt (mg_binds optimized) (mg_rules optimized)
+                      check_binds_supported supportsNativeGentle 0 (mg_binds optimized)
+                      return optimized
+                    else return gentle
             Nothing
               | hasActiveCorePlugins hsc_env_with_plugins -> do
                   optimized <- runRetainedCorePluginPassesWithPluginMutations mb_mut_ref hsc_env_with_plugins result

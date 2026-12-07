@@ -1094,3 +1094,10 @@ test('DepFunClosedFamilyCapture',
 test('SeqOpaqueRetainedBinder',
      normal,
      compile, ['-O0 -dcore-lint -dstg-lint -dcmm-lint'])
+test('UnrelatedRulesFinalCoreSourceTable',
+     [only_ways(['normal']), extra_files(['UnrelatedRulesFinalCoreSourceTableProv.hs'])],
+     multimod_compile, ['UnrelatedRulesFinalCoreSourceTable', '-v0 -O0 -dcore-lint'])
+test('UnrelatedRulesFinalCoreSourceTableNoCode',
+     [only_ways(['normal']),
+      extra_files(['UnrelatedRulesFinalCoreSourceTableProv.hs', 'UnrelatedRulesFinalCoreSourceTable.hs'])],
+     makefile_test, ['UnrelatedRulesFinalCoreSourceTableNoCode'])

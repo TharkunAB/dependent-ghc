@@ -252,3 +252,15 @@ IndexedFloatedConstant:
 	  '$(TEST_HC)' $(TEST_HC_OPTS) -v0 -fforce-recomp $$o -dcore-lint -c IndexedFloatedConstant.hs && \
 	  '$(TEST_HC)' $(TEST_HC_OPTS) --show-iface IndexedFloatedConstant.hi | grep -Fq 'type family T:size' || exit 1; \
 	done
+
+# Check that an unrelated RULES pragma does not withdraw FinalCoreSourceTable
+# equations under -O0 -fno-code -fwrite-interface, while a rule targeting the
+# source-table binding itself still withdraws its table.
+UnrelatedRulesFinalCoreSourceTableNoCode:
+	mkdir -p ok bad
+	'$(TEST_HC)' $(TEST_HC_OPTS) -v0 -O0 -fno-code -fwrite-interface -outputdir ok -c UnrelatedRulesFinalCoreSourceTableProv.hs
+	'$(TEST_HC)' $(TEST_HC_OPTS) --show-iface ok/UnrelatedRulesFinalCoreSourceTableProv.hi | grep -Fq 'FinalCoreSourceTable T:appendVec'
+	'$(TEST_HC)' $(TEST_HC_OPTS) -v0 -O0 -fno-code -i -iok -c UnrelatedRulesFinalCoreSourceTable.hs
+	sed 's/negate (helper x) = negate x - 1/appendVec VNil x = x/' UnrelatedRulesFinalCoreSourceTableProv.hs > bad/UnrelatedRulesFinalCoreSourceTableProv.hs
+	'$(TEST_HC)' $(TEST_HC_OPTS) -v0 -Wno-inline-rule-shadowing -O0 -fno-code -fwrite-interface -outputdir bad -c bad/UnrelatedRulesFinalCoreSourceTableProv.hs
+	! '$(TEST_HC)' $(TEST_HC_OPTS) --show-iface bad/UnrelatedRulesFinalCoreSourceTableProv.hi | grep -Fq 'T:appendVec'
