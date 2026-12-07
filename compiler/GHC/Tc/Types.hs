@@ -169,7 +169,7 @@ import GHC.Core.InstEnv
 import GHC.Core.FamInstEnv
 import GHC.Core.Predicate
 import GHC.Core.Rules ( RuleEnv )
-import GHC.Iface.Syntax ( IfaceTypeEvalBodies )
+import GHC.Iface.Syntax ( IfaceIdDetails, IfaceInfoItem, IfaceTypeEvalBodies )
 
 import GHC.Types.DefaultEnv ( DefaultEnv )
 import GHC.Types.Fixity.Env
@@ -181,7 +181,7 @@ import GHC.Types.Name.Env
 import GHC.Types.Name.Set
 import GHC.Types.Avail
 import GHC.Types.Var
-import GHC.Types.Var.Env (VarEnv)
+import GHC.Types.Var.Env (VarEnv, emptyVarEnv)
 import GHC.Types.Var.Set (VarSet)
 import GHC.Types.Totality (ReasonKind, TotalityInfo, TotalityVerdict)
 import GHC.Types.TypeEnv
@@ -199,6 +199,7 @@ import GHC.Unit
 import GHC.Unit.Module.Warnings
 import GHC.Unit.Module.Deps
 import GHC.Unit.Module.ModDetails
+import GHC.Unit.Module.ModIface ( ModIface )
 
 import GHC.Utils.Error
 import GHC.Utils.Misc ( HasDebugCallStack )
@@ -667,6 +668,12 @@ data SourceCheckState = SourceCheckState
     -- loaded external interfaces in 'eps_PIT'.
   , scs_type_eval_bodies :: !(Map Module (Maybe IfaceTypeEvalBodies))
     -- ^ Per-module cache of decoded @ghc.type-eval-bodies.v1@ interface fields.
+  , scs_open_eval_ifaces :: !(Map Module (ModIface, NameEnv [(IfaceIdDetails, [IfaceInfoItem])]))
+    -- ^ Per-module cache of complete interfaces and indexed 'IfaceId'
+    -- declarations for 'GHC.Tc.Gen.OpenTypeEval'.
+  , scs_open_eval_defs :: !(VarEnv CoreExpr)
+    -- ^ Per-module cache of typechecked external open-type definitions for
+    -- 'GHC.Tc.Gen.OpenTypeEval'.
   , scs_checked_source_uses :: !((Int, Int), NameEnv (Maybe Id, NameEnv Id))
     -- ^ Per-module cache of verified 'tcLookupSourceTableIdAt' results, keyed
     -- by @(sizeModuleEnv (eps_PIT eps), length (tcg_rules env))@ and
@@ -694,6 +701,8 @@ emptySourceCheckState = SourceCheckState
   , scs_closed_eval_cache = M.empty
   , scs_visible_rules = Nothing
   , scs_type_eval_bodies = M.empty
+  , scs_open_eval_ifaces = M.empty
+  , scs_open_eval_defs = emptyVarEnv
   , scs_checked_source_uses = ((0, 0), emptyNameEnv)
   , scs_checked_family_uses = ((0, 0), emptyNameEnv)
   }
