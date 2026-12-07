@@ -35,7 +35,8 @@ import GHC.Core.Coercion.Axiom (ClosedTyFam (..), CoAxBranch, coAxBranchRHS, coA
 import GHC.Core.ConLike (ConLike (..))
 import GHC.Core.DataCon
   ( DataCon, dataConExTyCoVars, dataConFullSig, dataConHasLateEvidence, dataConName
-  , dataConRepArgTys, dataConRepArity, dataConTyCon, eqSpecPair, dataConEqSpecPreds )
+  , dataConRepArgBinders, dataConRepArgTys, dataConRepArity, dataConTyCon, eqSpecPair
+  , dataConEqSpecPreds )
 import GHC.Core.FamInstEnv (FamInstEnvs, normaliseTypeWithFuel)
 import GHC.Core.FVs (exprFreeIds, exprFreeVars, exprSomeFreeVarsList, exprsFreeVars)
 import GHC.Core.Make (mkWildValBinder)
@@ -6757,6 +6758,7 @@ isStrictlyPositiveDatatype pos_env fam_cache fam_envs scc_eq_specs_clean scc_nam
     strictlyPositiveCon :: NameSet -> DataCon -> (Bool, NameSet)
     strictlyPositiveCon safe0 dc =
       let (_, ex_tvs, eq_spec, theta, orig_args, _) = dataConFullSig dc
+          arg_binders = dataConRepArgBinders dc ++ repeat Nothing
           eq_rhss = [ expandTypeSynonyms rhs | spec <- eq_spec, let (_, rhs) = eqSpecPair spec ]
           collect_risky (s, acc) tv = case kindHoldsTypesState s (tyVarKind tv) of
             (True, s')  -> (s', tv : acc)
@@ -6764,42 +6766,269 @@ isStrictlyPositiveDatatype pos_env fam_cache fam_envs scc_eq_specs_clean scc_nam
           (safe1, risky_list) = foldl' collect_risky (safe0, []) ex_tvs
           risky = mkVarSet risky_list
           hk_risky = [ tv | tv <- risky_list, hasHigherKinded (tyVarKind tv) ]
-          -- An existential variable that appears alongside a recursive TyCon
-          -- inside a non-recursive container field (such as @b :~: S@), in a
-          -- constructor constraint @theta@ (such as @Typeable xs@ or an
-          -- equality), or alongside a higher-kinded risky variable in a field
-          -- can be equated to a recursive or higher-kinded type, so treat it
-          -- as carrying a recursive occurrence across all fields.
+          theta_fvs = tyCoVarsOfTypes theta
+          eq_spec_fvs = tyCoVarsOfTypes (dataConEqSpecPreds dc)
+          arg_infos
+            | isEmptyVarSet risky = []
+            | otherwise =
+                [ (ty, tyCoVarsOfType ty)
+                | arg <- orig_args
+                , let raw = scaledThing arg
+                , not (isEmptyVarSet (tyCoVarsOfType raw `intersectVarSet` risky))
+                , let ty = normaliseField fam_envs raw
+                ]
+          -- Existential variables that appear in @theta@ or alongside a
+          -- recursive TyCon inside a non-recursive container field can never
+          -- be sealed.
+          rec_linked_risky
+            | isEmptyVarSet risky = emptyVarSet
+            | otherwise = mkVarSet
+                [ tv
+                | tv <- risky_list
+                , tv `elemVarSet` theta_fvs
+                  || any (\(ty, fvs) ->
+                       tv `elemVarSet` fvs
+                         && not (isDirectRecApp ty)
+                         && mentionsTyConsWith pos_env fam_cache fam_envs scc_names ty)
+                         arg_infos
+                ]
+          -- Compute sealed equational-law existentials (and sealed retained
+          -- field binders) of @dc@.
+          -- See Note [Sealed equational-law existentials in positivity].
+          sealed_ex
+            | isEmptyVarSet risky = emptyVarSet
+            | otherwise =
+                let init_ex = mkVarSet
+                      [ tv
+                      | tv <- risky_list
+                      , not (tv `elemVarSet` eq_spec_fvs)
+                      , not (tv `elemVarSet` rec_linked_risky)
+                      ]
+                    field_slots =
+                      [ (mb, expandTypeSynonyms (scaledThing arg))
+                      | (mb, arg) <- zip arg_binders orig_args ]
+                    init_ret = mkVarSet
+                      [ b
+                      | (Just b, field_ty) <- field_slots
+                      , not (b `elemVarSet` eq_spec_fvs)
+                      , not (b `elemVarSet` theta_fvs)
+                      , not (mentionsTyConsWith pos_env fam_cache fam_envs scc_names field_ty)
+                      , isEmptyVarSet (tyCoVarsOfType field_ty `intersectVarSet` risky)
+                      ]
+                in computeSealedLawVars pos_env fam_cache fam_envs safe1 scc_names
+                     rec_linked_risky risky init_ex init_ret field_slots
+          -- An unsealed existential variable that appears alongside an
+          -- unsealed higher-kinded risky variable in a field can be equated
+          -- to a higher-kinded application, so treat it as carrying a
+          -- recursive occurrence across all fields.
+          unsealed_hk = [ tv | tv <- hk_risky, not (tv `elemVarSet` sealed_ex) ]
           eq_risky
             | isEmptyVarSet risky = emptyVarSet
             | otherwise =
-                let theta_fvs = tyCoVarsOfTypes theta
-                    arg_infos =
-                      [ (ty, tyCoVarsOfType ty)
-                      | arg <- orig_args
-                      , let raw = scaledThing arg
-                      , not (isEmptyVarSet (tyCoVarsOfType raw `intersectVarSet` risky))
-                      , let ty = normaliseField fam_envs raw
-                      ]
-                in mkVarSet
+                rec_linked_risky `unionVarSet` mkVarSet
                   [ tv
                   | tv <- risky_list
-                  , tv `elemVarSet` theta_fvs
-                    || any (\(ty, fvs) ->
-                         tv `elemVarSet` fvs
-                            && ((not (isDirectRecApp ty) && mentionsTyConsWith pos_env fam_cache fam_envs scc_names ty)
-                                || (not (hasHigherKinded (tyVarKind tv))
-                                    && any (`elemVarSet` fvs) hk_risky)))
-                           arg_infos
+                  , not (tv `elemVarSet` sealed_ex)
+                  , not (hasHigherKinded (tyVarKind tv))
+                  , any (\(_, fvs) ->
+                      tv `elemVarSet` fvs && any (`elemVarSet` fvs) unsealed_hk)
+                      arg_infos
                   ]
+          check_field raw_ty
+            | not (isEmptyVarSet sealed_ex)
+            , not (isEmptyVarSet (tyCoVarsOfType (expandTypeSynonyms raw_ty) `intersectVarSet` sealed_ex))
+            = True
+            | otherwise
+            = strictlyPositiveInSet pos_env fam_cache fam_envs scc_eq_specs_clean safe1
+                scc_names eq_risky risky eq_rhss raw_ty
           ok = not (any (mentionsTyConsWith pos_env fam_cache fam_envs scc_names) theta)
-                 && all (strictlyPositiveInSet pos_env fam_cache fam_envs scc_eq_specs_clean safe1 scc_names eq_risky risky eq_rhss . scaledThing)
-                        orig_args
+                 && all (check_field . scaledThing) orig_args
       in (ok, safe1)
 
     isDirectRecApp ty = case tyConAppTyCon_maybe (coreFullView ty) of
       Just hd -> tyConName hd `elemNameSet` scc_names
       Nothing -> False
+
+{- Note [Sealed equational-law existentials in positivity]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+A constructor can existentially quantify an operation over a polymorphic
+carrier and bundle equational laws for that operation, for example:
+
+  data Assoc a where
+    MkAssoc :: forall a (op :: a -> a -> a).
+               (foreach (x :: a) -> op (op x x) x :~: x) -> Assoc a
+
+  data SemigroupBundle a where
+    MkSemigroup :: forall a (op :: a %U -> a %U -> a).
+                   (foreach (x :: a) -> foreach (y :: a) -> Inspect (op x y)) ->
+                   IsSemigroup op ->
+                   SemigroupBundle a
+
+Because @a :: Type@ can be instantiated to @Type@, 'kindHoldsTypes' puts @op@
+in the risky existential set. In general, a higher-kinded existential @c@ in
+an equality field can encode non-termination without recursion:
+
+  data BadEqIndex (a :: Type) (b :: Type) where
+    MkBadEqIndex :: forall (c :: Type -> Type) (b :: Type).
+                    (b :~: c (c ())) -> BadEqIndex (c ()) b
+
+  data BadEqNoEqSpec (a :: Type) (b :: Type) where
+    MkBadEqNoEqSpec :: forall (c :: Type -> Type) (a :: Type) (b :: Type).
+                       (a :~: c ()) -> (b :~: c (c ())) -> BadEqNoEqSpec a b
+
+Every such exploit must either identify @c@ with an outer type constructor
+(through @eq_spec@, @theta@, or an equality mentioning a universal parameter
+or concrete type constructor) or store a value of a type built from @c@.
+
+'computeSealedLawVars' finds the greatest fixpoint of existential variables
+@sealed_ex@ (and optional retained field binders @sealed_ret@ such as the
+identity element @e@ in a monoid bundle) such that:
+
+  1. No variable in @sealed_ex@ appears in @eq_spec@, in @theta@, or
+     alongside a recursive 'TyCon' in any field.
+  2. Every constructor field that mentions @sealed_ex@ or @sealed_ret@ is a
+     sealed equality-law field ('is_law_field'): after peeling @forall@ and
+     @foreach@ binders whose kinds are ambient-safe, the body is a non-recursive
+     algebraic container (such as @(:~:)@, @Inspect@, @IsSemigroup@, or
+     @IsMonoid@) whose constructors have no existentials and no active @theta@,
+     whose active and @eq_spec@-linked parameters receive only sealed law terms
+     ('is_law_term'), and whose active fields are recursively sealed law fields.
+  3. A sealed law term contains only variables from @sealed_ex@ and local law
+     binders, applications, and promoted data constructors of non-type-holding
+     kinds. It contains no universal parameters, no concrete type constructors
+     such as @()@, no type families, and no arrows.
+
+When the enclosing datatype is later used as a container inside another
+recursive datatype (such as @data WrapAssoc = MkWrapAssoc (Assoc WrapAssoc)@),
+'strictlyPositiveInSet' checks the constructor fields directly without sealing,
+so negative occurrences of the carrier @a@ under @foreach (x :: a)@ stay
+rejected.
+-}
+
+-- | Compute the greatest fixpoint of sealed equational-law existential
+-- variables of a constructor.
+-- See Note [Sealed equational-law existentials in positivity].
+computeSealedLawVars
+  :: PosFamEnv -> FamReachCache -> FamInstEnvs -> NameSet -> NameSet
+  -> VarSet -> VarSet -> VarSet -> VarSet -> [(Maybe Id, Type)]
+  -> VarSet
+computeSealedLawVars pos_env fam_cache fam_envs safe_kinds scc_names
+                     rec_linked risky init_ex init_ret field_slots =
+  fix init_ex init_ret
+  where
+    kindHolds k = fst (kindHoldsTypesState safe_kinds k)
+
+    top_forbidden = risky `unionVarSet` rec_linked
+
+    safe_ambient forbidden ty =
+      let ty' = expandTypeSynonyms ty
+          fvs = tyCoVarsOfType ty'
+      in isEmptyVarSet (fvs `intersectVarSet` forbidden)
+           && not (mentionsTyConsWith pos_env fam_cache fam_envs scc_names ty')
+
+    is_law_term allowed_ex local_vars ty0 = case coreFullView (expandTypeSynonyms ty0) of
+      TyVarTy tv  -> tv `elemVarSet` allowed_ex || tv `elemVarSet` local_vars
+      TermVarTy v -> v `elemVarSet` local_vars
+      AppTy f a   -> is_law_term allowed_ex local_vars f && is_law_term allowed_ex local_vars a
+      TyConApp tc args
+        | isPromotedDataCon tc
+        , not (kindHolds (tyConResKind tc))
+        -> all (is_law_term allowed_ex local_vars) args
+      _ -> False
+
+    is_law_field seen forbidden allowed_ex local_vars ty0 =
+      let ty = expandTypeSynonyms ty0
+      in if any isFamilyTyCon (nonDetEltsUniqSet (tyConsOfType ty))
+           then False
+           else case coreFullView ty of
+             ForAllTy _ bndr body ->
+               let tv = binderVar bndr
+               in safe_ambient forbidden (binderType bndr)
+                    && is_law_field seen (delVarSet forbidden tv) (delVarSet allowed_ex tv)
+                         (extendVarSet local_vars tv) body
+             DepFunTy _ bndr body ->
+               safe_ambient forbidden (varType bndr)
+                 && safe_ambient forbidden (idMult bndr)
+                 && is_law_field seen (delVarSet forbidden bndr) (delVarSet allowed_ex bndr)
+                      (extendVarSet local_vars bndr) body
+             TyConApp c args
+               | isAlgDataTyCon c
+               , not (tyConName c `elemNameSet` seen)
+               , not (tyConName c `elemNameSet` scc_names)
+               , let c_tvs = tyConTyVars c
+               , equalLength args c_tvs
+               -> let pairs = zip c_tvs args
+                      active_c = mkVarSet
+                        [ tv | (tv, arg) <- pairs
+                             , not (isEmptyVarSet (tyCoVarsOfType (expandTypeSynonyms arg)
+                                                     `intersectVarSet` allowed_ex)) ]
+                      active_args_ok =
+                        all (\(_, arg) -> is_law_term allowed_ex local_vars arg)
+                            [ p | p@(tv, _) <- pairs, tv `elemVarSet` active_c ]
+                      other_args_ok =
+                        all (\(_, arg) -> safe_ambient forbidden arg)
+                            [ p | p@(tv, _) <- pairs, not (tv `elemVarSet` active_c) ]
+                      sub_local = mkVarSet
+                        [ tv | (tv, arg) <- pairs
+                             , not (tv `elemVarSet` active_c)
+                             , is_law_term allowed_ex local_vars arg ]
+                      seen' = extendNameSet seen (tyConName c)
+                      check_con cdc =
+                        let (univ_tvs, ex_tvs', eq_spec', theta', orig_args', _) = dataConFullSig cdc
+                            inst = substTyWithUnchecked univ_tvs (mkTyVarTys c_tvs)
+                            eqs = [ (inst (mkTyVarTy l), inst r)
+                                  | s <- eq_spec', let (l, r) = eqSpecPair s ]
+                            eq_linked = closeEqActive active_c eqs
+                            eq_specs_ok =
+                              all (\(l, r) ->
+                                    if isEmptyVarSet (tyCoVarsOfType l `intersectVarSet` eq_linked)
+                                         && isEmptyVarSet (tyCoVarsOfType r `intersectVarSet` eq_linked)
+                                      then True
+                                      else is_law_term active_c sub_local l
+                                             && is_law_term active_c sub_local r)
+                                  eqs
+                            dc_theta = map (expandTypeSynonyms . inst) theta'
+                            theta_ok = all (safe_ambient active_c) dc_theta
+                            arg_bndrs' = dataConRepArgBinders cdc ++ repeat Nothing
+                            field_slots' =
+                              [ (mb, expandTypeSynonyms (inst (scaledThing a)))
+                              | (mb, a) <- zip arg_bndrs' orig_args' ]
+                            cdc_ret_ids = mkVarSet
+                              [ b | (Just b, fty) <- field_slots'
+                                  , safe_ambient active_c fty ]
+                            sub_local' = sub_local `unionVarSet` cdc_ret_ids
+                            fields_ok = all (\(_, fty) ->
+                              let fvs = tyCoVarsOfType fty
+                                  uses_active = not (isEmptyVarSet (fvs `intersectVarSet` active_c))
+                                  uses_ret    = not (isEmptyVarSet (fvs `intersectVarSet` cdc_ret_ids))
+                              in if uses_active || uses_ret
+                                   then is_law_field seen' active_c active_c sub_local' fty
+                                   else safe_ambient active_c fty)
+                              field_slots'
+                        in null ex_tvs' && eq_specs_ok && theta_ok && fields_ok
+                  in not (isEmptyVarSet active_c)
+                       && active_args_ok
+                       && other_args_ok
+                       && all check_con (tyConDataCons c)
+             _ -> False
+
+    fix cand_ex cand_ret
+      | isEmptyVarSet cand_ex = emptyVarSet
+      | otherwise =
+          let (bad_ex, bad_ret) = foldl' check_slot (emptyVarSet, emptyVarSet) field_slots
+          in if isEmptyVarSet bad_ex && isEmptyVarSet bad_ret
+               then cand_ex
+               else fix (cand_ex `minusVarSet` bad_ex) (cand_ret `minusVarSet` bad_ret)
+      where
+        check_slot (acc_ex, acc_ret) (_, fty) =
+          let fvs = tyCoVarsOfType fty
+              hit_ex  = fvs `intersectVarSet` cand_ex
+              hit_ret = fvs `intersectVarSet` cand_ret
+          in if isEmptyVarSet hit_ex && isEmptyVarSet hit_ret
+               then (acc_ex, acc_ret)
+               else if is_law_field emptyNameSet top_forbidden cand_ex cand_ret fty
+                      then (acc_ex, acc_ret)
+                      else (acc_ex `unionVarSet` hit_ex, acc_ret `unionVarSet` hit_ret)
 
 -- | Close a set of active type variables under constructor GADT equalities.
 closeEqActive :: VarSet -> [(Type, Type)] -> VarSet

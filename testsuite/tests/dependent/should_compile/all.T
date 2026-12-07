@@ -1055,3 +1055,7 @@ test('TotalityIndexedRecPos', normal, compile, ['-O0 -dcore-lint -dstg-lint -dcm
 test('TotalityIndexedRecPosO2',
      [only_ways(['normal']), extra_files(['TotalityIndexedRecPos.hs'])],
      multimod_compile, ['TotalityIndexedRecPos', '-v0 -O2 -dcore-lint -dstg-lint -dcmm-lint -Werror=non-total'])
+test('TotalitySealedLawPos', normal, compile, ['-O0 -dcore-lint -dstg-lint -dcmm-lint -Werror=non-total'])
+test('TotalitySealedLawPosO2',
+     [only_ways(['normal']), extra_files(['TotalitySealedLawPos.hs'])],
+     multimod_compile, ['TotalitySealedLawPos', '-v0 -O2 -dcore-lint -dstg-lint -dcmm-lint -Werror=non-total'])

@@ -1303,3 +1303,6 @@ test('TotalityBootAssumeWarnFail',
 test('TotalityIndexedRecPosFail',
      [grep_errmsg(r'(Datatype .(?:BadDirect|BadEqLink|BadHKGrow|BadHKWrap|BadEraseFam|BadUnbounded|WrapHC|WrapSwap). is not strictly positive)', [1])],
      compile_fail, ['-O0 -Werror=non-total'])
+test('TotalitySealedLawPosFail',
+     [grep_errmsg(r'(Datatype .(?:BadEqPoly|BadEqNoEqSpec|BadEqSingleField|BadAssoc|BadAssocNoEqSpec|BadChain|BadRetained|BadExArrow|BadBox|WrapAssoc|EqMor|InitialMor). is not strictly positive)', [1])],
+     compile_fail, ['-O0 -Werror=non-total'])
