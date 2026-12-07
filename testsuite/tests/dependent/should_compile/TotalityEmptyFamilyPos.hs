@@ -1,7 +1,8 @@
-{-# LANGUAGE DataKinds, DependentTypes, TypeFamilies, UndecidableInstances #-}
--- Check that equationless user closed type families and non-withheld
--- uninterpreted term families (such as absurd and functions over indexed
--- arguments) are not treated as opaque in strict-positivity checking.
+{-# LANGUAGE DataKinds, DependentTypes, EmptyCase, TypeFamilies, UndecidableInstances #-}
+-- Check that equationless user closed type families, local empty-equation
+-- certified source tables, and non-withheld uninterpreted term families
+-- (such as absurd and functions over indexed arguments) are not treated as
+-- opaque in strict-positivity checking.
 module TotalityEmptyFamilyPos where
 
 import Data.Kind (Type)
@@ -24,6 +25,19 @@ type family Ev (s :: Sel) (x :: Type) (v :: Void) :: Type where
 data UsesEv (s :: Sel) (v :: Void) where
   MkUsesEv :: (Ev s Int v :~: Ev s Bool v) -> UsesEv s v
 
+-- 2b. Closed type family referencing a local empty-domain function (T:myAbsurd).
+data Empty
+
+myAbsurd :: Empty -> a
+myAbsurd e = case e of {}
+
+type family EvLocal (s :: Sel) (x :: Type) (v :: Empty) :: Type where
+  EvLocal 'SelVoid x v = myAbsurd v
+  EvLocal 'SelId   x v = x
+
+data UsesEvLocal (s :: Sel) (v :: Empty) where
+  MkUsesEvLocal :: (EvLocal s Int v :~: EvLocal s Bool v) -> UsesEvLocal s v
+
 -- 3. Local and imported uninterpreted term calls over an indexed argument.
 constLocal :: forall {n :: N} {a}. a -> F n -> a
 constLocal x _ = x
@@ -41,6 +55,10 @@ idUsesEmp x = x
 {-# TOTAL idUsesEv #-}
 idUsesEv :: UsesEv s v -> UsesEv s v
 idUsesEv x = x
+
+{-# TOTAL idUsesEvLocal #-}
+idUsesEvLocal :: UsesEvLocal s v -> UsesEvLocal s v
+idUsesEvLocal x = x
 
 {-# TOTAL idUsesLocal #-}
 idUsesLocal :: UsesLocal n a spec x -> UsesLocal n a spec x

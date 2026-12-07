@@ -142,7 +142,7 @@ import GHC.Tc.Types
 import qualified GHC.Tc.Types as TcTypes (TotalityBinding (..))
 import GHC.Tc.Types.Evidence (HsWrapper, TcEvBinds)
 import GHC.Tc.Utils.Monad (initIfaceLoad, updGblEnv)
-import GHC.Types.Basic (DoPmc (..), Origin (..), requiresPMC)
+import GHC.Types.Basic (DoPmc (..), Origin (..), SourceTableOrigin (NominalSourceTable), requiresPMC)
 import GHC.Types.CompleteMatch (CompleteMatchX (..), CompleteMatches)
 import GHC.Types.Error
   ( Messages
@@ -6265,7 +6265,12 @@ A closed type family with no equations ('CTF Nothing') arises in four ways:
      uses 'CTF_Abstract' instead.
   2. A withheld source table @T:f@ whose equations were omitted because the
      owner body was withheld. Another module or runtime context can equate it
-     to an arbitrary type, so it must stay opaque.
+     to an arbitrary type, so imported empty @T:f@ families stay opaque. A
+     local certified @T:f@ ('SourceTableId' with 'NominalSourceTable') is not
+     withheld during 'checkModuleTotality' (withholding runs later during
+     interface generation), so a local empty-equation table such as an
+     empty-domain @absurd :: Empty -> a@ has genuinely zero equations and is
+     not opaque.
   3. Private pair-field placeholders @P1:f@ and @P2:f@, which stand for
      unevaluated pair components and must stay opaque.
   4. An uninterpreted term family @U:f@ created for a function without
@@ -6288,7 +6293,7 @@ accepting empty closed families and uninterpreted calls such as @absurd v@.
 data PosFamEnv = PosFamEnv
   { pfe_resolve       :: TyCon -> TyCon
   , pfe_is_source_imp :: Name -> Bool
-  , pfe_safe_uninterp :: !NameSet
+  , pfe_safe_empty    :: !NameSet
   }
 
 -- | Build a 'PosFamEnv' covering all closed and uninterpreted families
@@ -6305,19 +6310,35 @@ mkPosFamEnv hsc_env tcg_env fam_envs is_source_imp seeds = do
         [ tc
         | tc0 <- fams
         , let tc = resolve tc0
+              nm = tyConName tc
+              occ = getOccName nm
         , Just (CTF Nothing) <- [closedTypeFamily_maybe tc]
-        , isJust (uninterpretedTermOcc (getOccName (tyConName tc)))
+        , isJust (uninterpretedTermOcc occ)
+          || (nameModule_maybe nm == Just this_mod && isJust (sourceTableTermOcc occ))
         ]
   safe_names <- foldM (check_one this_mod) emptyNameSet candidates
   pure PosFamEnv
     { pfe_resolve       = resolve
     , pfe_is_source_imp = is_source_imp
-    , pfe_safe_uninterp = safe_names
+    , pfe_safe_empty    = safe_names
     }
   where
     check_one this_mod acc tc
       | nm `elemNameSet` acc = pure acc
       | is_source_imp nm     = pure acc
+      | Just term_occ <- sourceTableTermOcc (getOccName nm)
+      , Just mod_ <- nameModule_maybe nm
+      , mod_ == this_mod
+      = do
+          orig_nc <- readMVar (nsNames (hsc_NC hsc_env))
+          let safe = case lookupOrigNameCache orig_nc mod_ term_occ of
+                Just owner_nm
+                  | Just (AnId owner) <- lookupTypeEnv (tcg_type_env tcg_env) owner_nm
+                  , not (isWithheldBodyId owner)
+                  , SourceTableId _ tbl NominalSourceTable <- idDetails owner
+                  -> tyConName tbl == nm
+                _ -> False
+          pure (if safe then extendNameSet acc nm else acc)
       | Just term_occ <- uninterpretedTermOcc (getOccName nm)
       , Just mod_ <- nameModule_maybe nm
       = do
@@ -6579,10 +6600,11 @@ isOpaqueFamilyWith pos_env tc0 =
 isOpaqueEmptyClosed :: PosFamEnv -> TyCon -> Bool
 isOpaqueEmptyClosed pos_env tc
   | pfe_is_source_imp pos_env nm    = True
-  | isJust (sourceTableTermOcc occ) = True
+  | isJust (sourceTableTermOcc occ) =
+      not (nm `elemNameSet` pfe_safe_empty pos_env)
   | isSourcePairOcc occ             = True
   | isJust (uninterpretedTermOcc occ) =
-      not (nm `elemNameSet` pfe_safe_uninterp pos_env)
+      not (nm `elemNameSet` pfe_safe_empty pos_env)
   | otherwise                       = False
   where
     nm  = tyConName tc
