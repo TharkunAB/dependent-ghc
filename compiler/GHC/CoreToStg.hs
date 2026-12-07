@@ -35,7 +35,7 @@ import GHC.Stg.Make
 import GHC.Stg.Utils (allowTopLevelConApp)
 
 import GHC.Types.RepType
-import GHC.Types.Var ( VarBndr (..), isCoVar, isInvisibleFunArg )
+import GHC.Types.Var ( VarBndr (..), isCoVar, isInvisibleFunArg, isTyCoVar )
 import GHC.Types.Id
 import GHC.Types.Id.Info
 import GHC.Types.Totality ( TotalityInfo (..), TotalityVerdict (..) )
@@ -56,8 +56,18 @@ import GHC.Unit.Module
 import GHC.Platform        ( Platform )
 import GHC.Platform.Ways
 
+import GHC.Builtin.KnownKeys ( closeCoPrimIdKey, coerceSizePrimIdKey, delayPrimIdKey, forcePrimIdKey )
 import GHC.Builtin.PrimOps
 import GHC.Builtin.WiredIn.Ids ( coercionTokenId )
+import GHC.Builtin.WiredIn.Size
+  ( delayedTyCon
+  , isSizeEvidenceId
+  , isSizeEvidencePredTy
+  , mkDelayedDataCon
+  , mkDelayedTy
+  , sizeTokenId
+  )
+import GHC.Builtin.WiredIn.Types ( anyTypeOfKind )
 import GHC.Builtin.WiredIn.Prim
   ( charPrimTyCon, intPrimTyCon, int8PrimTyCon, int16PrimTyCon, int32PrimTyCon
   , int64PrimTyCon, wordPrimTyCon, word8PrimTyCon, word16PrimTyCon
@@ -329,6 +339,12 @@ coreTopBindsToStg opts this_mod ccs (b:bs)
   | NonRec _ rhs <- b, isTyCoArg rhs
   = coreTopBindsToStg opts this_mod ccs bs
   | NonRec id rhs <- b
+  , isSizeEvidencePredTy (idType id)
+  , isPureSizeEvidenceExpr rhs
+  = do { env <- getCtsEnv
+       ; let env' = extendVarEnv env id (PayloadAlias sizeTokenId)
+       ; setCtsEnv env' $ coreTopBindsToStg opts this_mod ccs bs }
+  | NonRec id rhs <- b
   , isInternalName (idName id)
   , not (isExportedId id)
   , Just p <- unwrapTrivialAliasVar id rhs
@@ -535,6 +551,11 @@ coreToStgExpr (Case scrut bndr _ alts)
   -- See (U2) in Note [Implementing unsafeCoerce] in base:Unsafe.Coerce
   = coreToStgExpr rhs
 
+  | [Alt DEFAULT [] rhs] <- alts
+  , isSizeEvidencePredTy (idType bndr)
+  , isPureSizeEvidenceExpr scrut
+  = extendVarEnvCts [(bndr, PayloadAlias sizeTokenId)] (coreToStgExpr rhs)
+
   | [alt@(Alt DEFAULT [cv] rhs)] <- alts
   , isNativeIndexAliasAlt alt
   , isCoVar cv
@@ -638,22 +659,90 @@ coreToStgApp :: Id            -- Function
              -> CtsM StgExpr
 coreToStgApp fun core_args app_ticks res_ty
   = do { f <- resolvePayloadAlias fun
-       ; erase_proofs <- getEraseTotalProofs
-       ; case (if erase_proofs then erasedTotalProofCon_maybe f core_args res_ty else Nothing) of
-           Just dc ->
-             -- See Note [Erasing proven-total zero-payload proofs]
-             let con_args = replicate (dataConRepArity dc) (StgVarArg coercionTokenId)
-                 app      = StgConApp dc NoNumber con_args []
-             in app `seq` return (foldr add_tick app app_ticks)
-           Nothing -> do
-             { how_bound <- lookupVarCts f
-             ; (stg_args, arg_ticks, arg_binds) <- coreToStgArgs core_args
-             ; let app = mkStgApp f how_bound core_args stg_args res_ty
-                   all_ticks =  app_ticks ++ arg_ticks
+       ; if isSizeEvidenceId f
+         then return (foldr add_tick (StgApp sizeTokenId []) app_ticks)
+         else case () of
+           _ | f `hasKey` coerceSizePrimIdKey
+             , Type _r : Type _a : Type _b : _ev : x : rest <- core_args
+             -> if null rest
+                  then do { stg_x <- coreToStgExpr x
+                          ; return (foldr add_tick stg_x app_ticks) }
+                  else do { (stg_xs, x_ticks, x_binds) <- coreToStgArgs [x]
+                          ; (stg_rest, rest_ticks, rest_binds) <- coreToStgArgs rest
+                          ; let app_expr = case stg_xs of
+                                  [StgVarArg x'] -> StgApp x' stg_rest
+                                  _              -> pprPanic "coreToStgApp: over-saturated coerceSize#" (ppr x)
+                                all_ticks = app_ticks ++ x_ticks ++ rest_ticks
+                          ; return (foldr (StgLet noExtFieldSilent)
+                                          (foldr add_tick app_expr all_ticks)
+                                          (x_binds ++ rest_binds)) }
 
-             -- Forcing these fixes a leak in the code generator,
-             -- noticed while profiling for #4367
-             ; app `seq` return (foldr (StgLet noExtFieldSilent) (foldr add_tick app all_ticks) arg_binds) } }
+             | f `hasKey` closeCoPrimIdKey
+             , Type _c : x : rest <- core_args
+             -> if null rest
+                  then do { stg_x <- coreToStgExpr x
+                          ; return (foldr add_tick stg_x app_ticks) }
+                  else do { (stg_xs, x_ticks, x_binds) <- coreToStgArgs [x]
+                          ; (stg_rest, rest_ticks, rest_binds) <- coreToStgArgs rest
+                          ; let app_expr = case stg_xs of
+                                  [StgVarArg x'] -> StgApp x' stg_rest
+                                  _              -> pprPanic "coreToStgApp: over-saturated closeCo#" (ppr x)
+                                all_ticks = app_ticks ++ x_ticks ++ rest_ticks
+                          ; return (foldr (StgLet noExtFieldSilent)
+                                          (foldr add_tick app_expr all_ticks)
+                                          (x_binds ++ rest_binds)) }
+
+             | f `hasKey` delayPrimIdKey
+             , [Type _k, Type _i, Type _f, g] <- core_args
+             -> do { (stg_gs, g_ticks, g_binds) <- coreToStgArgs [g]
+                   ; uniq <- getCtsUnique
+                   ; let thunk_ty   = anyTypeOfKind liftedTypeKind
+                         thunk      = mkSysLocal (fsLit "delayed") uniq ManyTy thunk_ty
+                         thunk_body = case stg_gs of
+                           [StgVarArg g'] -> StgApp g' [StgVarArg sizeTokenId]
+                           _              -> pprPanic "coreToStgApp: delay#" (ppr g)
+                         thunk_rhs  = StgRhsClosure noExtFieldSilent currentCCS Updatable [] thunk_body thunk_ty
+                         con_app    = StgConApp mkDelayedDataCon NoNumber [StgVarArg thunk] []
+                         all_ticks  = app_ticks ++ g_ticks
+                         body_expr  = StgLet noExtFieldSilent (StgNonRec thunk thunk_rhs)
+                                        (foldr add_tick con_app all_ticks)
+                   ; return (foldr (StgLet noExtFieldSilent) body_expr g_binds) }
+
+             | f `hasKey` forcePrimIdKey
+             , Type k_ty : Type i_ty : Type j_ty : Type f_ty : _ev : d : rest <- core_args
+             -> do { stg_d <- coreToStgExpr d
+                   ; (stg_rest, rest_ticks, rest_binds) <- coreToStgArgs rest
+                   ; u1 <- getCtsUnique
+                   ; u2 <- getCtsUnique
+                   ; let del_ty    = mkDelayedTy k_ty i_ty f_ty
+                         thunk_ty  = mkAppTy f_ty j_ty
+                         case_bndr = mkSysLocal (fsLit "delayed_val") u1 ManyTy del_ty
+                         thunk     = mkSysLocal (fsLit "delayed_thunk") u2 ManyTy thunk_ty
+                         alt       = GenStgAlt { alt_con   = DataAlt mkDelayedDataCon
+                                               , alt_bndrs = [thunk]
+                                               , alt_rhs   = StgApp thunk stg_rest }
+                         case_expr = StgCase stg_d case_bndr (AlgAlt delayedTyCon) [alt]
+                         all_ticks = app_ticks ++ rest_ticks
+                   ; return (foldr (StgLet noExtFieldSilent)
+                                   (foldr add_tick case_expr all_ticks)
+                                   rest_binds) }
+
+             | otherwise -> do { erase_proofs <- getEraseTotalProofs
+                               ; case (if erase_proofs then erasedTotalProofCon_maybe f core_args res_ty else Nothing) of
+                                   Just dc ->
+                                     -- See Note [Erasing proven-total zero-payload proofs]
+                                     let con_args = replicate (dataConRepArity dc) (StgVarArg coercionTokenId)
+                                         app      = StgConApp dc NoNumber con_args []
+                                     in app `seq` return (foldr add_tick app app_ticks)
+                                   Nothing -> do
+                                     { how_bound <- lookupVarCts f
+                                     ; (stg_args, arg_ticks, arg_binds) <- coreToStgArgs core_args
+                                     ; let app = mkStgApp f how_bound core_args stg_args res_ty
+                                           all_ticks = app_ticks ++ arg_ticks
+
+                                     -- Forcing these fixes a leak in the code generator,
+                                     -- noticed while profiling for #4367
+                                     ; app `seq` return (foldr (StgLet noExtFieldSilent) (foldr add_tick app all_ticks) arg_binds) } } }
   where
     add_tick !t !e = StgTick t e
 
@@ -736,6 +825,12 @@ coreToStgArgs (Type _ : args) = coreToStgArgs args
 coreToStgArgs (Coercion _ : args) -- Coercion argument; See Note [Coercion tokens]
   = do { (args', ts, binds) <- coreToStgArgs args
        ; return (StgVarArg coercionTokenId : args', ts, binds) }
+
+coreToStgArgs (arg : args)
+  | isSizeEvidencePredTy (exprType arg)
+  , isPureSizeEvidenceExpr arg
+  = do { (args', ts, binds) <- coreToStgArgs args
+       ; return (StgVarArg sizeTokenId : args', ts, binds) }
 
 -- See Note [Naming computed retained arguments at erasure] in GHC.CoreToStg.Prep.
 coreToStgArgs (call : args)
@@ -835,6 +930,12 @@ coreToStgLet
 coreToStgLet bind body
   | NonRec _ rhs <- bind, isTyCoArg rhs
   = coreToStgExpr body
+
+  | NonRec bndr rhs <- bind
+  , not (isJoinId bndr)
+  , isSizeEvidencePredTy (idType bndr)
+  , isPureSizeEvidenceExpr rhs
+  = extendVarEnvCts [(bndr, PayloadAlias sizeTokenId)] (coreToStgExpr body)
 
   | NonRec bndr rhs <- bind
   , not (isJoinId bndr)
@@ -1147,6 +1248,23 @@ tryBetaReduceStgLet f rhs body
       return (StgLet noExtFieldSilent (StgNonRec b rhs2) body2)
     apply_args (Just (Right b) : _) _ = pprPanic "tryBetaReduceStgLet: unexpected Rec" (ppr b)
 
+-- | Return 'True' when @expr@ is a pure zero-bit size evidence expression
+-- composed only of size evidence binders and wired-in @size*#@ combinators.
+-- Bottoms such as @error@ or arbitrary function calls return 'False'.
+isPureSizeEvidenceExpr :: CoreExpr -> Bool
+isPureSizeEvidenceExpr = go
+  where
+    go (Var v)              = isSizeEvidenceId v || isSizeEvidencePredTy (idType v)
+    go (App f (Type _))     = go f
+    go (App f (Coercion _)) = go f
+    go (App f a)            = go f && go a
+    go (Lam b body)         = (isTyCoVar b || isSizeEvidencePredTy (idType b)) && go body
+    go (Cast e _)           = go e
+    go (Tick _ e)           = go e
+    go (Let (NonRec b r) body)
+      = isId b && isSizeEvidencePredTy (idType b) && go r && go body
+    go _                    = False
+
 resolvePayloadAlias :: Id -> CtsM Id
 resolvePayloadAlias var = do
     env <- getCtsEnv
@@ -1381,7 +1499,10 @@ splitTotalFunSig = go emptyVarSet []
 -- requires a generative algebraic representation.
 zeroPayloadProofConOfType :: Type -> Maybe DataCon
 zeroPayloadProofConOfType ty = case zeroPayloadProofDataCon_maybe ty of
-  Just dc | not (isFamilyTyCon (dataConTyCon dc)) -> Just dc
+  Just dc
+    | not (isFamilyTyCon (dataConTyCon dc))
+    , not (isCoinductiveTyCon (dataConTyCon dc))
+    -> Just dc
   _ -> Nothing
 
 -- | Return True if @ty@ is hereditarily inhabited, treating @poly_tvs@ as

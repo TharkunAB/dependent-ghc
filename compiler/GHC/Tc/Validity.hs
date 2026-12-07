@@ -49,7 +49,8 @@ import GHC.Tc.Zonk.TcType
 
 import GHC.Builtin.WiredIn.Types
 import GHC.Builtin.KnownKeys
-import GHC.Builtin.Modules( gHC_CLASSES )
+import GHC.Builtin.Modules( gHC_CLASSES, gHC_INTERNAL_SIZE )
+import GHC.Builtin.WiredIn.Size( isAnySizeKind )
 import GHC.Builtin.Uniques  ( mkAlphaTyVarUnique )
 
 import GHC.Core.Type
@@ -60,6 +61,7 @@ import GHC.Core.Class
 import GHC.Core.TyCon
 import GHC.Core.TyCon.Set (emptyTyConSet, elemTyConSet, extendTyConSet)
 import GHC.Core.Predicate
+import GHC.Core.Size ( findSizeInspection )
 import GHC.Core.Reduction ( Reduction(..), mkReflRedn, mkReduction, mkFunRedn, mkForAllRedn )
 import GHC.Core.TyCo.FVs
 import GHC.Core.TyCo.Rep
@@ -1552,6 +1554,13 @@ check_type ve ty@(TyConApp tc tys)
          -- See Note [Checking for DataKinds].
          unless (isKindTyCon tc || isTypeDataTyCon tc) $
          checkDataKinds ve ty
+       ; when (tc `hasKey` sizeLtTyConKey || tc `hasKey` sizeLeTyConKey || tc `hasKey` delayedTyConKey) $
+           case tys of
+             k : _ -> do
+               this_mod <- fmap tcg_mod getGblEnv
+               unless (this_mod == gHC_INTERNAL_SIZE || isAnySizeKind k) $
+                 addErrTc (TcRnInvalidSizeKindArg tc k)
+             [] -> pure ()
        ; mapM_ (check_arg_type False ve) tys }
 
 check_type ve ty@(LitTy {}) =
@@ -3916,7 +3925,14 @@ checkValidTypePatsWith mb_qtvs record tc pat_ty_args
             ((tf_is_invis_arg, tf_tc, tf_args):_) ->
               failWithTc $ TcRnIllegalInstance $
                 IllegalFamilyApplicationInInstance inst_ty
-                  tf_is_invis_arg tf_tc tf_args }
+                  tf_is_invis_arg tf_tc tf_args
+
+       -- Parametric non-inspection of Size in type family equations and class
+       -- instance heads.
+       ; when (isNothing mb_qtvs && not (isWiredInName (tyConName tc))) $
+           case findSizeInspection pat_ty_args of
+             Just failure -> addErrTc (TcRnIllegalSizeInspection tc failure)
+             Nothing      -> pure () }
   where
     inst_ty = mkTyConApp tc pat_ty_args
     skol_info

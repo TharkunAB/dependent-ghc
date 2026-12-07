@@ -180,6 +180,8 @@ instance Diagnostic DsMessage where
                -> mkMsg "TOTAL pragmas" empty
              ThPartialPragmas
                -> mkMsg "PARTIAL pragmas" empty
+             ThCoinductivePragmas
+               -> mkMsg "COINDUCTIVE pragmas" empty
              ThTrustedPragmas
                -> mkMsg "TRUSTED pragmas" empty
              ThNoUserInline

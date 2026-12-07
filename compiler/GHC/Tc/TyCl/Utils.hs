@@ -34,6 +34,7 @@ import GHC.Tc.Gen.SourceTable (publishPlainRecordFieldSelector, publishRetainedR
 import GHC.Tc.Utils.TcType
 
 import GHC.Builtin.WiredIn.Types( unitTy, unmatchableDataConTy )
+import GHC.Builtin.KnownKeys ( extSizeTyConKey, sizeTyConKey, hasKey )
 import GHC.Builtin.Uniques ( mkBuiltinUnique )
 
 import GHC.Hs
@@ -522,13 +523,18 @@ initialRoleEnv1 hsc_src annots_env tc
               Just (L _ (RoleAnnotDecl _ _ annots))
                 | annots `lengthIs` num_exps -> map unLoc annots
               _                              -> replicate num_exps Nothing
-        default_roles = build_default_roles argflags role_annots
+        default_roles = build_default_roles bndrs role_annots
 
-        build_default_roles (argf : argfs) (m_annot : ras)
-          | isVisibleForAllTyFlag argf
-          = (m_annot `orElse` default_role) : build_default_roles argfs ras
-        build_default_roles (_argf : argfs) ras
-          = Nominal : build_default_roles argfs ras
+        is_size_bndr bndr = case splitTyConApp_maybe (coreFullView (tyVarKind (binderVar bndr))) of
+          Just (k_tc, []) -> k_tc `hasKey` sizeTyConKey || k_tc `hasKey` extSizeTyConKey
+          _               -> False
+
+        build_default_roles (bndr : bs) (m_annot : ras)
+          | isVisibleForAllTyFlag (tyConBinderForAllTyFlag bndr)
+          = (m_annot `orElse` if is_size_bndr bndr then Nominal else default_role)
+            : build_default_roles bs ras
+        build_default_roles (_bndr : bs) ras
+          = Nominal : build_default_roles bs ras
         build_default_roles [] [] = []
         build_default_roles _ _ = pprPanic "initialRoleEnv1 (2)"
                                            (vcat [ppr tc, ppr role_annots])
@@ -582,7 +588,11 @@ irTyCon tc
        ; unless (all (== Nominal) old_roles) $  -- also catches data families,
                                                 -- which don't want or need role inference
          irTcTyVars tc $
-         do { mapM_ (irType emptyVarSet) (tyConStupidTheta tc)  -- See #8958
+         do { mapM_ (updateRole Nominal)
+                [ tv | tv <- tyConTyVars tc
+                     , Just (k_tc, []) <- [splitTyConApp_maybe (coreFullView (tyVarKind tv))]
+                     , k_tc `hasKey` sizeTyConKey || k_tc `hasKey` extSizeTyConKey ]
+            ; mapM_ (irType emptyVarSet) (tyConStupidTheta tc)  -- See #8958
             ; whenIsJust (tyConClass_maybe tc) irClass
             ; mapM_ irDataCon (visibleDataCons $ algTyConRhs tc) }}
 

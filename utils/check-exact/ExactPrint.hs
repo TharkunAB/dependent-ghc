@@ -2809,6 +2809,12 @@ instance ExactPrint (Sig GhcPs) where
     c' <- markEpToken c
     return (PartialSig ((o',c'),src) ln')
 
+  exact (CoinductiveSig ((o,c),src) ln) = do
+    o' <- markAnnOpen'' o src "{-# COINDUCTIVE"
+    ln' <- markAnnotated ln
+    c' <- markEpToken c
+    return (CoinductiveSig ((o',c'),src) ln')
+
   exact (TrustedSig ((o,c),src) ln) = do
     o' <- markAnnOpen'' o src "{-# TRUSTED"
     ln' <- markAnnotated ln

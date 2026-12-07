@@ -1128,6 +1128,45 @@ test('NativeOpenCharPairWrong',
      [extra_files(['../should_run/NativeOpenCharReadbackProvider.hs']),
       grep_errmsg(r'(GHC-[0-9]{5})', [1])],
      multimod_compile_fail, ['NativeOpenCharPairWrong', '-XGHC2024 -O0 -v0'])
+test('CoinductiveIllegalPragmaFail', normal, compile_fail, [''])
+test('CoinductiveNotLocalFail', normal, compile_fail, [''])
+test('CoinductiveNegPosFail', normal, compile_fail, [''])
+test('CoinductiveStrictFail', normal, compile_fail, [''])
+test('CoinductiveStrictDataFail', normal, compile_fail, [''])
+test('CoinductiveInductiveConsumeFail', normal, compile_fail, [''])
+test('CoinductiveUnguardedFail', normal, compile_fail, [''])
+test('CoinductiveIfaceInductiveConsumeFail',
+     [only_ways(['normal']), extra_files(['../should_compile/CoinductiveIfaceProvider.hs'])],
+     multimod_compile_fail, ['CoinductiveIfaceInductiveConsumeFail', '-v0'])
+test('CoinductiveBootMismatchFail',
+     [only_ways(['normal']), extra_files(['CoinductiveBootMismatchFail.hs-boot', 'CoinductiveBootMismatchUse.hs'])],
+     multimod_compile_fail, ['CoinductiveBootMismatchFail', '-v0'])
+
+test('SizedAgda1946Fail', normal, compile_fail, ['-package ghc-experimental'])
+test('SizedAgda1946ElimFail', normal, compile_fail, ['-package ghc-experimental'])
+test('SizedAgda2820Fail', normal, compile_fail, ['-package ghc-experimental'])
+test('SizedAgda3026Fail', normal, compile_fail, ['-package ghc-experimental'])
+test('SizedEvensFail', normal, compile_fail, ['-package ghc-experimental'])
+test('SizedCoerceShrinkFail', normal, compile_fail, ['-package ghc-experimental'])
+test('SizedNonInspectionFail', normal, compile_fail, ['-package ghc-experimental'])
+test('SizedNonUniformFail', normal, compile_fail, ['-package ghc-experimental'])
+test('SizedDisabledFail', normal, compile_fail, ['-package ghc-experimental'])
+test('SizedTypeParamPolarityVoidFail', normal, compile_fail,
+     ['-Werror=non-total -dcore-lint -dstg-lint -package ghc-experimental'])
+test('SizedMutualNonRegularPolarityFail', normal, compile_fail, ['-package ghc-experimental'])
+test('SizedExistsGadtPolarityFail', normal, compile_fail, ['-package ghc-experimental'])
+test('SizedMultiParamVarianceFail', normal, compile_fail, ['-package ghc-experimental'])
+test('SizedImplicitSubFail', normal, compile_fail, ['-package ghc-experimental'])
+test('SizedImplicitSubCompatFail', normal, compile_fail, ['-package ghc-experimental'])
+test('SizedIfaceShrinkFail',
+     [only_ways(['normal']), extra_files(['../should_compile/SizedIfaceProvider.hs'])],
+     multimod_compile_fail, ['SizedIfaceShrinkFail', '-v0 -package ghc-experimental'])
+test('SizedExtKindFail', normal, compile_fail, ['-package ghc-experimental'])
+test('SizedExtCloseCoFail', normal, compile_fail, ['-package ghc-experimental'])
+test('SizedExtInspectFail', normal, compile_fail, ['-package ghc-experimental'])
+test('SizedExtDeclFail', normal, compile_fail, ['-package ghc-experimental'])
+test('SizedExtSolverFail', normal, compile_fail, ['-package ghc-experimental'])
+test('SizedExtCoerceFail', normal, compile_fail, ['-package ghc-experimental'])
 test('GadtFixedIndexStrictFail',
      [extra_files(['GadtFixedIndexStrictLib.hs'])],
      multimod_compile_fail, ['GadtFixedIndexStrictFail', '-v0 -O0 -dcore-lint'])

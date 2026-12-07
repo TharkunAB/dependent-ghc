@@ -775,6 +775,7 @@ sanitizeIfaceDeclTotality write_totality semantic_mod local_occs _trusted_tcs de
     sanitize_field f@(DFunParamField _ _)   = f
 
     sanitize_verdict (VerdictTotal p) = VerdictTotal p
+    sanitize_verdict (VerdictProductive p) = VerdictProductive p
     sanitize_verdict (VerdictTotalAssuming ta) =
       VerdictTotalAssuming (filterTotalityAssumptions (not . drop_name) ta)
     sanitize_verdict (VerdictTotalPendingBoot p ta bs) =

@@ -1426,7 +1426,7 @@ rnTypeLambda
   :: RnTyKiEnv -> [LHsTyVarBndr () GhcPs] -> RnM (LHsType GhcRn, FreeNames)
   -> RnM (HsType GhcRn, FreeNames)
 rnTypeLambda env binders rename_body = do
-  enabled <- xoptM LangExt.DependentTypes
+  enabled <- xoptM LangExt.DependentTypes <||> xoptM LangExt.SizedTypes
   unless enabled $ failWithTc TcRnTypeLambdaDisabled
   when (isRnKindLevel env || null binders) $ failWithTc TcRnTypeLambdaContext
   level <- getThLevel

@@ -173,6 +173,8 @@ tyConToIfaceDecl env tycon
                   ifCons    = ifaceConDecls (algTyConRhs tycon),
                   ifGadtSyntax = isGadtSyntaxTyCon tycon,
                   ifParent  = parent,
+                  ifFixpoint = tyConFixpoint tycon,
+                  ifSizeVariances = tyConSizeVariances tycon,
                   ifAssumedTrusted = isAssumedTrustedTyCon tycon })
 
   | otherwise  -- FunTyCon, PrimTyCon, promoted TyCon/DataCon
@@ -191,6 +193,8 @@ tyConToIfaceDecl env tycon
                   ifCons       = IfDataTyCon False [],
                   ifGadtSyntax = False,
                   ifParent     = IfNoParent,
+                  ifFixpoint   = InductiveData,
+                  ifSizeVariances = [],
                   ifAssumedTrusted = False })
   where
     -- NOTE: Not all TyCons have `tyConTyVars` field. Forcing this when `tycon`

@@ -591,6 +591,8 @@ rnIfaceDecl = \case
     , ifCons       = cons0
     , ifGadtSyntax = gadt
     , ifParent     = parent0
+    , ifFixpoint   = fixpoint
+    , ifSizeVariances = size_vars
     , ifAssumedTrusted = assumed_trusted
     } -> do
     name     <- rnIfaceGlobal name0
@@ -613,6 +615,8 @@ rnIfaceDecl = \case
         , ifCons       = cons
         , ifGadtSyntax = gadt
         , ifParent     = parent
+        , ifFixpoint   = fixpoint
+        , ifSizeVariances = size_vars
         , ifAssumedTrusted = assumed_trusted
         }
   IfaceSynonym
@@ -1068,6 +1072,7 @@ rnTotalityInfo = \case
     rnField f@(DFunParamField _ _)   = pure f
 
     rnVerdict (VerdictTotal p) = pure (VerdictTotal p)
+    rnVerdict (VerdictProductive p) = pure (VerdictProductive p)
     rnVerdict (VerdictTotalAssuming ta) = VerdictTotalAssuming <$> rnAssumptions ta
     rnVerdict (VerdictTotalPendingBoot p ta bs) =
       VerdictTotalPendingBoot p <$> rnAssumptions ta <*> traverse rnIfaceGlobal bs

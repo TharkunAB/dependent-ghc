@@ -711,6 +711,22 @@ charPrimLitTyConKey = mkPreludeTyConUnique 421
 
 negativeLiteralTyFamNameKey = mkPreludeTyConUnique 422
 
+-- Sized types (GHC.Internal.Size)
+sizeTyConKey, size0TyConKey, sizeUpTyConKey, sizeMaxTyConKey,
+  sizeLtTyConKey, sizeLeTyConKey, sizeSubTyConKey, delayedTyConKey,
+  extSizeTyConKey, finTyConKey, inftyTyConKey :: KnownKey
+sizeTyConKey    = mkPreludeTyConUnique 430
+size0TyConKey   = mkPreludeTyConUnique 431
+sizeUpTyConKey  = mkPreludeTyConUnique 432
+sizeMaxTyConKey = mkPreludeTyConUnique 433
+sizeLtTyConKey  = mkPreludeTyConUnique 434
+sizeLeTyConKey  = mkPreludeTyConUnique 435
+sizeSubTyConKey = mkPreludeTyConUnique 436
+delayedTyConKey = mkPreludeTyConUnique 437
+extSizeTyConKey = mkPreludeTyConUnique 438
+finTyConKey     = mkPreludeTyConUnique 439
+inftyTyConKey   = mkPreludeTyConUnique 440
+
 unsafeUnpackJSStringUtf8ShShKey  = mkPreludeMiscIdUnique 805
 
 {-
@@ -815,6 +831,10 @@ manyDataConKey = mkPreludeDataConUnique 118
 matchableDataConKey, unmatchableDataConKey :: KnownKey
 matchableDataConKey = mkPreludeDataConUnique 129
 unmatchableDataConKey = mkPreludeDataConUnique 130
+
+-- Sized types
+mkDelayedDataConKey :: KnownKey
+mkDelayedDataConKey = mkPreludeDataConUnique 135
 
 -- ghc-bignum
 integerISDataConKey, integerINDataConKey, integerIPDataConKey,
@@ -1126,3 +1146,127 @@ naturalLcmIdKey            = mkPreludeMiscIdUnique 679
 bignatEqIdKey              = mkPreludeMiscIdUnique 691
 bignatCompareIdKey         = mkPreludeMiscIdUnique 692
 bignatCompareWordIdKey     = mkPreludeMiscIdUnique 693
+
+-- Sized types (GHC.Internal.Size)
+coerceSizePrimIdKey, coerceSizeIdKey,
+  delayPrimIdKey, delayIdKey,
+  forcePrimIdKey, forceIdKey,
+  closeCoPrimIdKey, closeCoIdKey,
+  sizeTokenIdKey,
+  sizeReflLeIdKey, sizeZeroLeIdKey, sizeUpLtIdKey,
+  sizeTransLeIdKey, sizeTransLtIdKey, sizeTransLtLeIdKey, sizeTransLeLtIdKey,
+  sizeLtToLeIdKey, sizeUpMonoLeIdKey, sizeUpMonoLtIdKey,
+  sizeLtUpIdKey, sizeUpLeIdKey,
+  sizeMaxLIdKey, sizeMaxRIdKey, sizeMaxLubLeIdKey, sizeMaxLubLtIdKey,
+  sizeSubReflIdKey, sizeSubTransIdKey, sizeSubFunIdKey, sizeSubDelayIdKey,
+  sizeSubCovIdKey, sizeSubContraIdKey,
+  sizeFinInfIdKey, sizeLeInfIdKey, sizeExtZeroLeIdKey,
+  sizeFinMonoLeIdKey, sizeFinUnpackLeIdKey, sizeFinLtIdKey, sizeFinUnpackLtIdKey,
+  sizeExtLtToLeIdKey, sizeExtUpLeIdKey, sizeExtLtToUpLeIdKey,
+  sizeExtMaxLubLeIdKey :: KnownKey
+coerceSizePrimIdKey  = mkPreludeMiscIdUnique 810
+coerceSizeIdKey      = mkPreludeMiscIdUnique 811
+delayPrimIdKey       = mkPreludeMiscIdUnique 812
+delayIdKey           = mkPreludeMiscIdUnique 813
+forcePrimIdKey       = mkPreludeMiscIdUnique 814
+forceIdKey           = mkPreludeMiscIdUnique 815
+sizeTokenIdKey       = mkPreludeMiscIdUnique 816
+sizeReflLeIdKey      = mkPreludeMiscIdUnique 817
+sizeZeroLeIdKey      = mkPreludeMiscIdUnique 818
+sizeUpLtIdKey        = mkPreludeMiscIdUnique 819
+sizeTransLeIdKey     = mkPreludeMiscIdUnique 820
+sizeTransLtIdKey     = mkPreludeMiscIdUnique 821
+sizeTransLtLeIdKey   = mkPreludeMiscIdUnique 822
+sizeTransLeLtIdKey   = mkPreludeMiscIdUnique 823
+sizeLtToLeIdKey      = mkPreludeMiscIdUnique 824
+sizeUpMonoLeIdKey    = mkPreludeMiscIdUnique 825
+sizeUpMonoLtIdKey    = mkPreludeMiscIdUnique 826
+sizeLtUpIdKey        = mkPreludeMiscIdUnique 827
+sizeUpLeIdKey        = mkPreludeMiscIdUnique 828
+sizeMaxLIdKey        = mkPreludeMiscIdUnique 829
+sizeMaxRIdKey        = mkPreludeMiscIdUnique 830
+sizeMaxLubLeIdKey    = mkPreludeMiscIdUnique 831
+sizeMaxLubLtIdKey    = mkPreludeMiscIdUnique 832
+sizeSubReflIdKey     = mkPreludeMiscIdUnique 833
+sizeSubTransIdKey    = mkPreludeMiscIdUnique 834
+sizeSubFunIdKey      = mkPreludeMiscIdUnique 835
+sizeSubDelayIdKey    = mkPreludeMiscIdUnique 836
+sizeSubCovIdKey      = mkPreludeMiscIdUnique 837
+sizeSubContraIdKey   = mkPreludeMiscIdUnique 838
+closeCoPrimIdKey     = mkPreludeMiscIdUnique 839
+closeCoIdKey         = mkPreludeMiscIdUnique 840
+sizeFinInfIdKey      = mkPreludeMiscIdUnique 841
+sizeLeInfIdKey       = mkPreludeMiscIdUnique 842
+sizeExtZeroLeIdKey   = mkPreludeMiscIdUnique 843
+sizeFinMonoLeIdKey   = mkPreludeMiscIdUnique 844
+sizeFinUnpackLeIdKey = mkPreludeMiscIdUnique 845
+sizeFinLtIdKey       = mkPreludeMiscIdUnique 846
+sizeFinUnpackLtIdKey = mkPreludeMiscIdUnique 847
+sizeExtLtToLeIdKey   = mkPreludeMiscIdUnique 848
+sizeExtUpLeIdKey     = mkPreludeMiscIdUnique 849
+sizeExtLtToUpLeIdKey = mkPreludeMiscIdUnique 850
+sizeExtMaxLubLeIdKey = mkPreludeMiscIdUnique 851
+
+-- | Return 'True' when the key belongs to one of the wired-in @GHC.Internal.Size@
+-- type constructors.
+isSizePrimTyConKey :: Unique -> Bool
+isSizePrimTyConKey u =
+     u == sizeTyConKey
+  || u == size0TyConKey
+  || u == sizeUpTyConKey
+  || u == sizeMaxTyConKey
+  || u == sizeLtTyConKey
+  || u == sizeLeTyConKey
+  || u == sizeSubTyConKey
+  || u == delayedTyConKey
+  || u == extSizeTyConKey
+  || u == finTyConKey
+  || u == inftyTyConKey
+
+-- | Return 'True' when the key belongs to one of the unexposed @size*#@
+-- zero-bit evidence combinators or @sizeToken#@.
+isSizeEvidenceIdKey :: Unique -> Bool
+isSizeEvidenceIdKey u =
+     u == sizeTokenIdKey
+  || u == sizeReflLeIdKey
+  || u == sizeZeroLeIdKey
+  || u == sizeUpLtIdKey
+  || u == sizeTransLeIdKey
+  || u == sizeTransLtIdKey
+  || u == sizeTransLtLeIdKey
+  || u == sizeTransLeLtIdKey
+  || u == sizeLtToLeIdKey
+  || u == sizeUpMonoLeIdKey
+  || u == sizeUpMonoLtIdKey
+  || u == sizeLtUpIdKey
+  || u == sizeUpLeIdKey
+  || u == sizeMaxLIdKey
+  || u == sizeMaxRIdKey
+  || u == sizeMaxLubLeIdKey
+  || u == sizeMaxLubLtIdKey
+  || u == sizeSubReflIdKey
+  || u == sizeSubTransIdKey
+  || u == sizeSubFunIdKey
+  || u == sizeSubDelayIdKey
+  || u == sizeSubCovIdKey
+  || u == sizeSubContraIdKey
+  || u == sizeFinInfIdKey
+  || u == sizeLeInfIdKey
+  || u == sizeExtZeroLeIdKey
+  || u == sizeFinMonoLeIdKey
+  || u == sizeFinUnpackLeIdKey
+  || u == sizeFinLtIdKey
+  || u == sizeFinUnpackLtIdKey
+  || u == sizeExtLtToLeIdKey
+  || u == sizeExtUpLeIdKey
+  || u == sizeExtLtToUpLeIdKey
+  || u == sizeExtMaxLubLeIdKey
+
+-- | Return 'True' when the key belongs to @coerceSize#@, @delay#@, @force#@,
+-- or @closeCo#@.
+isSizeLoweredPrimIdKey :: Unique -> Bool
+isSizeLoweredPrimIdKey u =
+     u == coerceSizePrimIdKey
+  || u == delayPrimIdKey
+  || u == forcePrimIdKey
+  || u == closeCoPrimIdKey

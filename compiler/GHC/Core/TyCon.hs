@@ -11,6 +11,7 @@ module GHC.Core.TyCon(
         TyCon,
         AlgTyConRhs(..), visibleDataCons,
         AlgTyConFlav(..), isNoParent,
+        DataFixpoint(..), SizeVariance(..),
         FamTyConFlav(..), Role(..), Injectivity(..),
         PromDataConInfo(..), TyConFlavour(..),
 
@@ -29,6 +30,8 @@ module GHC.Core.TyCon(
 
         -- ** Constructing TyCons
         mkAlgTyCon,
+        mkAlgTyConWithFixpoint,
+        mkAlgTyConWithSizeInfo,
         mkClassTyCon,
         mkPrimTyCon,
         mkTupleTyCon,
@@ -73,6 +76,8 @@ module GHC.Core.TyCon(
         tyConInjectivityInfo,
         isGadtSyntaxTyCon, isAssumedTrustedTyCon, setAlgTyConAssumedTrusted,
         isInjectiveTyCon, isGenerativeTyCon,
+        isCoinductiveTyCon, tyConFixpoint,
+        tyConSizeVariances, tyConSizeVariance, isSizedTyCon,
         isTyConAssoc, tyConAssoc_maybe, tyConFlavourAssoc_maybe,
         isImplicitTyCon,
         isTyConWithSrcDataCons,
@@ -918,6 +923,18 @@ data TyConDetails =
                                     -- was used.  This field is used only to
                                     -- guide pretty-printing
 
+        algTcFixpoint    :: !DataFixpoint,
+                                    -- ^ Least ('InductiveData') or greatest
+                                    -- ('CoinductiveData') fixed-point flavour.
+                                    -- See Note [Coinductive datatypes and future SizedTypes]
+                                    -- in GHC.Tc.Gen.Totality.
+
+        algTcSizeVariances :: [SizeVariance],
+                                    -- ^ Polarized size variance for each
+                                    -- 'tyConTyVars' entry. Empty when the
+                                    -- datatype has no @Size@ parameters.
+                                    -- Kept lazy for knot-tying, like 'tcRoles'.
+
         algTcAssumedTrusted :: Bool,
                                     -- ^ True when the datatype carries a
                                     -- @TRUSTED@ positivity assumption under
@@ -1396,6 +1413,34 @@ isNoParent (VanillaAlgTyCon {}) = True
 isNoParent _                   = False
 
 --------------------
+
+-- | Whether an algebraic datatype denotes a least fixed point (inductive)
+-- or a greatest fixed point (coinductive).
+-- See Note [Coinductive datatypes and future SizedTypes] in GHC.Tc.Gen.Totality.
+data DataFixpoint
+  = InductiveData
+  | CoinductiveData
+  deriving (Eq, Ord, Enum, Bounded, Data.Data)
+
+instance Outputable DataFixpoint where
+  ppr InductiveData   = text "inductive"
+  ppr CoinductiveData = text "coinductive"
+
+-- | Polarized size variance of a datatype parameter under @-XSizedTypes@.
+-- Covariant (@+@) allows size widening on inductive datatypes; contravariant
+-- (@-@) allows size narrowing on coinductive datatypes.
+data SizeVariance
+  = SizeCovariant
+  | SizeContravariant
+  | SizeInvariant
+  | SizeIrrelevant
+  deriving (Eq, Ord, Enum, Bounded, Show, Data.Data)
+
+instance Outputable SizeVariance where
+  ppr SizeCovariant     = char '+'
+  ppr SizeContravariant = char '-'
+  ppr SizeInvariant     = text "inv"
+  ppr SizeIrrelevant    = text "irr"
 
 data Injectivity
   = NotInjective
@@ -2217,6 +2262,49 @@ mkAlgTyCon :: Name
            -> Bool                -- ^ Was the 'TyCon' declared with GADT syntax?
            -> TyCon
 mkAlgTyCon name kind binders nb_eta_bndrs res_kind roles cType stupid rhs parent gadt_syn
+  = mkAlgTyConWithFixpoint name kind binders nb_eta_bndrs res_kind roles cType stupid rhs parent gadt_syn InductiveData
+
+-- | Construct an algebraic 'TyCon' with an explicit 'DataFixpoint' flavour.
+-- See Note [Coinductive datatypes and future SizedTypes] in GHC.Tc.Gen.Totality.
+mkAlgTyConWithFixpoint
+           :: Name
+           -> Kind                -- ^ TyCon kind
+           -> [TyConBinder]       -- ^ Binders of the 'TyCon'
+           -> Int                 -- ^ Number of binders introduced by eta expansion
+           -> Kind                -- ^ Result kind
+           -> [Role]              -- ^ The roles for each TyVar
+           -> Maybe (CType GhcTc) -- ^ The C type this type corresponds to
+                                  --   when using the CAPI FFI
+           -> [PredType]          -- ^ Stupid theta: see 'algTcStupidTheta'
+           -> AlgTyConRhs         -- ^ Information about data constructors
+           -> AlgTyConFlav        -- ^ What flavour is it?
+                                  -- (e.g. vanilla, type family)
+           -> Bool                -- ^ Was the 'TyCon' declared with GADT syntax?
+           -> DataFixpoint        -- ^ Least or greatest fixed-point flavour
+           -> TyCon
+mkAlgTyConWithFixpoint name kind binders nb_eta_bndrs res_kind roles cType stupid rhs parent gadt_syn fixpoint
+  = mkAlgTyConWithSizeInfo name kind binders nb_eta_bndrs res_kind roles cType stupid rhs parent gadt_syn fixpoint []
+
+-- | Construct an algebraic 'TyCon' with an explicit 'DataFixpoint' flavour and
+-- polarized 'SizeVariance' list (empty when unsized).
+mkAlgTyConWithSizeInfo
+           :: Name
+           -> Kind                -- ^ TyCon kind
+           -> [TyConBinder]       -- ^ Binders of the 'TyCon'
+           -> Int                 -- ^ Number of binders introduced by eta expansion
+           -> Kind                -- ^ Result kind
+           -> [Role]              -- ^ The roles for each TyVar
+           -> Maybe (CType GhcTc) -- ^ The C type this type corresponds to
+                                  --   when using the CAPI FFI
+           -> [PredType]          -- ^ Stupid theta: see 'algTcStupidTheta'
+           -> AlgTyConRhs         -- ^ Information about data constructors
+           -> AlgTyConFlav        -- ^ What flavour is it?
+                                  -- (e.g. vanilla, type family)
+           -> Bool                -- ^ Was the 'TyCon' declared with GADT syntax?
+           -> DataFixpoint        -- ^ Least or greatest fixed-point flavour
+           -> [SizeVariance]      -- ^ Polarized size variances (empty when unsized)
+           -> TyCon
+mkAlgTyConWithSizeInfo name kind binders nb_eta_bndrs res_kind roles cType stupid rhs parent gadt_syn fixpoint size_vars
   = tc
   where
     tc = mkTyCon name kind binders nb_eta_bndrs res_kind roles $
@@ -2227,6 +2315,8 @@ mkAlgTyCon name kind binders nb_eta_bndrs res_kind roles cType stupid rhs parent
                   , algTcFlavour            = assertPpr (okParent name parent)
                                                         (ppr name $$ ppr parent) parent
                   , algTcGadtSyntax         = gadt_syn
+                  , algTcFixpoint           = fixpoint
+                  , algTcSizeVariances      = size_vars
                   , algTcAssumedTrusted     = False
                   , algTcNativeIndex        = null binders && isNativeIndexTyConUncached tc
                   , algTcNativeClosedIndex  = null binders && isNativeClosedIndexTyConUncached tc
@@ -2259,6 +2349,8 @@ mkTupleTyCon name binders res_kind con sort parent
                  (constRoles binders Representational) $
          AlgTyCon { tyConCType              = Nothing
                   , algTcGadtSyntax         = False
+                  , algTcFixpoint           = InductiveData
+                  , algTcSizeVariances      = []
                   , algTcAssumedTrusted     = False
                   , algTcStupidTheta        = []
                   , algTcRhs                = TupleTyCon { data_con = con
@@ -2283,6 +2375,8 @@ mkSumTyCon name binders res_kind cons parent
             (constRoles binders Representational) $
     AlgTyCon { tyConCType              = Nothing
              , algTcGadtSyntax         = False
+             , algTcFixpoint           = InductiveData
+             , algTcSizeVariances      = []
              , algTcAssumedTrusted     = False
              , algTcStupidTheta        = []
              , algTcRhs                = mkSumTyConRhs cons
@@ -2661,6 +2755,38 @@ isGadtSyntaxTyCon :: TyCon -> Bool
 isGadtSyntaxTyCon (TyCon { tyConDetails = details })
   | AlgTyCon { algTcGadtSyntax = res } <- details = res
   | otherwise                                     = False
+
+-- | Return the fixed-point flavour of a 'TyCon' ('InductiveData' for
+-- non-algebraic or ordinary datatypes, 'CoinductiveData' for datatypes
+-- carrying @{-# COINDUCTIVE T #-}@).
+tyConFixpoint :: TyCon -> DataFixpoint
+tyConFixpoint (TyCon { tyConDetails = details })
+  | AlgTyCon { algTcFixpoint = fp } <- details = fp
+  | otherwise                                  = InductiveData
+
+-- | Return 'True' when the 'TyCon' is an algebraic datatype marked with
+-- @{-# COINDUCTIVE T #-}@.
+isCoinductiveTyCon :: TyCon -> Bool
+isCoinductiveTyCon tc = tyConFixpoint tc == CoinductiveData
+
+-- | Return the polarized size variances of an algebraic 'TyCon', 1-to-1 with
+-- 'tyConTyVars', or @[]@ when the 'TyCon' has no @Size@ parameters.
+tyConSizeVariances :: TyCon -> [SizeVariance]
+tyConSizeVariances (TyCon { tyConDetails = details })
+  | AlgTyCon { algTcSizeVariances = svs } <- details = svs
+  | otherwise                                        = []
+
+-- | Return the polarized size variance of parameter index @k@ of @tc@,
+-- failing closed to 'SizeInvariant' when unsized or out of range.
+tyConSizeVariance :: TyCon -> Int -> SizeVariance
+tyConSizeVariance tc k
+  | k >= 0, v : _ <- drop k (tyConSizeVariances tc) = v
+  | otherwise                                       = SizeInvariant
+
+-- | Return 'True' when the 'TyCon' carries polarized size-variance metadata
+-- (that is, has one or more @Size@ parameters).
+isSizedTyCon :: TyCon -> Bool
+isSizedTyCon = not . null . tyConSizeVariances
 
 -- | Does this algebraic 'TyCon' carry a @TRUSTED@ positivity assumption?
 isAssumedTrustedTyCon :: TyCon -> Bool
@@ -3488,6 +3614,38 @@ instance Data.Data TyCon where
     toConstr _   = abstractConstr "TyCon"
     gunfold _ _  = error "gunfold"
     dataTypeOf _ = mkNoRepType "TyCon"
+
+instance Binary DataFixpoint where
+    put_ bh InductiveData   = putByte bh 0
+    put_ bh CoinductiveData = putByte bh 1
+    get bh = do { h <- getByte bh
+                ; case h of
+                    0 -> return InductiveData
+                    1 -> return CoinductiveData
+                    _ -> fail "Invalid DataFixpoint tag" }
+
+instance NFData DataFixpoint where
+  rnf InductiveData   = ()
+  rnf CoinductiveData = ()
+
+instance Binary SizeVariance where
+    put_ bh SizeCovariant     = putByte bh 0
+    put_ bh SizeContravariant = putByte bh 1
+    put_ bh SizeInvariant     = putByte bh 2
+    put_ bh SizeIrrelevant    = putByte bh 3
+    get bh = do { h <- getByte bh
+                ; case h of
+                    0 -> return SizeCovariant
+                    1 -> return SizeContravariant
+                    2 -> return SizeInvariant
+                    3 -> return SizeIrrelevant
+                    _ -> fail "Invalid SizeVariance tag" }
+
+instance NFData SizeVariance where
+  rnf SizeCovariant     = ()
+  rnf SizeContravariant = ()
+  rnf SizeInvariant     = ()
+  rnf SizeIrrelevant    = ()
 
 instance Binary Injectivity where
     put_ bh NotInjective   = putByte bh 0

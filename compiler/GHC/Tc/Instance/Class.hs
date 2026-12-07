@@ -985,7 +985,12 @@ matchTypeable clas [k,t]  -- clas = Typeable
   -- Forall types: see Note [No Typeable for polytypes or qualified types].
   -- Also require k :: Type (not Constraint or an unlifted kind such as Int#),
   -- because Typeable :: forall (k :: Type). k -> Constraint.
+  -- Reject Size and Size-kinded indices to preserve size parametricity.
   | isForAllTy k || not (tcIsLiftedTypeKind (typeKind k)) = return NoInstance
+  | Just (k_tc, _) <- splitTyConApp_maybe (coreFullView k)
+  , isSizePrimTyConKey (getUnique k_tc) = return NoInstance
+  | Just (t_tc, _) <- splitTyConApp_maybe (coreFullView t)
+  , isSizePrimTyConKey (getUnique t_tc) = return NoInstance
 
   -- Functions; but only with a visible argment
   | Just (af,ma,mult,arg,ret) <- splitFunTy_maybe t

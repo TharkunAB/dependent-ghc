@@ -59,8 +59,9 @@ import GHC.Core.TyCo.Compare( eqType )
 import GHC.Core.TyCon       ( tyConDataCons )
 import GHC.Core
 import GHC.Core.Dependent ( hasExistentialExpr, hasNativeDependentExpr )
-import GHC.Core.FVs       ( exprsSomeFreeVarsList, exprFreeVars )
+import GHC.Core.FVs       ( exprsSomeFreeVarsList, exprFreeVars, exprsFreeVars )
 import GHC.Core.SimpleOpt ( simpleOptExpr, simpleOptNativeExpr )
+import GHC.Core.Subst     ( extendIdSubst, substExpr )
 import GHC.Core.Utils
 import GHC.Core.Unfold.Make
 import GHC.Core.Coercion
@@ -73,6 +74,7 @@ import GHC.Core.Ppr
 
 import GHC.Builtin.KnownKeys
 import GHC.Builtin.WiredIn.Prim
+import GHC.Builtin.WiredIn.Size ( isSizeEvidencePredTy )
 import GHC.Builtin.WiredIn.Types
 import GHC.Builtin.WiredIn.Ids ( mkRepPolyIdConcreteTyVars )
 
@@ -102,6 +104,7 @@ import GHC.Types.InlinePragma ( alwaysInlinePragma, competesWith )
 import GHC.Types.ForeignStubs
 import GHC.Types.Avail
 import GHC.Types.Var ( isNonCoVarId )
+import GHC.Types.Var.Env ( mkInScopeSet )
 import GHC.Types.Var.Set
 import GHC.Types.SrcLoc
 import GHC.Types.SourceFile
@@ -336,13 +339,37 @@ deSugar hsc_env
 combineEvBinds :: [CoreBind] -> [(Id,CoreExpr)] -> [CoreBind]
 -- Top-level bindings can include coercion bindings, but not via superclasses
 -- See Note [Top-level evidence]
-combineEvBinds [] val_prs
-  = [Rec val_prs]
-combineEvBinds (NonRec b r : bs) val_prs
-  | isId b    = combineEvBinds bs ((b,r):val_prs)
-  | otherwise = NonRec b r : combineEvBinds bs val_prs
-combineEvBinds (Rec prs : bs) val_prs
-  = combineEvBinds bs (prs ++ val_prs)
+combineEvBinds ev_binds val_prs
+  | any is_top_size_ev ev_binds = go init_subst ev_binds val_prs
+  | otherwise                   = go_plain ev_binds val_prs
+  where
+    is_top_size_ev (NonRec b _) = isId b && isSizeEvidencePredTy (idType b)
+    is_top_size_ev _            = False
+
+    init_subst =
+      let fvs = exprsFreeVars (map snd val_prs ++ concatMap rhssOfBind ev_binds)
+          bvs = mkVarSet (map fst val_prs ++ bindersOfBinds ev_binds)
+      in mkEmptySubst (mkInScopeSet (fvs `unionVarSet` bvs))
+
+    go subst [] prs
+      = [Rec [ (b, substExpr subst r) | (b, r) <- prs ]]
+    go subst (NonRec b r : bs) prs
+      | isId b && isSizeEvidencePredTy (idType b)
+      = let r'     = substExpr subst r
+            subst' = extendIdSubst subst b r'
+        in go subst' bs prs
+      | isId b    = go subst bs ((b, substExpr subst r) : prs)
+      | otherwise = NonRec b (substExpr subst r) : go subst bs prs
+    go subst (Rec rprs : bs) prs
+      = go subst bs ([ (b, substExpr subst r) | (b, r) <- rprs ] ++ prs)
+
+    go_plain [] prs
+      = [Rec prs]
+    go_plain (NonRec b r : bs) prs
+      | isId b    = go_plain bs ((b,r):prs)
+      | otherwise = NonRec b r : go_plain bs prs
+    go_plain (Rec rprs : bs) prs
+      = go_plain bs (rprs ++ prs)
 
 {-
 Note [Top-level evidence]

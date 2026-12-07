@@ -184,6 +184,7 @@ import GHC.Builtin.KnownKeys
 import GHC.Builtin.KnownOccs (fromIntegerClassOpOcc, fromStringClassOpOcc, typeRepIdOcc)
 import GHC.Builtin.Uniques (mkAlphaTyVarUnique)
 import GHC.Builtin.WiredIn.Types
+import GHC.Builtin.WiredIn.Size ( isSizeEvidencePredTy, zeroBitConstraintKind )
 import GHC.Builtin.WiredIn.TypeLits (negativeLiteralTyCon)
 import GHC.Builtin.WiredIn.Prim
 import Language.Haskell.Syntax.Text (unpackHText)
@@ -2911,9 +2912,11 @@ tcHsType mode t@(HsQualTy { hst_ctxt = ctxt, hst_body = rn_ty }) exp_kind
   , isConstraintLikeKind kind  -- CONSTRAINT rep
   = do { ctxt' <- tc_hs_context mode ctxt
          -- See Note [Body kind of a HsQualTy], point (BK2)
-       ; ty'   <- tc_check_lhs_type (sourceMethodContext mode ctxt') rn_ty constraintKind
+       ; let res_kind | kind `tcEqType` zeroBitConstraintKind = zeroBitConstraintKind
+                      | otherwise                             = constraintKind
+       ; ty'   <- tc_check_lhs_type (sourceMethodContext mode ctxt') rn_ty res_kind
        ; let res_ty = tcMkDFunPhiTy ctxt' ty'
-       ; checkExpKind mode t res_ty constraintKind exp_kind }
+       ; checkExpKind mode t res_ty res_kind exp_kind }
 
   | otherwise
   = do { ctxt' <- tc_hs_context mode ctxt
@@ -9497,7 +9500,7 @@ tcHsTypeLambda
   -> TcTyMode -> HsType GhcRn -> [LHsTyVarBndr () GhcRn] -> LHsType GhcRn
   -> ExpKind -> TcM TcType
 tcHsTypeLambda mb_pre_syn mode src binders0 body0 exp_kind = do
-  enabled <- xoptM LangExt.DependentTypes
+  enabled <- xoptM LangExt.DependentTypes <||> xoptM LangExt.SizedTypes
   unless enabled $ failWithTc TcRnTypeLambdaDisabled
   level <- getThLevel
   case (level, mb_pre_syn) of
@@ -11088,7 +11091,10 @@ tc_hs_context mode ctxt = mapM (tc_lhs_pred mode) (hsc_ctxt $ unLoc ctxt)
 tc_lhs_pred :: TcTyMode -> LHsType GhcRn -> TcM PredType
 tc_lhs_pred mode pred@(L loc _)
   = setSrcSpanA loc $
-    do { pred_ty <- tc_check_lhs_type mode pred constraintKind
+    do { is_size_pred <- is_size_pred_head pred
+       ; let exp_pred_kind | is_size_pred = zeroBitConstraintKind
+                           | otherwise    = constraintKind
+       ; pred_ty <- tc_check_lhs_type mode pred exp_pred_kind
        ; unless (isEmptyNameEnv (mode_indices mode)) $
          do { pred_ty <- liftZonkM $ zonkTcType pred_ty
             ; unless (supported_predicate pred_ty) $
@@ -11096,6 +11102,31 @@ tc_lhs_pred mode pred@(L loc _)
                              (RetainedConstraintType pred_ty) }
        ; pure pred_ty }
   where
+    -- Recognise unboxed zero-bit size predicates (<#), (<=#), SizeSub#, and
+    -- type synonyms expanding to them, without admitting (~#) in source types.
+    is_size_pred_head :: LHsType GhcRn -> TcM Bool
+    is_size_pred_head (L _ hs_ty) = case hs_ty of
+      HsParTy _ inner       -> is_size_pred_head inner
+      HsKindSig _ inner _   -> is_size_pred_head inner
+      HsAppTy _ f _         -> is_size_pred_head f
+      HsAppKindTy _ f _     -> is_size_pred_head f
+      HsOpTy _ _ op _       -> is_size_pred_head op
+      HsForAllTy _ _ body   -> is_size_pred_head body
+      HsQualTy _ _ body     -> is_size_pred_head body
+      HsTyVar _ _ (L _ (WithUserRdr _ nm))
+        | nm `hasKey` sizeLtTyConKey
+          || nm `hasKey` sizeLeTyConKey
+          || nm `hasKey` sizeSubTyConKey
+        -> pure True
+        | otherwise ->
+            tryTcDiscardingErrs (pure False) $ do
+              thing <- tcLookup nm
+              case tcTyThingTyCon_maybe thing of
+                Just tc
+                  | Just rhs <- synTyConRhs_maybe tc
+                  -> pure (isSizeEvidencePredTy rhs)
+                _ -> pure False
+      _ -> pure False
     -- Check native components hidden by constraint-tuple synonyms too.
     supported_predicate :: PredType -> Bool
     supported_predicate ty

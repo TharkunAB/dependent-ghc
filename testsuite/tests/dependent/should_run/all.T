@@ -496,6 +496,63 @@ test('CorePrepRetainedCoerceArgO2',
      [only_ways(['normal']), extra_files(['CorePrepRetainedCoerceArg.hs']),
       use_specs({'stdout': 'CorePrepRetainedCoerceArg.stdout'})],
      multimod_compile_and_run, ['CorePrepRetainedCoerceArg', '-O2 -dcore-lint -dstg-lint'])
+
+test('SizedMergeSort', [only_ways(['normal'])], compile_and_run,
+     ['-O0 -dcore-lint -dstg-lint -dcmm-lint -package ghc-experimental'])
+test('SizedMergeSortO2',
+     [only_ways(['normal']), extra_files(['SizedMergeSort.hs']),
+      use_specs({'stdout': 'SizedMergeSort.stdout'})],
+     multimod_compile_and_run,
+     ['SizedMergeSort', '-O2 -dcore-lint -dstg-lint -dcmm-lint -package ghc-experimental'])
+test('SizedRoseTree', [only_ways(['normal'])], compile_and_run,
+     ['-O0 -dcore-lint -dstg-lint -dcmm-lint -package ghc-experimental'])
+test('SizedRoseTreeO2',
+     [only_ways(['normal']), extra_files(['SizedRoseTree.hs']),
+      use_specs({'stdout': 'SizedRoseTree.stdout'})],
+     multimod_compile_and_run,
+     ['SizedRoseTree', '-O2 -dcore-lint -dstg-lint -dcmm-lint -package ghc-experimental'])
+test('SizedFibs', [only_ways(['normal'])], compile_and_run,
+     ['-O0 -dcore-lint -dstg-lint -dcmm-lint -package ghc-experimental'])
+test('SizedFibsO2',
+     [only_ways(['normal']), extra_files(['SizedFibs.hs']),
+      use_specs({'stdout': 'SizedFibs.stdout'})],
+     multimod_compile_and_run,
+     ['SizedFibs', '-O2 -dcore-lint -dstg-lint -dcmm-lint -package ghc-experimental'])
+test('SizedFilterStep', [only_ways(['normal'])], compile_and_run,
+     ['-O0 -dcore-lint -dstg-lint -dcmm-lint -package ghc-experimental'])
+test('SizedFilterStepO2',
+     [only_ways(['normal']), extra_files(['SizedFilterStep.hs']),
+      use_specs({'stdout': 'SizedFilterStep.stdout'})],
+     multimod_compile_and_run,
+     ['SizedFilterStep', '-O2 -dcore-lint -dstg-lint -dcmm-lint -package ghc-experimental'])
+test('SizedSubtyping', [only_ways(['normal'])], compile_and_run,
+     ['-O0 -dcore-lint -dstg-lint -dcmm-lint -Werror=incomplete-patterns -package ghc-experimental'])
+test('SizedSubtypingO2',
+     [only_ways(['normal']), extra_files(['SizedSubtyping.hs']),
+      use_specs({'stdout': 'SizedSubtyping.stdout'})],
+     multimod_compile_and_run,
+     ['SizedSubtyping', '-O2 -dcore-lint -dstg-lint -dcmm-lint -Werror=incomplete-patterns -package ghc-experimental'])
+test('SizedImplicitSub', [only_ways(['normal'])], compile_and_run,
+     ['-O0 -dcore-lint -dstg-lint -dcmm-lint -package ghc-experimental'])
+test('SizedImplicitSubO2',
+     [only_ways(['normal']), extra_files(['SizedImplicitSub.hs']),
+      use_specs({'stdout': 'SizedImplicitSub.stdout'})],
+     multimod_compile_and_run,
+     ['SizedImplicitSub', '-O2 -dcore-lint -dstg-lint -dcmm-lint -package ghc-experimental'])
+test('SizedExtInductive', [only_ways(['normal'])], compile_and_run,
+     ['-O0 -dcore-lint -dstg-lint -dcmm-lint -Werror=incomplete-patterns -package ghc-experimental'])
+test('SizedExtInductiveO2',
+     [only_ways(['normal']), extra_files(['SizedExtInductive.hs']),
+      use_specs({'stdout': 'SizedExtInductive.stdout'})],
+     multimod_compile_and_run,
+     ['SizedExtInductive', '-O2 -dcore-lint -dstg-lint -dcmm-lint -Werror=incomplete-patterns -package ghc-experimental'])
+test('SizedExtCoinductive', [only_ways(['normal'])], compile_and_run,
+     ['-O0 -dcore-lint -dstg-lint -dcmm-lint -package ghc-experimental'])
+test('SizedExtCoinductiveO2',
+     [only_ways(['normal']), extra_files(['SizedExtCoinductive.hs']),
+      use_specs({'stdout': 'SizedExtCoinductive.stdout'})],
+     multimod_compile_and_run,
+     ['SizedExtCoinductive', '-O2 -dcore-lint -dstg-lint -dcmm-lint -package ghc-experimental'])
 test('CastCoercionArgLint',
      [req_host_target_ghc, extra_run_opts(f'"{config.libdir}"'), only_ways(['normal'])],
      compile_and_run, ['-package ghc'])

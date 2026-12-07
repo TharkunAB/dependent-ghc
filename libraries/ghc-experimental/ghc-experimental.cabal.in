@@ -43,6 +43,7 @@ library
       GHC.RTS.Flags.Experimental
       GHC.Sigma
       GHC.Sigma.Projection
+      GHC.Size
       GHC.Stack.Annotation.Experimental
       GHC.Stack.Decode.Experimental
       GHC.Stats.Experimental

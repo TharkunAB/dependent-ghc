@@ -860,6 +860,7 @@ data Token
   | ITterminating_prag  SourceText
   | ITtotal_prag        SourceText
   | ITpartial_prag      SourceText
+  | ITcoinductive_prag  SourceText
   | ITtrusted_prag      SourceText
   | ITunpack_prag       SourceText
   | ITnounpack_prag     SourceText
@@ -2854,6 +2855,7 @@ data ExtBits
   | ViewPatternsBit
   | RequiredTypeArgumentsBit
   | DependentTypesBit
+  | SizedTypesBit
   | ClassMethodHeadersBit
   | MultilineStringsBit
   | LevelImportsBit
@@ -2942,6 +2944,7 @@ mkParserOpts extensionFlags diag_opts
       .|. ViewPatternsBit             `xoptBit` LangExt.ViewPatterns
       .|. RequiredTypeArgumentsBit    `xoptBit` LangExt.RequiredTypeArguments
       .|. DependentTypesBit `xoptBit` LangExt.DependentTypes
+      .|. SizedTypesBit               `xoptBit` LangExt.SizedTypes
       .|. ClassMethodHeadersBit       `xoptBit` LangExt.ClassMethodHeaders
       .|. MultilineStringsBit         `xoptBit` LangExt.MultilineStrings
       .|. LevelImportsBit             `xoptBit` LangExt.ExplicitLevelImports
@@ -3571,16 +3574,18 @@ dependentPrags = Map.fromList [
      ("terminating", fstrtoken (\s -> ITterminating_prag (SourceText s))),
      ("total",       fstrtoken (\s -> ITtotal_prag (SourceText s))),
      ("partial",     fstrtoken (\s -> ITpartial_prag (SourceText s))),
+     ("coinductive", fstrtoken (\s -> ITcoinductive_prag (SourceText s))),
      ("trusted",     fstrtoken (\s -> ITtrusted_prag (SourceText s)))
      ]
 
 {- Note [Pragmas of DependentTypes]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-The pragmas {-# TERMINATING f #-}, {-# TOTAL f #-}, {-# PARTIAL f #-}, and
-{-# TRUSTED ... #-} belong to DependentTypes. The lexer knows them only when
-DependentTypesBit is set. Without DependentTypes, these pragmas are unknown,
-as in stock GHC: warn_unknown_prag warns about them under
--Wunrecognised-pragmas, and GHC ignores them.
+The pragmas {-# TERMINATING f #-}, {-# TOTAL f #-}, {-# PARTIAL f #-},
+{-# COINDUCTIVE T #-}, and {-# TRUSTED ... #-} belong to DependentTypes and
+SizedTypes. The lexer knows them only when DependentTypesBit or SizedTypesBit
+is set. Without either extension, these pragmas are unknown, as in stock GHC:
+warn_unknown_prag warns about them under -Wunrecognised-pragmas, and GHC
+ignores them.
 -}
 
 twoWordPrags = Map.fromList [
@@ -3600,11 +3605,12 @@ dispatch_pragmas prags span buf len buf2 =
     Just found -> found span buf len buf2
     Nothing -> lexError LexUnknownPragma
 
--- | A pragma of 'dependentPrags', when DependentTypes is on.
+-- | A pragma of 'dependentPrags', when DependentTypes or SizedTypes is on.
 -- See Note [Pragmas of DependentTypes].
 known_dependent_pragma :: Map String Action -> AlexAccPred ExtsBitmap
 known_dependent_pragma prags bits a b c
- = xtest DependentTypesBit bits && known_pragma prags bits a b c
+ = (xtest DependentTypesBit bits || xtest SizedTypesBit bits)
+   && known_pragma prags bits a b c
 
 known_pragma :: Map String Action -> AlexAccPred ExtsBitmap
 known_pragma prags _ (AI _ startbuf) _ (AI _ curbuf)

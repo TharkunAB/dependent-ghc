@@ -90,7 +90,7 @@ import GHC.Core.Reduction
 import GHC.Core.TyCon
 import GHC.Core.Multiplicity
 
-import GHC.Builtin.KnownKeys ( makeStaticKey, unsafeEqualityProofIdKey, unsafeReflDataConKey )
+import GHC.Builtin.KnownKeys ( isSizeEvidenceIdKey, isSizeLoweredPrimIdKey, makeStaticKey, unsafeEqualityProofIdKey, unsafeReflDataConKey )
 import GHC.Builtin.PrimOps
 import GHC.Builtin.WiredIn.Types (unmatchableDataConTy)
 
@@ -2635,6 +2635,10 @@ app_ok fun_ok primop_ok fun val_args
          -- See (U12) of Note [Implementing unsafeCoerce]
          | fun `hasKey` unsafeEqualityProofIdKey -> True
 
+         -- Pure zero-bit size evidence combinators always terminate without
+         -- allocating or throwing exceptions.
+         | isSizeEvidenceIdKey (getUnique fun) -> args_ok
+
          | otherwise -> False
              -- NB: even in the nullary case, do /not/ check
              --     for evaluated-ness of the fun;
@@ -2719,6 +2723,9 @@ cantEtaReduceFun fun
     || isJust (idCbvMarks_maybe fun) -- (W)
        -- Don't undersaturate StrictWorkerIds.
        -- See Note [CBV Function Ids: overview] in GHC.Types.Id.Info.
+
+    || isSizeLoweredPrimIdKey (getUnique fun)
+       -- Don't undersaturate coerceSize#, delay#, or force#, which are lowered in CoreToStg.
 
 {- Note [exprOkForSpeculation]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~

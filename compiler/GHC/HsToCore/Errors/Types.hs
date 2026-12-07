@@ -219,6 +219,7 @@ data ThRejectionReason
   | ThTerminatingPragmas
   | ThTotalPragmas
   | ThPartialPragmas
+  | ThCoinductivePragmas
   | ThTrustedPragmas
   | ThNoUserInline
   | ThExoticFormOfType !(HsType GhcRn)

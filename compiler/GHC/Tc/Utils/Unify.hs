@@ -118,7 +118,9 @@ import GHC.Core.Reduction
 
 import qualified GHC.LanguageExtensions as LangExt
 
+import GHC.Builtin.WiredIn.Size ( isAnySizeKind, isDelayedTyCon, mkSizeSubPred )
 import GHC.Builtin.WiredIn.Types
+import GHC.Core.Size ( expandClosedPure, freshSizeTyVar )
 import GHC.Types.Name
 import GHC.Unit.Module ( moduleName, mkModuleName )
 import GHC.Types.Name.Set ( extendNameSet )
@@ -1784,10 +1786,17 @@ tcSubTypeApp rn_expr tc_fun app_res_rho (Check exp_rho)
           Nothing -> case ds_flag of
             Shallow -- No deep subsumption
               -- app_res_rho and exp_rho are both rho-types,
-              -- so with simple subsumption we can unify them.
-              -- See Note [Retained domains after instantiation].
-              -> mkWpCastN <$> unify_retained_rho (unifyExprType rn_expr)
-                               app_res_rho exp_rho
+              -- so with simple subsumption we can try rigid-size subtyping
+              -- before falling back to unification.
+              -- See Note [Rigid-size implicit subtyping] and
+              -- Note [Retained domains after instantiation].
+              -> do { mb_size <- tcTryRigidSizeSub (unifyExprType rn_expr)
+                                   (exprCtOrigin rn_expr) app_res_rho exp_rho
+                    ; case mb_size of
+                        Just size_wrap -> return size_wrap
+                        Nothing ->
+                          mkWpCastN <$> unify_retained_rho (unifyExprType rn_expr)
+                                          app_res_rho exp_rho }
 
             Deep ds_depth -- Deep subsumption is ON
               -- Even though both app_res_rho and res_ty are rho-types,
@@ -2164,7 +2173,11 @@ tc_sub_type_shallow unify inst_orig ty_actual sk_rho
                          (applyTypeToArgs rho_a' [Core.Var b])
                          (applyTypeToArgs sk_rho' [Core.Var b])
                    ; return (WpRetainedFun True b sub_w) }
-             | otherwise -> mkWpCastN <$> unify_retained_rho unify rho_a sk_rho
+             | otherwise -> do { mb_size <- tcTryRigidSizeSub unify inst_orig rho_a sk_rho
+                               ; case mb_size of
+                                   Just size_wrap -> return size_wrap
+                                   Nothing ->
+                                     mkWpCastN <$> unify_retained_rho unify rho_a sk_rho }
        ; return (result_wrap <.> wrap) }
 
 {- Note [Retained domains after instantiation]
@@ -2833,8 +2846,11 @@ tc_sub_type_deep fun_pos@(tc_fun, pos) ds_depth unify inst_orig ctxt ty_actual t
     -- Otherwise, revert to unification.
     go1 ty_a ty_e = just_unify ty_a ty_e
 
-    just_unify ty_a ty_e = do { cow <- unify ty_a ty_e
-                              ; return (mkWpCastN cow) }
+    just_unify ty_a ty_e = do { mb_size <- tcTryRigidSizeSub unify inst_orig ty_a ty_e
+                              ; case mb_size of
+                                  Just size_wrap -> return size_wrap
+                                  Nothing -> do { cow <- unify ty_a ty_e
+                                                ; return (mkWpCastN cow) } }
 
     -- FunTy/FunTy case: this is where we insert any necessary eta-expansions.
     instantiate_actual ty_a ty_e
@@ -3011,6 +3027,7 @@ getWpCo_maybe WpHole            ty = Just (mkRepReflCo ty)
 getWpCo_maybe (WpCast co)       _  = Just co
 getWpCo_maybe (WpSubType w)     ty = getWpCo_maybe w ty
 getWpCo_maybe (WpExistsPack {}) _  = Nothing
+getWpCo_maybe (WpSizeCoerce {}) _  = Nothing
 getWpCo_maybe _                 _  = Nothing
 
 -----------------------
@@ -6863,6 +6880,185 @@ isPredicativeExistsTy _ = False
 -- | Right-instantiate leading implicit existential binders on the expected
 -- type into 'WpExistsPack' wrappers when the actual type is a payload rather
 -- than an implicit existential package.
+{- Note [Rigid-size implicit subtyping]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+Under @-XSizedTypes@, term subsumption ('tcSubTypeApp', 'tc_sub_type_shallow',
+and the leaf unification of 'tc_sub_type_deep') checks whether @actual@ and
+@expected@ share the same structural shape modulo rigid @Size@ arguments:
+
+  * Sized algebraic datatypes (for example, @SList j a@ vs. @SList i a@, or
+    @Stream i a@ vs. @Stream j a@).
+  * @Delayed i f@ vs. @Delayed j g@.
+  * Visible function arrows @a1 -> b1@ vs. @a2 -> b2@ (contravariant domain,
+    covariant codomain).
+
+When all @Size@ subterms in both types are rigid (no unsolved flexible @Size@
+meta-variables) and at least one rigid size position differs,
+'tcTryRigidSizeSub' unifies the matching non-size payload subterms, emits a
+directional Wanted @SizeSub# actual' expected'@ constraint, and returns
+@WpSizeCoerce rep actual' expected' ev@. Desugaring lowers @WpSizeCoerce@ to
+@coerceSize# \@rep \@actual' \@expected' ev@, which Core Lint checks, the
+Simplifier fuses, and @CoreToStg@ erases to the identity.
+
+Key guards:
+  1. Zero cost when @-XSizedTypes@ is disabled or neither type mentions a
+     sized 'TyCon' or 'Delayed'.
+  2. Skipped under 'AmbiguityCheckOrigin'.
+  3. Flexible @Size@ meta-variables bypass this path and unify ordinarily
+     (flexible size-meta solving is deferred to a later phase).
+  4. Directional subtyping runs only during term subsumption, never in
+     nominal equality (~) or representational 'Coercible'.
+-}
+
+-- | Attempt rigid-size directional subtyping (@SizeSub#@) between two
+-- rho-types under @-XSizedTypes@. Returns 'Nothing' to fall back to ordinary
+-- unification whenever @-XSizedTypes@ is off, either type contains unsolved
+-- flexible @Size@ meta-variables, or the types do not share a compatible
+-- rigid-size shape.
+tcTryRigidSizeSub
+  :: (TcType -> TcType -> TcM TcCoercionN)
+  -> CtOrigin
+  -> TcRhoType   -- ^ Actual type
+  -> TcRhoType   -- ^ Expected type
+  -> TcM (Maybe HsWrapper)
+tcTryRigidSizeSub _ AmbiguityCheckOrigin {} _ _ = return Nothing
+tcTryRigidSizeSub unify inst_orig actual0 expected0 = do
+  sized_on <- xoptM LangExt.SizedTypes
+  if not sized_on
+    then return Nothing
+    else do
+      actual   <- liftZonkM (zonkTcType actual0)
+      expected <- liftZonkM (zonkTcType expected0)
+      if actual `tcEqType` expected
+         || not (mentionsSizedOrDelayed actual && mentionsSizedOrDelayed expected)
+         || hasFlexiSizeMeta actual
+         || hasFlexiSizeMeta expected
+        then return Nothing
+        else case matchRigidSizeShape actual expected of
+          Just (True, eq_pairs) -> do
+            forM_ eq_pairs $ \(l, r) -> void (unify l r)
+            actual'   <- liftZonkM (zonkTcType actual)
+            expected' <- liftZonkM (zonkTcType expected)
+            if actual' `tcEqType` expected'
+              then return (Just idHsWrapper)
+              else if hasFlexiSizeMeta actual' || hasFlexiSizeMeta expected'
+                then return Nothing
+                else case (kindRep_maybe (typeKind actual'), kindRep_maybe (typeKind expected')) of
+                  (Just rep1, Just rep2)
+                    | isTypeLikeKind (typeKind actual')
+                    , isTypeLikeKind (typeKind expected')
+                    , rep1 `tcEqType` rep2 -> do
+                        let pred_ty = mkSizeSubPred rep1 actual' expected'
+                        ev <- emitWantedEvVar inst_orig pred_ty
+                        return (Just (mkWpSizeCoerce rep1 actual' expected' (EvExpr (evId ev))))
+                  _ -> return Nothing
+          _ -> return Nothing
+  where
+    mentionsSizedOrDelayed :: TcType -> Bool
+    mentionsSizedOrDelayed ty0 = case coreFullView ty0 of
+      TyConApp tc args ->
+        isDelayedTyCon tc
+          || (isAlgTyCon tc && not (null (tyConSizeVariances tc)))
+          || any mentionsSizedOrDelayed args
+      FunTy _ _ _ a b -> mentionsSizedOrDelayed a || mentionsSizedOrDelayed b
+      _               -> False
+
+    hasFlexiSizeMeta :: TcType -> Bool
+    hasFlexiSizeMeta ty =
+      any (\tv -> isMetaTyVar tv && isAnySizeKind (tyVarKind tv))
+          (nonDetEltsUniqSet (tyCoVarsOfType ty))
+
+    obviouslyIncompatible :: TcType -> TcType -> Bool
+    obviouslyIncompatible t1_raw t2_raw =
+      case (coreFullView t1_raw, coreFullView t2_raw) of
+        (TyConApp tc1 args1, TyConApp tc2 args2)
+          | isGenerativeTyCon tc1 Nominal
+          , isGenerativeTyCon tc2 Nominal ->
+              tc1 /= tc2
+                || not (equalLength args1 args2)
+                || any (uncurry obviouslyIncompatible) (zip args1 args2)
+        (FunTy {}, TyConApp tc2 _) | isGenerativeTyCon tc2 Nominal -> True
+        (TyConApp tc1 _, FunTy {}) | isGenerativeTyCon tc1 Nominal -> True
+        (FunTy _ _ _ a1 b1, FunTy _ _ _ a2 b2) ->
+          obviouslyIncompatible a1 a2 || obviouslyIncompatible b1 b2
+        (LitTy l1, LitTy l2) -> l1 /= l2
+        _ -> False
+
+    -- Match two types modulo rigid Size arguments.
+    -- Returns Just (has_size_diff, non_size_eq_pairs).
+    matchRigidSizeShape :: TcType -> TcType -> Maybe (Bool, [(TcType, TcType)])
+    matchRigidSizeShape t1_raw t2_raw
+      | t1 `tcEqType` t2 = Just (False, [])
+      | otherwise = case (t1, t2) of
+          (TyConApp tc1 args1, TyConApp tc2 args2)
+            | isDelayedTyCon tc1
+            , isDelayedTyCon tc2
+            , [k1, i, f] <- args1
+            , [k2, j, g] <- args2
+            , k1 `tcEqType` k2
+            , isAnySizeKind k1 ->
+                let size_diff = not (i `tcEqType` j)
+                in if f `tcEqType` g
+                     then Just (size_diff, [])
+                     else let avoid = tyCoVarsOfType i `unionVarSet` tyCoVarsOfType j
+                                        `unionVarSet` tyCoVarsOfType f `unionVarSet` tyCoVarsOfType g
+                              k_tv  = freshSizeTyVar avoid
+                              k_ty  = mkTyVarTy k_tv
+                              fk0   = mkAppTy f k_ty
+                              gk0   = mkAppTy g k_ty
+                              fk'   = expandClosedPure 8 fk0
+                              gk'   = expandClosedPure 8 gk0
+                              reduced = not (fk' `tcEqType` fk0) || not (gk' `tcEqType` gk0)
+                          in case matchRigidSizeShape fk' gk' of
+                               Just (body_diff, eqs)
+                                 | all (\(l, r) -> not (k_tv `elemVarSet` tyCoVarsOfType l
+                                                     || k_tv `elemVarSet` tyCoVarsOfType r)) eqs ->
+                                     Just (size_diff || body_diff || reduced, eqs)
+                               _ -> Nothing
+
+            | tc1 == tc2
+            , isAlgTyCon tc1
+            , not (null (tyConSizeVariances tc1))
+            , equalLength args1 args2 ->
+                let tc_tvs = tyConTyVars tc1
+                    (s_diffs, non_s) = split_args tc_tvs args1 args2
+                in if any (uncurry obviouslyIncompatible) non_s
+                     then Nothing
+                     else Just ( or s_diffs
+                               , [ p | p@(a1, a2) <- non_s, not (a1 `tcEqType` a2) ] )
+
+          (FunTy af1 ma1 m1 a1 b1, FunTy af2 ma2 m2 a2 b2)
+            | isVisibleFunArg af1
+            , isVisibleFunArg af2
+            , ma1 `tcEqType` ma2
+            , ma1 `tcEqType` unmatchableDataConTy
+            , typeKind a1 `tcEqType` typeKind a2
+            , typeKind b1 `tcEqType` typeKind b2 ->
+                let m_eqs = [ (m1, m2) | not (m1 `tcEqType` m2) ]
+                in if any (uncurry obviouslyIncompatible) m_eqs
+                     then Nothing
+                     else do
+                       (d_diff, d_eqs) <- matchRigidSizeShape a2 a1
+                       (c_diff, c_eqs) <- matchRigidSizeShape b1 b2
+                       pure (d_diff || c_diff, m_eqs ++ d_eqs ++ c_eqs)
+
+          _ | not (mentionsSizedOrDelayed t1)
+            , not (mentionsSizedOrDelayed t2)
+            , not (obviouslyIncompatible t1 t2) ->
+                Just (False, [(t1, t2)])
+            | otherwise -> Nothing
+      where
+        t1 = coreFullView t1_raw
+        t2 = coreFullView t2_raw
+
+        split_args (tv:tvs) (a1:as1) (a2:as2) =
+          let (ds, ps) = split_args tvs as1 as2
+          in if isAnySizeKind (tyVarKind tv)
+               then (not (a1 `tcEqType` a2) : ds, ps)
+               else (ds, (a1, a2) : ps)
+        split_args [] as1 as2 = ([], zip as1 as2)
+        split_args _  _   _   = ([], [])
+
 -- See Note [Introducing an implicit existential].
 tcSubTypeImplicitExists
   :: (Maybe (HsExpr GhcTc), Position p)

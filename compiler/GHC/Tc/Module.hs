@@ -124,7 +124,9 @@ import GHC.Iface.Env     ( externaliseName )
 import GHC.Iface.Load
 
 import GHC.Builtin.WiredIn.Types ( mkListTy, anyTypeOfKind, manyDataConTy, matchableDataConTy, unmatchableDataConTy )
-import GHC.Builtin.Modules( mAIN_NAME, gHC_PRIM, rOOT_MAIN, isWiredInOnlyModule )
+import GHC.Builtin.Modules( mAIN_NAME, gHC_PRIM, gHC_INTERNAL_SIZE, rOOT_MAIN, isWiredInOnlyModule )
+import GHC.Builtin.WiredIn.Size( extSizeTy, isCloseCoId )
+import GHC.Core.Size( CloseCoFailure(..), checkCloseCoTarget )
 import GHC.Builtin.KnownKeys
 import GHC.Builtin.KnownOccs
 import GHC.Builtin
@@ -723,6 +725,7 @@ tcRnSrcDecls explicit_mod_hdr export_ies decls
       ; tcg_env' <- setGblEnv tcg_env' $ do
           checkClosedCallLocalRules tcg_env'
           checkSourceMethodUses tcg_env'
+          checkCloseCoUses tcg_env'
           checkAndInstallSourceProofs tcg_env'
       ; failIfErrsM
       ; tables_enabled <- xoptM LangExt.DependentTypes
@@ -1323,6 +1326,10 @@ tc_rn_src_decls ds
                                       captureTopConstraints $
                                       tcTopSrcDecls demands rn_decls
 
+      ; restoreEnvs (tcg_env, tcl_env) $ do
+          checkCoinductiveDatatypes (hs_tyclds rn_decls)
+          checkSizedDatatypes (hs_tyclds rn_decls)
+
         -- If there is no splice, we're nearly done
       ; restoreEnvs (tcg_env, tcl_env) $
         case group_tail of
@@ -1393,6 +1400,8 @@ tcRnHsBootDecls boot_or_sig decls
         ; (tcg_env, inst_infos, _th_bndrs, _deriv_binds, _)
              <- tcTyClsInstDecls (DeriveAll []) tycl_decls deriv_decls def_decls val_binds
         ; setGblEnv tcg_env     $ do {
+        ; checkCoinductiveDatatypes tycl_decls
+        ; checkSizedDatatypes tycl_decls
 
         -- Emit (signatures for) Typeable bindings
         ; tcg_env <- mkTypeableBinds
@@ -1888,6 +1897,7 @@ checkBootTyCon boot_or_sig tc1 tc2
   -- See Note [Synonyms implement abstract data]
   | Hsig <- boot_or_sig -- don't support for hs-boot yet
   , isAbstractTyCon tc1
+  , not (isCoinductiveTyCon tc1)
   , Just (tvs, ty) <- synTyConDefn_maybe tc2
   = checkSynAbsData tc1 tc2 tvs ty
 
@@ -1910,7 +1920,11 @@ checkBootTyCon boot_or_sig tc1 tc2
      ; let rhs1 = algTyConRhs tc1
            rhs2 = algTyConRhs tc2
      ; embedErrs (TyConMismatchedData rhs1 rhs2) $
-  do { check (liftEq (eqTypeX env)
+  do { check (tyConFixpoint tc1 == tyConFixpoint tc2)
+             (MismatchedDataFixpoint (tyConFixpoint tc1) (tyConFixpoint tc2))
+     ; check (isAbstractTyCon tc1 || tyConSizeVariances tc1 == tyConSizeVariances tc2)
+             (MismatchedSizeVariances (tyConSizeVariances tc1) (tyConSizeVariances tc2))
+     ; check (liftEq (eqTypeX env)
                      (tyConStupidTheta tc1) (tyConStupidTheta tc2))
                       MismatchedDatatypeContexts
      ; compatAlgRhs rhs1 rhs2 } }
@@ -6429,6 +6443,72 @@ getRenamedStuff tc_result
                     , tcg_rn_exports tc_result, doc_hdr, name_hdr ))
          (tcg_rn_decls tc_result)
   where (doc_hdr, name_hdr) = tcg_hdr_info tc_result
+
+-- | Verify every zonked call to @closeCo@ / @closeCo#@ in the module:
+-- the target family @c :: ExtSize %U -> Type@ must reduce to a concrete,
+-- non-trusted @CoinductiveData@ application whose @ExtSize@ parameter occurs
+-- directly in a contravariant or irrelevant slot.
+checkCloseCoUses :: TcGblEnv -> TcM ()
+checkCloseCoUses tcg_env
+  | tcg_mod tcg_env == gHC_INTERNAL_SIZE = return ()
+  | otherwise = do
+      let uses = collectCloseCoUses (tcg_binds tcg_env)
+      unless (null uses) $ do
+        fam_envs <- tcGetFamInstEnvs
+        forM_ uses $ \(sp, mb_c_ty) -> case mb_c_ty of
+          Nothing ->
+            addErrAt sp (TcRnInvalidCloseCo Nothing (CloseCoNotCoinductiveApp extSizeTy))
+          Just c_ty ->
+            case checkCloseCoTarget (Just fam_envs) c_ty of
+              Right ()         -> pure ()
+              Left fail_reason -> addErrAt sp (TcRnInvalidCloseCo (Just c_ty) fail_reason)
+  where
+    collectCloseCoUses :: Data a => a -> [(SrcSpan, Maybe Type)]
+    collectCloseCoUses x
+      | Just (_ :: Type)       <- cast x = []
+      | Just (_ :: Coercion)   <- cast x = []
+      | Just (_ :: Name)       <- cast x = []
+      | Just (_ :: Id)         <- cast x = []
+      | Just (_ :: SrcSpan)    <- cast x = []
+      | Just (_ :: FastString) <- cast x = []
+      | Just (_ :: HsWrapper)  <- cast x = []
+      | Just (L sp expr :: LHsExpr GhcTc) <- cast x =
+          case peelCloseCo (locA sp) [] expr of
+            Just res -> [res]
+            Nothing  -> concat (gmapQ collectCloseCoUses expr)
+      | Just (expr :: HsExpr GhcTc) <- cast x =
+          case peelCloseCo noSrcSpan [] expr of
+            Just res -> [res]
+            Nothing  -> concat (gmapQ collectCloseCoUses expr)
+      | otherwise = concat (gmapQ collectCloseCoUses x)
+
+    peelCloseCo :: SrcSpan -> [Type] -> HsExpr GhcTc -> Maybe (SrcSpan, Maybe Type)
+    peelCloseCo sp acc (XExpr (WrapExpr w inner)) =
+      peelCloseCo sp (wpTyApps w ++ acc) inner
+    peelCloseCo sp acc (HsAppType ty (L inner_sp inner) _) =
+      let sp' = if isGoodSrcSpan sp then sp else locA inner_sp
+      in peelCloseCo sp' (ty : acc) inner
+    peelCloseCo sp acc (HsPar _ (L inner_sp inner)) =
+      let sp' = if isGoodSrcSpan sp then sp else locA inner_sp
+      in peelCloseCo sp' acc inner
+    peelCloseCo sp acc (HsPragE _ _ (L inner_sp inner)) =
+      let sp' = if isGoodSrcSpan sp then sp else locA inner_sp
+      in peelCloseCo sp' acc inner
+    peelCloseCo sp acc (XExpr (ExpandedThingTc (HSE _ (L inner_sp inner)))) =
+      let sp' = if isGoodSrcSpan sp then sp else locA inner_sp
+      in peelCloseCo sp' acc inner
+    peelCloseCo sp acc (HsVar _ (L vloc v))
+      | isCloseCoId v =
+          let sp' = if isGoodSrcSpan sp then sp else locA vloc
+          in Just (sp', listToMaybe acc)
+    peelCloseCo _ _ _ = Nothing
+
+    wpTyApps :: HsWrapper -> [Type]
+    wpTyApps WpHole            = []
+    wpTyApps (WpTyApp ty)      = [ty]
+    wpTyApps (WpSubType w)     = wpTyApps w
+    wpTyApps (WpCompose w1 w2) = wpTyApps w2 ++ wpTyApps w1
+    wpTyApps _                 = []
 
 runTypecheckerPlugin :: ModSummary -> TcGblEnv -> TcM TcGblEnv
 runTypecheckerPlugin sum gbl_env = do

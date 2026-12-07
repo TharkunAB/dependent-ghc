@@ -87,7 +87,7 @@ import GHC.Types.Var( VarBndr(..), DepFunTyFlag(..), ForAllTyFlag(..), binderVar
 import GHC.Unit.Module
 import GHC.Unit.Module.Warnings
 
-import GHC.Core.TyCon ( Role (..), Injectivity(..), tyConBndrVisForAllTyFlag )
+import GHC.Core.TyCon ( DataFixpoint (..), SizeVariance (..), Role (..), Injectivity(..), tyConBndrVisForAllTyFlag )
 import GHC.Core.DataCon (SrcStrictness(..), SrcUnpackedness(..), interleaveAt)
 import GHC.Core.PatSyn
   ( PatSynLateStep(..), foldPatSynSteps
@@ -228,7 +228,9 @@ data IfaceDecl
                                                 -- GADT syntax
                 ifParent     :: IfaceTyConParent, -- The axiom, for a newtype,
                                                   -- or data/newtype family instance
-                ifAssumedTrusted :: Bool        -- True <=> carries a TRUSTED positivity assumption
+                ifFixpoint   :: !DataFixpoint,    -- Least or greatest fixed-point flavour
+                ifSizeVariances :: [SizeVariance], -- Polarized size variances (empty if unsized)
+                ifAssumedTrusted :: Bool          -- True <=> carries a TRUSTED positivity assumption
     }
 
   | IfaceSynonym { ifName    :: IfaceTopBndr,      -- Type constructor
@@ -1418,15 +1420,18 @@ pprIfaceDecl ss decl@(IfaceData { ifName = tycon, ifCType = ctype,
                                   ifRoles = roles, ifCons = condecls,
                                   ifParent = parent,
                                   ifGadtSyntax = gadt_syntax,
+                                  ifFixpoint = fixpoint,
                                   ifAssumedTrusted = assumed_trusted,
                                   ifBinders = binders })
 
-  | gadt      = vcat [ pp_roles
+  | gadt      = vcat [ pp_fixpoint
+                     , pp_roles
                      , pp_ki_sig
                      , pp_nd <+> pp_lhs <+> pp_kind <+> pp_where
                      , nest 2 (vcat pp_cons)
                      , nest 2 $ ppShowIface ss pp_extra ]
-  | otherwise = vcat [ pp_roles
+  | otherwise = vcat [ pp_fixpoint
+                     , pp_roles
                      , pp_ki_sig
                      , hang (pp_nd <+> pp_lhs) 2 (add_bars pp_cons)
                      , nest 2 $ ppShowIface ss pp_extra ]
@@ -1453,6 +1458,10 @@ pprIfaceDecl ss decl@(IfaceData { ifName = tycon, ifCType = ctype,
                IfDataInstance{}
                           -> text "instance" <+> pp_data_inst_forall
                                              <+> pprIfaceTyConParent parent
+
+    pp_fixpoint = case fixpoint of
+      InductiveData   -> Outputable.empty
+      CoinductiveData -> text "{-# COINDUCTIVE" <+> name_doc <+> text "#-}"
 
     pp_roles
       | is_data_instance = empty
@@ -2365,6 +2374,7 @@ freeNamesTotality tot = mkNameSet (concatMap verdict_names verdicts)
     field_verdicts (DFunSuperField v fs _) = v : concatMap field_verdicts fs
     field_verdicts (DFunParamField _ _)   = []
     verdict_names (VerdictTotal _)                   = []
+    verdict_names (VerdictProductive _)              = []
     verdict_names (VerdictTotalAssuming ta)          = assumptionNames ta
     verdict_names (VerdictTotalPendingBoot _ ta bs)  = assumptionNames ta ++ bs
     verdict_names (VerdictNotTotal _ (Just n)) = [n]
@@ -2717,8 +2727,19 @@ instance Binary IfaceDecl where
           _                 -> put_ bh tot
         -- See Note [Lazy deserialization of IfaceId]
 
-    put_ bh (IfaceData a1 a10 a2 a11 a3 a4 a5 a6 a7 a8 a9 assumed_trusted) = do
-        putByte bh (if assumed_trusted then 20 else 2)
+    put_ bh (IfaceData a1 a10 a2 a11 a3 a4 a5 a6 a7 a8 a9 fp svs assumed_trusted) = do
+        -- Tag 2 encodes ordinary inductive, unsized, non-trusted datatypes with
+        -- zero extra bytes. Tags 20..26 encode combinations of (fp, non-empty svs,
+        -- assumed_trusted).
+        putByte bh (case (fp, null svs, assumed_trusted) of
+                      (InductiveData,   True,  False) -> 2
+                      (InductiveData,   True,  True)  -> 20
+                      (CoinductiveData, True,  False) -> 21
+                      (InductiveData,   False, False) -> 22
+                      (CoinductiveData, False, False) -> 23
+                      (CoinductiveData, True,  True)  -> 24
+                      (InductiveData,   False, True)  -> 25
+                      (CoinductiveData, False, True)  -> 26)
         putIfaceTopBndr bh a1
         put_ bh a2
         put_ bh a3
@@ -2730,6 +2751,7 @@ instance Binary IfaceDecl where
         put_ bh a9
         put_ bh a10
         put_ bh a11
+        unless (null svs) (put_ bh svs)
 
     put_ bh (IfaceSynonym a1 a6 a2 a3 a4 a5 deps) = do
         putSourceProofTag bh deps 3 9 13
@@ -2835,8 +2857,14 @@ instance Binary IfaceDecl where
             17 -> get_id (getLegacySourceProofRules bh) (get bh)
             18 -> get_id (get bh) (get bh)
             1 -> error "Binary.get(TyClDecl): ForeignType"
-            2 -> get_data False
-            20 -> get_data True
+            2  -> get_data InductiveData False False
+            20 -> get_data InductiveData False True
+            21 -> get_data CoinductiveData False False
+            22 -> get_data InductiveData True False
+            23 -> get_data CoinductiveData True False
+            24 -> get_data CoinductiveData False True
+            25 -> get_data InductiveData True True
+            26 -> get_data CoinductiveData True True
             3 -> get_synonym (pure [])
             9 -> get_synonym (getLegacySourceProofRules bh)
             13 -> get_synonym (get bh)
@@ -2892,7 +2920,7 @@ instance Binary IfaceDecl where
                         ifBody = IfAbstractClass })
             _ -> panic (unwords ["Unknown IfaceDecl tag:", show h])
       where
-        get_data assumed_trusted = do
+        get_data fp has_svs assumed_trusted = do
           a1  <- getIfaceTopBndr bh
           a2  <- get bh
           a3  <- get bh
@@ -2904,7 +2932,8 @@ instance Binary IfaceDecl where
           a9  <- get bh
           a10 <- get bh
           a11 <- get bh
-          return (IfaceData a1 a10 a2 a11 a3 a4 a5 a6 a7 a8 a9 assumed_trusted)
+          svs <- if has_svs then get bh else pure []
+          return (IfaceData a1 a10 a2 a11 a3 a4 a5 a6 a7 a8 a9 fp svs assumed_trusted)
 
         get_pat_syn get_groups = do
           a1 <- getIfaceTopBndr bh
@@ -3814,10 +3843,10 @@ instance NFData IfaceDecl where
     IfaceId f1 f2 f3 f4 deps tot ->
       rnf f1 `seq` rnf f2 `seq` rnf f3 `seq` rnf f4 `seq` rnf deps `seq` rnf tot
 
-    IfaceData f1 f2 f3 f4 f5 f6 f7 f8 f9 f10 f11 f12 ->
+    IfaceData f1 f2 f3 f4 f5 f6 f7 f8 f9 f10 f11 f12 f13 f14 ->
       rnf f1 `seq` rnf f2 `seq` rnf f3 `seq` rnf f4 `seq` rnf f5 `seq`
       rnf f6 `seq` rnf f7 `seq` rnf f8 `seq` rnf f9 `seq` rnf f10 `seq`
-      rnf f11 `seq` rnf f12
+      rnf f11 `seq` rnf f12 `seq` rnf f13 `seq` rnf f14
 
     IfaceSynonym f1 f2 f3 f4 f5 f6 deps ->
       rnf f1 `seq` rnf f2 `seq` rnf f3 `seq` rnf f4 `seq` rnf f5 `seq` rnf f6 `seq` rnf deps

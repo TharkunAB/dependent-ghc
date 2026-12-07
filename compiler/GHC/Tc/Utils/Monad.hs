@@ -369,6 +369,8 @@ initTcGblEnv hsc_env hsc_src keep_rn_syntax mod loc =
      ; terminating_var      <- newIORef emptyNameSet
      ; total_var            <- newIORef emptyNameSet
      ; partial_var          <- newIORef emptyNameSet
+     ; coinductive_var      <- newIORef emptyNameEnv
+     ; coinductive_chk_var  <- newIORef emptyNameSet
      ; trusted_var          <- newIORef emptyNameSet
      ; trusted_tcs_var      <- newIORef emptyNameSet
      ; th_var               <- newIORef False
@@ -449,6 +451,8 @@ initTcGblEnv hsc_env hsc_src keep_rn_syntax mod loc =
           , tcg_terminating         = terminating_var
           , tcg_total               = total_var
           , tcg_partial             = partial_var
+          , tcg_coinductive         = coinductive_var
+          , tcg_coinductive_checked = coinductive_chk_var
           , tcg_module_trusted      = Nothing
           , tcg_trusted             = trusted_var
           , tcg_trusted_tcs         = trusted_tcs_var
@@ -816,7 +820,9 @@ xoptM flag = xopt flag <$> getDynFlags
 -- extension's TypeFamilies and printing implications to umbrella modules.
 unsaturatedTypeFamiliesEnabled :: TcM Bool
 unsaturatedTypeFamiliesEnabled =
-  xoptM LangExt.UnsaturatedTypeFamilies <||> xoptM LangExt.DependentTypes
+  xoptM LangExt.UnsaturatedTypeFamilies
+    <||> xoptM LangExt.DependentTypes
+    <||> xoptM LangExt.SizedTypes
 
 doptM :: DumpFlag -> TcRnIf gbl lcl Bool
 doptM flag = do

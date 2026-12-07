@@ -11128,6 +11128,7 @@ qlMonoHsWrapper (WpCompose w1 w2)   = qlMonoHsWrapper w1 >> qlMonoHsWrapper w2
 qlMonoHsWrapper (WpTyApp ty)        = qlMonoTcType ty
 qlMonoHsWrapper (WpExistsPack s w)  = qlMonoTcType s >> qlMonoTcType w
 qlMonoHsWrapper (WpQualifiedPack s _) = qlMonoTcType s
+qlMonoHsWrapper (WpSizeCoerce r a e _) = qlMonoTcType r >> qlMonoTcType a >> qlMonoTcType e
 qlMonoHsWrapper _                   = return ()
 
 -- | Check the type arguments that Quick Look will monomorphise.
@@ -11141,6 +11142,7 @@ rejectNativeQLInstArgs = mapM_ check_arg
     check_wrap (WpTyApp ty)            = rejectNativeQuickLook ty
     check_wrap (WpExistsPack s w)      = rejectNativeQuickLook s >> rejectNativeQuickLook w
     check_wrap (WpQualifiedPack s _)   = rejectNativeQuickLook s
+    check_wrap (WpSizeCoerce r a e _)  = rejectNativeQuickLook r >> rejectNativeQuickLook a >> rejectNativeQuickLook e
     check_wrap _                       = return ()
 
 {- *********************************************************************
