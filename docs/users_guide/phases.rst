@@ -734,6 +734,67 @@ Options affecting code generation
     interface. A client that names the term in a type still needs the
     extension. Clients can use imported type aliases in ordinary signatures.
 
+.. ghc-flag:: -fchecked-native-nat-transport
+    :shortdesc: Compile a checked native Nat transport or boxed equality.
+    :type: dynamic
+    :reverse: -fno-checked-native-nat-transport
+    :default: off
+    :category: codegen
+
+    Select the experimental native transport producer for a module that uses
+    :extension:`DependentTypes` and :extension:`LogicalTypes`. Enable both
+    extensions in the producer.
+    The producer requires a complete transport signature with an erased
+    logical Nat index, an exported transport function, and a retained
+    induction proof. Write the body as ``transport xs = reflectEq (proof n) xs``.
+    The spelling ``proof (type n)`` is also accepted. GHC checks the actual
+    signature, proof and family premises before writing the interface and
+    object. A change to this option forces the producer to be checked again.
+
+    To export the boxed equality itself, give the binding a signature with
+    one specified erased logical index over a supported Nat or list spine
+    and a result of type
+    ``left :~: right`` from ``Data.Type.Equality``. Define its body as
+    ``theorem = reflectEq (proof n) Refl``. GHC checks the same induction
+    premises and emits the resolved ``Refl`` constructor. The result remains
+    a boxed value that a client can evaluate or match.
+
+    A branching algebraic datatype can also supply the erased index. Define
+    the datatype and its operations in an ordinary module. In the proof
+    module, give one clause for each constructor and use the proof for each
+    immediate recursive field. A local arithmetic lemma can supply evidence
+    for the constructor step. The producer checks that lemma and the
+    finiteness of its operands before emitting the boxed equality.
+    For example, a theorem at an unknown tree of kind ``Tree Bool`` can show
+    that mirroring the tree preserves its size. The native producer checks
+    the library's constructor and function definitions through their interface.
+
+    The module can also export the retained proof. In that case GHC compiles
+    the proof as an ordinary function with a retained logical argument. A
+    client can apply the proof to a finite constructor expression. The
+    erased transport has no runtime dependency on the proof.
+
+    The module may also define one ordinary nonrecursive value or function.
+    Its body must be independent of the checked binding and the retained
+    proof. An exported helper uses the ordinary Haskell compilation path.
+
+    Use a module pragma to select the producer in a mixed ``--make`` build::
+
+        {-# OPTIONS_GHC -fchecked-native-nat-transport #-}
+
+    Generating code requires GHC's non-profiling native code generator and
+    persistent interface and object files. The producer also supports
+    :ghc-flag:`-fno-code` on the command line or in an ``OPTIONS_GHC`` pragma.
+    GHC checks the same source and induction premises in that mode. Modules
+    in a ``--make`` build can import the checked type
+    from an in-memory interface. Check-only compilation leaves existing
+    interfaces and objects in place and refuses ``-fwrite-interface``.
+
+    The producer does not support bytecode or HIE output. Use an ordinary
+    ``.hs`` source file without CPP or a custom preprocessor. Separate
+    ``-hidir`` and ``-odir`` paths are supported. Each output path must have
+    one writer during the build, as in ordinary GHC compilation.
+
 .. ghc-flag:: -fwrite-totality
     :shortdesc: Write the totality verdict of each binding to the interface.
     :type: dynamic

@@ -27,6 +27,7 @@ module GHC.Types.Id.Info (
         vanillaIdInfo, noCafIdInfo,
         sourceProofRuleInfo, setSourceProofRuleInfo,
         totalityInfo, setTotalityInfo,
+        logicalResultInfo, setLogicalResultInfo,
         inferredRetainedIdInfo, setInferredRetainedIdInfo,
         invisibleRetainedIdInfo, setInvisibleRetainedIdInfo,
 
@@ -572,7 +573,11 @@ data IdInfo
         -- The recorded totality verdict. Keep it when discarding
         -- optimization information.
         -- See Note [Totality verdicts in interfaces] in GHC.Tc.Gen.Totality.
-        totalityInfo :: TotalityInfo
+        totalityInfo :: TotalityInfo,
+        -- True when the compiler certified that this binding produces a
+        -- hereditarily finite logical value from its logical inputs.
+        -- See Note [Certified logical return values] in GHC.Core.Termination.
+        logicalResultInfo :: !Bool
     }
 
 -- | Encodes arities, OneShotInfo, CafInfo.
@@ -747,6 +752,11 @@ setSourceProofRuleInfo info deps = info { sourceProofRuleInfo = deps }
 setTotalityInfo :: IdInfo -> TotalityInfo -> IdInfo
 setTotalityInfo info tot = info { totalityInfo = tot }
 
+-- | Record whether this binding has a certified logical return value.
+-- See Note [Certified logical return values] in GHC.Core.Termination.
+setLogicalResultInfo :: IdInfo -> Bool -> IdInfo
+setLogicalResultInfo info lr = info { logicalResultInfo = lr }
+
 -- | Test whether an invisible retained 'DepFunTy' binder has 'InferredSpec'.
 inferredRetainedIdInfo :: IdInfo -> Bool
 inferredRetainedIdInfo = bitfieldGetInferredRetained . bitfield
@@ -784,7 +794,8 @@ vanillaIdInfo
             lfInfo         = Nothing,
             tagSig         = Nothing,
             sourceProofRuleInfo = [],
-            totalityInfo   = TotalityUnchecked
+            totalityInfo   = TotalityUnchecked,
+            logicalResultInfo = False
            }
 
 -- | More informative 'IdInfo' we can use when we know the 'Id' has no CAF references

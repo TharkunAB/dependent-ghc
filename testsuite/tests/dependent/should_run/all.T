@@ -553,6 +553,105 @@ test('SizedExtCoinductiveO2',
       use_specs({'stdout': 'SizedExtCoinductive.stdout'})],
      multimod_compile_and_run,
      ['SizedExtCoinductive', '-O2 -dcore-lint -dstg-lint -dcmm-lint -package ghc-experimental'])
+test('SystemDEModeNames', extra_files(['SystemDEModeNamesProvider.hs']),
+     multimod_compile_and_run, ['SystemDEModeNames', '-dcore-lint -dstg-lint'])
+test('SystemDEModeNamesNative',
+     [extra_files(['SystemDEModeNames.hs', 'SystemDEModeNamesProvider.hs']),
+      use_specs({'stdout': 'SystemDEModeNames.stdout'})],
+     multimod_compile_and_run,
+     ['SystemDEModeNames', '-XDependentTypes -dcore-lint -dstg-lint'])
+test('SystemDEProgrammatic',
+     extra_files(['SystemDEProgrammaticProvider.hs', 'SystemDEProgrammaticShadow.hs',
+                  'SystemDEProgrammaticOff.hs']),
+     multimod_compile_and_run,
+     ['SystemDEProgrammatic', '-Werror=unrecognised-modifiers -dcore-lint -dstg-lint'])
+test('SystemDELogicalBool', extra_files(['SystemDELogicalBoolProvider.hs']),
+     multimod_compile_and_run, ['SystemDELogicalBool', '-O1 -dcore-lint -dstg-lint'])
+
+test('LogicalRetainedEnum',
+     [only_ways(['normal']),
+      extra_files(['LogicalRetainedEnum.sh', 'LogicalRetainedEnum.hs', 'LogicalRetainedEnumProvider.hs'])],
+     run_command, ['bash LogicalRetainedEnum.sh "{compiler}" "{libdir}"'])
+
+test('LogicalEnumerationArguments',
+     [only_ways(['normal']),
+      extra_files(['LogicalEnumerationArguments.sh', 'LogicalEnumerationArguments.hs',
+                   'LogicalEnumerationProvider.hs'])],
+     run_command, ['bash LogicalEnumerationArguments.sh "{compiler}" "{libdir}"'])
+
+test('SystemDELogicalStructuralCase',
+     [only_ways(['normal']),
+      extra_files(['SystemDELogicalStructuralCase.sh', 'SystemDELogicalStructuralCase.hs',
+                   'SystemDELogicalLetClient.hs', 'SystemDELogicalComputedCase.hs'])],
+     run_command, ['bash SystemDELogicalStructuralCase.sh "{compiler}" "{libdir}"'])
+
+test('SystemDEErasedLogical',
+     [only_ways(['normal']),
+      extra_files(['SystemDEErasedLogical.sh', 'SystemDEErasedLogical.hs',
+                   'SystemDEErasedLogicalProvider.hs', 'SystemDEErasedLogicalClient.hs'])],
+     run_command, ['bash SystemDEErasedLogical.sh "{compiler}" "{libdir}"'])
+
+test('SystemDELogicalCallbacks',
+     [only_ways(['normal']),
+      extra_files(['SystemDELogicalCallbacks.sh', 'SystemDELogicalCallbacksProvider.hs',
+                   'SystemDELogicalCallbacksClient.hs'])],
+     run_command, ['bash SystemDELogicalCallbacks.sh "{compiler}" "{libdir}"'])
+
+test('SystemDECheckedReflectEq',
+     [only_ways(['normal']),
+      extra_files(['SystemDECheckedReflectEq.sh', 'SystemDECheckedReflectEq.hs',
+                   'SystemDECheckedReflectProvider.hs'])],
+     run_command, ['bash SystemDECheckedReflectEq.sh "{compiler}" "{libdir}"'])
+
+test('SystemDELogicalTidyResult',
+     [only_ways(['normal']), extra_files(['SystemDELogicalTidyResultProvider.hs'])],
+     multimod_compile_and_run, ['SystemDELogicalTidyResult', '-O0 -dcore-lint -dstg-lint'])
+test('SystemDELogicalTidyResultO2',
+     [only_ways(['normal']),
+      extra_files(['SystemDELogicalTidyResult.hs', 'SystemDELogicalTidyResultProvider.hs']),
+      use_specs({'stdout': 'SystemDELogicalTidyResult.stdout'})],
+     multimod_compile_and_run, ['SystemDELogicalTidyResult', '-O2 -dcore-lint -dstg-lint'])
+
+test('SystemDEStrictLogical',
+     [only_ways(['normal']),
+      extra_files(['SystemDEStrictLogical.sh', 'SystemDEStrictLogicalProvider.hs'])],
+     run_command, ['bash SystemDEStrictLogical.sh "{compiler}" "{libdir}"'])
+
+test('SystemDEModifierProvenance',
+     [only_ways(['normal']), req_interp, req_rts_linker,
+      extra_files(['SystemDEModifierProvenance.sh', 'SystemDEProgrammaticOff.hs',
+                   'SystemDEModifierQuotes.hs', 'SystemDEModifierSpliceOff.hs'])],
+     run_command, ['bash SystemDEModifierProvenance.sh "{compiler}" ' + config.ghc_th_way_flags])
+
+test('SystemDELogicalEqualityGate',
+     [only_ways(['normal']),
+      extra_files(['SystemDELogicalEqualityGate.sh', 'SystemDELogicalEqualityGate.hs',
+                   'SystemDELogicalEqualityGateProvider.hs'])],
+     run_command, ['bash SystemDELogicalEqualityGate.sh "{compiler}" "{libdir}"'])
+
+test('SystemDENamedLogicalResult',
+     [only_ways(['normal']),
+      extra_files(['SystemDENamedLogicalResult.sh',
+                   'SystemDENamedLogicalResultProvider.hs',
+                   'SystemDENamedLogicalResultRule.hs',
+                   'SystemDENamedLogicalResultClient.hs'])],
+     run_command, ['bash SystemDENamedLogicalResult.sh "{compiler}" "{libdir}"'])
+
+test('SystemDELogicalSoundness',
+     [only_ways(['normal']),
+      extra_files(['SystemDELogicalSoundness.sh'])],
+     run_command, ['bash SystemDELogicalSoundness.sh "{compiler}" "{libdir}"'])
+
+test('SystemDELogicalReturnIface',
+     [only_ways(['normal']),
+      extra_files(['SystemDELogicalReturnIface.sh'])],
+     run_command, ['bash SystemDELogicalReturnIface.sh "{compiler}" "{libdir}"'])
+
+test('SystemDEPreErasureVerify',
+     [req_plugins, req_rts_linker, only_ways(['normal']),
+      extra_files(['SystemDEPreErasureVerify.sh'])],
+     run_command, ['bash SystemDEPreErasureVerify.sh "{compiler}" "{libdir}"'])
+
 test('CastCoercionArgLint',
      [req_host_target_ghc, extra_run_opts(f'"{config.libdir}"'), only_ways(['normal'])],
      compile_and_run, ['-package ghc'])

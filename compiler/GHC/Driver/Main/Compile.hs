@@ -23,6 +23,7 @@ module GHC.Driver.Main.Compile
     , hscMaybeWriteIface
     , hscCompileCmmFile
     , hscGenHardCode, hscGenScopedDictionaryHardCode
+    , hscGenHardCodeWithNativeBinding
 
     , hscInteractive
     , mkCgInteractiveGuts
@@ -50,6 +51,7 @@ import GHC.Runtime.Context (emptyInteractiveContext)
 import GHC.Driver.Errors.Types
 import GHC.Driver.CodeOutput
 import GHC.Driver.Config.Cmm.Parser (initCmmParserConfig)
+import GHC.Driver.Config.Core.Lint (ensureLogicalEndPassLint)
 import GHC.Driver.Config.CoreToStg
 import GHC.Driver.Config.CoreToStg.Prep
 import GHC.Driver.Config.Stg.Ppr  (initStgPprOpts)
@@ -78,12 +80,15 @@ import qualified GHC.ByteCode.Serialize as ByteCode
 import GHC.Core
 import GHC.Core.Dependent ( hasScopedDictionaryProgram, supportsScopedDictionaryCore
                           , rejectNativeDependentProgram )
+import GHC.Core.Lint ( withLogicalBodies )
 import GHC.Core.Lint.Interactive ( interactiveInScope )
+import GHC.Core.Opt.Pipeline.Types ( CoreToDo(CorePrep) )
+import GHC.Types.Var.Env ( VarEnv, emptyVarEnv )
 import GHC.Core.TyCon
 import GHC.Core.LateCC
 import GHC.Core.LateCC.Types
 
-import GHC.CoreToStg.Prep( CorePrepPgmConfig, corePrepPgm, corePrepScopedDictionaryPgm )
+import GHC.CoreToStg.Prep( CorePrepPgmConfig(..), corePrepPgm, corePrepScopedDictionaryPgm )
 import GHC.CoreToStg.AddImplicitBinds( addImplicitBinds )
 import GHC.CoreToStg    ( coreToStg )
 
@@ -113,6 +118,7 @@ import GHC.Unit.Home.ModInfo
 import GHC.Types.HpcInfo (HpcInfo (..))
 import GHC.Types.Id
 import GHC.Types.ForeignStubs
+import GHC.Types.Name          ( Name )
 import GHC.Types.Name.Env      ( mkNameEnv )
 import GHC.Types.Var.Set
 import GHC.Types.Error
@@ -324,7 +330,7 @@ compileWholeCoreBindings hsc_env type_env wcb = do
     gen_bytecode core_binds stubs foreign_files = do
       let cgi_guts = CgInteractiveGuts wcb_module core_binds
                       (typeEnvTyCons type_env) stubs foreign_files
-                      wcb_modBreaks [] NoHpcInfo
+                      wcb_modBreaks [] NoHpcInfo emptyVarEnv
       trace_if logger (text "Generating ByteCode for" <+> ppr wcb_module)
       -- Interface bindings are closed over the provider module. The
       -- one-shot interface loader has discarded its interactive context.
@@ -551,7 +557,20 @@ hscGenScopedDictionaryHardCode = hscGenHardCode
 hscGenHardCode :: HscEnv -> CgGuts -> ModLocation -> FilePath
                -> IO (FilePath, Maybe FilePath, [(ForeignSrcLang, FilePath)], Maybe StgCgInfos, Maybe CmmCgInfos )
                 -- ^ @Just f@ <=> _stub.c is f
-hscGenHardCode hsc_env cgguts mod_loc output_filename = do
+hscGenHardCode = hscGenHardCodeInternal Nothing
+
+-- | Compile an ordinary native module with one separately checked STG bind.
+-- Add it after Core and STG optimization of the ordinary module.
+hscGenHardCodeWithNativeBinding :: Name -> CgStgTopBinding -> HscEnv -> CgGuts -> ModLocation -> FilePath
+                               -> IO (FilePath, Maybe FilePath, [(ForeignSrcLang, FilePath)], Maybe StgCgInfos, Maybe CmmCgInfos)
+hscGenHardCodeWithNativeBinding ordinary_export binding env guts location output =
+  case backendCodeOutput (backend (hsc_dflags env)) of
+    Just NcgCodeOutput -> hscGenHardCodeInternal (Just (ordinary_export, binding)) env guts location output
+    _ -> throwGhcExceptionIO (ProgramError "checked native binding requires the native code generator")
+
+hscGenHardCodeInternal :: Maybe (Name, CgStgTopBinding) -> HscEnv -> CgGuts -> ModLocation -> FilePath
+                       -> IO (FilePath, Maybe FilePath, [(ForeignSrcLang, FilePath)], Maybe StgCgInfos, Maybe CmmCgInfos)
+hscGenHardCodeInternal native_binding hsc_env cgguts mod_loc output_filename = do
         let CgGuts{ cg_module   = this_mod,
                     cg_binds    = core_binds,
                     cg_ccs      = local_ccs
@@ -571,9 +590,12 @@ hscGenHardCode hsc_env cgguts mod_loc output_filename = do
         -- ADD IMPLICIT BINDINGS
         -- NB: we must feed mkImplicitBinds through corePrep too
         -- so that they are suitably cloned and eta-expanded
-        let cp_pgm_cfg :: CorePrepPgmConfig
-            cp_pgm_cfg = initCorePrepPgmConfig dflags
-                                               (interactiveInScope $ hsc_IC hsc_env)
+        let cp_pgm_cfg0 = initCorePrepPgmConfig dflags
+                                                (interactiveInScope $ hsc_IC hsc_env)
+            cp_pgm_cfg :: CorePrepPgmConfig
+            cp_pgm_cfg = cp_pgm_cfg0
+              { cpPgm_endPassConfig =
+                  withLogicalBodies (cg_logical_bodies cgguts) (cpPgm_endPassConfig cp_pgm_cfg0) }
         binds_with_implicits <- addImplicitBinds cp_pgm_cfg mod_loc (cg_tycons cgguts) core_binds
 
         -------------------
@@ -653,10 +675,18 @@ hscGenHardCode hsc_env cgguts mod_loc output_filename = do
         when (not native && (cg_has_dep_constructs cgguts || hasActiveLatePlugins hsc_env)) $
           rejectNativeDependentProgram "unchecked late-plugin or implicit-binding output" binds_to_prep []
         cp_cfg <- initCorePrepConfigFor native hsc_env
-        let prepare = if scoped then corePrepScopedDictionaryPgm else corePrepPgm
+        -- Verify logical Core right before CoreToStg erasure, including after
+        -- late plugins, even when -dcore-lint is off.
+        -- See Note [Always-on pre-erasure logical verification] in GHC.Driver.Config.Core.Lint.
+        let cp_pgm_cfg_prep = cp_pgm_cfg
+              { cpPgm_endPassConfig =
+                  ensureLogicalEndPassLint dflags (interactiveInScope $ hsc_IC hsc_env)
+                    (cg_logical_bodies cgguts) CorePrep binds_to_prep []
+                    (cpPgm_endPassConfig cp_pgm_cfg) }
+            prepare = if scoped then corePrepScopedDictionaryPgm else corePrepPgm
         prepd_binds <- {-# SCC "CorePrep" #-}
                          prepare
-                           (hsc_logger hsc_env) cp_cfg cp_pgm_cfg
+                           (hsc_logger hsc_env) cp_cfg cp_pgm_cfg_prep
                            this_mod binds_to_prep
 
         -----------------  Convert to STG ------------------
@@ -718,10 +748,19 @@ hscGenHardCode hsc_env cgguts mod_loc output_filename = do
 
             Just _          ->
               do
+              native_stg <- case native_binding of
+                Nothing -> pure stg_binds
+                Just (ordinary_export, binding) -> do
+                  let is_export (StgTopLifted (StgNonRec b _)) = idName b == ordinary_export
+                      is_export (StgTopLifted (StgRec bs)) = any ((== ordinary_export) . idName . fst) bs
+                      is_export (StgTopStringLit b _) = idName b == ordinary_export
+                  unless (any is_export stg_binds) $
+                    throwGhcExceptionIO (ProgramError "ordinary export is missing from checked native STG")
+                  pure (stg_binds ++ [binding])
               cmms <- {-# SCC "StgToCmm" #-}
                 doCodeGen hsc_env this_mod mod_loc denv tycons
                 cost_centre_info
-                stg_binds
+                native_stg
 
               ------------------  Code output -----------------------
               rawcmms0 <- {-# SCC "cmmToRawCmm" #-}
@@ -756,11 +795,12 @@ data CgInteractiveGuts = CgInteractiveGuts { cgi_module :: Module
                                            , cgi_modBreaks ::  Maybe ModBreaks
                                            , cgi_spt_entries :: [SptEntry]
                                            , cgi_hpc_info :: HpcInfo
+                                           , cgi_logical_bodies :: !(VarEnv CoreExpr)
                                            }
 
 mkCgInteractiveGuts :: CgGuts -> CgInteractiveGuts
-mkCgInteractiveGuts CgGuts{cg_module, cg_binds, cg_tycons, cg_foreign, cg_foreign_files, cg_modBreaks, cg_spt_entries, cg_hpc_info}
-  = CgInteractiveGuts cg_module cg_binds cg_tycons cg_foreign cg_foreign_files cg_modBreaks cg_spt_entries cg_hpc_info
+mkCgInteractiveGuts CgGuts{cg_module, cg_binds, cg_tycons, cg_foreign, cg_foreign_files, cg_modBreaks, cg_spt_entries, cg_hpc_info, cg_logical_bodies}
+  = CgInteractiveGuts cg_module cg_binds cg_tycons cg_foreign cg_foreign_files cg_modBreaks cg_spt_entries cg_hpc_info cg_logical_bodies
 
 
 hscInteractive :: HscEnv
@@ -800,9 +840,12 @@ hscGenerateByteCode hsc_env cgguts location = do
 
     -------------------
     -- ADD IMPLICIT BINDINGS
-    let cp_pgm_cfg :: CorePrepPgmConfig
-        cp_pgm_cfg = initCorePrepPgmConfig dflags
-                                           (interactiveInScope $ hsc_IC hsc_env)
+    let cp_pgm_cfg0 = initCorePrepPgmConfig dflags
+                                            (interactiveInScope $ hsc_IC hsc_env)
+        cp_pgm_cfg :: CorePrepPgmConfig
+        cp_pgm_cfg = cp_pgm_cfg0
+          { cpPgm_endPassConfig =
+              withLogicalBodies (cgi_logical_bodies cgguts) (cpPgm_endPassConfig cp_pgm_cfg0) }
     binds_to_prep <- addImplicitBinds cp_pgm_cfg location tycons core_binds
 
     -------------------
@@ -811,9 +854,16 @@ hscGenerateByteCode hsc_env cgguts location = do
     unless native $
       rejectNativeDependentProgram "unchecked implicit-binding output" binds_to_prep []
     cp_cfg <- initCorePrepConfigFor native hsc_env
-    let prepare = if scoped then corePrepScopedDictionaryPgm else corePrepPgm
+    -- Verify logical Core right before bytecode erasure even when -dcore-lint is off.
+    -- See Note [Always-on pre-erasure logical verification] in GHC.Driver.Config.Core.Lint.
+    let cp_pgm_cfg_prep = cp_pgm_cfg
+          { cpPgm_endPassConfig =
+              ensureLogicalEndPassLint dflags (interactiveInScope $ hsc_IC hsc_env)
+                (cgi_logical_bodies cgguts) CorePrep binds_to_prep []
+                (cpPgm_endPassConfig cp_pgm_cfg) }
+        prepare = if scoped then corePrepScopedDictionaryPgm else corePrepPgm
     prepd_binds <- {-# SCC "CorePrep" #-}
-                   prepare (hsc_logger hsc_env) cp_cfg cp_pgm_cfg
+                   prepare (hsc_logger hsc_env) cp_cfg cp_pgm_cfg_prep
                                this_mod binds_to_prep
 
     -- The stg cg info only provides a runtime benfit, but is not requires so we just

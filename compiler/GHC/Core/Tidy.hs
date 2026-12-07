@@ -307,7 +307,10 @@ tidyIdBndr env@(tidy_env, var_env) id
         ty'      = tidyType env (idType id)
         mult'    = tidyType env (idMult id)
         name'    = mkInternalName (idUnique id) occ' noSrcSpan
-        id'      = mkLocalIdWithInfo name' mult' ty' new_info
+        -- The mode of a lambda binder determines the type of the lambda.
+        -- The local Id constructors use ProgrammaticMode by default.
+        id'      = setVarTermMode (varTermMode id) $
+                     mkLocalIdWithInfo name' mult' ty' new_info
         var_env' = extendVarEnv var_env id id'
 
         -- Note [Tidy IdInfo]
@@ -334,7 +337,8 @@ tidyLetBndr rec_tidy_env env@(tidy_env, var_env) id
         mult'    = tidyType env (idMult id)
         name'    = mkInternalName (idUnique id) occ' noSrcSpan
         details  = idDetails id
-        id'      = mkLocalVar details name' mult' ty' new_info
+        id'      = setVarTermMode (varTermMode id) $
+                     mkLocalVar details name' mult' ty' new_info
         var_env' = extendVarEnv var_env id id'
 
         -- Note [Tidy IdInfo]

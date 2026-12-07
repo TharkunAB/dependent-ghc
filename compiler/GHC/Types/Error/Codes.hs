@@ -769,6 +769,14 @@ type family GhcDiagnosticCode c = n | n -> c where
   GhcDiagnosticCode "TcRnPolymorphicModifierKind"                   = 10545
   GhcDiagnosticCode "TcRnTooManyMatchabilities"                     = 64627
   GhcDiagnosticCode "TcRnTooManyMultiplicities"                     = 65505
+  GhcDiagnosticCode "TcRnTooManyTerminationModifiers"               = 94386
+  GhcDiagnosticCode "TcRnNonConcreteTerminationModifier"            = 76832
+  GhcDiagnosticCode "TcRnLogicalModifierUnavailable"                = 43986
+  GhcDiagnosticCode "TcRnErasedLogicalModifierUnavailable"          = 43987
+  GhcDiagnosticCode "TcRnUnexpectedErasedBinderModifier"            = 43988
+  GhcDiagnosticCode "TcRnTerminationModifierRequiresLogicalTypes" = 57429
+  GhcDiagnosticCode "TcRnLogicalArrowRestriction"                   = 89317
+  GhcDiagnosticCode "TcRnReflectEq"                                = 93017
 
   -- TcRnIllegalInvisibleTypePattern
   GhcDiagnosticCode "InvisPatWithoutFlag"                           = 78249

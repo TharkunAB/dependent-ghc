@@ -1455,7 +1455,7 @@ ppr_modifiers :: [LHsModifier DocNameI] -> Bool -> LaTeX
 ppr_modifiers mods unicode = foldr ((<+>) . ppr_modifier) empty mods
   where
     ppr_modifier (L _ (HsModifier ModifierPrintsAs1 _)) = multAnnotation <> char '1'
-    ppr_modifier (L _ (HsModifier ModifierPrintsAsSelf ty)) =
+    ppr_modifier (L _ (HsModifier _ ty)) =
       multAnnotation <> ppr_mono_lty ty unicode
 
 -------------------------------------------------------------------------------

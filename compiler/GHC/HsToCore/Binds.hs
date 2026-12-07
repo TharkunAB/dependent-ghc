@@ -81,7 +81,8 @@ import GHC.Types.Name
 import GHC.Types.TypeEnv (TypeEnv, restoreSourceTableId)
 import GHC.Types.Var.Set
 import GHC.Types.Var.Env
-import GHC.Types.Var( EvVar, mkLocalVar, isRuntimePiTyBinder, coreTyLamForAllTyFlag, isInvisibleDepFunFlag )
+import GHC.Types.Var( EvVar, mkLocalVar, isRuntimePiTyBinder, coreTyLamForAllTyFlag
+                    , isInvisibleDepFunFlag, setForAllTermMode, varTermMode )
 import GHC.Types.SrcLoc
 import GHC.Types.Basic
 import GHC.Types.Unique.Set( nonDetEltsUniqSet )
@@ -1715,6 +1716,10 @@ Roughly:
 
   (WpFun w_arg w_res)[ e ] = \x. w_res[ e w_arg[x] ]
 
+This new binder is programmatic. The type checker does not use a WpFun
+to adapt a logical arrow. See Note [Logical source wrappers] in
+GHC.Tc.Utils.Unify.
+
 This eta-expansion risk duplicating work, if `e` is not in HNF.
 At one stage I thought we could avoid that by desugaring to
       let f = e in \x. w_res[ f w_arg[x] ]
@@ -1922,8 +1927,8 @@ dsEvTerm (EvFun { et_tvs = tvs, et_given = given
     forall_lams ((prefix_binds, ma_co, tv) : rest) body
       = dsTcEvBinds prefix_binds $ \binds ->
         do { inner <- forall_lams rest body
-           ; let co = mkForAllCo tv coreTyLamForAllTyFlag coreTyLamForAllTyFlag
-                                ma_co MRefl (mkRepReflCo (exprType inner))
+           ; let vis = setForAllTermMode (varTermMode tv) coreTyLamForAllTyFlag
+                 co = mkForAllCo tv vis vis ma_co MRefl (mkRepReflCo (exprType inner))
            ; return $ mkCoreLets binds $ mkCast (Lam tv inner) co }
 
 

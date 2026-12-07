@@ -5,6 +5,9 @@ module GHC.Tc.Errors.Types (
     TcRnMessage(..)
   , TcRnMessageOpts(..)
   , RetainedQuantificationError(..)
+  , LogicalArrowRestriction(..)
+  , ErasedLogicalProblem(..)
+  , ReflectEqProblem(..)
   , ExistsPackProblem(..)
   , ClassMethodHeaderErrReason(..)
   , mkTcRnUnknownMessage
@@ -236,6 +239,7 @@ import GHC.Core.InstEnv (LookupInstanceErrReason, ClsInst, DFunId)
 import GHC.Core.PatSyn (PatSyn)
 import GHC.Core.Predicate (EqRel, Pred(..), classifyPredType, getEqPredTys, predTypeEqRel)
 import GHC.Core.Size (CloseCoFailure(..), SizeInspectionFailure(..))
+import GHC.Core.Termination (LogicalSoundnessFailure(..))
 import GHC.Core.TyCon (TyCon, FamTyConFlav, AlgTyConRhs, DataFixpoint, SizeVariance)
 import GHC.Core.Type (Kind, Type, ThetaType, PredType, ErrorMsgType, ForAllTyFlag, ForAllTyBinder, splitTyConAppNoView_maybe)
 
@@ -4790,6 +4794,30 @@ data TcRnMessage where
   -- | More than one matchability modifier on the same arrow.
   TcRnTooManyMatchabilities :: TcRnMessage
 
+  -- | More than one termination modifier on an arrow or binder.
+  TcRnTooManyTerminationModifiers :: TcRnMessage
+
+  -- | A termination modifier does not reduce to a concrete mode.
+  TcRnNonConcreteTerminationModifier :: TcType -> TcRnMessage
+
+  -- | A recognized termination modifier needs LogicalTypes.
+  TcRnTerminationModifierRequiresLogicalTypes :: TcRnMessage
+
+  -- | A logical modifier requires the logical argument checking rules.
+  TcRnLogicalModifierUnavailable :: TcRnMessage
+
+  -- | Formation or application of an erased logical forall needs a premise.
+  TcRnErasedLogicalModifierUnavailable :: ErasedLogicalProblem -> TcRnMessage
+
+  -- | A modifier on an erased forall binder has a different kind.
+  TcRnUnexpectedErasedBinderModifier :: HsModifier GhcRn -> !Kind -> TcRnMessage
+
+  -- | A source expression is outside the checked logical arrow fragment.
+  TcRnLogicalArrowRestriction :: LogicalArrowRestriction -> TcRnMessage
+
+  -- | A use of the checked source reflection entry is outside its fragment.
+  TcRnReflectEq :: ReflectEqProblem -> TcRnMessage
+
   -- | A type lambda appears with DependentTypes disabled.
   TcRnTypeLambdaDisabled :: TcRnMessage
 
@@ -5592,6 +5620,39 @@ data ExistsPackProblem
   | ExistsPackInvalidSchema !TcType
   | ExistsPackInvalidKind !Kind !Kind
   | ExistsPackInvalidContext
+
+-- | The restriction that prevented ordinary logical arrow checking.
+data LogicalArrowRestriction
+  = LogicalArrowShape
+  | LogicalArrowBinder
+  | LogicalArrowOperand
+  | LogicalArrowEnumOperand
+  | LogicalArrowStructuralOperand
+  | LogicalArrowImplicitApplication
+  | LogicalArrowWrapper
+  | LogicalArrowDeferredErrors
+  | LogicalArrowSoundness !LogicalSoundnessFailure
+
+-- | The restriction that prevented erased logical forall checking.
+data ErasedLogicalProblem
+  = ErasedLogicalBinder
+  | ErasedLogicalDomain
+  | ErasedLogicalOperand
+  | ErasedLogicalImplicit
+  | ErasedLogicalContext
+  | ErasedLogicalQuotation
+  | ErasedLogicalDeferredErrors
+  | ErasedLogicalSoundness !LogicalSoundnessFailure
+
+-- | The premise that prevented a checked source reflection.
+data ReflectEqProblem
+  = ReflectEqExtension
+  | ReflectEqStaging
+  | ReflectEqSaturation
+  | ReflectEqDeferredErrors
+  | ReflectEqWitness
+  | ReflectEqEndpoints !Type !Type
+  | ReflectEqSoundness !LogicalSoundnessFailure
 
 data RetainedQuantificationError
   = RetainedBinderCount
@@ -7662,6 +7723,7 @@ data UnrepresentableTypeDescr
   | RetainedRuntimeIndex
   | StrictFieldAfterTelescope
   | NamedRetainedRecordCon
+  | LogicalBinder
 
 -- FFI error types
 data IllegalForeignTypeReason

@@ -16,6 +16,7 @@ module GHC.Tc.Gen.Head
 
        , tcInferAppHead, tcInferAppHead_maybe
        , tcInferId, tcCheckId, tcInferConLike, obviousSig
+       , isReflectEqName
        , tyConOf, tyConOfET
        , nonBidirectionalErr
 
@@ -64,11 +65,13 @@ import GHC.Types.Name
 import GHC.Types.Name.Reader
 import GHC.Types.SrcLoc
 import GHC.Types.Error
+import GHC.Unit.Module (mkModuleName, moduleName, moduleUnitId)
 
 import GHC.Builtin.KnownOccs
 import GHC.Builtin.KnownKeys
 
 import GHC.Driver.DynFlags
+import qualified GHC.LanguageExtensions as LangExt
 import GHC.Utils.Misc
 import GHC.Utils.Outputable as Outputable
 
@@ -705,6 +708,11 @@ tc_infer_id :: LocatedN (WithUserRdr Name) -> TcM (HsExpr GhcTc, TcSigmaType)
 tc_infer_id (L loc (WithUserRdr rdr id_name))
  = do { pack <- isExistsPackName id_name
       ; when pack $ failWithTc (TcRnExistsPack ExistsPackInvalidContext)
+      ; reflect <- isReflectEqName id_name
+      ; when reflect $
+          do { enabled <- xoptM LangExt.LogicalTypes
+             ; failWithTc $ TcRnReflectEq $
+                 if enabled then ReflectEqSaturation else ReflectEqExtension }
       ; thing <- tcLookup id_name
       ; (expr,ty) <- case thing of
              ATcId { tct_id = id }
@@ -731,6 +739,16 @@ tc_infer_id (L loc (WithUserRdr rdr id_name))
        ; return (expr, ty) }
   where
     return_id id = return (mkHsVar (L loc id), idType id)
+
+-- | Recognize the reflection entry of the configured base unit.
+isReflectEqName :: Name -> TcM Bool
+isReflectEqName name
+  | nameOccName name == mkVarOcc "reflectEq"
+  , Just mod <- nameModule_maybe name
+  , moduleName mod == mkModuleName "GHC.TerminationMode"
+  = do { dflags <- getDynFlags
+       ; return (moduleUnitId mod == baseUnitId dflags) }
+  | otherwise = return False
 
 {- Note [Overview of assertions]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~

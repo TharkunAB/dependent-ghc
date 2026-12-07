@@ -1,4 +1,4 @@
-{-# LANGUAGE TypeAbstractions #-}
+{-# LANGUAGE TypeAbstractions, TypeData #-}
 {-# LANGUAGE Trustworthy #-}  -- So that we can import in into Safe modules
                               -- like GHC.Internal.System.Mem.StableName
 {-# LANGUAGE MagicHash, NoImplicitPrelude, TypeFamilies, UnboxedTuples,
@@ -64,7 +64,7 @@ module GHC.Internal.Types (
 
         -- * Multiplicity types
         Multiplicity(..), MultMul,
-        Matchability(..),
+        Matchability(..), TerminationMode(..),
 
         -- * Runtime type representation
         Module(..), TrName(..), TyCon(..), TypeLitSort(..),
@@ -294,6 +294,9 @@ type ZeroBitType = TYPE ZeroBitRep
 -- | Matchability of an arrow in a type or kind.
 -- See Note [Ordinary arrow matchability] in GHC.Core.TyCo.Rep.
 data Matchability = Matchable | Unmatchable
+
+-- | Argument termination modes. The indices have no runtime constructors.
+type data TerminationMode = Logical | Programmatic
 
 data Multiplicity = Many | One
 

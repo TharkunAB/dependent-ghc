@@ -75,6 +75,7 @@ module GHC.Core.TyCon(
         closedFamilyTyConCoAxiom_maybe, closedFamilyScope_maybe,
         tyConInjectivityInfo,
         isGadtSyntaxTyCon, isAssumedTrustedTyCon, setAlgTyConAssumedTrusted,
+        isLogicalResultTyCon, setFamilyTyConLogicalResult,
         isInjectiveTyCon, isGenerativeTyCon,
         isCoinductiveTyCon, tyConFixpoint,
         tyConSizeVariances, tyConSizeVariance, isSizedTyCon,
@@ -541,12 +542,12 @@ isVisibleTcbVis (NamedTCB vis) = isVisibleForAllTyFlag vis
 isVisibleTcbVis AnonTCB        = True
 
 isInvisSpecTcbVis :: TyConBndrVis -> Bool
-isInvisSpecTcbVis (NamedTCB Specified) = True
-isInvisSpecTcbVis _                    = False
+isInvisSpecTcbVis (NamedTCB vis) = isSpecifiedForAllTyFlag vis
+isInvisSpecTcbVis AnonTCB        = False
 
 isInvisInferTcbVis :: TyConBndrVis -> Bool
-isInvisInferTcbVis (NamedTCB Inferred) = True
-isInvisInferTcbVis _                   = False
+isInvisInferTcbVis (NamedTCB vis) = isInferredForAllTyFlag vis
+isInvisInferTcbVis AnonTCB        = False
 
 isInvisSpecTyConBinder :: VarBndr tv TyConBndrVis -> Bool
 -- Works for IfaceTyConBinder too
@@ -595,12 +596,11 @@ tyConInvisTVBinders :: [TyConBinder]   -- From the TyCon
 tyConInvisTVBinders tc_bndrs
  = map mk_binder tc_bndrs
  where
-   mk_binder (Bndr tv tc_vis) = mkTyVarBinder vis tv
-      where
-        vis = case tc_vis of
-                AnonTCB                  -> SpecifiedSpec
-                NamedTCB Required        -> SpecifiedSpec
-                NamedTCB (Invisible vis) -> vis
+   mk_binder (Bndr tv AnonTCB) = mkTyVarBinder SpecifiedSpec tv
+   mk_binder (Bndr tv (NamedTCB (RequiredForAll mode))) =
+     mkTyVarBinder SpecifiedSpec (setVarTermMode mode tv)
+   mk_binder (Bndr tv (NamedTCB (InvisibleForAll mode spec))) =
+     mkTyVarBinder spec (setVarTermMode mode tv)
 
 -- Returns only tyvars, as covars are always inferred
 tyConVisibleTyVars :: TyCon -> [TyVar]
@@ -1025,9 +1025,12 @@ data TyConDetails =
                                       -- premise: its kind as the user wrote it.
                                       -- See Note [Associated families and their parent class]
 
-        famTcInj     :: Injectivity   -- ^ is this a type family injective in
+        famTcInj     :: Injectivity,  -- ^ is this a type family injective in
                                       -- its type variables? Nothing if no
                                       -- injectivity annotation was given
+
+        famTcLogicalResult :: !Bool   -- ^ True <=> certified logical-result source family.
+                                      -- See Note [Certified logical return values] in GHC.Core.Termination.
     }
 
   -- | Primitive types; cannot be defined in Haskell. This includes
@@ -2477,7 +2480,8 @@ mkFamilyTyCon name kind binders nb_eta res_kind resVar flav parent inj
                 , famTcFlav   = flav
                 , famTcParent = classTyCon <$> parent
                 , famTcConstrainedKind = if is_standalone_constrained then Just kind else Nothing
-                , famTcInj    = inj }
+                , famTcInj    = inj
+                , famTcLogicalResult = False }
   where
     -- Do not force flav here because forkM axiom knots in GHC.IfaceToCore
     -- inspect tyConKind before flav is ready.
@@ -2805,6 +2809,25 @@ setAlgTyConAssumedTrusted flag tc@(TyCon { tyConDetails = d@(AlgTyCon {}) })
     tc' = tc { tyConDetails   = d { algTcAssumedTrusted = flag }
              , tyConNullaryTy = mkNakedTyConTy tc' }
 setAlgTyConAssumedTrusted _ tc = tc
+
+-- | Report whether this family 'TyCon' represents a certified logical-result
+-- source function.
+-- See Note [Certified logical return values] in GHC.Core.Termination.
+isLogicalResultTyCon :: TyCon -> Bool
+isLogicalResultTyCon (TyCon { tyConDetails = details })
+  | FamilyTyCon { famTcLogicalResult = res } <- details = res
+  | otherwise                                           = False
+
+-- | Mark a family 'TyCon' as a certified logical-result source function.
+-- See Note [Certified logical return values] in GHC.Core.Termination.
+setFamilyTyConLogicalResult :: Bool -> TyCon -> TyCon
+setFamilyTyConLogicalResult flag tc@(TyCon { tyConDetails = d@(FamilyTyCon {}) })
+  | flag == famTcLogicalResult d = tc
+  | otherwise = tc'
+  where
+    tc' = tc { tyConDetails   = d { famTcLogicalResult = flag }
+             , tyConNullaryTy = mkNakedTyConTy tc' }
+setFamilyTyConLogicalResult _ tc = tc
 
 -- | Is this an algebraic 'TyCon' which is just an enumeration of values?
 isEnumerationTyCon :: TyCon -> Bool

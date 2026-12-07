@@ -368,6 +368,7 @@ Library
         GHC.Core.FVs
         GHC.Core.InstEnv
         GHC.Core.Lint
+        GHC.Core.Lint.Induction
         GHC.Core.Lint.Interactive
         GHC.Core.Lint.SubstTypeLets
         GHC.Core.LateCC
@@ -426,6 +427,7 @@ Library
         GHC.Core.Size
         GHC.Core.Stats
         GHC.Core.Subst
+        GHC.Core.Termination
         GHC.Core.Tidy
         GHC.CoreToIface
         GHC.CoreToStg
@@ -549,6 +551,7 @@ Library
         GHC.Driver.MakeSem
         GHC.Driver.Main
         GHC.Driver.Main.Compile
+        GHC.Driver.NativeNatTransport
         GHC.Driver.Main.Hsc
         GHC.Driver.Main.Interactive
         GHC.Driver.Main.Passes
@@ -1094,6 +1097,10 @@ Library
         Language.Haskell.Syntax.Specificity
         Language.Haskell.Syntax.Text
         Language.Haskell.Syntax.Type
+
+    Other-Modules:
+        GHC.Driver.NativeNatTransport.Proof
+        GHC.Driver.NativeNatTransport.Source
 
     autogen-modules: GHC.Platform.Constants
                      GHC.Settings.Config

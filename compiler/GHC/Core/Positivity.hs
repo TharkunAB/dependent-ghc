@@ -5,20 +5,38 @@
 module GHC.Core.Positivity
   ( PosFamEnv (..)
   , defaultPosFamEnv
+  , defaultLogicalPosFamEnv
   , FamReachCache
   , isAlgDataTyCon
+  , isLogicalAlgOrClassTyCon
   , compareSpanAndName
   , collectAllFams
   , closedFamilyBranches
+  , closedFamilyBranchesWith
   , assumedTrustedDepsFn
   , mkFamReachCache
+  , mkFamReachCacheWith
+  , mkEqSpecsClean
   , computeDatatypeSccs
+  , computeDatatypeSccsWith
   , findNonPositiveDatatypes
   , nonPositiveTyCon
+  , isStrictlyPositiveDatatype
+  , isStrictlyPositiveDatatypeWith
   , normaliseField
+  , whnfField
   , reachableTyConsWith
+  , reachableFromTyConsSetWith
   , reachableFromTyConsWith
+  , reachableFromTyConsSet
+  , isOpaqueFamilyWith
+  , isOpaqueEmptyClosed
+  , kindHoldsTypes
+  , kindHoldsTypesState
+  , hasDirectRecTyCon
   , mentionsTyConsWith
+  , hasHigherKinded
+  , tyConsUnderFamily
   , isStrictFieldType
   , coinductiveStrictRecFields
   ) where
@@ -143,6 +161,10 @@ defaultPosFamEnv = PosFamEnv
   , pfe_safe_empty    = emptyNameSet
   }
 
+-- | Conservative pure 'PosFamEnv' for logical strict positivity checks.
+defaultLogicalPosFamEnv :: PosFamEnv
+defaultLogicalPosFamEnv = defaultPosFamEnv
+
 -- | Sort and deduplicate names deterministically by 'stableNameCmp'.
 nubSortNames :: [Name] -> [Name]
 nubSortNames = dedup . sortBy stableNameCmp
@@ -208,11 +230,25 @@ isAlgDataTyCon tc =
   isAlgTyCon tc && not (isClassTyCon tc)
     && not (isAbstractTyCon tc) && not (isFamilyTyCon tc)
 
+-- | Like 'isAlgDataTyCon', and also includes concrete class dictionary
+-- 'TyCon's so logical strict positivity catches mutual recursion and
+-- contravariant wrappers routed through typeclass constraints.
+isLogicalAlgOrClassTyCon :: TyCon -> Bool
+isLogicalAlgOrClassTyCon tc =
+  isAlgTyCon tc && not (isAbstractTyCon tc) && not (isFamilyTyCon tc)
+
 -- | Compute the mutually recursive algebraic datatype SCCs reachable within
 -- the same unit from a seed list of 'TyCon's (covering both local and
 -- same-unit imported datatypes, including @hs-boot@ cycles).
 computeDatatypeSccs :: FamReachCache -> FamInstEnvs -> [TyCon] -> NameEnv ([TyCon], NameSet)
-computeDatatypeSccs fam_cache fam_envs seeds = mkNameEnv
+computeDatatypeSccs = computeDatatypeSccsWith isAlgDataTyCon
+
+-- | Parameterized variant of 'computeDatatypeSccs' selecting which 'TyCon's
+-- participate as SCC nodes (for example 'isAlgDataTyCon' or
+-- 'isLogicalAlgOrClassTyCon').
+computeDatatypeSccsWith :: (TyCon -> Bool) -> FamReachCache -> FamInstEnvs -> [TyCon]
+                        -> NameEnv ([TyCon], NameSet)
+computeDatatypeSccsWith is_node fam_cache fam_envs seeds = mkNameEnv
   [ (tyConName t, (ts, names))
   | scc <- stronglyConnCompFromEdgedVerticesUniq
              [ DigraphNode t (tyConName t) (map tyConName next) | (t, next) <- refined_reached ]
@@ -221,7 +257,7 @@ computeDatatypeSccs fam_cache fam_envs seeds = mkNameEnv
   , t <- ts
   ]
   where
-    reached = go emptyNameSet (filter isAlgDataTyCon seeds)
+    reached = go emptyNameSet (filter is_node seeds)
     go _ [] = []
     go seen (t : ts)
       | tyConName t `elemNameSet` seen = go seen ts
@@ -272,13 +308,13 @@ computeDatatypeSccs fam_cache fam_envs seeds = mkNameEnv
                        else fast
                 | ty <- conTys t
                 ]
-      , isAlgDataTyCon t'
+      , is_node t'
       , sameUnit t t'
       ]
 
     fieldNeedsRefine scc_set t ty =
       let ty' = expandTypeSynonyms ty
-      in any (\t' -> isAlgDataTyCon t' && t' /= t && tyConName t' `elemNameSet` scc_set)
+      in any (\t' -> is_node t' && t' /= t && tyConName t' `elemNameSet` scc_set)
              (nonDetEltsUniqSet (tyConsUnderFamily fam_cache ty'))
 
     refineNext scc_set t =
@@ -289,14 +325,14 @@ computeDatatypeSccs fam_cache fam_envs seeds = mkNameEnv
                       fast = reachableFromTyConsSetWith fam_cache raw
                       needs_norm =
                         any isOpenFamilyTyCon (nonDetEltsUniqSet fast)
-                          || any (\u -> isAlgDataTyCon u && u /= t && tyConName u `elemNameSet` scc_set)
+                          || any (\u -> is_node u && u /= t && tyConName u `elemNameSet` scc_set)
                                  (nonDetEltsUniqSet (tyConsUnderFamily fam_cache ty'))
                   in if needs_norm
                        then mkUniqSet (reachableTyConsWith fam_cache fam_envs ty')
                        else fast
                 | ty <- conTys t
                 ]
-      , isAlgDataTyCon t'
+      , is_node t'
       , sameUnit t t'
       ]
 
@@ -503,7 +539,12 @@ type FamReachCache = TyCon -> UniqSet TyCon
 -- same-unit algebraic datatypes reachable from @seeds@. Each closed-family
 -- equation RHS is expanded and scanned at most once.
 mkFamReachCache :: PosFamEnv -> FamInstEnvs -> [TyCon] -> FamReachCache
-mkFamReachCache pos_env fam_envs seeds = \tc0 ->
+mkFamReachCache = mkFamReachCacheWith isAlgDataTyCon
+
+-- | Parameterized variant of 'mkFamReachCache' selecting which 'TyCon's are
+-- traversed for closed-family seeds.
+mkFamReachCacheWith :: (TyCon -> Bool) -> PosFamEnv -> FamInstEnvs -> [TyCon] -> FamReachCache
+mkFamReachCacheWith is_node pos_env fam_envs seeds = \tc0 ->
   let tc = pfe_resolve pos_env tc0
   in fromMaybe (reachableFromTyConsSet pos_env fam_envs [tc]) (lookupNameEnv fam_env (tyConName tc))
   where
@@ -516,7 +557,7 @@ mkFamReachCache pos_env fam_envs seeds = \tc0 ->
           if tyConName tc `elemNameSet` seen_f
             then collectFams seen_d seen_f rest acc
             else collectFams seen_d (extendNameSet seen_f (tyConName tc)) rest (tc : acc)
-      | isAlgDataTyCon tc
+      | is_node tc
       , not (tyConName tc `elemNameSet` seen_d) =
           let u = fmap moduleUnit (nameModule_maybe (tyConName tc))
               raw_tcs = nonDetEltsUniqSet $ tyConsOfTypes
@@ -528,7 +569,7 @@ mkFamReachCache pos_env fam_envs seeds = \tc0 ->
               more = [ t' | t' <- raw_tcs
                           , let t'' = pfe_resolve pos_env t'
                           , isFamilyTyCon t''
-                            || (isAlgDataTyCon t''
+                            || (is_node t''
                                 && fmap moduleUnit (nameModule_maybe (tyConName t'')) == u) ]
           in collectFams (extendNameSet seen_d (tyConName tc)) seen_f (more ++ rest) acc
       | otherwise = collectFams seen_d seen_f rest acc
@@ -850,7 +891,13 @@ hasHigherKinded k = case coreFullView k of
 -- positive with respect to its mutually recursive SCC.
 isStrictlyPositiveDatatype :: PosFamEnv -> FamReachCache -> FamInstEnvs -> NameEnv Bool
                            -> NameSet -> TyCon -> Bool
-isStrictlyPositiveDatatype pos_env fam_cache fam_envs scc_eq_specs_clean scc_names tc
+isStrictlyPositiveDatatype = isStrictlyPositiveDatatypeWith isAlgDataTyCon
+
+-- | Parameterized variant of 'isStrictlyPositiveDatatype' selecting which
+-- 'TyCon's are expanded as containers and SCC members.
+isStrictlyPositiveDatatypeWith :: (TyCon -> Bool) -> PosFamEnv -> FamReachCache -> FamInstEnvs
+                               -> NameEnv Bool -> NameSet -> TyCon -> Bool
+isStrictlyPositiveDatatypeWith is_node pos_env fam_cache fam_envs scc_eq_specs_clean scc_names tc
   | isDelayedTyCon tc = True
   | otherwise =
       fromMaybe True (lookupNameEnv scc_eq_specs_clean (tyConName tc))
@@ -945,7 +992,7 @@ isStrictlyPositiveDatatype pos_env fam_cache fam_envs scc_eq_specs_clean scc_nam
             , not (isEmptyVarSet (tyCoVarsOfType (expandTypeSynonyms raw_ty) `intersectVarSet` sealed_ex))
             = True
             | otherwise
-            = strictlyPositiveInSet pos_env fam_cache fam_envs scc_eq_specs_clean safe1
+            = strictlyPositiveInSetWith is_node pos_env fam_cache fam_envs scc_eq_specs_clean safe1
                 scc_names eq_risky risky eq_rhss raw_ty
           ok = not (any (mentionsTyConsWith pos_env fam_cache fam_envs scc_names) theta)
                  && all (check_field . scaledThing) orig_args
@@ -1152,8 +1199,8 @@ closeEqActive tvs eqs =
 -- | Check that a type parameter @param_tv@ of a recursive algebraic datatype
 -- @tc@ never occurs in a non-strictly-positive position in any constructor of
 -- @tc@.
-paramPositiveInTyCon :: FamInstEnvs -> NameSet -> TyCon -> Var -> Bool
-paramPositiveInTyCon fam_envs rec_tcs tc param_tv =
+paramPositiveInTyConWith :: (TyCon -> Bool) -> FamInstEnvs -> NameSet -> TyCon -> Var -> Bool
+paramPositiveInTyConWith is_node fam_envs rec_tcs tc param_tv =
   all check_con (tyConDataCons tc)
   where
     tc_tvs = tyConTyVars tc
@@ -1205,7 +1252,7 @@ paramPositiveInTyCon fam_envs rec_tcs tc param_tv =
                     in pos_in seen (delVarSet active j_tv) (normaliseField fam_envs body)
             | tyConName tc' `elemNameSet` rec_tcs || tyConName tc' `elemNameSet` seen
             -> all (pos_in seen active) args
-            | isAlgDataTyCon tc'
+            | is_node tc'
             , let tc'_tvs = tyConTyVars tc'
             , equalLength args tc'_tvs
             -> all (pos_in seen active) args &&
@@ -1273,10 +1320,10 @@ isStrictGenerativeEqSpecSubterm fam_envs rec_tcs risky_tvs eq_rhss arg0 =
 -- container argument; and that no variable in @initial_risky_tvs@ occurs there
 -- either. A risky variable in a strictly positive position is harmless.
 -- See Note [Positivity through type families and indices] in GHC.Tc.Gen.Totality.
-strictlyPositiveInSet :: PosFamEnv -> FamReachCache -> FamInstEnvs -> NameEnv Bool -> NameSet
-                      -> NameSet -> VarSet -> VarSet -> [Type] -> Type -> Bool
-strictlyPositiveInSet pos_env fam_cache fam_envs scc_eq_specs_clean safe_kinds
-                      initial_rec_tcs initial_pos_tvs initial_risky_tvs initial_eq_rhss ty_in =
+strictlyPositiveInSetWith :: (TyCon -> Bool) -> PosFamEnv -> FamReachCache -> FamInstEnvs
+                          -> NameEnv Bool -> NameSet -> NameSet -> VarSet -> VarSet -> [Type] -> Type -> Bool
+strictlyPositiveInSetWith is_node pos_env fam_cache fam_envs scc_eq_specs_clean safe_kinds
+                          initial_rec_tcs initial_pos_tvs initial_risky_tvs initial_eq_rhss ty_in =
   go True initial_rec_tcs initial_pos_tvs initial_risky_tvs initial_eq_rhss ty_in
   where
     kindHolds k = fst (kindHoldsTypesState safe_kinds k)
@@ -1376,7 +1423,7 @@ strictlyPositiveInSet pos_env fam_cache fam_envs scc_eq_specs_clean safe_kinds
                         (j_tv, body) = expandDelayedBody (Just fam_envs) avoid f_arg
                         eq_rhss' = filter (not . elemVarSet j_tv . tyCoVarsOfType) eq_rhss
                     in go same_rec rec_tcs (delVarSet pos_tvs j_tv) (delVarSet risky_tvs j_tv) eq_rhss' body
-            | isAlgDataTyCon tc
+            | is_node tc
             , let tc_tvs = tyConTyVars tc
             , eqSpecsSafe same_rec rec_tcs pos_tvs tc
             -> if tyConName tc `elemNameSet` rec_tcs
@@ -1385,7 +1432,7 @@ strictlyPositiveInSet pos_env fam_cache fam_envs scc_eq_specs_clean safe_kinds
                         no_risk rec_tcs pos_tvs risky_tvs arg
                           || whnfField fam_envs arg `eqType` mkTyVarTy tv
                           || (no_occ rec_tcs pos_tvs arg
-                              && (paramPositiveInTyCon fam_envs rec_tcs tc tv
+                              && (paramPositiveInTyConWith is_node fam_envs rec_tcs tc tv
                                   || isStrictGenerativeEqSpecSubterm fam_envs rec_tcs risky_tvs eq_rhss arg)))
                           (zip tc_tvs args)
                  else equalLength args tc_tvs &&

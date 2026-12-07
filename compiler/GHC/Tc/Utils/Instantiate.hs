@@ -12,6 +12,7 @@ module GHC.Tc.Utils.Instantiate (
      topSkolemise, topSkolemiseWith, SkolemisePurpose(..),
      skolemiseRequired, tcRuntimeForAllBndrs,
      topInstantiate, tcInstInvisibleTypeWitness,
+     checkProgrammaticForAllInstantiation,
      instCall, instDFunType, instStupidTheta, instTyVarsWith,
      newWanted, newWanteds,
 
@@ -249,7 +250,8 @@ topSkolemiseWith purpose skolem_info ty
            ; (forall_wrap, prefix_implics) <- case purpose of
                RuntimeSkolemisation -> tcRuntimeForAllBndrs skolem_info
                  (map (binderVar . snd . snd) tv_prs) ev_vars
-                 [(ma, Bndr tv (Invisible spec)) | (ma, Bndr tv spec) <- bndrs1]
+                 [(ma, Bndr tv (InvisibleForAll (varTermMode tv) spec))
+                 | (ma, Bndr tv spec) <- bndrs1]
                  (mkPhiTy (substTheta subst' theta) (substTy subst' inner_ty))
                AmbiguitySkolemisation -> pure (idHsWrapper, emptyBag)
            ; let tvs1 = map (binderVar . snd) bndrs1
@@ -347,7 +349,8 @@ topInstantiate orig sigma
   | (tvs,   phi_ty)  <- tcSplitSomeForAllTyVars isInvisibleForAllTyFlag sigma
   , (theta, body_ty) <- tcSplitPhiTy phi_ty
   , not (null tvs && null theta)
-  = do { (subst, inst_tvs) <- newMetaTyVarsX empty_subst (map snd tvs)
+  = do { mapM_ (checkProgrammaticForAllInstantiation . snd) tvs
+       ; (subst, inst_tvs) <- newMetaTyVarsX empty_subst (map snd tvs)
            -- No need to worry about concrete tyvars here (c.f. instantiateSigmaQL)
            -- See Note [Representation-polymorphism checking built-ins]
            -- in GHC.Tc.Utils.Concrete.
@@ -377,6 +380,14 @@ topInstantiate orig sigma
   where
     empty_subst = mkEmptySubst (mkInScopeSet (tyCoVarsOfType sigma))
 
+
+-- | Reject instantiation until the caller can check a logical type argument.
+-- Splitting a forall can discard the flag. 'mkForAllTy' copies the mode to
+-- the bound variable so an instantiator can still check it.
+checkProgrammaticForAllInstantiation :: TyVar -> TcM ()
+checkProgrammaticForAllInstantiation tv =
+  when (varTermMode tv == LogicalMode) $
+    failWithTc (TcRnErasedLogicalModifierUnavailable ErasedLogicalImplicit)
 
 instTyVarsWith :: CtOrigin -> [TyVar] -> [TcType] -> TcM Subst
 -- Use this when you want to instantiate (forall a b c. ty) with
@@ -722,6 +733,8 @@ tcInstInvisibleTyBinder :: Maybe TypeOrKind -> Subst -> TyVar -> TcM (Subst, TcT
 -- Called only to instantiate kinds, in user-written type signatures
 
 tcInstInvisibleTyBinder mode subst tv
+  | varTermMode tv == LogicalMode
+  = failWithTc (TcRnErasedLogicalModifierUnavailable ErasedLogicalContext)
   -- See Note [Implicit ordinary-arrow matchability] in GHC.Tc.Gen.HsType.
   -- Nothing defers the default for a checked declaration kind.
   | tcEqType (substTy subst (tyVarKind tv)) matchabilityTy
@@ -821,7 +834,7 @@ tcSuperSkolTyVars tc_lvl skol_info = mapAccumL do_one emptySubst
     do_one subst tv = (extendTvSubstWithClone subst tv new_tv, new_tv)
       where
         kind   = substTyUnchecked subst (tyVarKind tv)
-        new_tv = mkTcTyVar (tyVarName tv) kind details
+        new_tv = setVarTermMode (varTermMode tv) (mkTcTyVar (tyVarName tv) kind details)
 
 -- | Given a list of @['TyVar']@, skolemize the type variables,
 -- returning a substitution mapping the original tyvars to the
@@ -949,7 +962,7 @@ instantiateTyVarsX mk_tv subst tvs
   = case tvs of
       []       -> return (subst, [])
       (tv:tvs) -> do { let kind1 = substTyUnchecked subst (tyVarKind tv)
-                     ; tv' <- mk_tv (tyVarName tv) kind1
+                     ; tv' <- setVarTermMode (varTermMode tv) <$> mk_tv (tyVarName tv) kind1
                      ; let subst1 = extendTCvSubstWithClone subst tv tv'
                      ; (subst', tvs') <- instantiateTyVarsX mk_tv subst1 tvs
                      ; return (subst', tv':tvs') }

@@ -3,7 +3,7 @@
 (c) The GRASP/AQUA Project, Glasgow University, 1992-1998
 -}
 
-{-# LANGUAGE TypeFamilies #-}
+{-# LANGUAGE DeriveFoldable, DeriveFunctor, TypeFamilies #-}
 
 module GHC.Core.Map.Type (
      -- * Re-export generic interface
@@ -220,16 +220,45 @@ data TypeMapX a
        , tm_exists :: Map.Map ExistsTyFlag (TypeMapG (TypeMapG a))
        , tm_app    :: TypeMapG (TypeMapG a)  -- Note [Equality on AppTys] in GHC.Core.Type
        , tm_tycon  :: DNameEnv a
-       , tm_forall :: TypeMapG (TypeMapG (BndrMap a)) -- Invisible forall: metadata, body, binder.
-             -- See Note [Binders] in GHC.Core.Map.Expr
-       , tm_forall_vis :: TypeMapG (TypeMapG (BndrMap a)) -- Required forall: metadata, body, binder.
-             -- See Note [TypeMapG key equality]
+       , tm_forall :: ForAllMap (TypeMapG (TypeMapG (BndrMap a)))
+             -- Visibility and mode, matchability, body, binder.
+             -- See Note [Forall trie partitions] and Note [Binders] in GHC.Core.Map.Expr.
        , tm_tylit  :: TyLitMap a
        , tm_coerce :: Maybe a
        , tm_depdict :: TypeMapG (TypeMapG a)
        , tm_classapp :: DNameEnv (ListMap TypeMapG (TypeMapG (TypeMapG (TypeMapG a))))
        }
     -- Note that there is no tyconapp case; see Note [Equality on AppTys] in GHC.Core.Type
+
+{- Note [Forall trie partitions]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+Visibility and termination mode select one of four fields. Inferred and
+specified binders share the invisible field for their mode. This agrees with
+eqForAllVis and with singleton comparison. See Note [TypeMapG key equality].
+
+Each lookup and update can select a field directly. Type compression for
+HIE files visits many large quantified types, so a separate tree lookup and
+update for each quantifier adds allocation.
+
+The field order is invisible programmatic, invisible logical, required
+programmatic, then required logical. The Foldable instance preserves the
+previous order of the (visibility, termination mode) map keys.
+-}
+data ForAllMap a = ForAllMap a a a a deriving (Foldable, Functor)
+
+lookupForAll :: ForAllTyFlag -> ForAllMap a -> a
+lookupForAll flag (ForAllMap invisP invisL reqP reqL) = case flag of
+  InvisibleForAll ProgrammaticMode _ -> invisP
+  InvisibleForAll LogicalMode _      -> invisL
+  RequiredForAll ProgrammaticMode    -> reqP
+  RequiredForAll LogicalMode         -> reqL
+
+alterForAll :: ForAllTyFlag -> (a -> a) -> ForAllMap a -> ForAllMap a
+alterForAll flag f (ForAllMap invisP invisL reqP reqL) = case flag of
+  InvisibleForAll ProgrammaticMode _ -> ForAllMap (f invisP) invisL reqP reqL
+  InvisibleForAll LogicalMode _      -> ForAllMap invisP (f invisL) reqP reqL
+  RequiredForAll ProgrammaticMode    -> ForAllMap invisP invisL (f reqP) reqL
+  RequiredForAll LogicalMode         -> ForAllMap invisP invisL reqP (f reqL)
 
 {- Note [TypeMapG key equality]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -252,8 +281,8 @@ leaving an unfilled coercion hole.
 
 Therefore TypeMapX keys on TypeMapKey, whose Eq instance (eqDeBruijnTypeLoose)
 omits the top-level TEQX kind check so that singleton comparison matches lkT
-and xtT. TypeMapX also separates visible (Required) and invisible ForAllTy
-binders (tm_forall_vis vs tm_forall) to agree with eqForAllVis.
+and xtT. The ForAllTy key splits visible from invisible binders and retains
+termination mode. It ignores specificity, like eqForAllVis.
 eqDeBruijnType and Eq (DeBruijn Type) keep the TEQX kind check for
 GHC.Core.Map.Expr and Eq (DeBruijn Coercion).
 -}
@@ -312,7 +341,7 @@ trieMapView _ = Nothing
 instance Functor TypeMapX where
     fmap f TM
       { tm_var = tvar, tm_termvar = ttermvar, tm_termapp = ttermapp, tm_depfun = tdepfun, tm_exists = texists
-      , tm_app = tapp, tm_tycon = ttycon, tm_forall = tforall, tm_forall_vis = tforall_vis
+      , tm_app = tapp, tm_tycon = ttycon, tm_forall = tforall
       , tm_tylit = tlit, tm_coerce = tcoerce
       , tm_depdict = tdepdict, tm_classapp = tclassapp } = TM
       { tm_var = fmap f tvar
@@ -321,8 +350,7 @@ instance Functor TypeMapX where
       , tm_depfun = fmap (fmap (fmap (fmap f))) tdepfun
       , tm_exists = fmap (fmap (fmap f)) texists
       , tm_app = fmap (fmap f) tapp, tm_tycon = fmap f ttycon
-      , tm_forall = fmap (fmap (fmap f)) tforall
-      , tm_forall_vis = fmap (fmap (fmap f)) tforall_vis
+      , tm_forall = fmap (fmap (fmap (fmap f))) tforall
       , tm_tylit  = fmap f tlit, tm_coerce = fmap f tcoerce
       , tm_depdict = fmap (fmap f) tdepdict
       , tm_classapp = fmap (fmap (fmap (fmap (fmap f)))) tclassapp }
@@ -483,8 +511,7 @@ emptyT = TM { tm_var  = emptyTM
             , tm_exists = Map.empty
             , tm_app  = emptyTM
             , tm_tycon  = emptyDNameEnv
-            , tm_forall = emptyTM
-            , tm_forall_vis = emptyTM
+            , tm_forall = ForAllMap emptyTM emptyTM emptyTM emptyTM
             , tm_tylit  = emptyTyLitMap
             , tm_coerce = Nothing
             , tm_depdict = emptyTM
@@ -514,12 +541,10 @@ lkT (TMK (D env ty)) m = go ty m
                                                >=> lkTypeG (D env t2)
     go (TyConApp tc [])            = tm_tycon  >.> lkDNamed tc
     go (LitTy l)                   = tm_tylit  >.> lkTyLit l
-    go (ForAllTy ma (Bndr tv vis) ty) = sel >.> lkTypeG (D env ma)
-                                            >=> lkTypeG (D (extendCME env tv) ty)
-                                            >=> lkBndr env tv
-      where
-        sel | isVisibleForAllTyFlag vis = tm_forall_vis
-            | otherwise                 = tm_forall
+    go (ForAllTy ma (Bndr tv vis) ty)
+      = (lookupForAll vis . tm_forall) >.> lkTypeG (D env ma)
+                                       >=> lkTypeG (D (extendCME env tv) ty)
+                                       >=> lkBndr env tv
     go (CastTy t _)                = go t
     go (CoercionTy {})             = tm_coerce
 
@@ -559,14 +584,11 @@ xtT (TMK (D _   (LitTy l)))         f m = m { tm_tylit  = tm_tylit m |> xtTyLit 
 xtT (TMK (D env (CastTy t _)))      f m = xtT (TMK (D env t)) f m
 xtT (TMK (D _   (CoercionTy {})))   f m = m { tm_coerce = tm_coerce m |> f }
 xtT (TMK (D env (ForAllTy ma (Bndr tv vis) ty))) f m
-  | isVisibleForAllTyFlag vis
-  = m { tm_forall_vis = upd (tm_forall_vis m) }
-  | otherwise
-  = m { tm_forall     = upd (tm_forall m) }
+  = m { tm_forall = alterForAll vis update (tm_forall m) }
   where
-    upd tm = tm |> xtTypeG (D env ma)
-                |>> xtTypeG (D (extendCME env tv) ty)
-                |>> xtBndr env tv f
+    update tm = tm |> xtTypeG (D env ma)
+                   |>> xtTypeG (D (extendCME env tv) ty)
+                   |>> xtBndr env tv f
 
 -- trieMapView has eliminated non-nullary TyConApp
 -- and FunTy into an AppTy chain
@@ -581,8 +603,7 @@ fdT k m = foldTM k (tm_var m)
         . foldTM (foldTM (foldTM k)) (tm_exists m)
         . foldTM (foldTM k) (tm_app m)
         . foldTM k (tm_tycon m)
-        . foldTM (foldTM (foldTM k)) (tm_forall m)
-        . foldTM (foldTM (foldTM k)) (tm_forall_vis m)
+        . (\acc -> foldr (foldTM (foldTM (foldTM k))) acc (tm_forall m))
         . foldTyLit k (tm_tylit m)
         . foldMaybe k (tm_coerce m)
         . foldTM (foldTM k) (tm_depdict m)
@@ -591,7 +612,7 @@ fdT k m = foldTM k (tm_var m)
 filterT :: (a -> Bool) -> TypeMapX a -> TypeMapX a
 filterT f (TM { tm_var  = tvar, tm_termvar = ttermvar, tm_termapp = ttermapp, tm_depfun = tdepfun, tm_exists = texists
               , tm_app = tapp, tm_tycon = ttycon
-              , tm_forall = tforall, tm_forall_vis = tforall_vis, tm_tylit = tlit
+              , tm_forall = tforall, tm_tylit = tlit
               , tm_coerce = tcoerce, tm_depdict = tdepdict, tm_classapp = tclassapp })
   = TM { tm_var    = filterTM f tvar
        , tm_termvar = filterTM f ttermvar
@@ -600,8 +621,7 @@ filterT f (TM { tm_var  = tvar, tm_termvar = ttermvar, tm_termapp = ttermapp, tm
        , tm_exists = fmap (fmap (filterTM f)) texists
        , tm_app    = fmap (filterTM f) tapp
        , tm_tycon  = filterTM f ttycon
-       , tm_forall = fmap (fmap (filterTM f)) tforall
-       , tm_forall_vis = fmap (fmap (filterTM f)) tforall_vis
+       , tm_forall = fmap (fmap (fmap (filterTM f))) tforall
        , tm_tylit  = filterTM f tlit
        , tm_coerce = filterMaybe f tcoerce
        , tm_depdict = fmap (filterTM f) tdepdict
@@ -899,7 +919,7 @@ xtDNamed tc f m = alterDNameEnv f m (getName tc)
 mpT :: (a -> Maybe b) -> TypeMapX a -> TypeMapX b
 mpT f (TM { tm_var  = tvar, tm_termvar = ttermvar, tm_termapp = ttermapp, tm_depfun = tdepfun, tm_exists = texists
           , tm_app = tapp, tm_tycon = ttycon
-          , tm_forall = tforall, tm_forall_vis = tforall_vis, tm_tylit = tlit
+          , tm_forall = tforall, tm_tylit = tlit
           , tm_coerce = tcoerce, tm_depdict = tdepdict, tm_classapp = tclassapp })
   = TM { tm_var    = mapMaybeTM f tvar
        , tm_termvar = mapMaybeTM f ttermvar
@@ -908,8 +928,7 @@ mpT f (TM { tm_var  = tvar, tm_termvar = ttermvar, tm_termapp = ttermapp, tm_dep
        , tm_exists = fmap (fmap (mapMaybeTM f)) texists
        , tm_app    = fmap (mapMaybeTM f) tapp
        , tm_tycon  = mapMaybeTM f ttycon
-       , tm_forall = fmap (fmap (mapMaybeTM f)) tforall
-       , tm_forall_vis = fmap (fmap (mapMaybeTM f)) tforall_vis
+       , tm_forall = fmap (fmap (fmap (mapMaybeTM f))) tforall
        , tm_tylit  = mapMaybeTM f tlit
        , tm_coerce = tcoerce >>= f
        , tm_depdict = fmap (mapMaybeTM f) tdepdict

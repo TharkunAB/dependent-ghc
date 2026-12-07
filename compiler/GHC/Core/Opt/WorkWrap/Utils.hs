@@ -43,7 +43,7 @@ import GHC.Types.Id
 import GHC.Types.Id.Info
 import GHC.Types.Demand
 import GHC.Types.Cpr
-import GHC.Types.Var ( varMultMaybe )
+import GHC.Types.Var ( TerminationMode(LogicalMode), varMultMaybe, varTermMode )
 import GHC.Types.Var.Env
 import GHC.Types.Var.Set
 import GHC.Types.Basic
@@ -1055,7 +1055,9 @@ mkWWstr_one :: WwOpts
 mkWWstr_one opts arg str_mark =
   -- pprTrace "mkWWstr_one" (ppr arg <+> (if isId arg then ppr arg_ty  $$ ppr arg_dmd else text "type arg")) $
   case canUnboxArg fam_envs arg_ty arg_dmd of
-    _ | isTyVar arg -> do_nothing
+    _ | isTyVar arg || varTermMode arg == LogicalMode -> do_nothing
+      -- See Note [Logical arguments in demand analysis and unboxing]
+      -- in GHC.Core.Opt.DmdAnal.
 
     DropAbsent
       | Just absent_filler <- mkAbsentFiller (wo_module opts) arg str_mark

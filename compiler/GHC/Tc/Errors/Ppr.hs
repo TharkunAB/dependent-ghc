@@ -113,6 +113,7 @@ import GHC.Utils.Monad.StrictReader (StrictReaderT(..))
 
 import GHC.Iface.Errors.Types
 import GHC.Iface.Errors.Ppr
+import GHC.Core.Termination (LogicalSoundnessFailure(..))
 import GHC.Iface.Syntax
 
 import GHC.Unit.State
@@ -2373,6 +2374,71 @@ instance Diagnostic TcRnMessage where
       text "An arrow can have only one matchability modifier."
     TcRnTooManyMultiplicities -> mkSimpleDecorated $
       text "Too many Multiplicity modifiers"
+    TcRnTooManyTerminationModifiers -> mkSimpleDecorated $
+      text "An arrow or binder can have only one termination modifier."
+    TcRnNonConcreteTerminationModifier ty -> mkSimpleDecorated $
+      hang (text "A termination modifier must be Logical or Programmatic.") 2 $
+        text "The given modifier has type" <+> quotes (ppr ty)
+    TcRnTerminationModifierRequiresLogicalTypes -> mkSimpleDecorated $
+      text "Termination modifiers require LogicalTypes."
+    TcRnLogicalModifierUnavailable -> mkSimpleDecorated $
+      text "This binder does not support that termination modifier."
+    TcRnErasedLogicalModifierUnavailable problem -> mkSimpleDecorated $ case problem of
+      ErasedLogicalBinder ->
+        vcat [ text "An erased logical binder must be written, named and specified in a complete function signature."
+             , text "Write it in the outer forall or after plain arrows with monomorphic arguments." ]
+      ErasedLogicalDomain ->
+        text "An erased logical binder requires a closed lifted structural kind."
+      ErasedLogicalOperand ->
+        text "A logical type argument must be a finite tree of promoted constructors and variables bound by a logical forall."
+      ErasedLogicalImplicit ->
+        text "A logical forall argument must be supplied with explicit type application (@)."
+      ErasedLogicalContext ->
+        text "This context cannot apply an erased logical forall."
+      ErasedLogicalQuotation ->
+        text "An explicit logical type argument cannot be checked in a typed quotation."
+      ErasedLogicalDeferredErrors ->
+        text "Erased logical binders require immediate type errors, unbound variable errors, and typed hole errors."
+      ErasedLogicalSoundness failure ->
+        pprLogicalSoundnessFailure failure
+    TcRnUnexpectedErasedBinderModifier mod kind -> mkSimpleDecorated $
+      hang (text "An erased forall binder accepts only a termination modifier.") 2 $
+        text "Modifier" <+> pprHsModifier mod <+> text "has kind" <+> quotes (ppr kind)
+    TcRnLogicalArrowRestriction reason -> mkSimpleDecorated $ case reason of
+      LogicalArrowShape ->
+        text "A logical arrow requires closed structural argument and result types, multiplicity Many and unmatchable matching."
+      LogicalArrowBinder ->
+        text "A logical arrow requires a variable parameter."
+      LogicalArrowOperand ->
+        text "A logical argument must be True, False, a variable bound by a logical arrow, or a conditional with a logical guard and branches."
+      LogicalArrowEnumOperand ->
+        text "A logical argument must be a nullary constructor of the expected enumeration type, a variable bound by a logical arrow, or a conditional with a logical guard and branches."
+      LogicalArrowStructuralOperand ->
+        text "A logical argument must be a finite constructor tree of the expected type, a variable bound by a logical arrow, or a conditional with a logical guard and branches. The same rule applies to every constructor field."
+      LogicalArrowImplicitApplication ->
+        text "This implicit application cannot consume an argument of a logical arrow."
+      LogicalArrowWrapper ->
+        text "This use of a logical arrow requires an unsupported function wrapper."
+      LogicalArrowDeferredErrors ->
+        text "Logical arrows require immediate type errors, unbound variable errors, and typed hole errors."
+      LogicalArrowSoundness failure ->
+        pprLogicalSoundnessFailure failure
+
+    TcRnReflectEq problem -> mkSimpleDecorated $ case problem of
+      ReflectEqExtension -> text "reflectEq requires LogicalTypes."
+      ReflectEqStaging -> text "reflectEq requires the ordinary compilation stage."
+      ReflectEqSaturation -> text "Use reflectEq with exactly two arguments and no visible type applications."
+      ReflectEqDeferredErrors -> text "reflectEq requires immediate type errors, unbound variable errors, and typed hole errors."
+      ReflectEqWitness -> vcat
+        [ text "The first argument of reflectEq must be Refl with a complete equality type signature or a composition with Data.Type.Equality.sym, trans, apply, inner, or outer."
+        , text "For inner and outer, both applications must have matchable heads of the same kind."
+        , text "A nonrecursive let can bind a checked witness."
+        , text "For apply, the first equality must relate matchable type functions of the argument's kind." ]
+      ReflectEqEndpoints lhs rhs ->
+        hang (text "reflectEq requires convertible endpoints or a matching primitive nominal equality in scope.") 2 $
+          vcat [ppr lhs, ppr rhs]
+      ReflectEqSoundness failure ->
+        pprLogicalSoundnessFailure failure
 
   diagnosticReason :: TcRnMessage -> DiagnosticReason
   diagnosticReason = \case
@@ -3118,6 +3184,22 @@ instance Diagnostic TcRnMessage where
     TcRnTooManyMultiplicities{}
       -> ErrorWithoutFlag
     TcRnTooManyMatchabilities{}
+      -> ErrorWithoutFlag
+    TcRnTooManyTerminationModifiers{}
+      -> ErrorWithoutFlag
+    TcRnNonConcreteTerminationModifier{}
+      -> ErrorWithoutFlag
+    TcRnTerminationModifierRequiresLogicalTypes{}
+      -> ErrorWithoutFlag
+    TcRnLogicalModifierUnavailable{}
+      -> ErrorWithoutFlag
+    TcRnErasedLogicalModifierUnavailable{}
+      -> ErrorWithoutFlag
+    TcRnUnexpectedErasedBinderModifier{}
+      -> ErrorWithoutFlag
+    TcRnLogicalArrowRestriction{}
+      -> ErrorWithoutFlag
+    TcRnReflectEq{}
       -> ErrorWithoutFlag
 
   diagnosticHints = \case
@@ -3960,8 +4042,42 @@ instance Diagnostic TcRnMessage where
       -> noHints
     TcRnTooManyMatchabilities{}
       -> noHints
+    TcRnTooManyTerminationModifiers{}
+      -> noHints
+    TcRnNonConcreteTerminationModifier{}
+      -> noHints
+    TcRnTerminationModifierRequiresLogicalTypes{}
+      -> [suggestExtension LangExt.LogicalTypes]
+    TcRnLogicalModifierUnavailable{}
+      -> noHints
+    TcRnErasedLogicalModifierUnavailable{}
+      -> noHints
+    TcRnUnexpectedErasedBinderModifier{}
+      -> noHints
+    TcRnLogicalArrowRestriction{}
+      -> noHints
+    TcRnReflectEq ReflectEqExtension
+      -> [suggestExtension LangExt.LogicalTypes]
+    TcRnReflectEq{}
+      -> noHints
 
   diagnosticCode = constructorCode @GHC
+
+-- | Print a logical-fragment soundness or universe-stratification failure.
+-- See Note [Logical sorts and universe stratification] in GHC.Core.Termination.
+pprLogicalSoundnessFailure :: LogicalSoundnessFailure -> SDoc
+pprLogicalSoundnessFailure = \case
+  LogicalNonPositiveDatatype nm ->
+    text "Logical types cannot use the non-strictly-positive datatype" <+> quotes (ppr nm) <> dot
+  LogicalTrustedDatatype nm ->
+    text "Logical types cannot rely on the TRUSTED datatype" <+> quotes (ppr nm) <> dot
+  LogicalAssumedTotalBinding nm ->
+    text "Logical mode cannot rely on the TERMINATING or TRUSTED binding" <+> quotes (ppr nm) <> dot
+  LogicalUniverseViolation ty ->
+    vcat
+      [ text "Logical type violates predicative universe stratification:" <+> quotes (ppr ty) <> dot
+      , text "Type :: Type and impredicative quantification are not permitted in %L."
+      ]
 
 -- | Print the checked restriction that prevents retained source elaboration.
 pprRetainedQuantificationError :: RetainedQuantificationError -> SDoc
@@ -4425,12 +4541,12 @@ pprHoleFit (HFDC sWrp sWrpVars sTy sProv sMs) (TcHoleFit (HoleFit {..})) =
  hang display 2 provenance
  where tyApp = sep $ zipWith pprArg vars hfWrap
          where pprArg b arg = case binderFlag b of
-                                Specified -> text "@" <> pprParendType arg
+                                InvisibleForAll _ SpecifiedSpec -> text "@" <> pprParendType arg
                                   -- Do not print type application for inferred
                                   -- variables (#16456)
-                                Inferred  -> empty
-                                Required  -> pprPanic "pprHoleFit: bad Required"
-                                                         (ppr b <+> ppr arg)
+                                InvisibleForAll _ InferredSpec -> empty
+                                RequiredForAll _ -> pprPanic "pprHoleFit: bad Required"
+                                                             (ppr b <+> ppr arg)
        tyAppVars = sep $ punctuate comma $
            zipWith (\v t -> ppr (binderVar v) <+> text "~" <+> pprParendType t)
            vars hfWrap
@@ -8595,6 +8711,7 @@ pprTHReifyError = \case
            MachineIntTypeLiteral   -> (False, text "machine integer type literal")
            StrictFieldAfterTelescope -> (False, text "constructor with a strict field after a telescope binder")
            NamedRetainedRecordCon  -> (False, text "a named retained record constructor")
+           LogicalBinder           -> (False, text "a logical argument binder")
 
 pprTypedTHError :: TypedTHError -> DecoratedSDoc
 pprTypedTHError = \case
@@ -9061,16 +9178,22 @@ pprHsCtxt = \case
     vcat [ text "The kind synonym" <+> quotes (ppr name)
            <+> text "supplies an unmatchable (U)" <+> binder <> dot
          , text "This declaration requires a matchable (M)" <+> binder <> dot
-         , if local
-           then text "Use" <+> annotation
-                <+> text "in the synonym's definition, or use a separate matchable synonym here."
-           else text "Use a kind with a matchable" <+> binder
-                <+> text "or import a matchable synonym." ]
+         , case annotation of
+             Just spelling | local -> text "Use" <+> spelling
+                 <+> text "in the synonym's definition, or use a separate matchable synonym here."
+             _ -> text "Use a kind with a matchable" <+> binder
+                 <+> text "or import a matchable synonym." ]
     where
       (binder, annotation) = case forall_vis of
-        Nothing        -> (text "arrow", text "'%M ->'")
-        Just Required  -> (text "visible forall", text "'forall ... -> @M'")
-        Just Invisible{} -> (text "invisible forall", text "'forall ... . @M'")
+        Nothing -> (text "arrow", Just (text "'%M ->'"))
+        Just (RequiredForAll ProgrammaticMode) ->
+          (text "visible forall", Just (text "'forall ... -> @M'"))
+        Just (InvisibleForAll ProgrammaticMode _) ->
+          (text "invisible forall", Just (text "'forall ... . @M'"))
+        Just (RequiredForAll LogicalMode) ->
+          (text "visible logical forall", Nothing)
+        Just (InvisibleForAll LogicalMode _) ->
+          (text "invisible logical forall", Nothing)
   TySynErrCtxt tc ->
     text "In the expansion of type synonym" <+> quotes (ppr tc)
   RoleAnnotErrCtxt name ->

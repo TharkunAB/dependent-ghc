@@ -194,6 +194,8 @@ An ordinary runtime lambda has U matchability. Eta expansion can introduce
 that lambda only when the consumed arrow has U. typeOneShots and mkEtaWW use
 the same condition so that typeArity does not promise unsupported expansion.
 Join-point eta expansion and eta reduction use this condition as well.
+Each fresh value binder inherits the consumed arrow's termination mode.
+Eta reduction can remove it only when the function expects the same mode.
 Runtime type and coercion lambdas also have U matchability. Their forall
 arrows use the same condition. A cast can pass through a forall lambda
 only when its metadata proof is reflexive. Application still consumes
@@ -2380,17 +2382,19 @@ mkEtaWW orig_oss ppr_orig_expr in_scope orig_ty
 
        ----------- Retained dependent functions
        | DepFunTy vis b res_ty <- coreFullView ty
-       , (subst', eta_id) <- freshEtaId n subst (Scaled (idMult b) (varType b))
-       , let eta_id' = eta_id `setIdOneShotInfo` one_shot
+       , (subst', eta_id) <- freshEtaId (depFunTermMode vis) n subst (Scaled (idMult b) (varType b))
+       , let mode = depFunTermMode vis
+             visible = setDepFunTermMode mode DepFunVisible
+             eta_id' = eta_id `setIdOneShotInfo` one_shot
              subst'' = Core.extendIdSubst subst' b (Var eta_id')
        , (in_scope, EI bs mco) <- go (n+1) oss1 subst'' res_ty
        = let binders = eta_id' : bs
              -- This cast goes from the original type to the canonical visible
              -- lambda type. Scope the body proof with the fresh eta Id.
              -- See Note [The EtaInfo mechanism].
-             lift_body co = MCo (mkDepFunCoWithVis vis DepFunVisible eta_id' MRefl co)
+             lift_body co = MCo (mkDepFunCoWithVis vis visible eta_id' MRefl co)
          in case checkReflexiveMCo mco of
-           MRefl | vis == DepFunVisible -> (in_scope, EI binders MRefl)
+           MRefl | vis == visible -> (in_scope, EI binders MRefl)
                  | otherwise ->
                      (in_scope, EI binders (lift_body
                         (mkRepReflCo (Type.substTyUnchecked subst'' res_ty))))
@@ -2398,7 +2402,7 @@ mkEtaWW orig_oss ppr_orig_expr in_scope orig_ty
 
        ----------- Scoped dependent dictionaries
        | DepDictTy b res_ty <- coreFullView ty
-       , (subst', eta_id) <- freshEtaId n subst (Scaled (idMult b) (varType b))
+       , (subst', eta_id) <- freshEtaId ProgrammaticMode n subst (Scaled (idMult b) (varType b))
        , let eta_id' = eta_id `setIdOneShotInfo` one_shot
              subst'' = Core.extendIdSubst subst' b (Var eta_id')
        , (in_scope, EI bs mco) <- go (n+1) oss1 subst'' res_ty
@@ -2408,13 +2412,13 @@ mkEtaWW orig_oss ppr_orig_expr in_scope orig_ty
 
        ----------- Function types  (t1 -> t2)
        -- See Note [Ordinary arrow metadata and eta].
-       | Just (_af, ma, mult, arg_ty, res_ty) <- splitFunTy_maybe ty
+       | Just (af, ma, mult, arg_ty, res_ty) <- splitFunTy_maybe ty
        , Type.substTyUnchecked subst ma `eqType` unmatchableDataConTy
        , typeHasFixedRuntimeRep arg_ty
           -- See Note [Representation polymorphism invariants] in GHC.Core
           -- See also test case typecheck/should_run/EtaExpandLevPoly
 
-       , (subst', eta_id) <- freshEtaId n subst (Scaled mult arg_ty)
+       , (subst', eta_id) <- freshEtaId (funTyTermMode af) n subst (Scaled mult arg_ty)
           -- Avoid free vars of the original expression
 
        , let eta_id' = eta_id `setIdOneShotInfo` one_shot
@@ -2456,7 +2460,8 @@ mkEtaForAllMCo ma (Bndr tcv vis) ty mco
             | otherwise                   -> mk_fco (mkRepReflCo ty)
       MCo co                              -> mk_fco co
   where
-    mk_fco co = MCo (mkForAllCo tcv vis coreTyLamForAllTyFlag (mkNomReflCo ma) MRefl co)
+    lam_vis = setForAllTermMode (forAllTermMode vis) coreTyLamForAllTyFlag
+    mk_fco co = MCo (mkForAllCo tcv vis lam_vis (mkNomReflCo ma) MRefl co)
     -- etaInfoApp casts the original function to the type of the new lambdas.
     -- etaInfoAbs casts those lambdas back with the symmetric coercion.
     -- See Note [The EtaInfo mechanism] and Note [Required foralls in Core]
@@ -2818,6 +2823,7 @@ tryEtaReduce rec_ids bndrs body eval_sd
       , b == tv
       , Just (ma, bndr, body_ty) <- splitForAllForAllTyBinder_maybe (exprType fun)
       , ma `eqType` unmatchableDataConTy
+      , varTermMode b == forAllTermMode (binderFlag bndr)
       = go bs fun (mkEtaReduceForAllMCo ma bndr body_ty tv mco)
 
       | otherwise
@@ -2928,10 +2934,12 @@ getTrivialHead_maybe _ = Nothing
 mkEtaReduceFunCo :: Var -> Type -> MCoercion -> MCoercion -> Maybe MCoercion
 mkEtaReduceFunCo bndr fun_ty arg_mco res_mco
   | Just (ftf, ma, mult, arg_ty, res_ty) <- splitFunTy_maybe fun_ty
+  , varTermMode bndr == funTyTermMode ftf
   , ma `eqType` unmatchableDataConTy
   , not (bndr `elemVarSet` tyCoVarsOfMCo res_mco)
   = case (arg_mco, res_mco) of
       (MRefl, MRefl) -> Just MRefl    -- Very common case
+      _ | funTyTermMode ftf == LogicalMode -> Nothing
       _ ->
         --   fun_ty = arg_ty -> res_ty
         --   sym arg_mco : arg_ty ~ inner_arg_ty
@@ -2961,11 +2969,12 @@ mkEtaReduceForAllMCo ma (Bndr fun_tv vis) body_ty tv mco
                 -- visibility on the inner function (#24014)
              -> MRefl
              | otherwise
-             -> MCo $ mkForAllCo fun_tv vis coreTyLamForAllTyFlag (mkNomReflCo ma) MRefl refl_co
-      MCo co -> MCo $ mkForAllCo tv     vis coreTyLamForAllTyFlag (mkNomReflCo ma) MRefl co
+             -> MCo $ mkForAllCo fun_tv vis lam_vis (mkNomReflCo ma) MRefl refl_co
+      MCo co -> MCo $ mkForAllCo tv     vis lam_vis (mkNomReflCo ma) MRefl co
                 -- Tricky: `fun_tv` scopes over `body_ty` and hence over `refl_co`
                 --    but: `tv` scopes over `mco` and hence over `co`
   where
+    lam_vis = setForAllTermMode (forAllTermMode vis) coreTyLamForAllTyFlag
     refl_co = mkRepReflCo body_ty
 
 {- *********************************************************************
@@ -3193,12 +3202,14 @@ pushCoercionIntoLambda
 pushCoercionIntoLambda in_scope x e co
     | assert (not (isTyVar x) && not (isCoVar x)) True
     , Pair s1s2 t1t2 <- coercionKind co
-    , Just (_, maL, _, _, _) <- splitFunTy_maybe s1s2
-    , Just (_, maR, w1, t1,_t2) <- splitFunTy_maybe t1t2
+    , Just (afL, maL, _, _, _) <- splitFunTy_maybe s1s2
+    , Just (afR, maR, w1, t1,_t2) <- splitFunTy_maybe t1t2
+    , varTermMode x == funTyTermMode afL, funTyTermMode afL == funTyTermMode afR
     , maL `eqType` unmatchableDataConTy
     , maR `eqType` unmatchableDataConTy
     , (co_ma, _, co1, co2) <- decomposeFunCo co
     , isReflCo co_ma
+    , funTyTermMode afL == ProgrammaticMode || isReflCo co1
     , typeHasFixedRuntimeRep t1
       -- We can't push the coercion into the lambda if it would create
       -- a representation-polymorphic binder.
@@ -3457,9 +3468,9 @@ etaBodyForJoinPoint need_args body
       , let (subst', dict') = substBndr subst dict
       = go (n-1) res_ty subst' (dict' : rev_bs) (e `App` Var dict')
 
-      | Just (_, ma, mult, arg_ty, res_ty) <- splitFunTy_maybe ty
+      | Just (af, ma, mult, arg_ty, res_ty) <- splitFunTy_maybe ty
       , Type.substTyUnchecked subst ma `eqType` unmatchableDataConTy
-      , let (subst', b) = freshEtaId n subst (Scaled mult arg_ty)
+      , let (subst', b) = freshEtaId (funTyTermMode af) n subst (Scaled mult arg_ty)
       = go (n-1) res_ty subst' (b : rev_bs) (e `App` varToCoreExpr b)
         -- The varToCoreExpr is important: `b` might be a coercion variable
 
@@ -3476,7 +3487,7 @@ etaBodyForJoinPoint need_args body
     -- we must not shadow that `k` when adding the /\a (#23026).
 
 --------------
-freshEtaId :: Int -> Subst -> Scaled Type -> (Subst, Id)
+freshEtaId :: TerminationMode -> Int -> Subst -> Scaled Type -> (Subst, Id)
 -- Make a fresh Id, with specified type (after applying substitution)
 -- It should be "fresh" in the sense that it's not in the in-scope set
 -- of the TvSubstEnv; and it should itself then be added to the in-scope
@@ -3484,11 +3495,11 @@ freshEtaId :: Int -> Subst -> Scaled Type -> (Subst, Id)
 --
 -- The Int is just a reasonable starting point for generating a unique;
 -- it does not necessarily have to be unique itself.
-freshEtaId n subst ty
+freshEtaId mode n subst ty
       = (subst', eta_id')
       where
         Scaled mult' ty' = Type.substScaledTyUnchecked subst ty
-        eta_id' = uniqAway (substInScopeSet subst) $
+        eta_id' = uniqAway (substInScopeSet subst) $ setVarTermMode mode $
                   mkSysLocalOrCoVar (fsLit "eta") (mkBuiltinUnique n) mult' ty'
                   -- "OrCoVar" since this can be used to eta-expand
                   -- coercion abstractions

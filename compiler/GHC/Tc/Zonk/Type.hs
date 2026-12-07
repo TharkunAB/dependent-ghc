@@ -358,7 +358,7 @@ zonkTyBndrX tv
   = assertPpr (isImmutableTyVar tv) (ppr tv <+> dcolon <+> ppr (tyVarKind tv)) $
     do { ki <- noBinders $ zonkTcTypeToTypeX (tyVarKind tv)
                -- Internal names tidy up better, for iface files.
-       ; let tv' = mkTyVar (tyVarName tv) ki
+       ; let tv' = setVarTermMode (varTermMode tv) (mkTyVar (tyVarName tv) ki)
        ; extendTyZonkEnv tv'
        ; return tv' }
 {-# INLINE zonkTyBndrX #-} -- See Note [Inlining ZonkBndrT computations]
@@ -475,13 +475,14 @@ commitFlexi _ NoFlexi tv zonked_kind
   = pprPanic "NoFlexi" (ppr tv <+> dcolon <+> ppr zonked_kind)
 
 commitFlexi _ (SkolemiseFlexi tvs_ref) tv zonked_kind
-  = do { let skol_tv = mkTyVar (tyVarName tv) zonked_kind
+  = do { let skol_tv = setVarTermMode (varTermMode tv) (mkTyVar (tyVarName tv) zonked_kind)
        ; updTcRef tvs_ref (skol_tv :)
        ; return (mkTyVarTy skol_tv) }
 
 commitFlexi _ RuntimeUnkFlexi tv zonked_kind
   = do { traceTc "Defaulting flexi tyvar to RuntimeUnk:" (pprTyVar tv)
-       ; return (mkTyVarTy (mkTcTyVar (tyVarName tv) zonked_kind RuntimeUnk)) }
+       ; let runtime_tv = mkTcTyVar (tyVarName tv) zonked_kind RuntimeUnk
+       ; return (mkTyVarTy (setVarTermMode (varTermMode tv) runtime_tv)) }
             -- This is where RuntimeUnks are born:
             -- otherwise-unconstrained unification variables are
             -- turned into RuntimeUnks as they leave the

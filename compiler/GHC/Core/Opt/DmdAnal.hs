@@ -42,6 +42,7 @@ import GHC.Types.Unique.MemoFun
 import GHC.Types.RepType
 import GHC.Types.ForeignCall ( isSafeForeignCall )
 import GHC.Types.Id
+import GHC.Types.Var ( TerminationMode(LogicalMode), depFunTermMode, funTyTermMode, varTermMode )
 import GHC.Types.InlinePragma ( isOpaquePragma )
 import GHC.Types.Var.Env
 import GHC.Types.Var.Set
@@ -491,7 +492,13 @@ dmdAnal' env dmd (App fun arg)
         call_dmd          = mkCalledOnceDmd dmd
         WithDmdType fun_ty fun' = dmdAnal env call_dmd fun
         (arg_dmd, res_ty) = splitDmdTy fun_ty
-        (arg_ty, arg')    = dmdAnalStar env arg_dmd arg
+        arg_dmd'
+          | isAbsDmd arg_dmd
+          , hasLogicalArgMode (exprType fun)
+          = topDmd
+          | otherwise
+          = arg_dmd
+        (arg_ty, arg')    = dmdAnalStar env arg_dmd' arg
     in
 --    pprTrace "dmdAnal:app" (vcat
 --         [ text "dmd =" <+> ppr dmd
@@ -2512,7 +2519,41 @@ annotateLamIdBndr env dmd_ty id
   where
     new_id  = setIdDemandInfo id dmd
     main_ty = addDemand dmd dmd_ty'
-    WithDmdType dmd_ty' dmd = findBndrDmd env dmd_ty id
+    WithDmdType dmd_ty' raw_dmd = findBndrDmd env dmd_ty id
+    -- See Note [Logical arguments in demand analysis and unboxing].
+    dmd | varTermMode id == LogicalMode
+        = case raw_dmd of
+            card :* _
+              | isStrict card -> card :* topSubDmd
+              | otherwise     -> topDmd
+        | otherwise = raw_dmd
+
+hasLogicalArgMode :: Type -> Bool
+hasLogicalArgMode ty = case coreView ty of
+  Just ty' -> hasLogicalArgMode ty'
+  Nothing  -> case ty of
+    FunTy af _ _ _ _ -> funTyTermMode af == LogicalMode
+    DepFunTy vis _ _ -> depFunTermMode vis == LogicalMode
+    _                -> False
+
+{- Note [Logical arguments in demand analysis and unboxing]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+A logical argument must remain a finite logical value across every Core pass.
+Demand analysis must not mark a logical parameter as absent or unboxable:
+
+* Marking an unused logical parameter as absent lets the split pass pass
+  @absentError@ to the original logical lambda, and lets callers replace a
+  let-bound logical argument with @absentError@.
+* Unboxing a logical product parameter passes programmatic or absent field
+  binders back to the original logical lambda.
+
+For a 'LogicalMode' lambda binder, clamp an absent demand to 'topDmd' (lazy
+and boxed) and drop product subdemands while preserving strictness. At an
+application whose demand is absent, also clamp to 'topDmd' when the function
+type expects a 'LogicalMode' argument (for example, an arity-0 bottoming
+function). In "GHC.Core.Opt.WorkWrap.Utils", 'mkWWstr_one' leaves every
+'LogicalMode' argument untouched.
+-}
 
 {- Note [NOINLINE and strictness]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~

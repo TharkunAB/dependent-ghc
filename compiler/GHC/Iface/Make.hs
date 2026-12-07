@@ -36,6 +36,7 @@ import GHC.Driver.Errors ( printOrThrowDiagnostics )
 import GHC.Driver.Errors.Types ( GhcMessage(GhcTcRnMessage) )
 import GHC.Driver.Config.Diagnostic ( initDiagOpts, initPrintConfig )
 import GHC.Iface.Env ( lookupNameCache )
+import GHC.Core.Termination ( logicalConstructorFnSig_maybe, totalityInfoAssumesPragmas )
 import GHC.Core.TyCon ( tyConName, isAlgTyCon, isClassTyCon, isNewTyCon, tyConDataCons )
 import GHC.Utils.Error ( mkMsgEnvelope )
 import GHC.Types.Error ( mkMessages )
@@ -88,7 +89,7 @@ import GHC.Types.Var.Set ( elemVarSet, emptyVarSet
                            , unionVarSet, unionVarSets )
 import GHC.Types.Fixity.Env
 import GHC.Types.ForeignStubs (ForeignStubs (NoStubs))
-import GHC.Types.InlinePragma (isNeverActive)
+import GHC.Types.InlinePragma (isNeverActive, isOpaquePragma)
 import GHC.Types.SafeHaskell
 import GHC.Types.Annotations
 import GHC.Types.Name
@@ -464,8 +465,19 @@ mkIface_ hsc_env
           [ occ
           | d <- raw_decls
           , occ <- getOccName d : ifaceDeclImplicitBndrs d ]
+        iface_rule_heads = mkNameSet
+          [ ifRuleHead rule
+          | rule <- iface_rules
+          , not (ifRuleAuto rule)
+          , not (isNeverActive (ifActivation rule)) ]
+        all_rule_heads_set = source_rule_owners `unionNameSet` iface_rule_heads
+        local_rule_occs = mkOccSet
+          [ nameOccName nm
+          | nm <- nameSetElemsStable all_rule_heads_set
+          , nameIsLocalOrFrom semantic_mod nm ]
         decls = map (sanitizeIfaceDeclTotality (gopt Opt_WriteTotality dflags)
-                                               semantic_mod local_iface_occs trusted_tcs) raw_decls
+                                               semantic_mod local_iface_occs trusted_tcs
+                                               all_rule_heads_set local_rule_occs) raw_decls
 
         fixities    = sortBy (comparing fst)
           [(occ,fix) | FixItem occ fix <- nonDetNameEnvElts fix_env]
@@ -480,13 +492,7 @@ mkIface_ hsc_env
         icomplete_matches = map mkIfaceCompleteMatch complete_matches
         !rdrs = mkIfaceTopEnv rdr_env
 
-    let iface_rule_heads = mkNameSet
-          [ ifRuleHead rule
-          | rule <- iface_rules
-          , not (ifRuleAuto rule)
-          , not (isNeverActive (ifActivation rule)) ]
-        all_rule_heads = nameSetElemsStable $ filterNameSet isExternalName $
-          source_rule_owners `unionNameSet` iface_rule_heads
+    let all_rule_heads = nameSetElemsStable $ filterNameSet isExternalName all_rule_heads_set
         stripped_rule_heads = nameSetElemsStable $ filterNameSet isExternalName $
           source_rule_owners `minusNameSet` iface_rule_heads
     let withheld_set = fromMaybe emptyNameSet withheld_bodies
@@ -596,7 +602,7 @@ mkIface_ hsc_env
          go_expr (IfaceType ty) = hasIfaceScopedDictType ty
          go_expr (IfaceCo co) = hasIfaceScopedDictCo co
          go_expr (IfaceTuple _ args) = any go_expr args
-         go_expr (IfaceLam (bndr, _) rhs) = go_bndr bndr || go_expr rhs
+         go_expr (IfaceLam (bndr, _, _) rhs) = go_bndr bndr || go_expr rhs
          go_expr (IfaceApp fun arg) = go_expr fun || go_expr arg
          go_expr (IfaceIndexedConArg _ arg) = go_expr arg
          go_expr (IfaceRetainedCharArg arg) = go_expr arg
@@ -756,12 +762,20 @@ binding relies on a TERMINATING assumption.
 -}
 
 -- | Drop local names in 'ifIdTotality' that are absent from the interface
--- declarations, and clear 'ifIdTotality' when '-fwrite-totality' is off.
--- See Note [Sanitising totality culprits in interfaces].
-sanitizeIfaceDeclTotality :: Bool -> Module -> OccSet -> NameSet -> IfaceDecl -> IfaceDecl
-sanitizeIfaceDeclTotality write_totality semantic_mod local_occs _trusted_tcs decl@(IfaceId { ifIdTotality = tot })
-  | not write_totality = decl { ifIdTotality = TotalityUnchecked }
-  | otherwise          = decl { ifIdTotality = sanitize_info tot }
+-- declarations, and clear unrequested totality verdicts when '-fwrite-totality'
+-- is off while preserving @TERMINATING@ and @TRUSTED@ assumptions.
+-- See Note [Sanitising totality culprits in interfaces] and
+-- Note [Logical sorts and universe stratification] in GHC.Core.Termination.
+sanitizeIfaceDeclTotality :: Bool -> Module -> OccSet -> NameSet -> NameSet -> OccSet -> IfaceDecl -> IfaceDecl
+sanitizeIfaceDeclTotality write_totality semantic_mod local_occs trusted_tcs rule_heads local_rule_occs
+  decl@(IfaceId { ifName = nm, ifIdTotality = tot, ifIdLogicalResult = lr }) =
+  decl { ifIdTotality      = if write_totality || totalityInfoAssumesPragmas tot
+                               then sanitize_info tot
+                               else TotalityUnchecked
+       , ifIdLogicalResult = lr && not (totalityInfoAssumesPragmas tot)
+                                && not (nm `elemNameSet` rule_heads)
+                                && not (intersectsNameSet (freeNamesIfDecl decl) trusted_tcs)
+       }
   where
     sanitize_info TotalityUnchecked            = TotalityUnchecked
     sanitize_info (TotalityFunInfo v cb fp)    = TotalityFunInfo (sanitize_verdict v) cb fp
@@ -795,9 +809,14 @@ sanitizeIfaceDeclTotality write_totality semantic_mod local_occs _trusted_tcs de
       && (not (isExternalName n)
           || (nameModule n == semantic_mod
               && not (getOccName n `elemOccSet` local_occs)))
-sanitizeIfaceDeclTotality _ _ _ trusted_tcs decl@(IfaceData { ifName = nm, ifAssumedTrusted = cur }) =
+sanitizeIfaceDeclTotality _ _ _ trusted_tcs _ _ decl@(IfaceData { ifName = nm, ifAssumedTrusted = cur }) =
   decl { ifAssumedTrusted = cur || nm `elemNameSet` trusted_tcs }
-sanitizeIfaceDeclTotality _ _ _ _ decl = decl
+sanitizeIfaceDeclTotality _ _ _ trusted_tcs _ local_rule_occs decl@(IfaceFamily { ifName = nm, ifFamLogicalResult = lr }) =
+  decl { ifFamLogicalResult = lr
+                              && not (maybe False (`elemOccSet` local_rule_occs)
+                                            (sourceEquationOwnerOcc (nameOccName nm)))
+                              && not (intersectsNameSet (freeNamesIfDecl decl) trusted_tcs) }
+sanitizeIfaceDeclTotality _ _ _ _ _ _ decl = decl
 
 --------------------------
 defaultsToIfaceDefaults :: DefaultEnv -> [IfaceDefault]
@@ -993,7 +1012,7 @@ mkTypeEvalBodies dflags semantic_mod withheld_set type_env local_iface_occs decl
         is_unfold (HsUnfold _ IfDFunUnfold{}) = True
         is_unfold _                           = False
 
-    top_rhs_env = mkVarEnv (flattenBinds core_prog)
+    top_bind_env = mkVarEnv [(b, (b, rhs)) | (b, rhs) <- flattenBinds core_prog]
 
     -- Private non-external top-level bindings, kept in CoreProgram order.
     -- CoreTidy globalises every top-level binder, so private helpers are
@@ -1043,7 +1062,7 @@ mkTypeEvalBodies dflags semantic_mod withheld_set type_env local_iface_occs decl
       , getOccName v `elemOccSet` local_iface_occs
       , not (getOccName v `elemOccSet` has_iface_unfold)
       , Just (cls, [domain]) <- [getClassPredTys_maybe (idType v)]
-      , Just rhs <- [lookupVarEnv top_rhs_env v]
+      , Just (_, rhs) <- [lookupVarEnv top_bind_env v]
       , let raw_workers = extract_dfun_workers cls rhs
             valid = [ (idName sel, w)
                     | (sel, w) <- raw_workers
@@ -1170,8 +1189,10 @@ mkTypeEvalBodies dflags semantic_mod withheld_set type_env local_iface_occs decl
                        || is_const
                        || idName v `elemNameSet` dfun_worker_names
                        || isJust (openTypeFunctionSignature False v)
+                       || isJust (logicalConstructorFnSig_maybe (idType v))
       , eligible
-      , Just rhs0 <- [lookupVarEnv top_rhs_env v]
+      , Just (orig_v, rhs0) <- [lookupVarEnv top_bind_env v]
+      , not (isOpaquePragma (idInlinePragma orig_v))
       , Just wrapped <- [wrap_local_helpers rhs0]
       , not (hasExistentialExpr wrapped)
       , not (has_fcall wrapped)

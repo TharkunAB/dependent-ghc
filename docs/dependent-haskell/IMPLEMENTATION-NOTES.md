@@ -580,6 +580,33 @@ Proposal #378 does not discuss this topic.
   Haskell constructors through an interface. The extension-off control
   accepts the ordinary sum type `(# a | b #)` and term injections.
 
+### E5. Logical equality and dependent binders
+
+**Sources.** The [LogicalTypes proposal](specs/logical-equality.rst) gives
+the language and library specifications. Liu and Weirich distinguish
+logical arguments from programmatic
+arguments in [System DE](https://doi.org/10.1145/3607852). Proposal #378
+describes dependent types. It leaves equality reflection open.
+
+**Resolution.** Enable `LogicalTypes` to write a termination mode or to
+call `GHC.TerminationMode.reflectEq`. The extension implies `Modifiers`.
+An ordinary arrow such as `Bool %L -> Bool` can use this extension alone.
+A retained binder such as `foreach (t %L :: Tree Bool) -> ...` needs
+`DependentTypes` as well. Each extension can be enabled independently.
+An unannotated binder remains programmatic. The checker can establish
+logical arguments from finite constructors at the call site.
+
+**Reason.** A logical binder constrains its caller. The result can still
+diverge. An interface records the mode, and each client must satisfy it,
+including clients with both extensions disabled. A source `case` on a
+boxed equality keeps its normal evaluation behavior. Only an explicit
+`reflectEq` can request checked reflection. The native producer also
+requires `-fchecked-native-nat-transport`.
+
+**Status.** Experimental. System DE is the target calculus. The proposal
+lists the remaining logical judgments and the evidence required to use a
+verified logical result in the totality checker. See the [typing rules and supported fragment](SYSTEM-DE-MODALITY.md).
+
 ## T. Termination of functions in types
 
 GHC uses the equations of a function in types only when its certifier accepts
@@ -652,6 +679,35 @@ termination.
       `$case:eval v e2` through the dependent case on the retained `v`. Both are outside the
       certifier.
     - A mutual `eval`/`apply` pair works when both functions have the pragma.
+
+### T3. Erasing a structural induction proof
+
+**Question.** How can a library export a theorem at an index that has no
+runtime representation? Its retained proof can inspect the index. Its erased
+client cannot.
+
+**Resolution.** The experimental native producer checks the retained source
+clauses and their recursive calls. For a branching datatype, it also asks
+Core Lint to check the equality at every constructor. Each immediate
+recursive field has its own induction hypothesis. The checker verifies the
+role, endpoints, and scope of each branch coercion. An auxiliary theorem
+can supply an equality after its own branches pass and its arguments are
+proved finite. This permits arithmetic lemmas at the sizes of subtrees.
+
+The producer consumes this evidence before it emits a boxed `Refl`.
+A separately compiled client can demand the witness and use the equality.
+The branch proof uses ordinary nominal coercions scoped to the check.
+The interface contains the logical signature.
+
+**Scope.** The erased index must have a closed structural kind. For example,
+the library functions can operate on `Tree a`, and the exported theorem can
+quantify over an unknown `t` of kind `Tree Bool`. Finite operands can use
+closed family equations that cover all constructors and recurse on direct
+children. The check rejects partial families and cycles.
+
+[Tree definitions](../../testsuite/tests/ghc-api/nat_induction/InductionTree.hs) ·
+[Size theorem](../../testsuite/tests/ghc-api/nat_induction/TreeMirrorSize.hs) ·
+[Core Lint rules](../../compiler/GHC/Core/Lint/Induction.hs)
 
 ## R. Runtime reflection
 

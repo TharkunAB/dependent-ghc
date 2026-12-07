@@ -785,11 +785,14 @@ assertGoodForAllCo :: HasDebugCallStack
 -- Check ForAllCo invariants; see Note [ForAllCo] in GHC.Core.TyCo.Rep
 assertGoodForAllCo tcv visL visR ma_co kind_co co
   | isTyVar tcv
-  = assertPpr ma_co_ok doc
+  = assertPpr same_mode doc
+  . assertPpr ma_co_ok doc
   . assertPpr tcv_kind_co_agree doc
 
   | otherwise
-  = assertPpr ma_co_ok doc
+  = assertPpr same_mode doc
+  . assertPpr (forAllTermMode visL == ProgrammaticMode) doc
+  . assertPpr ma_co_ok doc
   . assertPpr tcv_kind_co_agree doc
         -- The kind of the tycovar should be the left-hand kind of the kind coercion.
   . assertPpr (almostDevoidCoVarOfCo tcv co) doc
@@ -797,6 +800,7 @@ assertGoodForAllCo tcv visL visR ma_co kind_co co
   . assertPpr (isCoreTyLamForAllTyFlag visL && isCoreTyLamForAllTyFlag visR) doc
         -- See (FC7) in Note [ForAllCo] in GHC.Core.TyCo.Rep
   where
+    same_mode = forAllTermMode visL == forAllTermMode visR
     Pair ma1 ma2 = coercionKind ma_co
     ma_co_ok = coercionRole ma_co == Nominal
             && typeKind ma1 `eqType` matchabilityTy
@@ -1340,7 +1344,9 @@ mkKindCo :: Coercion -> Coercion
 mkKindCo (Refl ty)              = Refl (typeKind ty)
 mkKindCo (GRefl _ ty MRefl)     = Refl (typeKind ty)
 mkKindCo (GRefl _ _ (MCo co))   = co
-mkKindCo (TermAppCo f arg_co)  = mkNomReflCo (typeKind (TermAppTy f (coercionLKind arg_co)))
+mkKindCo (TermAppCo f _)
+  | Just (_, result) <- nativeIndexFunctionTys_maybe f
+  = mkNomReflCo result
 mkKindCo co
   | let Pair ty1 ty2 = coercionKind co
         k1 = typeKind ty1
@@ -1403,7 +1409,7 @@ promoteCoercion co = case co of
             -- the first equation above.  Hence `assert False`
          mkNomReflCo liftedTypeKind
 
-    TermAppCo f arg_co -> mkNomReflCo (typeKind (TermAppTy f (coercionLKind arg_co)))
+    TermAppCo {} -> mkKindCo co
     DepFunCo {} -> mkNomReflCo liftedTypeKind
 
     FunCo {} -> mkKindCo co
@@ -1567,9 +1573,12 @@ mkFunResCo role ma id res_co
          && typeKind (coercionLKind res_co) `eqType` liftedTypeKind
          then mkReflCo role (DepDictTy id (coercionLKind res_co))
          else pprPanic "mkFunResCo: unsupported dependent runtime binder" (ppr id)
+  | varTermMode id == LogicalMode
+  = mkFunCo role FTF_Logical match_co mult arg_co res_co
   | otherwise
-  = mkFunCoNoFTF role (mkReflCo (funRole role SelMatch) ma) mult arg_co res_co
+  = mkFunCoNoFTF role match_co mult arg_co res_co
   where
+    match_co = mkReflCo (funRole role SelMatch) ma
     arg_co = mkReflCo role (varType id)
     mult   = mkReflCo (funRole role SelMult) (idMult id)
 

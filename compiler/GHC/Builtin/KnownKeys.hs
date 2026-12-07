@@ -711,6 +711,9 @@ charPrimLitTyConKey = mkPreludeTyConUnique 421
 
 negativeLiteralTyFamNameKey = mkPreludeTyConUnique 422
 
+logicalFunTyConKey :: KnownKey
+logicalFunTyConKey = mkPreludeTyConUnique 423
+
 -- Sized types (GHC.Internal.Size)
 sizeTyConKey, size0TyConKey, sizeUpTyConKey, sizeMaxTyConKey,
   sizeLtTyConKey, sizeLeTyConKey, sizeSubTyConKey, delayedTyConKey,

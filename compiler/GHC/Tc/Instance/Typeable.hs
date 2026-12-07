@@ -32,7 +32,7 @@ import GHC.Iface.Env( newGlobalBinder )
 
 import GHC.Builtin.Modules( gHC_TYPES, gHC_PRIM )
 import GHC.Builtin.KnownOccs
-import GHC.Builtin.KnownKeys (charPrimLitTyConKey, getUnique, hasKey, isSizePrimTyConKey, trTyConTyConKey)
+import GHC.Builtin.KnownKeys (charPrimLitTyConKey, getUnique, hasKey, isSizePrimTyConKey, logicalFunTyConKey, trTyConTyConKey)
 import GHC.Builtin.WiredIn.Prim ( primTyCons )
 import GHC.Builtin.WiredIn.Types
                   ( runtimeRepTyCon
@@ -48,7 +48,7 @@ import GHC.Types.Name.Reader (isLocalGRE, lookupGRE_Name)
 import GHC.Types.SourceFile (HscSource(HsSrcFile))
 import GHC.Types.TypeEnv (lookupTypeEnv)
 import GHC.Types.Id
-import GHC.Types.Var ( VarBndr(..) )
+import GHC.Types.Var ( VarBndr(..), TerminationMode(..), forAllTermMode, funTyTermMode )
 import GHC.Types.Var.Set ( isEmptyVarSet )
 
 import GHC.Core.TyCo.Rep( Type(..), TyLit(..), isEmptyCoHoleSet )
@@ -678,6 +678,7 @@ tyConIsTypeable :: TyCon -> TcM Bool
 tyConIsTypeable tc
   | tc `hasKey` charPrimLitTyConKey = return False
   | isSizePrimTyConKey (getUnique tc) = return False
+  | tc `hasKey` logicalFunTyConKey = return False
   | not (isJust (tyConRepName_maybe tc)) = return False
   | Just dc <- isPromotedDataCon_maybe tc
   , not (dataConCanPromote dc)
@@ -689,7 +690,8 @@ tyConIsTypeable tc
   where
     (bndrs, body) = splitForAllForAllTyBinders (tyConKind tc)
 
-    matchable_bndr (ma, _)
+    matchable_bndr (ma, Bndr _ vis)
+      | forAllTermMode vis == LogicalMode = return False
       | not (isEmptyVarSet (coVarsOfType ma))
         || not (isEmptyCoHoleSet (coHolesOfType ma)) = return False
       | ma `eqType` matchableDataConTy = return True
@@ -744,7 +746,9 @@ kindIsTypeable (ExistsTy {})        = return False
 kindIsTypeable (DepDictTy {})       = return False
 kindIsTypeable (ClassAppTy {})      = return False
 kindIsTypeable (AppTy a b)          = allM kindIsTypeable [a,b]
-kindIsTypeable (FunTy _ ma w a b)   = allM kindIsTypeable [ma,w,a,b]
+kindIsTypeable (FunTy af ma w a b)
+  | funTyTermMode af == LogicalMode = return False
+  | otherwise                      = allM kindIsTypeable [ma,w,a,b]
 kindIsTypeable (TyConApp tc args)
   = do { tc_ok <- tyConIsTypeable tc
        ; if tc_ok then allM kindIsTypeable args else return False }

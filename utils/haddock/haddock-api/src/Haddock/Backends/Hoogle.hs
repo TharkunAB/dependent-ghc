@@ -258,7 +258,7 @@ pprHoogleForEachBndr (L _ bndr) =
         HsBndrWildCard _ -> Outputable.char '_'
       mods_doc = hsep (map ppr_mod mods)
       ppr_mod (L _ (HsModifier ModifierPrintsAs1 _)) = text "%1"
-      ppr_mod (L _ (HsModifier ModifierPrintsAsSelf ty)) =
+      ppr_mod (L _ (HsModifier _ ty)) =
         Outputable.char '%' Outputable.<> pprHoogleLType (reparenLType ty)
       bvar_mods
         | null mods = name_doc

@@ -3537,6 +3537,8 @@ module GHC.Base where
   type role TYPE nominal
   type TYPE :: RuntimeRep -> *
   data TYPE a
+  type TerminationMode :: *
+  type data TerminationMode = Logical | Programmatic
   type ThreadId# :: UnliftedType
   data ThreadId#
   type TrName :: *
@@ -5668,6 +5670,8 @@ module GHC.Exts where
   type role TYPE nominal
   type TYPE :: RuntimeRep -> *
   data TYPE a
+  type TerminationMode :: *
+  type data TerminationMode = Logical | Programmatic
   type ThreadId# :: UnliftedType
   data ThreadId#
   TrNameD :: [Char] -> GHC.Internal.Types.TrName
@@ -9273,6 +9277,16 @@ module GHC.Storable where
   writeWord64OffPtr :: GHC.Internal.Ptr.Ptr GHC.Internal.Word.Word64 -> GHC.Internal.Types.Int -> GHC.Internal.Word.Word64 -> GHC.Internal.Types.IO ()
   writeWord8OffPtr :: GHC.Internal.Ptr.Ptr GHC.Internal.Word.Word8 -> GHC.Internal.Types.Int -> GHC.Internal.Word.Word8 -> GHC.Internal.Types.IO ()
   writeWordOffPtr :: GHC.Internal.Ptr.Ptr GHC.Internal.Types.Word -> GHC.Internal.Types.Int -> GHC.Internal.Types.Word -> GHC.Internal.Types.IO ()
+
+module GHC.TerminationMode where
+  -- Safety: Safe
+  type L :: TerminationMode
+  type L = Logical
+  type P :: TerminationMode
+  type P = Programmatic
+  type TerminationMode :: *
+  type data TerminationMode = Logical | Programmatic
+  reflectEq :: forall {k} (a :: k) (b :: k) r. (a GHC.Internal.Data.Type.Equality.:~: b) -> ((a ~ b) => r) -> r
 
 module GHC.TopHandler where
   -- Safety: Safe

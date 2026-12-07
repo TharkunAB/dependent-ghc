@@ -20,7 +20,7 @@ import GHC.Prelude
 
 import GHC.Driver.DynFlags
 import GHC.Driver.Config
-import GHC.Driver.Config.Core.Lint ( endPassHscEnvIO )
+import GHC.Driver.Config.Core.Lint ( endPassHscEnvIOWithBodies )
 import GHC.Driver.Config.HsToCore.Ticks
 import GHC.Driver.Env
 import GHC.Driver.Backend
@@ -111,7 +111,9 @@ import GHC.Types.SourceFile
 import GHC.Types.TypeEnv
 import GHC.Types.Name
 import GHC.Types.Name.Set
-import GHC.Types.Name.Env (emptyNameEnv)
+import GHC.Types.Name.Env (emptyNameEnv, isEmptyNameEnv, mkNameEnv)
+import GHC.Types.Totality ( TotalityInfo(TotalityFun), TotalityVerdict(VerdictTotalAssuming)
+                          , terminatingAssumptions, trustedAssumptions )
 import GHC.Types.Name.Ppr
 import GHC.Types.HpcInfo
 import GHC.Types.Unique.FM
@@ -264,9 +266,10 @@ deSugar hsc_env
         -- You might think it doesn't matter, but the simplifier brings all top-level
         -- things into the in-scope set before simplifying; so we get no unfolding for F#!
 
-        ; endPassHscEnvIO hsc_env name_ppr_ctx CoreDesugar ds_binds ds_rules_for_imps
+        ; logical_bodies <- scs_logical_bodies <$> readIORef (tcg_source_check tcg_env)
+        ; endPassHscEnvIOWithBodies logical_bodies hsc_env name_ppr_ctx CoreDesugar ds_binds ds_rules_for_imps
 
-        ; (totality_msgs, verdicts) <-
+        ; (totality_msgs, raw_verdicts) <-
             if want_totality
               then let shared
                          | want_binding_totality = Just SharedDesugar
@@ -276,6 +279,38 @@ deSugar hsc_env
                          | otherwise = Nothing
                    in checkModuleTotality hsc_env tcg_env shared
               else return (emptyMessages, emptyNameEnv)
+
+        -- Always record TERMINATING/TRUSTED assumptions on Ids so clients
+        -- under -XLogicalTypes can reject assumed-total imports even when the
+        -- provider did not pass -fwrite-totality.
+        -- See Note [Logical sorts and universe stratification] in GHC.Core.Termination.
+        ; verdicts <-
+            if isEmptyNameEnv raw_verdicts
+              then do
+                terminating_pragmas <- readIORef (tcg_terminating tcg_env)
+                trusted_pragmas     <- readIORef (tcg_trusted tcg_env)
+                partial_pragmas     <- readIORef (tcg_partial tcg_env)
+                let mod_trusted = isJust (tcg_module_trusted tcg_env)
+                if not mod_trusted
+                   && isEmptyNameSet terminating_pragmas
+                   && isEmptyNameSet trusted_pragmas
+                  then return emptyNameEnv
+                  else do
+                    let bind_names = [idName b | (b, _) <- flattenBinds ds_binds]
+                        entries =
+                          [ (n, TotalityFun (VerdictTotalAssuming (trustedAssumptions [n])))
+                          | n <- bind_names
+                          , not (n `elemNameSet` partial_pragmas)
+                          , mod_trusted || n `elemNameSet` trusted_pragmas
+                          ] ++
+                          [ (n, TotalityFun (VerdictTotalAssuming (terminatingAssumptions [n])))
+                          | n <- bind_names
+                          , not (n `elemNameSet` partial_pragmas)
+                          , not (mod_trusted || n `elemNameSet` trusted_pragmas)
+                          , n `elemNameSet` terminating_pragmas
+                          ]
+                    return (mkNameEnv entries)
+              else return raw_verdicts
 
         ; let pluginModules = map lpModule (loadedPlugins (hsc_plugins hsc_env))
               home_unit     = hsc_home_unit hsc_env
@@ -328,7 +363,8 @@ deSugar hsc_env
                 mg_trust_pkg    = imp_trust_own_pkg imports,
                 mg_complete_matches = complete_matches,
                 mg_docs         = docs,
-                mg_has_dep_constructs = xopt LangExt.DependentTypes dflags || has_dep_imports
+                mg_has_dep_constructs = xopt LangExt.DependentTypes dflags || has_dep_imports,
+                mg_logical_bodies = logical_bodies
               }
         ; let all_msgs = msgs `unionMessages` totality_msgs
         ; if errorsFound all_msgs
