@@ -114,10 +114,6 @@ import GHC.Core.Make.BigTuple
 
 import GHC.Hs
 
-import GHC.Driver.Config.HsToCore.Ticks ( initTicksConfig )
-import GHC.Driver.Session ( getDynFlags, sccProfilingEnabled )
-import GHC.HsToCore.Ticks ( TicksConfig(ticks_passes), TickishType(Breakpoints) )
-
 import GHC.Builtin.WiredIn.Types
 import GHC.Builtin.WiredIn.Prim
 
@@ -1358,6 +1354,7 @@ tcRetainedCallCase call_ty@(TyConApp table indices) scrut matches exp_ty
       HsApp _ f _                  -> source_head f
       HsAppType _ f _              -> source_head f
       HsPar _ f                    -> source_head f
+      HsPragE _ (HsPragSCC{}) f    -> source_head f
       XExpr (WrapExpr _ f)         -> source_head (noLocA f)
       HsVar _ (L _ f)              -> Just f
       _                            -> Nothing
@@ -1582,12 +1579,9 @@ tcDependentCaseWithMotiveNorm spec (Check result_ty) matches@(MG { mg_alts = L l
           -- mentions the call's variables (for example Sorted cmp (x : y : ys)
           -- containing NotGT (cmp x y) inside SCons).
           gadt_call_trigger = do
-            dflags <- getDynFlags
             if not (isLiftedTypeKind (typeKind result_ty)
                     && isTauTy result_ty
                     && (isNativeIndexType domain || isStrictRetainedRecordType domain)
-                    && all (== Breakpoints) (ticks_passes (initTicksConfig dflags))
-                    && not (sccProfilingEnabled dflags)
                     && not (retainedCaseHasQuote matches))
               then pure False
               else do
@@ -1648,10 +1642,6 @@ tcDependentCaseWithMotiveNorm spec (Check result_ty) matches@(MG { mg_alts = L l
             else setSrcSpanA loc $ do
               check_common_preconditions
               constructors <- resolve_case_rows (Scaled ManyTy domain) False False
-              dflags <- getDynFlags
-              unless (all (== Breakpoints) (ticks_passes (initTicksConfig dflags))
-                      && not (sccProfilingEnabled dflags)) $
-                failWithTc (TcRnRetainedQuantificationError RetainedCallInstrumentation)
               alias <- newSysLocalId (fsLit "call_index") ManyTy domain
               proof <- newEvVar (mkNomEqPred (TermVarTy alias) call_ty)
               let alias_co = mkSymCo (mkCoVarCo proof)

@@ -105,10 +105,7 @@ import GHC.Builtin.Modules ( mkGhcInternalModule )
 import GHC.Builtin.Uniques ( mkBuiltinUnique )
 import GHC.Iface.Env ( lookupOrig )
 
-import GHC.Driver.Config.HsToCore.Ticks (initTicksConfig)
 import GHC.Driver.Ppr (showSDoc)
-import GHC.Driver.Session (sccProfilingEnabled)
-import GHC.HsToCore.Ticks (TicksConfig(ticks_passes), TickishType(Breakpoints))
 import GHC.Driver.DynFlags
 
 import GHC.Utils.Misc
@@ -2083,9 +2080,6 @@ tcOptionalLet checked rest expected
           is_value = isNativeIndexId (setIdMult initial ManyTy)
           is_fun = isNativeIndexFunctionId (setIdMult initial ManyTy)
       guard ((is_value || is_fun) && (isManyTy mult || flexible))
-      flags <- liftMaybeT getDynFlags
-      guard (all (== Breakpoints) (ticks_passes (initTicksConfig flags))
-             && not (sccProfilingEnabled flags))
       if is_value
         then case rhs_kind of
           LazyValueRhs rhs -> do
@@ -2278,7 +2272,7 @@ payload pattern still determines demand.
 checkedNativeCallIndex :: LHsExpr GhcTc -> Type -> TcM (Maybe Type)
 checkedNativeCallIndex expr result_ty
   = do { env <- getGblEnv
-       ; case unLoc (stripParensLHsExpr expr) of
+       ; case unLoc (strip_parens_and_scc expr) of
            HsApp _ fun _ | local_head env fun -> do
              { mb_core <- tcExprToRetainedCore (RCM_CaseCallArg emptyNameEnv) expr
              ; result_ty <- liftZonkM (zonkTcType result_ty)
@@ -2291,10 +2285,14 @@ checkedNativeCallIndex expr result_ty
                  return index }
            _ -> return Nothing }
   where
+    strip_parens_and_scc e = case unLoc (stripParensLHsExpr e) of
+      HsPragE _ (HsPragSCC{}) inner -> strip_parens_and_scc inner
+      _                             -> stripParensLHsExpr e
+
     -- A head with a source table, or a retained function variable.
     -- See Note [Source opaque call refinement] in GHC.Tc.Gen.Match.
     local_head :: TcGblEnv -> LHsExpr GhcTc -> Bool
-    local_head env fun = case unLoc (stripParensLHsExpr fun) of
+    local_head env fun = case unLoc (strip_parens_and_scc fun) of
       XExpr (WrapExpr (WpCast _) inner) -> local_head env (noLocA inner)
       XExpr (WrapExpr _ inner@HsVar{}) -> local_head env (noLocA inner)
       HsApp _ inner _ -> local_head env inner

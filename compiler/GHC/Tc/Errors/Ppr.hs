@@ -4049,8 +4049,6 @@ pprRetainedQuantificationError reason = case reason of
   RetainedSelectorReceiver ->
     vcat [ text "A class method in the remaining type uses this argument as its receiver."
          , text "Bind the argument to a local variable and pass that variable." ]
-  RetainedCallInstrumentation ->
-    text "Opaque call refinement does not support coverage, profiling or source-note instrumentation yet."
   RetainedIndexLambdaStrict ->
     text "Immediate lambda applications used as retained arguments are not supported with Strict."
   RetainedLocalSignatureIndex ->
