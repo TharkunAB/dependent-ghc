@@ -77,7 +77,7 @@ charPrimLOcc   = mkVarOcc "charPrimL"
 -- data Pat = ...
 litPOcc, varPOcc, tupPOcc, unboxedTupPOcc, unboxedSumPOcc, conPOcc,
     infixPOcc, tildePOcc, bangPOcc, asPOcc, wildPOcc, recPOcc, listPOcc,
-    sigPOcc, viewPOcc, typePOcc, invisPOcc, orPOcc :: KnownOcc
+    sigPOcc, viewPOcc, typePOcc, invisPOcc, orPOcc, modifiedPOcc :: KnownOcc
 litPOcc        = mkVarOcc "litP"
 varPOcc        = mkVarOcc "varP"
 tupPOcc        = mkVarOcc "tupP"
@@ -96,6 +96,7 @@ viewPOcc       = mkVarOcc "viewP"
 orPOcc         = mkVarOcc "orP"
 typePOcc       = mkVarOcc "typeP"
 invisPOcc      = mkVarOcc "invisP"
+modifiedPOcc   = mkVarOcc "modifiedP"
 
 -- type FieldPat = ...
 fieldPatOcc, matchOcc, clauseOcc ::KnownOcc
@@ -187,7 +188,8 @@ funDOcc, valDOcc, dataDOcc, newtypeDOcc, typeDataDOcc, tySynDOcc, classDOcc,
     dataInstDOcc, newtypeInstDOcc, tySynInstDOcc, dataFamilyDOcc,
     openTypeFamilyDOcc, closedTypeFamilyDOcc, infixLWithSpecDOcc,
     infixRWithSpecDOcc, infixNWithSpecDOcc, roleAnnotDOcc, patSynDOcc,
-    patSynSigDOcc, pragCompleteDOcc, implicitParamBindDOcc, pragOpaqueDOcc :: KnownOcc
+    patSynSigDOcc, pragCompleteDOcc, implicitParamBindDOcc, pragOpaqueDOcc,
+    classMethodHeaderDOcc, modifiedDOcc :: KnownOcc
 funDOcc                         = mkVarOcc "funD"
 valDOcc                         = mkVarOcc "valD"
 dataDOcc                        = mkVarOcc "dataD"
@@ -225,6 +227,8 @@ roleAnnotDOcc                   = mkVarOcc "roleAnnotD"
 patSynDOcc                      = mkVarOcc "patSynD"
 patSynSigDOcc                   = mkVarOcc "patSynSigD"
 implicitParamBindDOcc           = mkVarOcc "implicitParamBindD"
+classMethodHeaderDOcc           = mkVarOcc "classMethodHeaderD"
+modifiedDOcc                    = mkVarOcc "modifiedD"
 
 -- type Ctxt = ...
 cxtName :: KnownOcc
@@ -243,7 +247,8 @@ sourceLazyOcc         = mkVarOcc "sourceLazy"
 sourceStrictOcc       = mkVarOcc "sourceStrict"
 
 -- data Con = ...
-normalCOcc, recCOcc, infixCOcc, forallCOcc, forallMatchCOcc, gadtCOcc, recGadtCOcc :: KnownOcc
+normalCOcc, recCOcc, infixCOcc, forallCOcc, forallMatchCOcc, gadtCOcc, recGadtCOcc,
+  modifiedCOcc :: KnownOcc
 normalCOcc  = mkVarOcc "normalC"
 recCOcc     = mkVarOcc "recC"
 infixCOcc   = mkVarOcc "infixC"
@@ -261,6 +266,7 @@ gadtInvisibleArgsOcc = mkVarOcc "gadtInvisibleArgs"
 gadtRequiredArgsOcc = mkVarOcc "gadtRequiredArgs"
 gadtContextArgsOcc = mkVarOcc "gadtContextArgs"
 recGadtCOcc = mkVarOcc "recGadtC"
+modifiedCOcc = mkVarOcc "modifiedC"
 
 -- data Bang = ...
 bangName :: KnownOcc

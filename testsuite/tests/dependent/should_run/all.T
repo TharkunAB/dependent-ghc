@@ -669,3 +669,21 @@ test('ThRetainedConQuoteO2',
       extra_files(['ThRetainedConQuoteLib.hs', 'ThRetainedConQuote.hs']),
       use_specs({'stdout': 'ThRetainedConQuote.stdout'})],
      multimod_compile_and_run, ['ThRetainedConQuote', '-O2 -dcore-lint -dstg-lint'])
+test('ThClassMethodHeaders',
+     [req_th,
+      extra_files(['ThClassMethodHeadersLib.hs'])],
+     multimod_compile_and_run, ['ThClassMethodHeaders', '-O0 -dcore-lint -dstg-lint'])
+test('ThClassMethodHeadersO2',
+     [req_th, only_ways(['normal']),
+      extra_files(['ThClassMethodHeadersLib.hs', 'ThClassMethodHeaders.hs']),
+      use_specs({'stdout': 'ThClassMethodHeaders.stdout'})],
+     multimod_compile_and_run, ['ThClassMethodHeaders', '-O2 -dcore-lint -dstg-lint'])
+test('ThModifiers',
+     [req_th,
+      extra_files(['ThModifiersLib.hs'])],
+     multimod_compile_and_run, ['ThModifiers', '-O0 -dcore-lint -dstg-lint'])
+test('ThModifiersO2',
+     [req_th, only_ways(['normal']),
+      extra_files(['ThModifiersLib.hs', 'ThModifiers.hs']),
+      use_specs({'stdout': 'ThModifiers.stdout'})],
+     multimod_compile_and_run, ['ThModifiers', '-O2 -dcore-lint -dstg-lint'])

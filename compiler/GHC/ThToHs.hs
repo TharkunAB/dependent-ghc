@@ -530,6 +530,75 @@ cvtDec (TH.PatSynSigD nm ty)
 cvtDec (TH.ImplicitParamBindD _ _)
   = failWith InvalidImplicitParamBinding
 
+cvtDec (TH.ClassMethodHeaderD hdr@(_:_) dec)
+  = case dec of
+      TH.SigD nm typ        -> cvt_hdr_sig False nm typ
+      TH.DefaultSigD nm typ -> cvt_hdr_sig True nm typ
+      _                     -> failWith InvalidClassMethodHeaderWrapper
+  where
+    cvt_hdr_sig is_deflt nm typ = do
+      nm'  <- vNameN nm
+      hdr' <- mapM cvt_hdr_bndr hdr
+      ty'  <- cvtSigType typ
+      returnJustLA $ Hs.SigD noExtField
+                   $ ClassOpSig (ClassOpSigAnn noAnn (Just hdr')) is_deflt [nm'] ty'
+    cvt_hdr_bndr (vis, tv) = HsClassMethodBndr (vis == TH.BndrReq) <$> tNameN tv
+
+cvtDec (TH.ClassMethodHeaderD [] _)
+  = failWith InvalidClassMethodHeaderWrapper
+
+cvtDec (TH.ModifiedD mods0 d0) =
+  let (mods, d) = collect_mods mods0 d0
+  in case mods of
+    [] -> cvtDec d
+    _  -> do
+      mods' <- mapM cvtModifier mods
+      case d of
+        -- A modified binding is always a PatBind, even when the LHS is a plain
+        -- variable pattern (for example, @%1 x = e@ or @%() patBind = ()@).
+        TH.ValD pat body ds -> do
+          pat' <- cvtPat pat
+          body' <- cvtGuard body
+          ds' <- cvtLocalDecs WhereClause ds
+          returnJustLA $ Hs.ValD noExtField $
+            PatBind { pat_lhs = pat'
+                    , pat_rhs = GRHSs emptyComments body' (noLocA ds')
+                    , pat_ext = noExtField
+                    , pat_mods = mods'
+                    }
+        _ -> do
+          mb_dec <- cvtDec d
+          case mb_dec of
+            Just (L loc decl) -> fmap (Just . L loc) (attach_mods mods' decl)
+            Nothing           -> failWith InvalidModifiedDecl
+  where
+    collect_mods acc (TH.ModifiedD more inner) = collect_mods (acc ++ more) inner
+    collect_mods acc inner                     = (acc, inner)
+
+    attach_mods ms (TyClD x decl@DataDecl{tcdModifiers = ms0})
+      = pure $ TyClD x (decl { tcdModifiers = ms ++ ms0 })
+    attach_mods ms (TyClD x decl@ClassDecl{tcdModifiers = ms0})
+      = pure $ TyClD x (decl { tcdModifiers = ms ++ ms0 })
+    attach_mods ms (InstD x (ClsInstD x' decl@ClsInstDecl{cid_modifiers = ms0}))
+      = pure $ InstD x (ClsInstD x' (decl { cid_modifiers = ms ++ ms0 }))
+    attach_mods ms (DefD x decl@DefaultDecl{defd_modifiers = ms0})
+      = pure $ DefD x (decl { defd_modifiers = ms ++ ms0 })
+    attach_mods ms (ForD x decl@ForeignImport{fd_modifiers = ms0})
+      = pure $ ForD x (decl { fd_modifiers = ms ++ ms0 })
+    attach_mods ms (ForD x decl@ForeignExport{fd_modifiers = ms0})
+      = pure $ ForD x (decl { fd_modifiers = ms ++ ms0 })
+    attach_mods ms (Hs.SigD x (TypeSig x' ms0 nms ty))
+      = pure $ Hs.SigD x (TypeSig x' (ms ++ ms0) nms ty)
+    attach_mods ms (Hs.ValD x bind@PatBind{pat_mods = ms0})
+      = pure $ Hs.ValD x (bind { pat_mods = ms ++ ms0 })
+    attach_mods _ _
+      = failWith InvalidModifiedDecl
+
+cvtModifier :: TH.Type -> CvtM (LHsModifier GhcPs)
+cvtModifier ty = do
+  ty' <- parenthesizeHsType appPrec <$> cvtType ty
+  returnLA (HsModifier noAnn ty')
+
 -- Convert a @data@ declaration.
 cvtDataDec :: TH.Cxt -> TH.Name -> [TH.TyVarBndr TH.BndrVis]
     -> Maybe TH.Kind -> [TH.Con] -> [TH.DerivClause]
@@ -578,6 +647,7 @@ cvtDataDefnCons type_data ksig constrs
               isGadtCon RetainedGadtC{}  = True
               isGadtCon (ForallC  _ _ c) = isGadtCon c
               isGadtCon (ForallMatchC _ c) = isGadtCon c
+              isGadtCon (ModifiedC _ c)  = isGadtCon c
               isGadtCon _                = False
               isGadtDecl  = all isGadtCon constrs
               isH98Decl   = all (not . isGadtCon) constrs
@@ -647,12 +717,13 @@ cvt_ci_decs declDescr decs
 
 -- Validate possible class or instance decls. Return 'Left d' if valid, 'Right d' if not
 is_ci_decl :: LHsDecl GhcPs -> Either (LHsDecl GhcPs) (LHsDecl GhcPs)
-is_ci_decl d@(L _ (Hs.InstD _ Hs.TyFamInstD{}))   = Left d
-is_ci_decl d@(L _ (Hs.InstD _ Hs.DataFamInstD{})) = Left d
-is_ci_decl d@(L _ (Hs.SigD{}))                    = Left d
-is_ci_decl d@(L _ (Hs.ValD{}))                    = Left d
-is_ci_decl d@(L _ (Hs.TyClD _ (Hs.FamDecl{})))    = Left d
-is_ci_decl d                                      = Right d
+is_ci_decl d@(L _ (Hs.InstD _ Hs.TyFamInstD{}))            = Left d
+is_ci_decl d@(L _ (Hs.InstD _ Hs.DataFamInstD{}))          = Left d
+is_ci_decl d@(L _ (Hs.SigD _ (Hs.TypeSig _ (_:_) _ _)))    = Right d
+is_ci_decl d@(L _ (Hs.SigD{}))                             = Left d
+is_ci_decl d@(L _ (Hs.ValD{}))                             = Left d
+is_ci_decl d@(L _ (Hs.TyClD _ (Hs.FamDecl{})))             = Left d
+is_ci_decl d                                               = Right d
 
 ----------------
 cvt_tycl_hdr :: TH.Cxt -> TH.Name -> [TH.TyVarBndr TH.BndrVis]
@@ -785,6 +856,16 @@ cvtConstr type_data _ do_con_name (RetainedGadtC names args result) = case nonEm
     names' <- mapM do_con_name names
     (telescope, fields, suffix) <- cvtRetainedGadtArgs type_data args result
     mk_gadt_decl names' telescope (PrefixConGADT noExtField fields) suffix
+
+cvtConstr type_data parent_con do_con_name (ModifiedC [] con)
+  = cvtConstr type_data parent_con do_con_name con
+cvtConstr type_data parent_con do_con_name (ModifiedC mods con)
+  = do { mods' <- mapM cvtModifier mods
+       ; L loc con' <- cvtConstr type_data parent_con do_con_name con
+       ; pure (L loc (add_con_mods mods' con')) }
+  where
+    add_con_mods ms c@ConDeclH98{con_modifiers = ms0}  = c { con_modifiers = ms ++ ms0 }
+    add_con_mods ms c@ConDeclGADT{con_modifiers = ms0} = c { con_modifiers = ms ++ ms0 }
 
 -- | Keep empty leading visible groups out of the result type of a nullary
 -- constructor. Later groups remain on the constructor spine.
@@ -1756,6 +1837,11 @@ cvtp (InvisP t)        = do { t' <- parenthesizeHsType appPrec <$> cvtType t
                             ; pure (InvisPat noAnnSpecified (mkHsTyPat t'))}
 cvtp (OrP ps)          = do { ps' <- cvtPats ps
                             ; pure (OrPat noExtField ps')}
+cvtp (ModifiedP [] p)  = cvtp p
+cvtp (ModifiedP mods p) = do
+  mods' <- mapM cvtModifier mods
+  p'    <- cvtPat p
+  pure (ModifiedPat noExtField mods' (parenthesizePat sigPrec p'))
 
 noAnnSpecified :: XInvisPat GhcPs
 noAnnSpecified = (noAnn, Hs.SpecifiedSpec)

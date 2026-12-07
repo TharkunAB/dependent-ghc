@@ -474,14 +474,16 @@ repTyClD (L loc (SynDecl { tcdLName = tc, tcdTyVars = tvs, tcdRhs = rhs }))
 
 repTyClD (L loc (DataDecl { tcdLName = tc
                           , tcdTyVars = tvs
-                          , tcdDataDefn = defn }))
+                          , tcdDataDefn = defn
+                          , tcdModifiers = mods }))
   = do { tc1 <- lookupLOcc tc           -- See Note [Binders and occurrences]
        ; dec <- addQTyVarBinds ReuseBoundNames tvs $ \bndrs ->
-                repDataDefn tc1 (Left bndrs) defn
+                repDataDefn tc1 (Left bndrs) defn >>= wrapModifiedD mods
        ; return (Just (locA loc, dec)) }
 
 repTyClD (L loc (ClassDecl { tcdCtxt = cxt, tcdLName = cls,
                              tcdTyVars = tvs, tcdFDs = fds,
+                             tcdModifiers = mods,
                              tcdCExt = (HsNestedGroup
                                { ng_sigs = sigs, ng_meths = meth_binds,
                                  ng_ats = ats, ng_tyfam_insts = atds }, _)}))
@@ -496,7 +498,8 @@ repTyClD (L loc (ClassDecl { tcdCtxt = cxt, tcdLName = cls,
               ; decls1 <- repListM decTyConOcc return (ats1 ++ atds1 ++ sigs_binds)
               ; decls2 <- repClass cxt1 cls1 bndrs fds1 decls1
               ; wrapGenSyms ss decls2 }
-       ; return $ Just (locA loc, dec)
+       ; dec' <- wrapModifiedD mods dec
+       ; return $ Just (locA loc, dec')
        }
 
 -------------------------
@@ -649,8 +652,9 @@ repClsInstD (ClsInstDecl { cid_poly_ty = ty
                              , ng_sigs = sigs, ng_tyfam_insts = ats
                              , ng_datafam_insts = adts })
                          , cid_overlap_mode = overlap
+                         , cid_modifiers = mods
                          })
-  = addSimpleTyVarBinds FreshNamesOnly tvs $
+  = do { dec <- addSimpleTyVarBinds FreshNamesOnly tvs $
             -- We must bring the type variables into scope, so their
             -- occurrences don't fail, even though the binders don't
             -- appear in the resulting data structure
@@ -670,6 +674,7 @@ repClsInstD (ClsInstDecl { cid_poly_ty = ty
                ; rOver  <- repOverlap (fmap unLoc overlap)
                ; decls2 <- repInst rOver cxt1 inst_ty1 decls1
                ; wrapGenSyms ss decls2 }
+       ; wrapModifiedD mods dec }
  where
    (tvs, cxt, inst_ty) = splitLHsInstDeclTy ty
 
@@ -743,6 +748,7 @@ repDataFamInstD (DataFamInstDecl { dfid_eqn =
 
 repForD :: LForeignDecl GhcRn -> MetaM (SrcSpan, Core (M TH.Dec))
 repForD (L loc (ForeignImport { fd_name = name, fd_sig_ty = typ
+                                  , fd_modifiers = mods
                                   , fd_fi = CImport _ (L _ cc)
                                                     (L _ s) mch cis }))
  = do MkC name' <- lookupLOcc name
@@ -751,7 +757,7 @@ repForD (L loc (ForeignImport { fd_name = name, fd_sig_ty = typ
       MkC s' <- repSafety s
       cis' <- conv_cimportspec cis
       MkC str <- lift $ coreStringLit (mkFastString (static ++ chStr ++ cis'))
-      dec <- krep2 forImpDOcc [cc', s', str, name', typ']
+      dec <- krep2 forImpDOcc [cc', s', str, name', typ'] >>= wrapModifiedD mods
       return (locA loc, dec)
  where
     conv_cimportspec :: CImportSpec GhcRn -> MetaM String
@@ -803,10 +809,10 @@ rep_fix_d loc (FixitySig _ ns_spec names (Fixity prec dir))
        ; mapM do_one names }
 
 repDefD :: LDefaultDecl GhcRn -> MetaM (SrcSpan, Core (M TH.Dec))
-repDefD (L loc (DefaultDecl _ _ _ tys)) = do { tys1 <- repLTys TypeLevel tys
-                                             ; MkC tys2 <- coreListM typeTyConOcc tys1
-                                             ; dec <- krep2 defaultDOcc [tys2]
-                                             ; return (locA loc, dec)}
+repDefD (L loc (DefaultDecl _ mods _ tys)) = do { tys1 <- repLTys TypeLevel tys
+                                                ; MkC tys2 <- coreListM typeTyConOcc tys1
+                                                ; dec <- krep2 defaultDOcc [tys2] >>= wrapModifiedD mods
+                                                ; return (locA loc, dec)}
 
 repRuleD :: LRuleDecl GhcRn -> MetaM (SrcSpan, Core (M TH.Dec))
 repRuleD (L loc (HsRule { rd_name = n
@@ -885,14 +891,19 @@ repAnnProv ModuleAnnProvenance
 repC :: LConDecl GhcRn -> MetaM (Core (M TH.Con))
 repC (L l (ConDeclH98 { con_name = con
                       , con_telescope = teles
-                      , con_args = args }))
-  = repConTelescope (locA l) teles (repH98DataCon con args)
+                      , con_args = args
+                      , con_modifiers = mods }))
+  | modsMentionNames (gadtTelesNames teles) mods
+  = repConTelescope (locA l) teles (repH98DataCon con args >>= wrapModifiedC mods)
+  | otherwise
+  = repConTelescope (locA l) teles (repH98DataCon con args) >>= wrapModifiedC mods
 
 repC (L l (ConDeclGADT { con_names  = cons
                        , con_outer_bndrs = L _ outer_bndrs
                        , con_telescope = teles
                        , con_g_args = args
-                       , con_res_ty = res_ty }))
+                       , con_res_ty = res_ty
+                       , con_modifiers = mods }))
   = case outer_bndrs of
       HsOuterImplicit{} ->
         -- See Note [Don't quantify implicit type variables in quotes].
@@ -910,8 +921,15 @@ repC (L l (ConDeclGADT { con_names  = cons
            then do names <- mapM lookupLOcc cons
                    let groups = map Left nonempty ++ map Right fields ++ suffix
                    repOrderedGadt (nonEmptyCoreList' names) result [] groups
-           else repConTelescope (locA l) nonempty (repGadtDataCons cons args res_ty)
-      | otherwise = repConTelescope (locA l) nodes (repGadtDataCons cons args res_ty)
+                     >>= wrapModifiedC mods
+           else wrap_con nonempty
+      | otherwise = wrap_con nodes
+
+    wrap_con nodes
+      | modsMentionNames (gadtTelesNames nodes) mods
+      = repConTelescope (locA l) nodes (repGadtDataCons cons args res_ty >>= wrapModifiedC mods)
+      | otherwise
+      = repConTelescope (locA l) nodes (repGadtDataCons cons args res_ty) >>= wrapModifiedC mods
 
     -- ForallC cannot carry a required binder. Use the explicit argument
     -- list for all groups when a required binder precedes the fields.
@@ -924,6 +942,32 @@ repC (L l (ConDeclGADT { con_names  = cons
       Nothing -> case HsDecls.splitGadtTerminal args res_ty of
         Just (groups, _, body) -> (map Left groups, body)
         Nothing -> ([], res_ty)
+
+gadtTelesNames :: [LHsGadtTelescope GhcRn] -> NameSet
+gadtTelesNames teles = mkNameSet
+  [ n | L _ (HsGadtForAll _ tele) <- teles, n <- hsForAllTelescopeNames tele ]
+
+modsMentionNames :: NameSet -> [LHsModifier GhcRn] -> Bool
+modsMentionNames names mods
+  | isEmptyNameSet names = False
+  | otherwise = any (\(L _ (HsModifier _ ty)) -> go ty) mods
+  where
+    go (L _ ty) = case ty of
+      HsTyVar _ _ (L _ (WithUserRdr _ n)) -> n `elemNameSet` names
+      HsAppTy _ f a                       -> go f || go a
+      HsAppKindTy _ f k                   -> go f || go k
+      HsFunTy _ _ a b                     -> go a || go b
+      HsListTy _ a                        -> go a
+      HsTupleTy _ _ ts                    -> any go ts
+      HsSumTy _ ts                        -> any go ts
+      HsOpTy _ a op b                     -> go a || go op || go b
+      HsParTy _ a                         -> go a
+      HsKindSig _ a k                     -> go a || go k
+      HsExplicitListTy _ _ ts             -> any go ts
+      HsExplicitTupleTy _ _ ts            -> any go ts
+      HsQualTy _ (L _ cxt) body           -> any go (hsc_ctxt cxt) || go body
+      HsForAllTy _ _ body                 -> go body
+      _                                   -> False
 
 -- | Quote constructor prefix nodes in order. Combine only an adjacent
 -- forall and context. See Note [Constructor telescope contexts] in GHC.Hs.Decls.
@@ -1024,13 +1068,19 @@ rep_sigs :: [LSig GhcRn] -> MetaM [(SrcSpan, Core (M TH.Dec))]
 rep_sigs = concatMapM rep_sig
 
 rep_sig :: LSig GhcRn -> MetaM [(SrcSpan, Core (M TH.Dec))]
-rep_sig (L loc (TypeSig _ _ nms ty))
-  = mapM (rep_wc_ty_sig sigDOcc (locA loc) ty) nms
+rep_sig (L loc (TypeSig _ mods nms ty))
+  = mapM (\nm -> do { (l, d) <- rep_wc_ty_sig sigDOcc (locA loc) ty nm
+                    ; d' <- wrapModifiedD mods d
+                    ; return (l, d') }) nms
 rep_sig (L loc (PatSynSig _ nms ty))
   = mapM (rep_patsyn_ty_sig (locA loc) ty) nms
-rep_sig (L loc (ClassOpSig _ is_deflt nms ty))
-  | is_deflt     = mapM (rep_ty_sig defaultSigDOcc (locA loc) ty) nms
-  | otherwise    = mapM (rep_ty_sig sigDOcc (locA loc) ty) nms
+rep_sig (L loc (ClassOpSig (ClassOpSigAnn _ mb_hdr) is_deflt nms ty))
+  = mapM (\nm -> do { (l, d) <- rep_ty_sig mk_sig (locA loc) ty nm
+                    ; d' <- repClassMethodHeader mb_hdr d
+                    ; return (l, d') }) nms
+  where
+    mk_sig | is_deflt  = defaultSigDOcc
+           | otherwise = sigDOcc
 rep_sig (L loc (FixSig _ fix_sig))   = rep_fix_d (locA loc) fix_sig
 rep_sig (L loc (InlineSig _ nm ispec))= rep_inline nm ispec (locA loc)
 rep_sig (L loc (SpecSig _ nm tys ispec))
@@ -2451,13 +2501,15 @@ rep_bind (L loc (FunBind { fun_id = fn
         ; return (locA loc, ans) }
 
 rep_bind (L loc (PatBind { pat_lhs = pat
+                         , pat_mods = mods
                          , pat_rhs = GRHSs _ guards (L _ wheres) }))
  =   do { patcore <- repLP pat
         ; (ss,wherecore) <- repBinds wheres
         ; guardcore <- addBinds ss (repGuards guards)
         ; ans  <- repVal patcore guardcore wherecore
         ; ans' <- wrapGenSyms ss ans
-        ; return (locA loc, ans') }
+        ; ans'' <- wrapModifiedD mods ans'
+        ; return (locA loc, ans'') }
 
 rep_bind (L loc (PatSynBind _ (PSB { psb_ext  = ext
                                    , psb_id   = syn
@@ -2648,6 +2700,11 @@ repP (EmbTyPat _ t) = do { t' <- repLTy TypeLevel (hstp_body t)
 repP (InvisPat _ t) = do { t' <- repLTy TypeLevel (hstp_body t)
                          ; repPinvis t' }
 repP (OrPat _ ps) = do { ps' <- repLPs1 ps; repPor ps' }
+repP (ModifiedPat _ [] pat) = repLP pat
+repP (ModifiedPat _ mods pat) = do
+  mods' <- repModifiers mods
+  pat'  <- repLP pat
+  repPmodified mods' pat'
 repP (SplicePat (HsUntypedSpliceNested n) _) = rep_splice n
 repP p@(SplicePat (HsUntypedSpliceTop _ _) _) = pprPanic "repP: top level splice" (ppr p)
 repP other = notHandled (ThExoticPattern other)
@@ -2955,6 +3012,44 @@ repPtype (MkC t) = krep2 typePOcc [t]
 
 repPinvis :: Core (M TH.Type) -> MetaM (Core (M TH.Pat))
 repPinvis (MkC t) = krep2 invisPOcc [t]
+
+repPmodified :: Core [M TH.Type] -> Core (M TH.Pat) -> MetaM (Core (M TH.Pat))
+repPmodified (MkC mods) (MkC p) = krep2 modifiedPOcc [mods, p]
+
+-- | Quote a list of @-XModifiers@ type prefixes.
+-- See Note [Class method header and modifier wrappers] in GHC.Internal.TH.Syntax.
+repModifiers :: [LHsModifier GhcRn] -> MetaM (Core [M TH.Type])
+repModifiers = repListM typeTyConOcc (\(L _ (HsModifier _ ty)) -> repLTy TypeLevel ty)
+
+-- | Wrap a declaration in 'TH.ModifiedD' when its modifier list is nonempty.
+wrapModifiedD :: [LHsModifier GhcRn] -> Core (M TH.Dec) -> MetaM (Core (M TH.Dec))
+wrapModifiedD [] dec = pure dec
+wrapModifiedD mods (MkC dec) = do
+  MkC mods' <- repModifiers mods
+  krep2 modifiedDOcc [mods', dec]
+
+-- | Wrap a data constructor in 'TH.ModifiedC' when its modifier list is nonempty.
+wrapModifiedC :: [LHsModifier GhcRn] -> Core (M TH.Con) -> MetaM (Core (M TH.Con))
+wrapModifiedC [] con = pure con
+wrapModifiedC mods (MkC con) = do
+  MkC mods' <- repModifiers mods
+  krep2 modifiedCOcc [mods', con]
+
+-- | Wrap a class method signature in 'TH.ClassMethodHeaderD' when it has an
+-- explicit @-XClassMethodHeaders@ header.
+repClassMethodHeader :: Maybe [HsClassMethodBndr 'Renamed]
+                     -> Core (M TH.Dec) -> MetaM (Core (M TH.Dec))
+repClassMethodHeader Nothing dec = pure dec
+repClassMethodHeader (Just hdr) (MkC dec) = do
+  bndr_vis_ty <- idType <$> lift (dsLookupKnownOccId bndrReqName)
+  name_ty <- lookupType nameTyConOcc
+  let pair_ty = mkBoxedTupleTy [bndr_vis_ty, name_ty]
+  pairs <- forM hdr $ \(HsClassMethodBndr vis (L _ nm)) -> do
+    MkC vis' <- rep2_nw @TH.BndrVis (if vis then bndrReqName else bndrInvisName) []
+    MkC nm' <- lookupOcc nm
+    pure (MkC @(TH.BndrVis, TH.Name) (mkCoreTup [vis', nm']))
+  let MkC hdr_list = coreList' pair_ty pairs
+  krep2 classMethodHeaderDOcc [hdr_list, dec]
 
 --------------- Expressions -----------------
 repVarOrCon :: Name -> Core TH.Name -> MetaM (Core (M TH.Exp))

@@ -7176,6 +7176,10 @@ pprConversionFailReason = \case
              "ForallMatchC" -> "ForallC"
              "ForallMatchE" -> "ForallE or ForallVisE"
              _ -> "a supported forall node" ]
+  InvalidClassMethodHeaderWrapper ->
+    text "ClassMethodHeaderD requires a nonempty binder list and an immediate SigD or DefaultSigD"
+  InvalidModifiedDecl ->
+    text "ModifiedD requires a declaration that accepts modifiers"
   IllegalLastStatement do_or_lc stmt ->
     vcat [ text "Illegal last statement of" <+> pprAHsDoFlavour do_or_lc <> colon
          , nest 2 $ ppr stmt

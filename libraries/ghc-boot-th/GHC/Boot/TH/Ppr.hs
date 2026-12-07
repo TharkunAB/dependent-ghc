@@ -422,6 +422,14 @@ pprPat _ (ViewP e p) = parens $ pprExp noPrec e <+> text "->" <+> pprPat noPrec 
 pprPat _ (TypeP t) = parens $ text "type" <+> ppr t
 pprPat _ (InvisP t) = parens $ text "@" <+> ppr t
 pprPat _ (OrP t) = parens $ semiSep (NE.toList t)
+pprPat i (ModifiedP [] p) = pprPat i p
+pprPat i (ModifiedP mods p) = parensIf (i > noPrec) $ pprModifiers mods <+> pprPat sigPrec p
+
+pprModifiers :: [Type] -> Doc
+pprModifiers = hsep . map ppr_mod
+  where
+    ppr_mod (PromotedT c) | c == oneName = text "%1"
+    ppr_mod ty                           = char '%' <> pprType appPrec ty
 
 ------------------------------
 instance Ppr Dec where
@@ -516,6 +524,21 @@ ppr_dec _ (PatSynSigD name ty)
   = pprPatSynSig name ty
 ppr_dec _ (ImplicitParamBindD n e)
   = hsep [text ('?' : n), text "=", ppr e]
+ppr_dec _ (ClassMethodHeaderD hdr@(_:_) (SigD f t))
+  = pprPrefixOcc f <+> hsep [pprBndrVis v (ppr n) | (v, n) <- hdr] <+> dcolon <+> ppr t
+ppr_dec _ (ClassMethodHeaderD hdr@(_:_) (DefaultSigD f t))
+  = hsep [ text "default"
+         , pprPrefixOcc f
+         , hsep [pprBndrVis v (ppr n) | (v, n) <- hdr]
+         , dcolon
+         , ppr t ]
+ppr_dec _ malformed@ClassMethodHeaderD{}
+  = text (show malformed)
+ppr_dec isTop (ModifiedD [] d)
+  = ppr_dec isTop d
+ppr_dec isTop (ModifiedD mods d)
+  | isTop     = pprModifiers mods $$ ppr_dec True d
+  | otherwise = pprModifiers mods <+> ppr_dec False d
 
 ppr_deriv_strategy :: DerivStrategy -> Doc
 ppr_deriv_strategy ds =
@@ -583,6 +606,7 @@ ppr_typedef data_or_newtype isTop maybeInst ctxt t argsDoc ksig cs decs
               isGadtCon RetainedGadtC{} = True
               isGadtCon (ForallC _ _ x ) = isGadtCon x
               isGadtCon (ForallMatchC _ x) = isGadtCon x
+              isGadtCon (ModifiedC _ x) = isGadtCon x
               isGadtCon  _               = False
 
     ksigDoc = case ksig of
@@ -762,6 +786,10 @@ instance Ppr Con where
       ppr_con ppr_foralls (RetainedGadtC cs args ty)
         = commaSepApplied cs <+> dcolon <+> ppr_foralls
             (sep (map ppr_retained_arg args ++ [ppr ty]))
+      ppr_con ppr_foralls (ModifiedC [] con)
+        = ppr_con ppr_foralls con
+      ppr_con ppr_foralls (ModifiedC mods con)
+        = pprModifiers mods <+> ppr_con ppr_foralls con
 
       ppr_retained_arg (GadtValueArg bang mult ty) =
         pprBangType (bang, ty) <+> (char '%' <> pprType appPrec mult) <+> text "->"
