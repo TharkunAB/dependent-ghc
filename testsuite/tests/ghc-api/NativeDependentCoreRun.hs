@@ -4801,7 +4801,7 @@ runSourceRejectChecks = do
         , ("nonreflexive indexed constraint", 18872, "True", [], local [] "foreach (b :: Bool) -> ((b ~ True) => Int) -> Int" identity "42")
         , ("general indexed constraint", 39999, "Show", ["FlexibleContexts"], local [] "foreach (b :: Bool) -> (Show (Select b) => Int) -> Int" identity "42")
         , ("Quick Look through ($)", 83865, "foreach (b :: Bool)", [], local [] consumer ["keep b x = 42"] "(keep $ True) 42")
-        , ("SPECIALISE type pragma", 83605, "SPECIALISE pragmas", [], local ["{-# SPECIALISE keep :: Bool -> Int -> Int #-}"] selection identity "42")
+        , ("SPECIALISE type pragma mismatch", 83865, "Couldn't match type", [], local ["{-# SPECIALISE keep :: Bool -> Int -> Int #-}"] selection identity "42")
         , ("SPECIALISE expression pragma", 83605, "SPECIALISE pragmas", [], local ["{-# SPECIALISE keep True #-}"] selection identity "42")
         , ("unsigned retained alias", 83605, "requires an explicit signature", [], local [] selection (identity ++ ["alias = keep"]) "42")
         , ("unsigned partial retained alias", 83605, "requires an explicit signature", [], local [] selection (identity ++ ["index :: Bool", "index = False", "alias = keep index"]) "42")

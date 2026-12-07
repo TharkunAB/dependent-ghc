@@ -745,12 +745,16 @@ addInlinePrags poly_id prags_for_me
 
 {- Note [Retained SPECIALISE pragmas]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-Source SPECIALISE uses the ordinary pragma checking and desugaring path.
-Reject a retained signature at the pragma's location before entering
-that path. The native scanner also finds retained indices inside an
-ordinary arrow type. The optimizer's generated dictionary specializations
-have a separate boundary. See Note [Exported retained specialisations]
-in GHC.Core.Rules.
+Signature-form SPECIALISE pragmas (both multi-signature SpecSig and
+single-signature SpecSigE wrapping an ExprWithTySig on a variable) are
+accepted for local functions whose outer telescope binds a retained
+parameter ('hasRetainedRuleHead'). Their USPEC rules pass
+'supportsLocalUserRule' and serialize as retained user rules without
+changing the interface format. Value-application SpecSigE pragmas (such as
+@SPECIALISE keep True@) and non-DepFunTy retained signatures are still
+rejected at the pragma location with 'RetainedPragma'. Generated dictionary
+specializations have a separate boundary; see
+Note [Exported retained specialisations] in GHC.Core.Rules.
 -}
 
 {- Note [Pattern synonym inline arity]
@@ -1065,16 +1069,21 @@ tcSpecPrags :: Id -> [LSig GhcRn]
 tcSpecPrags poly_id prag_sigs
   = do { traceTc "tcSpecPrags" (ppr poly_id <+> ppr spec_sigs)
        ; -- See Note [Retained SPECIALISE pragmas].
-         case spec_sigs of
-           L loc _ : _ | hasNativeDependentExpr (Type (idType poly_id))
-             -> setSrcSpanA loc $
-                failWithTc (TcRnRetainedQuantificationError RetainedPragma)
+         case [ loc | L loc sig <- spec_sigs
+                    , hasNativeDependentExpr (Type (idType poly_id))
+                    , not (is_supported_retained_spec sig) ] of
+           loc : _ -> setSrcSpanA loc $
+                      failWithTc (TcRnRetainedQuantificationError RetainedPragma)
            _ -> return ()
        ; whenIsJust (NE.nonEmpty bad_sigs) warn_discarded_sigs
        ; pss <- mapAndRecoverM (wrapLocMA (tcSpecPrag poly_id)) spec_sigs
        ; return $ concatMap (\(L l ps) -> map (L (locA l)) ps) pss }
   where
     spec_sigs = filter isSpecLSig prag_sigs
+    is_supported_retained_spec SpecSig{} = hasRetainedRuleHead poly_id
+    is_supported_retained_spec (SpecSigE _ _ (L _ (ExprWithTySig _ (L _ (HsVar{})) _)) _)
+      = hasRetainedRuleHead poly_id
+    is_supported_retained_spec _ = False
     bad_sigs  = filter is_bad_sig prag_sigs
     is_bad_sig s = not (isSpecLSig s || isInlineLSig s || isSCCFunSig s)
 
@@ -1104,7 +1113,7 @@ tcSpecPrag poly_id prag@(SpecSig _ fun_name hs_tys inl)
     poly_ty   = idType poly_id
 
     tc_one hs_ty
-      = do { spec_ty <- tcHsSigType   (FunSigCtxt name NoRRC) hs_ty
+      = do { spec_ty <- tcHsRetainedSigType (FunSigCtxt name NoRRC) hs_ty
            ; wrap    <- tcSpecWrapper (FunSigCtxt name (lhsSigTypeContextSpan hs_ty)) poly_ty spec_ty
            ; return (SpecPrag poly_id wrap (tcInlinePragma inl)) }
 

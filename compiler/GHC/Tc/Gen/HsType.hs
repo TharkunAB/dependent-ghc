@@ -13,7 +13,7 @@
 module GHC.Tc.Gen.HsType (
         -- Type signatures
         kcClassSigType, tcClassSigType,
-        tcHsSigType, tcHsSigWcType,
+        tcHsSigType, tcHsRetainedSigType, tcHsSigWcType,
         tcHsPartialSigType, PendingSigCalls(..),
         tcStandaloneKindSig, tcStandaloneKindSigWithDomain,
         funsSigCtxt, addSigCtxt, pprSigCtxt,
@@ -543,6 +543,11 @@ tcHsSigType :: UserTypeCtxt -> LHsSigType GhcRn -> TcM Type
 -- Does validity checking
 -- See Note [Recipe for checking a signature]
 tcHsSigType = tc_hs_sig_type False
+
+-- | Check a signature permitting retained function-valued domains (for
+-- example in @SPECIALISE@ pragmas).
+tcHsRetainedSigType :: UserTypeCtxt -> LHsSigType GhcRn -> TcM Type
+tcHsRetainedSigType = tc_hs_sig_type True
 
 -- | Check a signature with explicit permission for retained function domains.
 tc_hs_sig_type :: Bool -> UserTypeCtxt -> LHsSigType GhcRn -> TcM Type
