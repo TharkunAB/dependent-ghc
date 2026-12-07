@@ -1109,3 +1109,6 @@ test('TotalityEraseProofCore',
      [only_ways(['normal']),
       extra_files(['TotalityEraseProofCoreProv.hs', 'TotalityEraseProofCore.hs'])],
      makefile_test, ['TotalityEraseProofCore'])
+test('DependentBangPatternConCert',
+     normal,
+     compile, ['-O1 -dcore-lint -dstg-lint'])

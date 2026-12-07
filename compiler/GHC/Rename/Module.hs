@@ -728,10 +728,24 @@ localSourceTableBinders tycl_decls binds sigs = do
       ParPat _ inner -> eligible_pat inner
       SigPat _ inner _ -> eligible_pat inner
       AsPat _ _ inner -> eligible_pat inner
+      -- See Note [Redundant bang patterns on constructor patterns] in
+      -- GHC.Tc.Gen.SourceTable.
+      BangPat _ inner | ps_strict_con_pat inner -> eligible_pat inner
       TuplePat _ fs Boxed -> length fs /= 1 && all eligible_pat fs
       ListPat _ fs -> all eligible_pat fs
       ConPat{pat_args = args} -> all eligible_pat (hsConPatArgs args)
       _ -> False
+
+    ps_strict_con_pat :: LPat GhcPs -> Bool
+    ps_strict_con_pat (L _ p) = case p of
+      ParPat _ inner   -> ps_strict_con_pat inner
+      SigPat _ inner _ -> ps_strict_con_pat inner
+      AsPat _ _ inner  -> ps_strict_con_pat inner
+      BangPat _ inner  -> ps_strict_con_pat inner
+      LitPat{}         -> True
+      ListPat{}        -> True
+      ConPat{}         -> True
+      _                -> False
 
     large_or_ho_signed = mkOccSet
       [ rdrNameOcc n
@@ -770,6 +784,7 @@ localSourceTableBinders tycl_decls binds sigs = do
           ParPat _ inner -> pat_has_scrutiny inner
           SigPat _ inner _ -> pat_has_scrutiny inner
           AsPat _ _ inner -> pat_has_scrutiny inner
+          BangPat _ inner -> pat_has_scrutiny inner
           _ -> False
         local_binds_scrutiny (HsValBinds _ (ValBinds _ entries)) =
           any (\case L _ FunBind{fun_matches = MG{mg_alts = L _ alts}} -> any row_has_pat_scrutiny alts
@@ -814,6 +829,7 @@ localSourceTableBinders tycl_decls binds sigs = do
           ParPat _ inner -> collect_pat_vars inner
           SigPat _ inner _ -> collect_pat_vars inner
           AsPat _ (L _ rdr) inner -> rdrNameOcc rdr : collect_pat_vars inner
+          BangPat _ inner -> collect_pat_vars inner
           TuplePat _ fs _ -> concatMap collect_pat_vars fs
           ListPat _ fs -> concatMap collect_pat_vars fs
           ConPat{pat_args = args} -> concatMap collect_pat_vars (hsConPatArgs args)
