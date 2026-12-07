@@ -1150,3 +1150,6 @@ test('TotalityEraseProofCore',
 test('DependentBangPatternConCert',
      normal,
      compile, ['-O1 -dcore-lint -dstg-lint'])
+test('CoreToStgEtaCastDepFun',
+     normal,
+     compile, ['-O2 -ferase-total-proofs -dcore-lint -dstg-lint'])

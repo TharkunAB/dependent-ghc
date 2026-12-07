@@ -2304,6 +2304,17 @@ etaInfoApp in_scope expr eis
       | Just (arg,mco') <- pushMCoArg mco (varToCoreExpr b)
       = go (Core.extendSubst subst v arg) e (EI bs mco')
 
+    -- Bind a cast-wrapped lambda when pushMCoArg cannot push the cast inward.
+    -- CoreToStg rejects a lambda as an application head.
+    -- See Note [Eta expansion and the CorePrep invariants] in GHC.CoreToStg.Prep.
+    go subst e@(Lam {}) (EI bs@(_:_) mco)
+      = Let (NonRec fun_id rhs) (Var fun_id `mkVarApps` bs)
+      where
+        rhs    = Core.substExprSC subst e `mkCastMCo` checkReflexiveMCo mco
+        scope  = substInScopeSet subst `extendInScopeSetList` bs
+        fun_id = uniqAway scope $
+                 mkSysLocal (fsLit "eta_fun") (mkBuiltinUnique 0) ManyTy (exprType rhs)
+
     -- Stop pushing down; just wrap the expression up
     -- See Note [Check for reflexive casts in eta expansion]
     go subst e (EI bs mco) = Core.substExprSC subst e

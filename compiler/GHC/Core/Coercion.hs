@@ -914,6 +914,17 @@ mkSelCo_maybe cs co
     go cs (SymCo co)  -- Recurse, hoping to get to a TyConAppCo or FunCo
       = do { co' <- go cs co; return (mkSymCo co') }
 
+    go cs (SubCo inner)
+      = assertPpr (good_call cs) bad_call_msg $
+        do { co' <- mkSelCo_maybe cs_nom inner
+           ; return (downgradeRole (mkSelCoResRole cs Representational)
+                                   (mkSelCoResRole cs_nom Nominal)
+                                   co') }
+      where
+        cs_nom = case cs of
+          SelTyCon i _ -> SelTyCon i Nominal
+          _            -> cs
+
     go cs co
       = assertPpr (good_call cs) bad_call_msg $ go_other cs co
 
