@@ -31,6 +31,7 @@ import GHC.Tc.Types.Evidence
 import GHC.Tc.Errors.Types
 import GHC.Core.TyCon
 import GHC.Core.TyCo.Rep   -- performs delicate algorithm on types
+import GHC.Core.TyCo.Subst ( mkIdSubst )
 import GHC.Core.TyCo.FVs( univCoDepsDeepCoVars, univCoDepsDeepHoles, univCoDepsHasHoles
                         , coHolesOfCo, coHolesOfTypes
                         , emptyUnivCoDeps, isEmptyUnivCoDeps
@@ -1240,9 +1241,33 @@ rewrite_one ty@(DepFunTy vis b body)
        ; domain <- case retainedReflDomain_maybe lc (varType b) of
              Just ty -> return (mkReflRedn Nominal ty)
              Nothing -> setEqRel NomEq $ rewrite_one (varType b)
-       ; let (lc', b', _) = liftCoSubstNativeBndrUsing reductionCoercion
-                              (\_ _ -> domain) lc b
-       ; Reduction body_co _ <- withNativeLifting lc' b' $ rewrite_one body
+       ; let body_fvs = tyCoVarsOfType body `delVarSet` b
+             lc_scoped = case lc of
+               LC subst env native -> LC (extendSubstInScopeSet subst body_fvs) env native
+             (lc', b', _) = liftCoSubstNativeBndrUsing reductionCoercion
+                              (\_ _ -> domain) lc_scoped b
+       -- Alpha-rename a shadowed retained binder in body before recursing
+       -- so eager Step-1 family reductions see the fresh binder directly.
+       ; (lc_body, body') <-
+           if b' == b
+             then return (lc', body)
+             else do
+               { body_z <- liftTcS $ zonkTcType body
+               ; b_z    <- liftTcS $ wrapTcS (TcM.liftZonkM (zonkId b))
+               ; if varType b' `eqType` varType b_z && idMult b' `eqType` idMult b_z
+                   then let body_scope = lcInScopeSet lc'
+                                           `extendInScopeSetSet` tyCoVarsOfType body_z
+                                           `extendInScopeSet` b'
+                            subst = mkIdSubst body_scope (unitVarEnv b (Core.varToCoreExpr b'))
+                            delta = coToMCo (reductionCoercion domain)
+                            lc_renamed = case lc_scoped of
+                              LC s env native ->
+                                extendLiftingContextNative
+                                  (LC (extendSubstInScope s b') env native)
+                                  b' b' delta
+                        in return (lc_renamed, substTy subst body_z)
+                   else return (lc', body) }
+       ; Reduction body_co _ <- withNativeLifting lc_body b' $ rewrite_one body'
        ; let co = mkDepFunCoWithVis vis vis b' (coToMCo (reductionCoercion domain)) body_co
        -- Zonk the coercion RHS so xi satisfies Note [Rewriting] (F1): body_co
        -- can retain filled metavariables dropped as Refl by mkTransCo.
