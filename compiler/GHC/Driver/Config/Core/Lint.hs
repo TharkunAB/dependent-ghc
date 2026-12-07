@@ -48,18 +48,19 @@ endPass pass binds rules
 
 endPassHscEnvIO :: HscEnv -> NamePprCtx
           -> CoreToDo -> CoreProgram -> [CoreRule] -> IO ()
-endPassHscEnvIO = endPassHscEnvIOWithBodies emptyVarEnv
+endPassHscEnvIO = endPassHscEnvIOWithBodies True emptyVarEnv
 
--- | Like 'endPassHscEnvIO', supplying published logical-result bodies to Core Lint.
+-- | Like 'endPassHscEnvIO', supplying published logical-result bodies and the
+-- precomputed logical-construct flag to Core Lint.
 -- See Note [Always-on pre-erasure logical verification].
-endPassHscEnvIOWithBodies :: VarEnv CoreExpr -> HscEnv -> NamePprCtx
+endPassHscEnvIOWithBodies :: Bool -> VarEnv CoreExpr -> HscEnv -> NamePprCtx
                           -> CoreToDo -> CoreProgram -> [CoreRule] -> IO ()
-endPassHscEnvIOWithBodies logical_bodies hsc_env name_ppr_ctx pass binds rules
+endPassHscEnvIOWithBodies has_logical logical_bodies hsc_env name_ppr_ctx pass binds rules
   = do { let dflags = hsc_dflags hsc_env
              extra_vars = interactiveInScope $ hsc_IC hsc_env
              cfg0 = withLogicalBodies logical_bodies $
                initEndPassConfig dflags extra_vars name_ppr_ctx pass
-             cfg = ensureLogicalEndPassLint dflags extra_vars logical_bodies pass binds rules cfg0
+             cfg = ensureLogicalEndPassLint dflags extra_vars has_logical logical_bodies pass binds rules cfg0
        -- See Note [Deferred scoped dictionary Lint] in GHC.Core.Lint
        ; endDetectedScopesPassIO (hsc_logger hsc_env) cfg binds rules
        }
@@ -94,19 +95,21 @@ logical-mode Core evidence, so they pay no Core Lint overhead.
 
 -- | Return 'True' if this module enables @-XLogicalTypes@ or its Core program
 -- contains logical-mode evidence that must be verified before erasure.
+-- Skip the full Core scan when @has_logical@ is 'False' (no @-XLogicalTypes@,
+-- no logical imports, no logical-result bodies, and no active Core or late plugins).
 -- See Note [Always-on pre-erasure logical verification].
-requiresLogicalLint :: DynFlags -> VarEnv CoreExpr -> CoreProgram -> [CoreRule] -> Bool
-requiresLogicalLint dflags logical_bodies binds rules
+requiresLogicalLint :: DynFlags -> Bool -> VarEnv CoreExpr -> CoreProgram -> [CoreRule] -> Bool
+requiresLogicalLint dflags has_logical logical_bodies binds rules
   = xopt LangExt.LogicalTypes dflags
     || not (isEmptyVarEnv logical_bodies)
-    || hasLogicalProgram binds rules
+    || (has_logical && hasLogicalProgram binds rules)
 
 -- | Return 'True' when 'pass' is a pre-erasure verification boundary and the
 -- program requires unconditional logical Core Lint.
 -- See Note [Always-on pre-erasure logical verification].
-needsPreErasureLogicalLint :: DynFlags -> CoreToDo -> VarEnv CoreExpr -> CoreProgram -> [CoreRule] -> Bool
-needsPreErasureLogicalLint dflags pass logical_bodies binds rules
-  = is_boundary pass && requiresLogicalLint dflags logical_bodies binds rules
+needsPreErasureLogicalLint :: DynFlags -> CoreToDo -> Bool -> VarEnv CoreExpr -> CoreProgram -> [CoreRule] -> Bool
+needsPreErasureLogicalLint dflags pass has_logical logical_bodies binds rules
+  = is_boundary pass && requiresLogicalLint dflags has_logical logical_bodies binds rules
   where
     is_boundary CoreDesugar          = True
     is_boundary CoreTidy             = True
@@ -118,13 +121,13 @@ needsPreErasureLogicalLint dflags pass logical_bodies binds rules
 -- boundaries when the program requires logical verification.
 -- See Note [Always-on pre-erasure logical verification].
 ensureLogicalEndPassLint
-  :: DynFlags -> [Var] -> VarEnv CoreExpr -> CoreToDo -> CoreProgram -> [CoreRule]
+  :: DynFlags -> [Var] -> Bool -> VarEnv CoreExpr -> CoreToDo -> CoreProgram -> [CoreRule]
   -> EndPassConfig -> EndPassConfig
-ensureLogicalEndPassLint dflags extra_vars logical_bodies pass binds rules cfg
+ensureLogicalEndPassLint dflags extra_vars has_logical logical_bodies pass binds rules cfg
   = case ep_lintPassResult cfg of
       Just _  -> cfg
       Nothing
-        | needsPreErasureLogicalLint dflags pass logical_bodies binds rules ->
+        | needsPreErasureLogicalLint dflags pass has_logical logical_bodies binds rules ->
             withLogicalBodies logical_bodies $
               cfg { ep_lintPassResult =
                       Just (initLintPassResultConfig (gopt_set dflags Opt_DoCoreLinting) extra_vars pass) }

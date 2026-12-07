@@ -69,7 +69,8 @@ run = do
         { cg_module = modl, cg_tycons = [], cg_binds = [], cg_ccs = []
         , cg_foreign = NoStubs, cg_foreign_files = [], cg_dep_pkgs = Set.empty
         , cg_modBreaks = Nothing, cg_spt_entries = [], cg_hpc_info = emptyHpcInfo
-        , cg_has_dep_constructs = False, cg_logical_bodies = emptyVarEnv }
+        , cg_has_dep_constructs = False, cg_has_logical_constructs = False
+        , cg_logical_bodies = emptyVarEnv }
       ncg = hscSetFlags (effective { backend = ncgBackend }) env
       generate with = hscGenNativeNatTransportHardCode with guts (ms_location summary)
   liftIO $ do

@@ -450,6 +450,7 @@ tidyProgram opts (ModGuts { mg_module           = mod
                           , mg_boot_exports     = boot_exports
                           , mg_hpc_info         = hpc_info
                           , mg_has_dep_constructs = has_dep_constructs
+                          , mg_has_logical_constructs = has_logical_constructs
                           , mg_logical_bodies   = logical_bodies
                           }) = do
 
@@ -588,6 +589,7 @@ tidyProgram opts (ModGuts { mg_module           = mod
                  , cg_spt_entries   = spt_entries
                  , cg_hpc_info      = hpc_info
                  , cg_has_dep_constructs = has_dep_constructs || opt_has_retained_core opts
+                 , cg_has_logical_constructs = has_logical_constructs
                  , cg_logical_bodies = logical_bodies
                  }
          , ModDetails { md_types            = tidy_type_env

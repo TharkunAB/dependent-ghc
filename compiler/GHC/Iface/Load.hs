@@ -991,9 +991,12 @@ loadInterface doc_str mod from
         ; hsc_env <- getTopEnv
         ; let mhome_unit = ue_homeUnit (hsc_unit_env hsc_env)
               note_dep_iface :: ModIface -> IfM any ()
-              note_dep_iface iface =
+              note_dep_iface iface = do
                 case if_has_dep_imports gbl_env of
                   Just ref | mi_has_dep_constructs iface -> writeTcRef ref True
+                  _ -> pure ()
+                case if_has_logical_imports gbl_env of
+                  Just ref | mi_has_logical_constructs iface -> writeTcRef ref True
                   _ -> pure ()
         ; liftIO (lookupIfaceByModule hug (eps_PIT eps) mod) >>= \case {
             Just iface

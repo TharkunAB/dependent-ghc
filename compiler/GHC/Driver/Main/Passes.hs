@@ -2215,7 +2215,8 @@ hscSimplifyWithPluginMutations mb_mut_ref plugins ds_result = do
           let name_ppr_ctx = alwaysQualify
               binds = mg_binds ds_result
               rules = mg_rules ds_result
-              end_pass = endPassHscEnvIOWithBodies (mg_logical_bodies ds_result) hsc_env_with_plugins name_ppr_ctx
+              has_logical = mg_has_logical_constructs ds_result || hasActiveCorePlugins hsc_env_with_plugins
+              end_pass = endPassHscEnvIOWithBodies has_logical (mg_logical_bodies ds_result) hsc_env_with_plugins name_ppr_ctx
               report = throw_driver hsc_env_with_plugins
               module_loc = mg_loc ds_result
               check_binds_supported pred_fn level candidate_binds =
@@ -2536,15 +2537,16 @@ hscTidy hsc_env guts = do
   let scoped = native && hasScopedDictionaryProgram (mg_binds guts)
       logger   = hsc_logger hsc_env
   let this_mod = mg_module guts
+      has_logical = mg_has_logical_constructs guts || hasActiveCorePlugins hsc_env
       end_pass ppr_ctx pass binds rules
         | scoped =
             let dflags = hsc_dflags hsc_env
                 extra_vars = interactiveInScope (hsc_IC hsc_env)
-                cfg = ensureLogicalEndPassLint dflags extra_vars (mg_logical_bodies guts) pass binds rules $
+                cfg = ensureLogicalEndPassLint dflags extra_vars has_logical (mg_logical_bodies guts) pass binds rules $
                   withLogicalBodies (mg_logical_bodies guts) $
                     initEndPassConfig dflags extra_vars ppr_ctx pass
             in endScopedDictionaryPassIO logger cfg binds rules
-        | otherwise = endPassHscEnvIOWithBodies (mg_logical_bodies guts) hsc_env ppr_ctx pass binds rules
+        | otherwise = endPassHscEnvIOWithBodies has_logical (mg_logical_bodies guts) hsc_env ppr_ctx pass binds rules
 
   when native $
     end_pass alwaysQualify CoreDesugarOpt (mg_binds guts) (mg_rules guts)

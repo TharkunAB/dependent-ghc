@@ -271,7 +271,11 @@ deSugar hsc_env
         -- things into the in-scope set before simplifying; so we get no unfolding for F#!
 
         ; logical_bodies <- scs_logical_bodies <$> readIORef (tcg_source_check tcg_env)
-        ; endPassHscEnvIOWithBodies logical_bodies hsc_env name_ppr_ctx CoreDesugar ds_binds ds_rules_for_imps
+        ; has_logical_imports <- readIORef (tcg_has_logical_imports tcg_env)
+        ; let has_logical_constructs = xopt LangExt.LogicalTypes dflags
+                                    || has_logical_imports
+                                    || not (isEmptyVarEnv logical_bodies)
+        ; endPassHscEnvIOWithBodies has_logical_constructs logical_bodies hsc_env name_ppr_ctx CoreDesugar ds_binds ds_rules_for_imps
 
         ; skip_pmc_inc <- maybe (pure False) readIORef mb_tot_inc_ref
         ; (totality_msgs, raw_verdicts) <-
@@ -370,6 +374,7 @@ deSugar hsc_env
                 mg_complete_matches = complete_matches,
                 mg_docs         = docs,
                 mg_has_dep_constructs = xopt LangExt.DependentTypes dflags || has_dep_imports,
+                mg_has_logical_constructs = has_logical_constructs,
                 mg_logical_bodies = logical_bodies
               }
         ; let all_msgs = msgs `unionMessages` totality_msgs

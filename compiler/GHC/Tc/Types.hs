@@ -511,8 +511,11 @@ data IfGblEnv
                 -- Allows a read effect, so it can be in a mutable
                 -- variable; c.f. handling the external package type env
 
-        if_has_dep_imports :: !(Maybe (TcRef Bool))
+        if_has_dep_imports :: !(Maybe (TcRef Bool)),
                 -- Records whether any loaded interface contains dependent constructs.
+
+        if_has_logical_imports :: !(Maybe (TcRef Bool))
+                -- Records whether any loaded interface contains logical-mode constructs.
     }
 
 data IfLclEnv
@@ -823,6 +826,9 @@ data TcGblEnv
 
         tcg_has_dep_imports :: !(TcRef Bool),
           -- ^ @True@ once an imported interface with dependent constructs is loaded.
+
+        tcg_has_logical_imports :: !(TcRef Bool),
+          -- ^ @True@ once an imported interface with logical-mode constructs is loaded.
 
         tcg_source_check :: !(TcRef SourceCheckState),
           -- ^ Accumulated source-equation, evaluated-term, and rewrite-rule

@@ -104,6 +104,10 @@ data ModGuts
         mg_has_dep_constructs :: !Bool,         -- ^ True when @-XDependentTypes@
                                                 -- is enabled or an imported interface
                                                 -- carries dependent constructs.
+        mg_has_logical_constructs :: !Bool,     -- ^ True when @-XLogicalTypes@
+                                                -- is enabled, an imported interface
+                                                -- carries logical constructs, or
+                                                -- logical-result bodies are present.
         mg_logical_bodies :: !(VarEnv CoreExpr) -- ^ Published Core bodies for imported
                                                 -- logical-result functions.
     }
@@ -154,5 +158,6 @@ data CgGuts
                 -- See Note [Grand plan for static forms] in "GHC.Iface.Tidy.StaticPtrTable"
         cg_hpc_info :: HpcInfo,
         cg_has_dep_constructs :: !Bool,
+        cg_has_logical_constructs :: !Bool,
         cg_logical_bodies :: !(VarEnv CoreExpr)
     }

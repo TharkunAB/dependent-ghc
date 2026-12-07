@@ -70,7 +70,7 @@ module GHC.Tc.Utils.Monad(
   getDeclaredDefaultTys,
   addDependentFiles, addDependentDirectories,
   recordHomeRuleDependencies,
-  tcHasDepImports, tcHasSourceProofEnv,
+  tcHasDepImports, tcHasLogicalImports, tcHasSourceProofEnv,
 
   -- * Error management
   getSrcSpanM, getRealSrcSpanM, setSrcSpan, setSrcSpanA, addLocM,
@@ -364,6 +364,7 @@ initTcGblEnv :: HscEnv -> HscSource -> Bool -> Module -> RealSrcSpan -> IO TcGbl
 initTcGblEnv hsc_env hsc_src keep_rn_syntax mod loc =
   do { keep_var             <- newIORef emptyNameSet
      ; has_dep_imports      <- newIORef False
+     ; has_logical_imports  <- newIORef False
      ; used_gre_var         <- newIORef []
      ; source_check         <- newIORef emptySourceCheckState
      ; terminating_var      <- newIORef emptyNameSet
@@ -447,6 +448,7 @@ initTcGblEnv hsc_env hsc_src keep_rn_syntax mod loc =
           , tcg_import_decls       = []
           , tcg_used_gres          = used_gre_var
           , tcg_has_dep_imports    = has_dep_imports
+          , tcg_has_logical_imports = has_logical_imports
           , tcg_source_check        = source_check
           , tcg_terminating         = terminating_var
           , tcg_total               = total_var
@@ -2874,7 +2876,8 @@ initIfaceTcRn thing_inside
                                 , if_rec_types = if is_instantiate
                                                  then emptyKnotVars
                                                  else readTcRef <$> knot_vars
-                                , if_has_dep_imports = Just (tcg_has_dep_imports tcg_env) }
+                                , if_has_dep_imports = Just (tcg_has_dep_imports tcg_env)
+                                , if_has_logical_imports = Just (tcg_has_logical_imports tcg_env) }
 
         ; setEnvs (if_env, ()) thing_inside }
 
@@ -2882,6 +2885,11 @@ initIfaceTcRn thing_inside
 tcHasDepImports :: TcRn Bool
 tcHasDepImports = getGblEnv >>= readTcRef . tcg_has_dep_imports
 {-# INLINE tcHasDepImports #-}
+
+-- | Return @True@ once an imported interface with logical-mode constructs is loaded.
+tcHasLogicalImports :: TcRn Bool
+tcHasLogicalImports = getGblEnv >>= readTcRef . tcg_has_logical_imports
+{-# INLINE tcHasLogicalImports #-}
 
 -- | Return @True@ when source-proof or retained family checks can be active.
 tcHasSourceProofEnv :: TcRn Bool
@@ -2899,7 +2907,8 @@ initIfaceLoad hsc_env do_this
  = do let gbl_env = IfGblEnv {
                         if_doc = text "initIfaceLoad",
                         if_rec_types = emptyKnotVars,
-                        if_has_dep_imports = Nothing
+                        if_has_dep_imports = Nothing,
+                        if_has_logical_imports = Nothing
                     }
       initTcRnIf IfaceTag (hsc_env { hsc_type_env_vars = emptyKnotVars }) gbl_env () do_this
 
@@ -2911,7 +2920,8 @@ initIfaceLoadModule hsc_env this_mod do_this
  = do let gbl_env = IfGblEnv {
                         if_doc = text "initIfaceLoadModule",
                         if_rec_types = readTcRef <$> knotVarsWithout this_mod (hsc_type_env_vars hsc_env),
-                        if_has_dep_imports = Nothing
+                        if_has_dep_imports = Nothing,
+                        if_has_logical_imports = Nothing
                     }
       initTcRnIf IfaceTag hsc_env gbl_env () do_this
 
@@ -2922,7 +2932,8 @@ initIfaceCheck doc hsc_env do_this
  = do let gbl_env = IfGblEnv {
                         if_doc = text "initIfaceCheck" <+> doc,
                         if_rec_types = readTcRef <$> hsc_type_env_vars hsc_env,
-                        if_has_dep_imports = Nothing
+                        if_has_dep_imports = Nothing,
+                        if_has_logical_imports = Nothing
                     }
       initTcRnIf IfaceTag hsc_env gbl_env () do_this
 

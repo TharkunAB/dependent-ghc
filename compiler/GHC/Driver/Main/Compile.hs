@@ -330,7 +330,7 @@ compileWholeCoreBindings hsc_env type_env wcb = do
     gen_bytecode core_binds stubs foreign_files = do
       let cgi_guts = CgInteractiveGuts wcb_module core_binds
                       (typeEnvTyCons type_env) stubs foreign_files
-                      wcb_modBreaks [] NoHpcInfo emptyVarEnv
+                      wcb_modBreaks [] NoHpcInfo True emptyVarEnv
       trace_if logger (text "Generating ByteCode for" <+> ppr wcb_module)
       -- Interface bindings are closed over the provider module. The
       -- one-shot interface loader has discarded its interactive context.
@@ -681,6 +681,7 @@ hscGenHardCodeInternal native_binding hsc_env cgguts mod_loc output_filename = d
         let cp_pgm_cfg_prep = cp_pgm_cfg
               { cpPgm_endPassConfig =
                   ensureLogicalEndPassLint dflags (interactiveInScope $ hsc_IC hsc_env)
+                    (cg_has_logical_constructs cgguts || hasActiveLatePlugins hsc_env)
                     (cg_logical_bodies cgguts) CorePrep binds_to_prep []
                     (cpPgm_endPassConfig cp_pgm_cfg) }
             prepare = if scoped then corePrepScopedDictionaryPgm else corePrepPgm
@@ -795,12 +796,13 @@ data CgInteractiveGuts = CgInteractiveGuts { cgi_module :: Module
                                            , cgi_modBreaks ::  Maybe ModBreaks
                                            , cgi_spt_entries :: [SptEntry]
                                            , cgi_hpc_info :: HpcInfo
+                                           , cgi_has_logical_constructs :: !Bool
                                            , cgi_logical_bodies :: !(VarEnv CoreExpr)
                                            }
 
 mkCgInteractiveGuts :: CgGuts -> CgInteractiveGuts
-mkCgInteractiveGuts CgGuts{cg_module, cg_binds, cg_tycons, cg_foreign, cg_foreign_files, cg_modBreaks, cg_spt_entries, cg_hpc_info, cg_logical_bodies}
-  = CgInteractiveGuts cg_module cg_binds cg_tycons cg_foreign cg_foreign_files cg_modBreaks cg_spt_entries cg_hpc_info cg_logical_bodies
+mkCgInteractiveGuts CgGuts{cg_module, cg_binds, cg_tycons, cg_foreign, cg_foreign_files, cg_modBreaks, cg_spt_entries, cg_hpc_info, cg_has_logical_constructs, cg_logical_bodies}
+  = CgInteractiveGuts cg_module cg_binds cg_tycons cg_foreign cg_foreign_files cg_modBreaks cg_spt_entries cg_hpc_info cg_has_logical_constructs cg_logical_bodies
 
 
 hscInteractive :: HscEnv
@@ -859,6 +861,7 @@ hscGenerateByteCode hsc_env cgguts location = do
     let cp_pgm_cfg_prep = cp_pgm_cfg
           { cpPgm_endPassConfig =
               ensureLogicalEndPassLint dflags (interactiveInScope $ hsc_IC hsc_env)
+                (cgi_has_logical_constructs cgguts || hasActiveLatePlugins hsc_env)
                 (cgi_logical_bodies cgguts) CorePrep binds_to_prep []
                 (cpPgm_endPassConfig cp_pgm_cfg) }
         prepare = if scoped then corePrepScopedDictionaryPgm else corePrepPgm
