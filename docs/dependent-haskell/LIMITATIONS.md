@@ -321,10 +321,12 @@ decisions. Entry E3 there (syntactic unification) also has status Partial.
   `MkT :: foreach (n :: Nat) -> !Int -> T` (GHC-83605) and
   `MkC :: Show b => b -> C` (GHC-28374). A data family instance cannot
   match a promoted retained constructor that carries equalities.
-  Under `-XStrictData`, GHC marks `foreach` fields strict and rejects `~`
-  laziness annotations on `foreach` domains (`GHC-18932`). No retained
-  constructor promotes in a `-XStrictData` module, even with
-  `-XLazyFieldAnnotations` (test `DependentStrictDataRetainedRecordFail`).
+  Under `-XStrictData`, unannotated dependent `foreach` fields stay lazy so
+  constructors with lazy or absent ordinary fields (such as `LTNat`, `LTNatA`,
+  and `MkBox :: foreach (n :: Nat) -> ~(Vec n Int) -> Box`) promote cleanly
+  (test `DependentStrictDataPromoteRun`), while genuine strict ordinary fields
+  stay rejected (`PromotedRetainedStrictFail`) and independent retained fields
+  continue to unpack (`UnpackRetainedWitness`).
 - **Retained records:** A retained record with several constructors is
   accepted only when every constructor starts with the same retained field.
   A field that a retained and an ordinary constructor share is rejected at
@@ -334,11 +336,15 @@ decisions. Entry E3 there (syntactic unification) also has status Partial.
   A retained field that is not the first field of a record is also not
   available to later fields (GHC-45510). For example,
   `data R = MkR { tag :: Bool, len :: Nat, vec :: Vec len Int }`.
-  GHC does not recognize a Haskell98 dependent record declaration when
-  `-XNoFieldSelectors`, `-XDuplicateRecordFields`, `-XStrictData`, `-XStrict`,
-  an inline `deriving` clause, or `-XDatatypeContexts` is active on the
-  declaration (`GHC-45510`). Use a standalone `deriving anyclass` declaration
-  or a positional GADT constructor instead.
+  Haskell98 dependent records work with `-XNoFieldSelectors`,
+  `-XDuplicateRecordFields`, `-XStrictData` (with lazy or strict payloads),
+  and inline `deriving anyclass` (test `DependentRecordExtensionsRun`).
+  Unsupported clauses on a dependent record — `-XDatatypeContexts`,
+  `-XStrict`, strict or `UNPACK` witness annotations, `CTYPE` pragmas, and
+  inline kind signatures — report a dedicated `GHC-83605` error (tests
+  `DependentRecordDatatypeContextFail`, `DependentRecordStrictExtFail`, and
+  `DependentRecordStrictWitnessFail`), and inline stock deriving reports
+  `GHC-16437` (test `DependentRecordDerivingStockFail`).
 - **Where:** `promotedRetainedConFields` and `promotedRetainedConTelescope`
   in `GHC.Core.DataCon`; data instance patterns in `GHC.Tc.TyCl.Instance`.
 - **Workaround:** make the fields lazy, or use record syntax.
@@ -424,7 +430,10 @@ decisions. Entry E3 there (syntactic unification) also has status Partial.
     GHC rejects the declaration of such a record first (see L10).
   - Under `-XOverloadedLists`, GHC rejects list patterns such as `[]` and
     list literals such as `[1, 2]` on a `foreach (xs :: [a])` parameter
-    (`GHC-83605`, test `DependentOverloadedListsForeachFail`). View patterns
+    (`GHC-83605`, test `DependentOverloadedListsForeachFail`). Because
+    `IsList` is an open class (including overlapping instances or
+    `-XRebindableSyntax`), `fromListN` and `toList` cannot safely be treated
+    as syntactic list constructors for open retained indices. View patterns
     (`-XViewPatterns`) and or-patterns (`-XOrPatterns`) are rejected on
     `foreach` parameters (`GHC-83605`), although functions that use them
     certify in types (test `DependentSyntaxExtCert`).
@@ -477,7 +486,11 @@ decisions. Entry E3 there (syntactic unification) also has status Partial.
   - a constructor-building clause of a function whose datatype has strict
     fields under `-XStrictData` (for example, `plus (S n) m = S (plus n m)`
     stays stuck while `plus Z n = n` reduces), or a clause with a bang
-    pattern (`-XBangPatterns`, test `DependentBangPatternSoundnessFail`);
+    pattern on a variable, wildcard, tuple, or newtype (`-XBangPatterns`,
+    test `DependentBangPatternSoundnessFail`). Redundant bang patterns on
+    already-strict data constructor, list, or literal patterns (such as
+    `plusB !Z m = m; plusB !(S n) m = S (plusB n m)`) certify cleanly (test
+    `DependentBangPatternConCert`);
   - a function whose equations use a pattern synonym (`-XPatternSynonyms`,
     `GHC-70566`);
   - a scoped dictionary method call when `-XIncoherentInstances` is enabled
@@ -562,9 +575,12 @@ decisions. Entry E3 there (syntactic unification) also has status Partial.
   pattern-bound variable whose multiplicity is not `Many` cannot be passed
   as a retained argument (`GHC-83605`); a closed constructor or an outer
   `foreach (k %1 :: T)` binder is accepted (test `DependentLinearRetained`).
-  Under `-XImpredicativeTypes`, Quick Look rejects some higher-rank retained
-  calls that typecheck without `-XImpredicativeTypes` (`GHC-83605`, test
-  `DependentImpredicativeQuickLookFail`).
+  Under `-XImpredicativeTypes`, higher-rank ground retained calls (such as
+  contravariant callbacks `((forall a. foreach (n :: Nat) -> Vec n a -> Nat) -> r) -> r`)
+  compile and run cleanly (`DependentImpredicativeHigherRankRun`,
+  `DependentImpredicativeHigherRankRunO1`), while Quick Look still rejects
+  unsupported impredicative instantiation at retained polytypes without an
+  explicit signature (`GHC-83605`, test `NativeAlternatingBindersRankRejects`).
 - **Resolved shapes:** Saturated applications of promotable retained
   constructors and ordinary constructors of unindexed types (such as
   `law (Node Z Leaf)` and `law (Leaf :: R)`), indexed retained constructors
@@ -619,6 +635,11 @@ decisions. Entry E3 there (syntactic unification) also has status Partial.
   - **Reification:** `reify 'MkT` and `reifyType 'MkT` walk
     `dataConRepArgBinders` (`reifyDataConWrapType`) to preserve `ForEachT`
     binders, including vacuous, strict, and unpacked fields.
+    `reify ''Sized` on a Haskell98 dependent record (including parameterized,
+    strict/unpacked, and multi-constructor records) reifies to `RecC` with
+    `IndexVarT` referencing the witness field's `Name`, matching declaration
+    quotations and round-tripping through splicing (`DependentThReifyRetainedRecord`,
+    `DependentThReifyRetainedRecordO2`).
     `reifyTypeInScopeWith` tracks in-scope retained terms, scoped dictionaries
     (`DepDictTy`), and class predicates so `ClassAppTy`, `TermAppTy`, opaque
     `TermVarTy`, and `T:f`/`U:f` applications reify to source syntax and splice
@@ -634,15 +655,15 @@ decisions. Entry E3 there (syntactic unification) also has status Partial.
   quotations and splices remain rejected with `RetainedStaging`
   (test `ThCrossStageIndexFail`). Reification of first-class existential types
   (`ExistsTy`), strict fields after a constructor telescope
-  (`StrictFieldAfterTelescope`), multiple modifiers on a single function
-  arrow, and dependent record datatypes (`GHC-75721`, test
-  `DependentThReifyRetainedRecordFail`) remain unsupported in Template Haskell.
+  (`StrictFieldAfterTelescope`), and multiple modifiers on a single function
+  arrow remain unsupported in Template Haskell.
 - **Where:** `GHC.Internal.TH.Syntax`, `GHC.HsToCore.Quote`, `GHC.ThToHs`,
   `GHC.Tc.Gen.Splice`, `GHC.Tc.Gen.Match`, `GHC.Tc.Gen.HsType`, and
   `GHC.Tc.Validity`.
 - **Status:** Implemented (tests `ReifyDataConForEach`, `NativeTHForEach`,
   `ThTypedQuotePlumbing`, `NativeTypeLetQuote`, `ThReifyRetainedApps`,
   `ThReifyRetainedAppsO2`, `ThRetainedConQuote`, `ThRetainedConQuoteO2`,
+  `DependentThReifyRetainedRecord`, `DependentThReifyRetainedRecordO2`,
   `ThCrossStageIndexFail`, `ThClassMethodHeaders`, `ThClassMethodHeadersO2`,
   `ThModifiers`, `ThModifiersO2`, `ThBadClassMethodHeaderFail`, and
   `ThBadModifiedDeclFail`).
@@ -851,12 +872,14 @@ decisions. Entry E3 there (syntactic unification) also has status Partial.
   stays on, so type-level `(*)` requires `-XNoStarIsType`.
 - **Deriving:** Stock deriving (`Eq`, `Ord`, `Show`, `Read`, `Functor`,
   `Foldable`, `Traversable`, `Generic`, `Data`, and `Lift`) rejects retained
-  constructors (`GHC-16437`, reporting existential type variables). For `some`
-  fields, `Generic` works while `Functor`, `Data`, and `Lift` fail; for
-  `exists` fields, stock `Generic`, `Data`, `Lift`, and `Functor` fail.
-  Standalone `deriving anyclass` works on dependent records.
-  `GeneralizedNewtypeDeriving` and `DerivingVia` work on GADTs indexed by
-  promoted functions (test `DependentSyntaxExtCert`).
+  constructors (`GHC-16437`, reporting existential type variables; test
+  `DependentRecordDerivingStockFail`). For `some` fields, `Generic` works
+  while `Functor`, `Data`, and `Lift` fail; for `exists` fields, stock
+  `Generic`, `Data`, `Lift`, and `Functor` fail. Both inline and standalone
+  `deriving anyclass` work on dependent records (test
+  `DependentRecordExtensionsRun`). `GeneralizedNewtypeDeriving` and
+  `DerivingVia` work on GADTs indexed by promoted functions (test
+  `DependentSyntaxExtCert`).
 - **Numeric and rebindable syntax:** Under `-XRebindableSyntax`, type-level
   `if` uses the in-scope `ifThenElse` (test `DependentSyntaxExtCert`).
   Built-in `Int`, `Word`, and `Integer` type numerals ignore custom
@@ -866,10 +889,14 @@ decisions. Entry E3 there (syntactic unification) also has status Partial.
   in types.
 - **Partial type signatures:** GHC rejects wildcards (`_`, `_k`, and `_ =>`)
   in any `foreach` signature (`GHC-83605`, test
-  `DependentPartialSigForeachFail`).
+  `DependentPartialSigForeachFail`). Partial-signature elaboration allocates
+  mutable outer metavariables and routes through `tcPolyInfer`, which cannot
+  infer `foreach` signatures or scope wildcards over retained indices.
 - **Typeable and `StaticPointers`:** `foreach`, `some`, and `exists` types do
   not have built-in `Typeable` instances (`GHC-39999`), so `static` cannot
-  wrap a `foreach` function.
+  wrap a `foreach` function. Supporting `Typeable` for `DepFunTy` or
+  `ExistsTy` requires new `TypeRep` and `KindRep` binder constructors in
+  `ghc-internal` (an ABI change).
 - **Unboxed sums with `-XNoListTuplePuns`:** Under `-XNoListTuplePuns`,
   unboxed tuple kinds `(# a, b #)` remain accepted under `-XDependentTypes`.
   Unboxed sum kinds require `Sum<n>#` from `GHC.Types` (`GHC-52943`, test
@@ -879,7 +906,10 @@ decisions. Entry E3 there (syntactic unification) also has status Partial.
   `DependentTypeDataForeachFail`).
 - **Status:** Open (tests `Ghc2024DependentBaseline`,
   `Ghc2021DependentBaseline`, `DependentDeepSubsumptionRun`,
-  `DependentImpredicativeRun`, `DependentLinearRetained`,
-  `DependentUnboxedUnliftedExtLit`, `DependentSyntaxExtCert`,
-  `DependentSafeOpenInfer`, `DependentLinearForeachPprFail`, and the
-  extension-interaction failure tests).
+  `DependentImpredicativeRun`, `DependentImpredicativeHigherRankRun`,
+  `DependentImpredicativeHigherRankRunO1`, `DependentStrictDataPromoteRun`,
+  `DependentRecordExtensionsRun`, `DependentThReifyRetainedRecord`,
+  `DependentThReifyRetainedRecordO2`, `DependentBangPatternConCert`,
+  `DependentLinearRetained`, `DependentUnboxedUnliftedExtLit`,
+  `DependentSyntaxExtCert`, `DependentSafeOpenInfer`,
+  `DependentLinearForeachPprFail`, and the extension-interaction failure tests).
