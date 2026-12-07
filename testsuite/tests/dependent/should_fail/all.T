@@ -1379,3 +1379,9 @@ test('DependentRecordDatatypeContextFail', normal, compile_fail, [''])
 test('DependentRecordStrictExtFail', normal, compile_fail, [''])
 test('DependentRecordStrictWitnessFail', normal, compile_fail, [''])
 test('DependentRecordDerivingStockFail', normal, compile_fail, [''])
+test('SizedLogicalStratificationFail',
+     [only_ways(['normal'])],
+     compile_fail, [''])
+test('SizedLogicalResultFail',
+     [only_ways(['normal'])],
+     compile_fail, [''])

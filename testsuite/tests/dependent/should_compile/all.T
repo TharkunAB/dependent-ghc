@@ -1153,3 +1153,6 @@ test('DependentBangPatternConCert',
 test('CoreToStgEtaCastDepFun',
      normal,
      compile, ['-O2 -ferase-total-proofs -dcore-lint -dstg-lint'])
+test('SizedLogicalStratification',
+     normal,
+     compile, ['-O0 -dcore-lint'])

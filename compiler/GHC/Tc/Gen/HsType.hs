@@ -186,7 +186,7 @@ import GHC.Builtin.KnownKeys
 import GHC.Builtin.KnownOccs (fromIntegerClassOpOcc, fromStringClassOpOcc, typeRepIdOcc)
 import GHC.Builtin.Uniques (mkAlphaTyVarUnique)
 import GHC.Builtin.WiredIn.Types
-import GHC.Builtin.WiredIn.Size ( isSizeEvidencePredTy, zeroBitConstraintKind )
+import GHC.Builtin.WiredIn.Size ( isAnySizeKind, isSizeEvidencePredTy, zeroBitConstraintKind )
 import GHC.Builtin.WiredIn.TypeLits (negativeLiteralTyCon)
 import GHC.Builtin.WiredIn.Prim
 import Language.Haskell.Syntax.Text (unpackHText)
@@ -4506,7 +4506,7 @@ tcCheckLogicalResultType mk_err ty = do
   gbl_env <- getGblEnv
   trusted_tcs <- readTcRef (tcg_trusted_tcs gbl_env)
   fam_envs <- tcGetFamInstEnvs
-  if isTYPEorCONSTRAINT (coreFullView ty)
+  if isTYPEorCONSTRAINT (coreFullView ty) || isAnySizeKind (coreFullView ty)
     then failWithTc (mk_err (LogicalUniverseViolation ty))
     else case checkLogicalTypePredicative fam_envs trusted_tcs ty of
            Right _      -> pure ()

@@ -52,7 +52,9 @@ module GHC.Core.Termination
 
 import GHC.Prelude
 
-import GHC.Builtin.KnownKeys (cONSTRAINTTyConKey, tYPETyConKey)
+import GHC.Builtin.KnownKeys (cONSTRAINTTyConKey, extSizeTyConKey, sizeMaxTyConKey,
+                              sizeTyConKey, tYPETyConKey)
+import GHC.Builtin.WiredIn.Size (isSizeKind)
 import GHC.Builtin.WiredIn.Types (manyDataConTy, unboxedUnitDataCon, unboxedUnitTy, unmatchableDataConTy)
 import GHC.Core (Alt(..), AltCon(..), Bind(..), CoreExpr, CoreProgram, CoreRule(..),
                  Expr(..), collectArgsTicks, collectBinders, flattenBinds, isAutoRule,
@@ -106,7 +108,7 @@ import GHC.Core.TyCo.Rep (Coercion(FunCo, SubCo, TransCo, UnivCo, fco_afl, fco_a
                           UnivCoProvenance(SubMultProv), scaledThing)
 import GHC.Core.TyCon (TyCon, closedTypeFamily_maybe,
                        isAbstractTyCon, isAssumedTrustedTyCon,
-                       isDataFamilyTyCon, isFamilyTyCon, isLogicalResultTyCon,
+                       isCoinductiveTyCon, isDataFamilyTyCon, isFamilyTyCon, isLogicalResultTyCon,
                        isNamedTyConBinder, isNewTyCon, isPrimTyCon,
                        isPromotedDataCon, isPromotedDataCon_maybe, isTcTyCon,
                        isTypeFamilyTyCon, isTypeSynonymTyCon, newTyConRhs, tyConArity,
@@ -401,7 +403,10 @@ checkLogicalTypeWithState fam_envs trusted_tcs init_checked root_ty =
       isAssumedTrustedTyCon tc || tyConName tc `elemNameSet` trusted_tcs
 
     is_type_sort_tc tc =
-      tc `hasKey` tYPETyConKey || tc `hasKey` cONSTRAINTTyConKey
+      tc `hasKey` tYPETyConKey
+        || tc `hasKey` cONSTRAINTTyConKey
+        || tc `hasKey` sizeTyConKey
+        || tc `hasKey` extSizeTyConKey
 
     -- Normalise outermost type family applications (including oversaturated
     -- applications via 'splitAppTys') with a strict fuel bound, failing closed
@@ -564,7 +569,11 @@ checkLogicalTypeWithState fam_envs trusted_tcs init_checked root_ty =
 
     check_stuck_type_family :: NameSet -> NameSet -> Int -> Type -> TyCon -> [Type]
                             -> Either LogicalSoundnessFailure (LogicalLevel, NameSet)
-    check_stuck_type_family checked seen_fams fuel ty tc args =
+    check_stuck_type_family checked seen_fams fuel ty tc args
+      | tc `hasKey` sizeMaxTyConKey = do
+          c1 <- check_tycon_args checked seen_fams fuel ty tc args
+          Right (logicalLevel0, c1)
+      | otherwise =
       case closedTypeFamily_maybe tc of
         Just (CTF (Just ax)) -> do
           c1 <- check_tycon_args checked seen_fams fuel ty tc args
@@ -620,6 +629,7 @@ checkLogicalTypeWithState fam_envs trusted_tcs init_checked root_ty =
                              -> Either LogicalSoundnessFailure NameSet
     check_alg_or_class_tycon checked seen_fams fuel tc
       | is_trusted_tc tc = Left (LogicalTrustedDatatype (tyConName tc))
+      | isCoinductiveTyCon tc = Left (LogicalNonPositiveDatatype (tyConName tc))
       | isAbstractTyCon tc || isTcTyCon tc = Left (LogicalNonPositiveDatatype (tyConName tc))
       | tyConName tc `elemNameSet` checked = Right checked
       | otherwise = do
@@ -632,6 +642,8 @@ checkLogicalTypeWithState fam_envs trusted_tcs init_checked root_ty =
           forM_ scc_members $ \m -> do
             when (is_trusted_tc m) $
               Left (LogicalTrustedDatatype (tyConName m))
+            when (isCoinductiveTyCon m) $
+              Left (LogicalNonPositiveDatatype (tyConName m))
             when_newtype_guarded (unitNameSet (tyConName m)) fuel m
             unless (isStrictlyPositiveDatatypeWith isLogicalAlgOrClassTyCon
                       defaultLogicalPosFamEnv fam_cache fam_envs eq_clean scc_names m) $
@@ -679,7 +691,9 @@ checkLogicalTypeWithState fam_envs trusted_tcs init_checked root_ty =
       c1 <- foldM (\c tv ->
                      if isCoVar tv
                        then check_small_predicative c seen_fams fuel (varType tv)
-                       else check_small_predicative c seen_fams fuel (tyVarKind tv))
+                       else if isSizeKind (tyVarKind tv)
+                              then Right c
+                              else check_small_predicative c seen_fams fuel (tyVarKind tv))
                   checked ex_tvs
       c2 <- foldM (\c p -> check_small_predicative c seen_fams fuel p)
                   c1 (dataConEqSpecPreds dc)
@@ -1034,19 +1048,36 @@ erasure, and termination alone do not establish logical consistency (that
    @TERMINATING@ or @TRUSTED@ pragma or a non-core plugin verdict.
 3. Variant A inferred predicative universe stratification: small strictly
    positive predicative datatypes (such as @Bool@, @Nat@, @Maybe@, @Tree@,
-   and @Vec@) live at level L0. Rank-1 polymorphic signatures and
-   type-classifying kinds over L0 (such as @forall (a :: Type). a -> a@ and
-   @Nat -> Type@) live at L1. The checker rejects @Type :: Type@ self-typing,
-   impredicative datatype constructors (existential or higher-rank
-   @forall (a :: Type)@ in fields, GADT equalities, constraints, or binder
-   kinds), impredicative instantiation of L0 parameters with L1+ types
-   (closing Hurkens' paradox), unexpanded open/opaque type families, abstract
-   datatypes, and fuel exhaustion.
+   @Vec@, and sized inductive types such as @SList@) live at level L0.
+   Large sorts (@TYPE r@, @CONSTRAINT r@, @Size@, and @ExtSize@), Rank-1
+   polymorphic signatures over L0 or @Size@, and type-classifying kinds over
+   L0 (such as @forall (a :: Type). a -> a@, @Nat -> Type@, and @Size -> Type@)
+   live at L1. Size variables and expressions (@Size0@, @SizeUp@, @SizeMax@,
+   @Fin@, @Infty@) infer L0, and sized inductive constructors may bind
+   existential bounded @Size@ indices (never @ExtSize@). Coinductive datatypes
+   (including @Delayed@) are rejected in %L because %L assumes finite inductive
+   values. The checker rejects @Type :: Type@ self-typing, @Size@/@ExtSize@ in
+   L0 type arguments or %L value domains, impredicative datatype constructors
+   (existential or higher-rank @forall (a :: Type)@, @Constraint@, or @ExtSize@
+   in fields, GADT equalities, constraints, or binder kinds), impredicative
+   instantiation of L0 parameters with L1+ types (closing Hurkens' paradox),
+   unexpanded open/opaque type families, abstract datatypes, and fuel
+   exhaustion.
+
+   Future extension (inferred L1 datatypes and indexed Ln inside %L):
+   'LogicalLevel' already stores an @Int@. If a %L program later needs
+   user-defined L1 datatypes (for example, records storing @forall (a :: Type)@
+   fields) or L2+ (quantifying over L1 universes), this checker can first infer
+   each 'TyCon''s level (L0 vs L1) from its fields and existentials, and later
+   generalize to a %L-only inferred universe constraint graph (Coq-style
+   algebraic levels @u_i < u_j@ checked for acyclicity per SCC), without
+   changing surface syntax, Core IR, or %P (@Type :: Type@).
 
 Declarations imported from ordinary (non-@-XLogicalTypes@) modules are
 level-checked and positivity-checked on demand when they cross into %L, so
 @base@ and @dependent-base@ remain usable without edits while failing closed
-on non-positive, @TRUSTED@, open-family, or impredicative declarations.
+on non-positive, coinductive, @TRUSTED@, open-family, or impredicative
+declarations.
 -}
 
 {- Note [Certified logical return values]
