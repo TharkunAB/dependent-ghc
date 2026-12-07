@@ -4084,6 +4084,18 @@ pprRetainedQuantificationError reason = case reason of
   RetainedRecordDeclaration ->
     vcat [ text "A retained record must start with its only retained field."
          , text "Later fields can mention it anywhere, but no other runtime value, and one of them must mention it." ]
+  RetainedRecordUnsupportedClause clause -> case clause of
+    RetainedRecordDatatypeContext ->
+      text "A dependent record declaration does not support a datatype context (-XDatatypeContexts)."
+    RetainedRecordStrictExt ->
+      vcat [ text "A dependent record declaration is not supported with -XStrict."
+           , text "Use -XStrictData instead." ]
+    RetainedRecordStrictWitness ->
+      text "The retained witness field of a dependent record cannot have a strictness or UNPACK annotation."
+    RetainedRecordCType ->
+      text "A dependent record declaration does not support a CTYPE pragma."
+    RetainedRecordKindSig ->
+      text "A dependent record declaration does not support an inline kind signature."
   RetainedRecordPatternOrder ->
     text "Match the fields of a retained record in declaration order."
   RetainedRecordUpdate ->

@@ -3744,8 +3744,11 @@ rnDataDefn record_parent doc (HsDataDefn { dd_cType = cType, dd_ctxt = context, 
                     setLocalRdrEnv rdr_env thing
         ; let retained_parent
                 | DataTypeCons False (_ : _) <- condecls
-                , isNothing cType, isNothing context, isNothing m_sig, null derivs
-                = record_parent
+                , Just owner <- record_parent
+                = Just $ if | isJust context -> Left RetainedRecordDatatypeContext
+                            | isJust cType   -> Left RetainedRecordCType
+                            | isJust m_sig   -> Left RetainedRecordKindSig
+                            | otherwise      -> Right owner
                 | otherwise = Nothing
         ; (condecls', con_fvs) <- zap_lcl_env $ rnConDecls retained_parent condecls
            -- No need to check for duplicate constructor decls
@@ -4278,11 +4281,13 @@ are no data constructors we allow h98_style = True
 ***************************************************** -}
 
 -----------------
-rnConDecls :: Maybe (LHsType GhcRn) -> DataDefnCons (LConDecl GhcPs)
+rnConDecls :: Maybe (Either RetainedRecordClause (LHsType GhcRn))
+            -> DataDefnCons (LConDecl GhcPs)
             -> RnM (DataDefnCons (LConDecl GhcRn), FreeNames)
 rnConDecls parent = mapFvRn (wrapLocFstMA (rnConDecl parent))
 
-rnConDecl :: Maybe (LHsType GhcRn) -> ConDecl GhcPs -> RnM (ConDecl GhcRn, FreeNames)
+rnConDecl :: Maybe (Either RetainedRecordClause (LHsType GhcRn))
+          -> ConDecl GhcPs -> RnM (ConDecl GhcRn, FreeNames)
 rnConDecl parent decl@(ConDeclH98 { con_name = name, con_telescope = teles
                            , con_args = args
                            , con_doc = mb_doc
