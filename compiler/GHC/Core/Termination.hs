@@ -4,10 +4,13 @@ module GHC.Core.Termination
   , isFiniteLogicalArgumentIn
   , isFiniteLogicalArgumentWith
   , isFiniteLogicalArgumentInWith
+  , isFiniteLogicalArgumentCertified
   , isFiniteLogicalFunctionBody
+  , isFiniteLogicalFunctionBodyWith
   , isFiniteLogicalIndex
   , isPublishedLogicalConstructorFn
   , logicalConstructorFnSig_maybe
+  , certifyLogicalResultBinds
   , LogicalLevel(..)
   , logicalLevel0
   , logicalLevel1
@@ -22,8 +25,9 @@ import GHC.Prelude
 
 import GHC.Builtin.KnownKeys (cONSTRAINTTyConKey, tYPETyConKey)
 import GHC.Builtin.WiredIn.Types (manyDataConTy, unboxedUnitDataCon, unboxedUnitTy, unmatchableDataConTy)
-import GHC.Core (Alt(..), AltCon(..), Bind(..), CoreExpr, Expr(..), collectArgsTicks,
-                 collectBinders, isTypeArg, ltAlt, mkApps)
+import GHC.Core (Alt(..), AltCon(..), Bind(..), CoreExpr, CoreProgram, CoreRule(..),
+                 Expr(..), collectArgsTicks, collectBinders, flattenBinds, isAutoRule,
+                 isTypeArg, ltAlt, mkApps, ruleActivation)
 import GHC.Core.Coercion (isReflCo)
 import GHC.Core.DataCon (dataConExTyCoVars, dataConInstArgTys, dataConInstOrigArgTys,
                          dataConOrigArgTys, dataConOrigResTy, dataConRepArgTys,
@@ -36,21 +40,21 @@ import GHC.Core.TyCo.Rep (Coercion(FunCo, SubCo, TransCo, UnivCo, fco_afl, fco_a
                           Type(..), UnivCoDeps(NoUnivCoDeps),
                           UnivCoProvenance(SubMultProv), scaledThing)
 import GHC.Core.TyCon (TyCon, isAlgTyCon, isAssumedTrustedTyCon, isClassTyCon,
-                       isNewTyCon, isPromotedDataCon_maybe, isTcTyCon,
-                       isTypeFamilyTyCon, newTyConRhs, tyConDataCons, tyConName,
-                       tyConTyVars)
+                       isLogicalResultTyCon, isNewTyCon, isPromotedDataCon_maybe, isTcTyCon,
+                       isTypeFamilyTyCon, newTyConRhs, tyConArity, tyConDataCons, tyConName,
+                       tyConResKind, tyConTyVars)
 import GHC.Core.Type (coreFullView, coreView, isManyTy, isNativeClosedIndexType, isOneTy,
                       mkVisFunTyManyU, splitFunTy_maybe, splitTyConApp_maybe, substTyWith)
 import GHC.Core.Utils (applyTypeToArgs_maybe, exprType)
 import GHC.Data.FastString (fsLit)
 import GHC.Types.Basic (isOneShotInfo)
-import GHC.Types.Id (Id, idInfo, idInlinePragma, idMult, idName, idOneShotInfo, isDataConWorkId,
-                     isDataConWorkId_maybe, isDataConWrapId, isExportedId, isGlobalId,
-                     isJoinId, isWithheldBodyId, mkSysLocal)
-import GHC.Types.Id.Info (totalityInfo)
-import GHC.Types.InlinePragma (isOpaquePragma)
+import GHC.Types.Id (Id, idCoreRules, idInfo, idInlinePragma, idMult, idName, idOneShotInfo,
+                     isDataConWorkId, isDataConWorkId_maybe, isDataConWrapId, isExportedId,
+                     isGlobalId, isJoinId, isWithheldBodyId, mkSysLocal)
+import GHC.Types.Id.Info (logicalResultInfo, totalityInfo)
+import GHC.Types.InlinePragma (isNeverActive, isOpaquePragma)
 import GHC.Types.Name (Name)
-import GHC.Types.Name.Set (NameSet, elemNameSet, emptyNameSet, extendNameSet, unitNameSet)
+import GHC.Types.Name.Set (NameSet, elemNameSet, emptyNameSet, extendNameSet, mkNameSet, unitNameSet)
 import GHC.Types.Tickish (tickishCounts)
 import GHC.Types.Totality (TotalityInfo(..), TotalityProvenance(..), TotalityVerdict(..),
                            isEmptyTotalityAssumptions, isPluginTotalityProv)
@@ -59,10 +63,11 @@ import GHC.Types.Var (Var, VarBndr(..), isCoVar, isFUNArg, isLocalId, isNonCoVar
                       isTyVar, tyVarKind, varType)
 import GHC.Types.Var.Env (VarEnv, emptyVarEnv, extendInScopeSet, extendVarEnv,
                           extendVarEnvList, lookupVarEnv, mkInScopeSet, uniqAway)
-import GHC.Types.Var.Set (elemVarSet, mkVarSet, unionVarSet)
+import GHC.Types.Var.Set (VarSet, elemVarSet, emptyVarSet, extendVarSetList, mkVarSet, unionVarSet)
 import GHC.Utils.Misc (equalLength, splitAtList)
 
 import Control.Monad (foldM)
+import Data.Either (isRight)
 import Data.Maybe (fromMaybe, isJust, isNothing)
 
 -- | Finite values and the validated continuation used by match compilation.
@@ -76,21 +81,37 @@ isFiniteLogicalArgument :: (Id -> Bool) -> CoreExpr -> Bool
 isFiniteLogicalArgument = isFiniteLogicalArgumentWith (const Nothing)
 
 -- | Like 'isFiniteLogicalArgument', and also admit saturated calls to
--- published nonrecursive constructor functions supplied by @lookup_fn@.
--- See Note [Published logical constructor functions].
+-- published nonrecursive constructor functions supplied by @lookup_fn@ or
+-- certified in interfaces via 'logicalResultInfo'.
+-- See Note [Published logical constructor functions] and
+-- Note [Certified logical return values].
 isFiniteLogicalArgumentWith :: (Id -> Maybe CoreExpr) -> (Id -> Bool) -> CoreExpr -> Bool
-isFiniteLogicalArgumentWith lookup_fn in_scope expr =
+isFiniteLogicalArgumentWith =
+    isFiniteLogicalArgumentCertified (\v -> isGlobalId v && logicalResultInfo (idInfo v))
+
+-- | Generalization of 'isFiniteLogicalArgumentWith' parameterized by the
+-- predicate recognizing already-certified logical-result bindings.
+-- See Note [Certified logical return values].
+isFiniteLogicalArgumentCertified :: (Id -> Bool) -> (Id -> Maybe CoreExpr) -> (Id -> Bool) -> CoreExpr -> Bool
+isFiniteLogicalArgumentCertified is_certified lookup_fn in_scope expr =
     check emptyVarEnv expr
   where
+    eligible_binding v =
+      not (isDataConWorkId v)
+      && not (isDataConWrapId v)
+      && not (isWithheldBodyId v)
+      && not (isOpaquePragma (idInlinePragma v))
+      && not (totalityInfoAssumesPragmas (totalityInfo (idInfo v)))
+
     check locals value = case collectArgsTicks (not . tickishCounts) value of
       (Var v, [], _)
         | finiteValue locals v -> True
+        | eligible_binding v
+        , isNativeClosedIndexType (varType v)
+        , is_certified v
+        -> True
         | isGlobalId v
-        , not (isDataConWorkId v)
-        , not (isDataConWrapId v)
-        , not (isWithheldBodyId v)
-        , not (isOpaquePragma (idInlinePragma v))
-        , not (totalityInfoAssumesPragmas (totalityInfo (idInfo v)))
+        , eligible_binding v
         , isNativeClosedIndexType (varType v)
         , Just body <- lookup_fn v
         , exprType body `eqType` varType v
@@ -112,12 +133,14 @@ isFiniteLogicalArgumentWith lookup_fn in_scope expr =
         -> all (check locals) fields
            && (null univs || and (zipWith fieldType fields (dataConInstArgTys con actuals)))
       (Var fun, args@(_:_), _)
+        | eligible_binding fun
+        , is_certified fun
+        , Just (domains, _res_ty) <- logicalConstructorFnSig_maybe (varType fun)
+        , equalLength domains args
+        , and (zipWith (\d a -> check locals a && exprType a `eqType` d) domains args)
+        -> True
         | isGlobalId fun
-        , not (isDataConWorkId fun)
-        , not (isDataConWrapId fun)
-        , not (isWithheldBodyId fun)
-        , not (isOpaquePragma (idInlinePragma fun))
-        , not (totalityInfoAssumesPragmas (totalityInfo (idInfo fun)))
+        , eligible_binding fun
         , Just body <- lookup_fn fun
         , Just (domains, res_ty) <- logicalConstructorFnSig_maybe (varType fun)
         , equalLength domains args
@@ -638,7 +661,13 @@ isMultiplicityWeakeningCo co
 -- constructor function for the given argument domains and result type.
 -- See Note [Published logical constructor functions].
 isFiniteLogicalFunctionBody :: [Type] -> Type -> CoreExpr -> Bool
-isFiniteLogicalFunctionBody domains res_ty body
+isFiniteLogicalFunctionBody = isFiniteLogicalFunctionBodyWith (const False)
+
+-- | Like 'isFiniteLogicalFunctionBody', allowing calls to already-certified
+-- logical-result bindings recognized by @is_certified@.
+-- See Note [Certified logical return values].
+isFiniteLogicalFunctionBodyWith :: (Id -> Bool) -> [Type] -> Type -> CoreExpr -> Bool
+isFiniteLogicalFunctionBodyWith is_certified domains res_ty body
   | null domains || not (all isNativeClosedIndexType (res_ty : domains))
   = False
   | otherwise
@@ -648,11 +677,15 @@ isFiniteLogicalFunctionBody domains res_ty body
     strip (Cast e co) | isMultiplicityWeakeningCo co = strip e
     strip e                                          = e
 
+    finite_in bound e =
+      isFiniteLogicalArgumentCertified is_certified (const Nothing)
+        (fromMaybe False . lookupVarEnv bound) e
+
     go bound bound_list doms expr = case strip expr of
       Let (NonRec v rhs) inner
         | isNonCoVarId v
         , not (isJoinId v)
-        -> let finite = isFiniteLogicalArgumentIn bound rhs
+        -> let finite = finite_in bound rhs
            in go (extendVarEnv bound v finite) (v : bound_list) doms inner
       Lam b rhs
         | dom : rest_doms <- doms
@@ -676,12 +709,87 @@ isFiniteLogicalFunctionBody domains res_ty body
           applied = mkApps rest (map Var dummies)
       in case applyTypeToArgs_maybe (exprType rest) (map Var dummies) of
            Just applied_ty -> applied_ty `eqType` res_ty
-                              && isFiniteLogicalArgumentIn bound' applied
+                              && finite_in bound' applied
            Nothing -> False
+
+-- | Certify the nonrecursive top-level bindings in a module whose bodies
+-- construct hereditarily finite values over closed structural domains.
+-- Runs a monotone bottom-up fixpoint so acyclic chains of local helpers and
+-- floated CAFs certify cleanly while direct or mutual recursion, partial
+-- branches, @TERMINATING@/@TRUSTED@ bindings, @OPAQUE@ bindings, and
+-- bindings targeted by active user @RULES@ are never certified.
+-- See Note [Certified logical return values].
+certifyLogicalResultBinds :: [CoreRule] -> NameSet -> CoreProgram -> VarSet
+certifyLogicalResultBinds extra_rules trusted_tcs binds =
+    extendVarSetList certified_cafs certified_fns
+  where
+    pairs = flattenBinds binds
+
+    blocks_rule BuiltinRule{} = False
+    blocks_rule r = not (isAutoRule r) && not (isNeverActive (ruleActivation r))
+
+    rule_blocked_names = mkNameSet [ru_fn r | r <- extra_rules, blocks_rule r]
+
+    has_active_rule v =
+      idName v `elemNameSet` rule_blocked_names
+      || any blocks_rule (idCoreRules v)
+
+    domain_ok ty = isRight (checkLogicalDomainType (\_ _ -> Nothing) trusted_tcs ty)
+
+    eligible v =
+      isNonCoVarId v
+      && not (isJoinId v)
+      && not (isDataConWorkId v)
+      && not (isDataConWrapId v)
+      && not (isWithheldBodyId v)
+      && not (isOpaquePragma (idInlinePragma v))
+      && not (totalityInfoAssumesPragmas (totalityInfo (idInfo v)))
+      && not (has_active_rule v)
+
+    caf_candidates =
+      [ (v, rhs)
+      | (v, rhs) <- pairs
+      , eligible v
+      , isNothing (logicalConstructorFnSig_maybe (varType v))
+      , isNativeClosedIndexType (varType v)
+      , domain_ok (varType v)
+      ]
+
+    fn_candidates =
+      [ (v, rhs, doms, res)
+      | (v, rhs) <- pairs
+      , eligible v
+      , Just (doms, res) <- [logicalConstructorFnSig_maybe (varType v)]
+      , all domain_ok (res : doms)
+      ]
+
+    -- Certify 0-ary closed finite CAFs bottom-up (for example compiler-floated
+    -- constructor trees at -O2). Do not certify calls to other named functions
+    -- inside a body without propagating their rewrite-rule dependencies.
+    caf_fixpoint known =
+      let newly_certified =
+            [ v
+            | (v, rhs) <- caf_candidates
+            , not (v `elemVarSet` known)
+            , let is_caf w = w /= v && w `elemVarSet` known
+            , isFiniteLogicalArgumentCertified is_caf (const Nothing) (const False) rhs
+            ]
+      in if null newly_certified
+           then known
+           else caf_fixpoint (extendVarSetList known newly_certified)
+
+    certified_cafs = caf_fixpoint emptyVarSet
+
+    certified_fns =
+      [ v
+      | (v, rhs, doms, res) <- fn_candidates
+      , let is_caf w = w /= v && w `elemVarSet` certified_cafs
+      , isFiniteLogicalFunctionBodyWith is_caf doms res rhs
+      ]
 
 -- | Check a type-level operand at its expected closed structural kind.
 -- The scope predicate identifies variables introduced with logical evidence.
--- See Note [Finite constructor arguments].
+-- See Note [Finite constructor arguments] and Note [Certified logical return values].
 isFiniteLogicalIndex :: (Var -> Bool) -> Type -> Type -> Bool
 isFiniteLogicalIndex in_scope domain index =
     isNativeClosedIndexType domain && check domain index
@@ -698,6 +806,13 @@ isFiniteLogicalIndex in_scope domain index =
       , equalLength univs actuals, eqTypes parameters actuals
       = checkFields (if null univs then dataConOrigArgTys con
                                    else dataConInstOrigArgTys con actuals) fields
+      | isLogicalResultTyCon tc
+      , tyConArity tc == length args
+      , let arg_kinds = map tyVarKind (tyConTyVars tc)
+      , equalLength arg_kinds args
+      , tyConResKind tc `eqType` expected
+      , all isNativeClosedIndexType arg_kinds
+      = and (zipWith check arg_kinds args)
     check _ _ = False
 
     variable expected v = in_scope v && varType v `eqType` expected
@@ -836,4 +951,27 @@ Declarations imported from ordinary (non-@-XLogicalTypes@) modules are
 level-checked and positivity-checked on demand when they cross into %L, so
 @base@ and @dependent-base@ remain usable without edits while failing closed
 on non-positive, @TRUSTED@, or impredicative declarations.
+-}
+
+{- Note [Certified logical return values]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+A signature such as @copy :: Bool %L -> Maybe Bool@ constrains its input, not
+its result: a function of that same type may still return @Just undefined@.
+To accept @copy b@ in a %L argument or an erased @@(copy b) position across a
+separately compiled, source-hidden interface, the producer certifies the body
+in 'certifyLogicalResultBinds' during 'GHC.Iface.Tidy.tidyProgram'.
+
+Certification runs a monotone bottom-up fixpoint over the module's tidied
+bindings, verifying every constructor, lazy field, nonrecursive let, and
+exhaustive case branch under the %L premises while rejecting recursion,
+partial branches, @TERMINATING@/@TRUSTED@ assumptions, @OPAQUE@ or withheld
+definitions, and active user @RULES@.
+
+The certified verdict is stored in 'logicalResultInfo' on 'IdInfo' (serialized
+as 'ifIdLogicalResult' on 'IfaceId') and mirrored to 'famTcLogicalResult' on
+the binding's source-table 'FamilyTyCon' (serialized as 'ifFamLogicalResult'
+on 'IfaceFamily'). Both booleans select distinct 'Binary' tags in
+'GHC.Iface.Syntax' so changing a body from @Just b@ to @Just undefined@
+changes the interface ABI fingerprint and forces client recompilation even
+when the declared type is unchanged.
 -}

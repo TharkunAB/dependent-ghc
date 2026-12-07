@@ -1,0 +1,6 @@
+((True,True,False),(False,False,True),Proxy,Proxy,Proxy,Proxy,Proxy)
+PASS source-hidden logical return values (O0)
+((True,True,False),(False,False,True),Proxy,Proxy,Proxy,Proxy,Proxy)
+PASS source-hidden logical return values (O2)
+PASS body-only recompilation invalidation (O0)
+PASS body-only recompilation invalidation (O2)

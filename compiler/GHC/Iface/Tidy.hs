@@ -49,6 +49,7 @@ import GHC.Core.DataCon ( dataConWorkId, dataConExTyCoVars, dataConRepArgTys, is
 import GHC.Core.Unfold
 import GHC.Core.FVs
 import GHC.Core.Rules (canShareRetainedSpecRule)
+import GHC.Core.Termination (certifyLogicalResultBinds)
 import GHC.Core.Dependent
     ( hasExistentialExpr, hasNativeDepFunType, hasNativeDependentExprRhs
     , hasNativeDependentProgram, hasRetainedRuleHead, supportsLocalUserRule
@@ -491,7 +492,17 @@ tidyProgram opts (ModGuts { mg_module           = mod
   local_index_binds <- if opt_has_retained_core opts
                          then localiseNativeTopIndices (opt_name_cache opts) trimmed_binds
                          else pure trimmed_binds
-  (tidy_env, tidy_binds) <- tidyTopBinds unfold_env boot_exports tidy_occ_env local_index_binds
+  let certified_lr = certifyLogicalResultBinds trimmed_rules emptyNameSet local_index_binds
+      mark_lr b
+        | b `elemVarSet` certified_lr = b `setIdInfo` setLogicalResultInfo (idInfo b) True
+        | otherwise                   = b
+      certified_binds =
+        [ case bind of
+            NonRec b rhs -> NonRec (mark_lr b) rhs
+            Rec prs      -> Rec [(mark_lr b, rhs) | (b, rhs) <- prs]
+        | bind <- local_index_binds
+        ]
+  (tidy_env, tidy_binds) <- tidyTopBinds unfold_env boot_exports tidy_occ_env certified_binds
 
   -- See Note [Grand plan for static forms] in GHC.Iface.Tidy.StaticPtrTable.
   (spt_entries, mcstub, tidy_binds') <- case opt_static_ptr_opts opts of
@@ -521,7 +532,19 @@ tidyProgram opts (ModGuts { mg_module           = mod
                    , not (isWiredIn id)
                    ]   -- See Note [Drop wired-in things]
 
-      final_tcs      = filterOut isWiredIn tcs
+      certified_fam_names = mkNameSet
+        [ tyConName tc
+        | id <- final_ids
+        , logicalResultInfo (idInfo id)
+        , tc <- case sourceTableId_maybe id of
+                  Just t  -> [t]
+                  Nothing -> maybe [] (:[]) (uninterpTableId_maybe id)
+        ]
+      final_tcs      = [ if tyConName tc `elemNameSet` certified_fam_names
+                           then setFamilyTyConLogicalResult True tc
+                           else tc
+                       | tc <- filterOut isWiredIn tcs
+                       ]
                        -- See Note [Drop wired-in things]
       tidy_type_env  = typeEnvFromEntities final_ids final_tcs patsyns fam_insts
       tidy_cls_insts = mkFinalClsInsts tidy_type_env $ mkInstEnv cls_insts
@@ -629,7 +652,8 @@ trimId do_trim id
   , not (hasNativeDepFunType (idType id) && isStableUserUnfolding (idUnfolding id))
   = id `setIdInfo`      (keep_opaque_prag $
                          vanillaIdInfo `setSourceProofRuleInfo` sourceProofRuleInfo (idInfo id)
-                                       `setTotalityInfo` totalityInfo (idInfo id))
+                                       `setTotalityInfo` totalityInfo (idInfo id)
+                                       `setLogicalResultInfo` logicalResultInfo (idInfo id))
        `setIdUnfolding` idUnfolding id
        -- We respect the final unfolding chosen by tidyTopIdInfo.
        -- We have already trimmed it if we don't want it for -O0;
@@ -1831,6 +1855,7 @@ tidyTopIdInfo rhs_tidy_env name rhs_ty orig_rhs tidy_rhs idinfo show_unfold
                         -- Arity, strictness, and totality info are enough;
                         --      c.f. GHC.Core.Tidy.tidyLetBndr
         `setTotalityInfo`   totalityInfo idinfo
+        `setLogicalResultInfo` logicalResultInfo idinfo
         `setArityInfo`      arity
         `setDmdSigInfo`     final_sig
         `setCprSigInfo`     final_cpr
@@ -1840,6 +1865,7 @@ tidyTopIdInfo rhs_tidy_env name rhs_ty orig_rhs tidy_rhs idinfo show_unfold
   | otherwise           -- Externally-visible Ids get the whole lot
   = vanillaIdInfo `setSourceProofRuleInfo` sourceProofRuleInfo idinfo
         `setTotalityInfo`    totalityInfo idinfo
+        `setLogicalResultInfo` logicalResultInfo idinfo
         `setArityInfo`       arity
         `setDmdSigInfo`      final_sig
         `setCprSigInfo`      final_cpr

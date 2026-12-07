@@ -465,8 +465,19 @@ mkIface_ hsc_env
           [ occ
           | d <- raw_decls
           , occ <- getOccName d : ifaceDeclImplicitBndrs d ]
+        iface_rule_heads = mkNameSet
+          [ ifRuleHead rule
+          | rule <- iface_rules
+          , not (ifRuleAuto rule)
+          , not (isNeverActive (ifActivation rule)) ]
+        all_rule_heads_set = source_rule_owners `unionNameSet` iface_rule_heads
+        local_rule_occs = mkOccSet
+          [ nameOccName nm
+          | nm <- nameSetElemsStable all_rule_heads_set
+          , nameIsLocalOrFrom semantic_mod nm ]
         decls = map (sanitizeIfaceDeclTotality (gopt Opt_WriteTotality dflags)
-                                               semantic_mod local_iface_occs trusted_tcs) raw_decls
+                                               semantic_mod local_iface_occs trusted_tcs
+                                               all_rule_heads_set local_rule_occs) raw_decls
 
         fixities    = sortBy (comparing fst)
           [(occ,fix) | FixItem occ fix <- nonDetNameEnvElts fix_env]
@@ -481,13 +492,7 @@ mkIface_ hsc_env
         icomplete_matches = map mkIfaceCompleteMatch complete_matches
         !rdrs = mkIfaceTopEnv rdr_env
 
-    let iface_rule_heads = mkNameSet
-          [ ifRuleHead rule
-          | rule <- iface_rules
-          , not (ifRuleAuto rule)
-          , not (isNeverActive (ifActivation rule)) ]
-        all_rule_heads = nameSetElemsStable $ filterNameSet isExternalName $
-          source_rule_owners `unionNameSet` iface_rule_heads
+    let all_rule_heads = nameSetElemsStable $ filterNameSet isExternalName all_rule_heads_set
         stripped_rule_heads = nameSetElemsStable $ filterNameSet isExternalName $
           source_rule_owners `minusNameSet` iface_rule_heads
     let withheld_set = fromMaybe emptyNameSet withheld_bodies
@@ -761,12 +766,16 @@ binding relies on a TERMINATING assumption.
 -- is off while preserving @TERMINATING@ and @TRUSTED@ assumptions.
 -- See Note [Sanitising totality culprits in interfaces] and
 -- Note [Logical sorts and universe stratification] in GHC.Core.Termination.
-sanitizeIfaceDeclTotality :: Bool -> Module -> OccSet -> NameSet -> IfaceDecl -> IfaceDecl
-sanitizeIfaceDeclTotality write_totality semantic_mod local_occs _trusted_tcs decl@(IfaceId { ifIdTotality = tot })
-  | write_totality || totalityInfoAssumesPragmas tot
-  = decl { ifIdTotality = sanitize_info tot }
-  | otherwise
-  = decl { ifIdTotality = TotalityUnchecked }
+sanitizeIfaceDeclTotality :: Bool -> Module -> OccSet -> NameSet -> NameSet -> OccSet -> IfaceDecl -> IfaceDecl
+sanitizeIfaceDeclTotality write_totality semantic_mod local_occs trusted_tcs rule_heads local_rule_occs
+  decl@(IfaceId { ifName = nm, ifIdTotality = tot, ifIdLogicalResult = lr }) =
+  decl { ifIdTotality      = if write_totality || totalityInfoAssumesPragmas tot
+                               then sanitize_info tot
+                               else TotalityUnchecked
+       , ifIdLogicalResult = lr && not (totalityInfoAssumesPragmas tot)
+                                && not (nm `elemNameSet` rule_heads)
+                                && not (intersectsNameSet (freeNamesIfDecl decl) trusted_tcs)
+       }
   where
     sanitize_info TotalityUnchecked            = TotalityUnchecked
     sanitize_info (TotalityFunInfo v cb fp)    = TotalityFunInfo (sanitize_verdict v) cb fp
@@ -799,9 +808,14 @@ sanitizeIfaceDeclTotality write_totality semantic_mod local_occs _trusted_tcs de
       && (not (isExternalName n)
           || (nameModule n == semantic_mod
               && not (getOccName n `elemOccSet` local_occs)))
-sanitizeIfaceDeclTotality _ _ _ trusted_tcs decl@(IfaceData { ifName = nm, ifAssumedTrusted = cur }) =
+sanitizeIfaceDeclTotality _ _ _ trusted_tcs _ _ decl@(IfaceData { ifName = nm, ifAssumedTrusted = cur }) =
   decl { ifAssumedTrusted = cur || nm `elemNameSet` trusted_tcs }
-sanitizeIfaceDeclTotality _ _ _ _ decl = decl
+sanitizeIfaceDeclTotality _ _ _ trusted_tcs _ local_rule_occs decl@(IfaceFamily { ifName = nm, ifFamLogicalResult = lr }) =
+  decl { ifFamLogicalResult = lr
+                              && not (maybe False (`elemOccSet` local_rule_occs)
+                                            (sourceEquationOwnerOcc (nameOccName nm)))
+                              && not (intersectsNameSet (freeNamesIfDecl decl) trusted_tcs) }
+sanitizeIfaceDeclTotality _ _ _ _ _ _ decl = decl
 
 --------------------------
 defaultsToIfaceDefaults :: DefaultEnv -> [IfaceDefault]

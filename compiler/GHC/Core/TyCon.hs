@@ -72,6 +72,7 @@ module GHC.Core.TyCon(
         closedFamilyTyConCoAxiom_maybe, closedFamilyScope_maybe,
         tyConInjectivityInfo,
         isGadtSyntaxTyCon, isAssumedTrustedTyCon, setAlgTyConAssumedTrusted,
+        isLogicalResultTyCon, setFamilyTyConLogicalResult,
         isInjectiveTyCon, isGenerativeTyCon,
         isTyConAssoc, tyConAssoc_maybe, tyConFlavourAssoc_maybe,
         isImplicitTyCon,
@@ -1007,9 +1008,12 @@ data TyConDetails =
                                       -- premise: its kind as the user wrote it.
                                       -- See Note [Associated families and their parent class]
 
-        famTcInj     :: Injectivity   -- ^ is this a type family injective in
+        famTcInj     :: Injectivity,  -- ^ is this a type family injective in
                                       -- its type variables? Nothing if no
                                       -- injectivity annotation was given
+
+        famTcLogicalResult :: !Bool   -- ^ True <=> certified logical-result source family.
+                                      -- See Note [Certified logical return values] in GHC.Core.Termination.
     }
 
   -- | Primitive types; cannot be defined in Haskell. This includes
@@ -2382,7 +2386,8 @@ mkFamilyTyCon name kind binders nb_eta res_kind resVar flav parent inj
                 , famTcFlav   = flav
                 , famTcParent = classTyCon <$> parent
                 , famTcConstrainedKind = if is_standalone_constrained then Just kind else Nothing
-                , famTcInj    = inj }
+                , famTcInj    = inj
+                , famTcLogicalResult = False }
   where
     -- Do not force flav here because forkM axiom knots in GHC.IfaceToCore
     -- inspect tyConKind before flav is ready.
@@ -2678,6 +2683,25 @@ setAlgTyConAssumedTrusted flag tc@(TyCon { tyConDetails = d@(AlgTyCon {}) })
     tc' = tc { tyConDetails   = d { algTcAssumedTrusted = flag }
              , tyConNullaryTy = mkNakedTyConTy tc' }
 setAlgTyConAssumedTrusted _ tc = tc
+
+-- | Report whether this family 'TyCon' represents a certified logical-result
+-- source function.
+-- See Note [Certified logical return values] in GHC.Core.Termination.
+isLogicalResultTyCon :: TyCon -> Bool
+isLogicalResultTyCon (TyCon { tyConDetails = details })
+  | FamilyTyCon { famTcLogicalResult = res } <- details = res
+  | otherwise                                           = False
+
+-- | Mark a family 'TyCon' as a certified logical-result source function.
+-- See Note [Certified logical return values] in GHC.Core.Termination.
+setFamilyTyConLogicalResult :: Bool -> TyCon -> TyCon
+setFamilyTyConLogicalResult flag tc@(TyCon { tyConDetails = d@(FamilyTyCon {}) })
+  | flag == famTcLogicalResult d = tc
+  | otherwise = tc'
+  where
+    tc' = tc { tyConDetails   = d { famTcLogicalResult = flag }
+             , tyConNullaryTy = mkNakedTyConTy tc' }
+setFamilyTyConLogicalResult _ tc = tc
 
 -- | Is this an algebraic 'TyCon' which is just an enumeration of values?
 isEnumerationTyCon :: TyCon -> Bool

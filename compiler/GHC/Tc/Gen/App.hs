@@ -33,7 +33,7 @@ import GHC.Tc.Gen.Head
 import GHC.Tc.Gen.Match ( tcCloseRuntimeScope )
 import {-# SOURCE #-} GHC.Tc.Gen.ClosedEval
   ( tcHasClosedCallExecutable, tcPrepareClosedApplication, tcPrepareClosedResult )
-import GHC.Tc.Gen.OpenTypeEval ( OpenTypeFailure(..), observeOpenType, openTypeConstantSignature, readOpenDefinition )
+import GHC.Tc.Gen.OpenTypeEval ( OpenTypeFailure(..), observeOpenType, openTypeConstantSignature )
 import GHC.Core.OpenWhnf ( EvalFailure(UnsupportedCore) )
 import GHC.Float ( castWord32ToFloat, castWord64ToDouble )
 import GHC.Builtin.WiredIn.Types ( integerINDataCon, integerIPDataCon, integerISDataCon, listTyCon, naturalTy )
@@ -80,10 +80,10 @@ import GHC.Core.FamInstEnv ( reduceTyFamApp_maybe )
 import GHC.Core.Make ( mkCharExpr, mkCoreTup, mkIfThenElse, mkIntegerExpr, mkNaturalExpr, mkWildCase )
 import GHC.Core.Multiplicity ( mkMultMul )
 import GHC.Core.Reduction ( Reduction(..), mkReduction )
-import GHC.Core.Rules ( getRules )
-import GHC.Core.Termination ( LogicalSoundnessFailure(..), checkLogicalDomainType, isFiniteLogicalArgument, isFiniteLogicalArgumentWith, isFiniteLogicalFunctionBody, isFiniteLogicalIndex, logicalConstructorFnSig_maybe, totalityInfoAssumesPragmas )
+import GHC.Core.Rules ( emptyRuleEnv, getRules )
+import GHC.Core.Termination ( LogicalSoundnessFailure(..), checkLogicalDomainType, isFiniteLogicalArgument, isFiniteLogicalIndex, logicalConstructorFnSig_maybe, totalityInfoAssumesPragmas )
 import GHC.Core.Utils ( applyTypeToArgs, exprType, isVacuousRetainedBinder )
-import GHC.Core.FVs ( exprFreeVars, exprFreeVarsList, exprSomeFreeVarsList )
+import GHC.Core.FVs ( exprFreeVars, exprFreeVarsList )
 import GHC.Core.InstEnv ( ClsInst(is_tys), classNameInstances, lookupUniqueInstEnv, instanceDFunId )
 import GHC.Core.Predicate ( classMethodInstTy, getClassPredTys_maybe, getEqPredTys_maybe, isCoVarType, mkNomEqPred )
 import GHC.Core.TyCon
@@ -111,7 +111,7 @@ import GHC.Types.TypeEnv ( lookupTypeEnv )
 import GHC.Types.Var
 import GHC.Types.Id ( idDetails, idInfo, idInlinePragma, idName, idType, isDataConWorkId, isDataConWorkId_maybe, isDataConWrapId, isDataConWrapId_maybe, isFCallId, isPrimOpId, isRecordSelector, isWithheldBodyId, mkLocalId, isClassOpId_maybe, isDFunId, realIdUnfolding, recordSelectorTyCon_maybe, setInlinePragma, sourceTableId_maybe, sourceMethodTarget_maybe, sourceLiteralCons_maybe )
 import GHC.Types.InlinePragma ( isNeverActive, isOpaquePragma, neverInlinePragma )
-import GHC.Types.Id.Info ( IdDetails(UninterpTableId, VanillaId, WithheldBodyId), RecSelParent(RecSelData), totalityInfo )
+import GHC.Types.Id.Info ( IdDetails(UninterpTableId, VanillaId, WithheldBodyId), RecSelParent(RecSelData), logicalResultInfo, totalityInfo )
 import GHC.Types.FieldLabel ( FieldLabel(flSelector) )
 import GHC.Types.Var.Set ( VarSet, IdSet, elemVarSet, emptyVarSet, extendVarSet, intersectVarSet, isEmptyVarSet, lookupVarSet, mkVarSet, nonDetVarSetElems, sizeVarSet, unionVarSet, unitVarSet
                          , emptyDVarSet, isEmptyDVarSet, elemDVarSet, unionDVarSet, dVarSetElems )
@@ -128,7 +128,7 @@ import GHC.Types.SrcLoc
 import GHC.Types.SourceText ( SourceText(NoSourceText) )
 import GHC.Types.Literal ( Literal(LitFloating), litValue, mkLitIntWrap, mkLitWordWrap )
 import GHC.Types.Literal.Floating ( LitFloatingType(..), doubleToLitFloating, floatToLitFloating )
-import GHC.Types.Var.Env  ( emptyTidyEnv, extendVarEnvList, lookupVarEnv, mkInScopeSet, mkVarEnv )
+import GHC.Types.Var.Env  ( emptyTidyEnv, mkInScopeSet )
 
 import GHC.Data.Maybe
 import GHC.Data.Bag ( bagToList, filterBagM, unitBag, unionBags )
@@ -6416,43 +6416,9 @@ checkLogicalSourceArgument ordinary_arrow dom arg = setSrcSpanA (getLoc arg) $ d
   lcl <- getLclEnvTypeEnv <$> getLclEnv
   trusted_tcs <- readTcRef (tcg_trusted_tcs gbl_env)
   fam_envs <- tcGetFamInstEnvs
-  used_ref <- newTcRef ([] :: [(SrcSpan, Id, Core.CoreExpr, [(Id, Core.CoreExpr)])])
+  used_ref <- newTcRef ([] :: [(SrcSpan, Id)])
   let this_mod = tcg_semantic_mod gbl_env
       expand_fam tc fs = reductionReducedType <$> reduceTyFamApp_maybe fam_envs Nominal tc fs
-      wrapProviderCafs fun body0 = case nameModule_maybe (idName fun) of
-        Nothing -> pure (body0, [])
-        Just prov_mod -> do
-          let caf_cands expr =
-                [ v
-                | v <- exprSomeFreeVarsList isId expr
-                , isGlobalId v
-                , v /= fun
-                , not (isDataConWorkId v)
-                , not (isDataConWrapId v)
-                , nameModule_maybe (idName v) == Just prov_mod
-                , not (isWithheldBodyId v)
-                , not (isOpaquePragma (idInlinePragma v))
-                , not (totalityInfoAssumesPragmas (totalityInfo (idInfo v)))
-                , isNativeClosedIndexType (idType v)
-                ]
-              collect _ done [] = pure done
-              collect visiting done@(seen, _) (v : vs)
-                | v `elemVarSet` seen || v `elemVarSet` visiting = collect visiting done vs
-                | otherwise = do
-                    mb_rhs <- readOpenDefinition v
-                    done' <- case mb_rhs of
-                      Right rhs -> do
-                        (seen1, rev_pairs1) <- collect (extendVarSet visiting v) done (caf_cands rhs)
-                        let rhs_wrapped = foldl' (\acc (c, r) -> Core.Let (Core.NonRec c r) acc) rhs rev_pairs1
-                            seen2 = extendVarSet seen1 v
-                        if isFiniteLogicalArgument (const False) rhs_wrapped
-                          then pure (seen2, (v, rhs_wrapped) : rev_pairs1)
-                          else pure (seen2, rev_pairs1)
-                      Left _ -> pure (extendVarSet seen v, snd done)
-                    collect visiting done' vs
-          (_, rev_pairs) <- collect (unitVarSet fun) (emptyVarSet, []) (caf_cands body0)
-          let pairs = reverse rev_pairs
-          pure (foldr (\(v, rhs) acc -> Core.Let (Core.NonRec v rhs) acc) body0 pairs, pairs)
       lexical locals name =
         lookupNameEnv locals name <|> case lookupNameEnv lcl name of
           Just ATcId { tct_id = v } -> Just v
@@ -6521,12 +6487,9 @@ checkLogicalSourceArgument ordinary_arrow dom arg = setSrcSpanA (getLoc arg) $ d
           , isNothing (lexical locals name) -> do
               (fun, domains, res_ty) <- publishedLogicalFn name
               guard (equalLength domains args && res_ty `tcEqType` expected)
+              guard (logicalResultInfo (idInfo fun))
               operands <- zipWithM (\d -> witness locals d []) domains args
-              mb_body <- liftMaybeT (readOpenDefinition fun)
-              body0 <- MaybeT (pure (either (const Nothing) Just mb_body))
-              (body, cafs) <- liftMaybeT (wrapProviderCafs fun body0)
-              guard (isFiniteLogicalFunctionBody domains res_ty body)
-              liftMaybeT (updTcRef used_ref ((locA loc, fun, body, cafs) :))
+              liftMaybeT (updTcRef used_ref ((locA loc, fun) :))
               return (Core.mkApps (Core.Var fun) operands)
         _ -> mzero
 
@@ -6631,16 +6594,11 @@ checkLogicalSourceArgument ordinary_arrow dom arg = setSrcSpanA (getLoc arg) $ d
         | otherwise = LogicalArrowStructuralOperand
   core <- runMaybeT (witness emptyNameEnv dom [] arg)
   used <- reverse <$> readTcRef used_ref
-  let bodies = mkVarEnv [(fun, body) | (_, fun, body, _) <- used]
-      valid = maybe False
-                (isFiniteLogicalArgumentWith (lookupVarEnv bodies) ((== LogicalMode) . varTermMode))
-                core
+  let valid = maybe False (isFiniteLogicalArgument ((== LogicalMode) . varTermMode)) core
   unless valid $
     failWithTc (TcRnLogicalArrowRestriction reason)
   unless (null used) $ do
     rewriting <- goptM Opt_EnableRewriteRules
-    let dep_ids = [ (call_loc, v) | (call_loc, fun, _, cafs) <- used, v <- fun : map fst cafs ]
-        lint_bodies = [ pair | (_, fun, body, cafs) <- used, pair <- (fun, body) : cafs ]
     when rewriting $ do
       visible <- visibleSourceMethodRules gbl_env
       unloaded <- unloadedSourceRuleHeads gbl_env
@@ -6649,18 +6607,17 @@ checkLogicalSourceArgument ordinary_arrow dom arg = setSrcSpanA (getLoc arg) $ d
           bad_rule fun =
             idName fun `elemNameSet` unloaded
             || any blocks_rule (getRules visible (globaliseId fun))
-      forM_ dep_ids $ \(call_loc, v) ->
+      forM_ used $ \(call_loc, v) ->
         when (bad_rule v) $
           setSrcSpan call_loc $
             failWithTc (TcRnRetainedQuantificationError (RetainedSourceRule (idName v)))
       recordCommittedHomeRules gbl_env
     updTcRef (tcg_source_check gbl_env) $ \s -> s
-      { scs_evaluated_uses = extendNameSetList (scs_evaluated_uses s) [idName v | (_, v) <- dep_ids]
+      { scs_evaluated_uses = extendNameSetList (scs_evaluated_uses s) [idName v | (_, v) <- used]
       , scs_logical_rule_uses =
           if rewriting
-            then [(call_loc, idName v) | (call_loc, v) <- dep_ids] ++ scs_logical_rule_uses s
+            then [(call_loc, idName v) | (call_loc, v) <- used] ++ scs_logical_rule_uses s
             else scs_logical_rule_uses s
-      , scs_logical_bodies = extendVarEnvList (scs_logical_bodies s) lint_bodies
       }
 
 {- Note [Ordinary source logical arrows]
@@ -6701,13 +6658,13 @@ check the body under its renamed binders. Retain the source lambda for
 desugaring.
 
 For a saturated call to an imported published nonrecursive constructor
-function in an ordinary logical argument, read the function body through
-'readOpenDefinition', check every argument in the caller's outer scope,
-and check the imported body in a closed scope via
-'isFiniteLogicalFunctionBody'. Record the body dependency for
-recompilation, reject active imported or local rewrite rules on the
-function, and pass the loaded body to Core Lint. See
-Note [Published logical constructor functions] in GHC.Core.Termination.
+function in an ordinary logical argument, require its interface
+'logicalResultInfo' certification, check every argument in the caller's outer
+scope, record the body dependency for recompilation, and reject active
+imported or local rewrite rules on the function. Core Lint checks the same
+'logicalResultInfo' metadata without re-reading provider source or unfoldings.
+See Note [Published logical constructor functions] and
+Note [Certified logical return values] in GHC.Core.Termination.
 
 For a case, read the scrutinee type from a lexical variable. For ordinary
 logical arrows also read it from a saturated constructor application or
@@ -9650,10 +9607,45 @@ tcLogicalErasedTypeApp fun source arg@(HsWC { hswc_ext = wildcards, hswc_body = 
         _ -> pure ()
       checked <- tcHsTypeAppWithSource source False arg domain
       env <- getLclEnvTypeEnv <$> getLclEnv
-      let finite = case align env emptyVarSet tree checked of
-            Just bound -> isFiniteLogicalIndex (`elemVarSet` bound) domain checked
+      let mb_aligned = align env (emptyVarSet, []) tree checked
+          finite = case mb_aligned of
+            Just (bound, _) -> isFiniteLogicalIndex (`elemVarSet` bound) domain checked
             Nothing -> False
       unless finite $ reject ErasedLogicalOperand
+      case mb_aligned of
+        Just (_, fams@(_:_)) -> do
+          gbl_env <- getGblEnv
+          rewriting <- goptM Opt_EnableRewriteRules
+          visible <- if rewriting then visibleSourceMethodRules gbl_env else pure emptyRuleEnv
+          unloaded <- if rewriting then unloadedSourceRuleHeads gbl_env else pure emptyNameSet
+          let blocks_rule Core.BuiltinRule{} = False
+              blocks_rule r = not (Core.isAutoRule r) && not (isNeverActive (Core.ruleActivation r))
+              bad_rule owner =
+                idName owner `elemNameSet` unloaded
+                || any blocks_rule (getRules visible (globaliseId owner))
+              call_loc = locA (getLoc written)
+          owner_names <- forM fams $ \tc -> do
+            mb_owner <- sourceTableOwner tc
+            case mb_owner of
+              Just owner
+                | not (isWithheldBodyId owner)
+                , not (isOpaquePragma (idInlinePragma owner))
+                , not (totalityInfoAssumesPragmas (totalityInfo (idInfo owner)))
+                , logicalResultInfo (idInfo owner) -> do
+                    when (rewriting && bad_rule owner) $
+                      setSrcSpan call_loc $
+                        failWithTc (TcRnRetainedQuantificationError (RetainedSourceRule (idName owner)))
+                    pure (idName owner)
+              _ -> reject ErasedLogicalOperand
+          when rewriting $ recordCommittedHomeRules gbl_env
+          updTcRef (tcg_source_check gbl_env) $ \s -> s
+            { scs_evaluated_uses = extendNameSetList (scs_evaluated_uses s) owner_names
+            , scs_logical_rule_uses =
+                if rewriting
+                  then [(call_loc, nm) | nm <- owner_names] ++ scs_logical_rule_uses s
+                  else scs_logical_rule_uses s
+            }
+        _ -> pure ()
       return checked
   where
     reject :: ErasedLogicalProblem -> TcM a
@@ -9665,24 +9657,37 @@ tcLogicalErasedTypeApp fun source arg@(HsWC { hswc_ext = wildcards, hswc_body = 
       HsOpTy _ left op right | null fields -> writtenTree op [left, right]
       HsTyVar _ _ rdr
         | let name = unLocWithUserRdr rdr
-        , isDataConName name || (isTyVarName name && null fields)
+        , isDataConName name
+          || ((isTyVarName name || isValName name) && null fields)
+          || isJust (sourceTableTermOcc (nameOccName name))
         -> Node name <$> traverse (\field -> writtenTree field []) fields
       HsExplicitListTy _ _ elements | null fields ->
         foldr (\element rest -> Node (dataConName consDataCon) [element, rest])
               (Node (dataConName nilDataCon) []) <$> traverse (\element -> writtenTree element []) elements
       _ -> Nothing
 
-    align env bound (Node name []) (TyVarTy v)
+    align env (bound, fams) (Node name []) (TyVarTy v)
       | Just (ATyVar _ actual) <- lookupNameEnv env name
       , isTcTyVar actual, isSkolemTyVar actual
       , varTermMode actual == LogicalMode, actual == v
-      = Just (extendVarSet bound actual)
-    align env bound (Node name written) (TyConApp tc args)
+      = Just (extendVarSet bound actual, fams)
+    align env (bound, fams) (Node name []) (TermVarTy v)
+      | Just ATcId { tct_id = actual } <- lookupNameEnv env name
+      , isLocalId actual
+      , varTermMode actual == LogicalMode, actual == v
+      = Just (extendVarSet bound actual, fams)
+    align env st (Node name written) (TyConApp tc args)
       | Just con <- isPromotedDataCon_maybe tc
       , dataConName con == name
       , let checked = dropList (dataConUnivTyVars con) args
       , equalLength written checked
-      = foldM (\scope (w, c) -> align env scope w c) bound (zip written checked)
+      = foldM (\acc (w, c) -> align env acc w c) st (zip written checked)
+      | isLogicalResultTyCon tc
+      , tyConName tc == name
+      , tyConArity tc == length args
+      , equalLength written args
+      = do (bound', fams') <- foldM (\acc (w, c) -> align env acc w c) st (zip written args)
+           Just (bound', tc : fams')
     align _ _ _ _ = Nothing
 
 {- Note [Explicit erased logical arguments]

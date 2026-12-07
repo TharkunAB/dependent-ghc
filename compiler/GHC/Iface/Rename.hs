@@ -554,6 +554,7 @@ rnIfaceDecl = \case
     , ifIdInfo    = info0
     , ifIdSourceProofRules = deps0
     , ifIdTotality = tot0
+    , ifIdLogicalResult = lr
     } -> do
     name <-
       case details0 of
@@ -578,6 +579,7 @@ rnIfaceDecl = \case
         , ifIdInfo    = info
         , ifIdSourceProofRules = deps
         , ifIdTotality = tot
+        , ifIdLogicalResult = lr
         }
   IfaceData
     { ifName       = name0
@@ -649,6 +651,7 @@ rnIfaceDecl = \case
     , ifFamFlav = fam_flav0
     , ifResVar  = res_var
     , ifFamInj  = inj
+    , ifFamLogicalResult = lr
     } -> do
       name        <- rnIfaceGlobal name0
       binders     <- mapM rnIfaceTyConBinder binders0
@@ -665,6 +668,7 @@ rnIfaceDecl = \case
           , ifFamFlav = fam_flav
           , ifResVar  = res_var
           , ifFamInj  = inj
+          , ifFamLogicalResult = lr
           }
   IfaceClass
     { ifName    = name0

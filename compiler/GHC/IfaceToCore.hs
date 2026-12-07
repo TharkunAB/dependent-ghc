@@ -733,13 +733,14 @@ tc_iface_decl :: Maybe Class  -- ^ For associated type/data family declarations
 tc_iface_decl _ ignore_prags (IfaceId {ifName = name, ifType = iface_type,
                                        ifIdDetails = raw_details, ifIdInfo = info,
                                        ifIdSourceProofRules = deps,
-                                       ifIdTotality = tot })
+                                       ifIdTotality = tot,
+                                       ifIdLogicalResult = lr })
   = do  { ty <- tcIfaceType iface_type
         ; details <- tcIdDetails name ty raw_details
         ; info <- tcIdInfo ignore_prags TopLevel name ty info
         ; rules <- tcIfaceSourceProofRules deps
         ; let checked_info = if null rules then info else setSourceProofRuleInfo info rules
-              total_info   = setTotalityInfo checked_info tot
+              total_info   = setLogicalResultInfo (setTotalityInfo checked_info tot) lr
         ; return (AnId (mkGlobalId details name ty total_info)) }
 
 tc_iface_decl _ _
@@ -831,14 +832,16 @@ tc_iface_decl parent _ (IfaceFamily {ifName = tc_name,
                                      ifBinders = binders,
                                      ifNbEtaBinders = nb_eta,
                                      ifResKind = res_kind,
-                                     ifResVar = res, ifFamInj = inj })
+                                     ifResVar = res, ifFamInj = inj,
+                                     ifFamLogicalResult = lr })
    = do { kind' <- tcIfaceType kind
         ; bindIfaceTyConBinders_AT binders $ \ binders' ->
      do { res_kind' <- tcIfaceType res_kind    -- Note [Synonym kind loop]
         ; rhs      <- forkM (mk_doc tc_name) $
                       tc_fam_flav tc_name fam_flav
         ; res_name <- traverse (newIfaceName . mkTyVarOccFS . ifLclNameFS) res
-        ; let tycon = mkFamilyTyCon tc_name kind' binders' nb_eta res_kind' res_name rhs parent inj
+        ; let tycon = setFamilyTyConLogicalResult lr $
+                        mkFamilyTyCon tc_name kind' binders' nb_eta res_kind' res_name rhs parent inj
         ; return (ATyCon tycon) } }
    where
      mk_doc n = text "Type synonym" <+> ppr n

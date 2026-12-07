@@ -112,7 +112,7 @@ import GHC.Types.Unique (hasKey)
 import GHC.Types.Unique.DSet (isEmptyUniqDSet)
 import GHC.Types.Unique.Set (addOneToUniqSet, delOneFromUniqSet, elementOfUniqSet, emptyUniqSet, mkUniqSet, nonDetEltsUniqSet, unionManyUniqSets, unionUniqSets)
 import GHC.Types.Var
-  ( CoVar, ForAllTyFlag(Inferred, Required, Specified), TyVar, Var, VarBndr(Bndr), eqForAllVis, isCoVar, isId
+  ( CoVar, ForAllTyFlag(Inferred, Required, Specified), TyVar, Var, VarBndr(Bndr), eqForAllVis, isCoVar, isFUNArg, isId
   , isLocalId, isTyVar, mkTyVar, mkTyVarBinders, setIdDetails, setVarType, varType )
 import GHC.Types.Var.Env (VarEnv, delVarEnvList, elemVarEnv, emptyVarEnv, extendVarEnv, extendVarEnvList, isEmptyVarEnv, lookupVarEnv, mapVarEnv, mkInScopeSet, mkVarEnv)
 import GHC.Types.Var.Set (VarSet, anyVarSet, dVarSetElems, elemVarSet, emptyVarSet, extendVarSet, intersectsVarSet, isEmptyVarSet, mkVarSet, subVarSet, unionVarSet)
@@ -640,8 +640,8 @@ splitMixedPiTys raw_ty = case splitForAllForAllTyBinders raw_ty of
       | Just (tv, body) <- splitRequiredForeach tau -> do
           (more, res) <- splitMixedPiTys body
           pure (Left (Required, tv) : more, res)
-      | Just (FTF_T_T, match, mult, dom, cod) <- splitFunTy_maybe tau
-      , match `eqType` unmatchableDataConTy, isManyTy mult -> do
+      | Just (af, match, mult, dom, cod) <- splitFunTy_maybe tau
+      , isFUNArg af, match `eqType` unmatchableDataConTy, isManyTy mult -> do
           (more, res) <- splitMixedPiTys cod
           pure (Right dom : more, res)
       | Just _ <- splitFunTy_maybe tau -> Nothing

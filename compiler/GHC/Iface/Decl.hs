@@ -32,7 +32,7 @@ import GHC.Core.Multiplicity
 import GHC.Core.TyCo.Tidy
 
 import GHC.Types.Id
-import GHC.Types.Id.Info (sourceProofRuleInfo, totalityInfo)
+import GHC.Types.Id.Info (logicalResultInfo, sourceProofRuleInfo, totalityInfo)
 import GHC.Types.Totality (TotalityInfo (..))
 import GHC.Types.Var.Env
 import GHC.Types.Var
@@ -73,7 +73,8 @@ idToIfaceDecl id
               ifIdDetails = toIfaceIdDetails (getName id) (idDetails id),
               ifIdInfo    = toIfaceIdInfo (idInfo id),
               ifIdSourceProofRules = toIfaceSourceProofRules (sourceProofRuleInfo (idInfo id)),
-              ifIdTotality = totalityInfo (idInfo id) }
+              ifIdTotality = totalityInfo (idInfo id),
+              ifIdLogicalResult = logicalResultInfo (idInfo id) }
 
 --------------------------
 dataConToIfaceDecl :: DataCon -> IfaceDecl
@@ -83,7 +84,8 @@ dataConToIfaceDecl dataCon
               ifIdDetails = IfVanillaId,
               ifIdInfo    = [],
               ifIdSourceProofRules = [],
-              ifIdTotality = TotalityUnchecked }
+              ifIdTotality = TotalityUnchecked,
+              ifIdLogicalResult = False }
 
 --------------------------
 coAxiomToIfaceDecl :: CoAxiom br -> IfaceDecl
@@ -157,7 +159,8 @@ tyConToIfaceDecl env tycon
                     ifBinders = if_binders,
                     ifNbEtaBinders = tyConEtaBinders tycon,
                     ifResKind = if_res_kind,
-                    ifFamInj  = tyConInjectivityInfo tycon
+                    ifFamInj  = tyConInjectivityInfo tycon,
+                    ifFamLogicalResult = isLogicalResultTyCon tycon
                   })
 
   | isAlgTyCon tycon

@@ -4546,9 +4546,13 @@ retainedCallOccurs call_ty = go
     go (TermAppTy _ arg) = go arg
     go (CastTy ty co) = go ty || proof_depends co
     go (CoercionTy co) = proof_depends co
-    go TyVarTy{} = True  -- A dependency in the variable's kind is unsupported.
+    go (TyVarTy tv)
+      | null dependencies = go (tyVarKind tv)
+      | otherwise         = True  -- A dependency in the variable's kind is unsupported.
     go _ = False
-    proof_depends co = all (\v -> anyFreeVarsOfCo (== v) co) dependencies
+    proof_depends co
+      | null dependencies = go (coercionLKind co) || go (coercionRKind co)
+      | otherwise         = all (\v -> anyFreeVarsOfCo (== v) co) dependencies
 
 -- | Transport an exact checked call along its strict-case alias proof.
 -- See Note [Source opaque call refinement] in GHC.Tc.Gen.Match.

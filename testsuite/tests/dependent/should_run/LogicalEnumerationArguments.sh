@@ -19,7 +19,10 @@ for opt in O0 O2; do
     )
     (
         cd "$here/client"
-        "$ghc" "${flags[@]}" "${lint_flags[@]}" -"$opt" -i"$here/interfaces" -c LogicalEnumerationArguments.hs
+        # Provider is compiled with -fno-write-source-equations, so local
+        # helper source tables calling its withheld functions warn otherwise.
+        "$ghc" "${flags[@]}" "${lint_flags[@]}" -"$opt" -Wno-exported-body-uses-withheld \
+            -i"$here/interfaces" -c LogicalEnumerationArguments.hs
         "$ghc" "${flags[@]}" "${lint_flags[@]}" "$here/interfaces/LogicalEnumerationProvider.o" LogicalEnumerationArguments.o -o control
         ./control
     )

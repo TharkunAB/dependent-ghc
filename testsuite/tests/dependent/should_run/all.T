@@ -586,6 +586,11 @@ test('SystemDELogicalSoundness',
       extra_files(['SystemDELogicalSoundness.sh'])],
      run_command, ['bash SystemDELogicalSoundness.sh "{compiler}" "{libdir}"'])
 
+test('SystemDELogicalReturnIface',
+     [only_ways(['normal']),
+      extra_files(['SystemDELogicalReturnIface.sh'])],
+     run_command, ['bash SystemDELogicalReturnIface.sh "{compiler}" "{libdir}"'])
+
 test('CastCoercionArgLint',
      [req_host_target_ghc, extra_run_opts(f'"{config.libdir}"'), only_ways(['normal'])],
      compile_and_run, ['-package ghc'])
