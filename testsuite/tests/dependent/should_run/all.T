@@ -919,3 +919,6 @@ test('NativeTypeCaseExtraSitesRunO1',
       extra_files(['NativeTypeCaseExtraSitesRun.hs']),
       use_specs({'stdout': 'NativeTypeCaseExtraSitesRun.stdout'})],
      multimod_compile_and_run, ['NativeTypeCaseExtraSitesRun', '-O1 -dcore-lint -dstg-lint'])
+test('NativeOptFlagsRun',
+     [only_ways(['normal'])],
+     compile_and_run, ['-O2 -flate-specialise -fworker-wrapper-cbv -fspec-eval-dictfun -dcore-lint -dstg-lint'])

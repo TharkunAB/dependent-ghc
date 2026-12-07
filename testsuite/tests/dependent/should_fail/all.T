@@ -341,7 +341,10 @@ test('LateConstructorResultKindFail',
      compile_fail, [''])
 test('NativeRetainedReflGivenFail', normal, compile_fail, [''])
 test('NativeRetainedReflGivenCycleFail', normal, compile_fail, [''])
-test('NativeUnsupportedOptionFail', normal, compile_fail, ['-O1 -flate-specialise'])
+test('NativeUnsupportedOptionFail',
+     [req_host_target_ghc, extra_run_opts(f'"{config.libdir}"'), only_ways(['normal']),
+      exit_code(1), extra_files(['NativeUnsupportedOptionTarget.hs'])],
+     compile_and_run, ['-package ghc'])
 
 # See Note [Exporting function bodies] in GHC.Tc.Gen.SourceTable.
 test('NativeBodyExportTypeOnly',

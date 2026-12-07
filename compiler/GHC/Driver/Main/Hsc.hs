@@ -215,14 +215,11 @@ nativeDependentConstructors tycons =
   , dc <- dcs
   , cid <- dataConWorkId dc : maybeToList (dataConWrapId_maybe dc) ]
 
--- | Select a retained optimization level when optimization passes are active
--- and no unsupported transformation flags are enabled.
+-- | Select a retained optimization level when optimization passes are active.
 -- See Note [Disabling rewrite rules in retained modules].
 nativeOptLevel :: DynFlags -> Maybe Int
 nativeOptLevel dflags
   | usesOptimizedFlags dflags
-  , not (any (`gopt` dflags)
-      [ Opt_LateSpecialise, Opt_WorkerWrapperUnlift, Opt_SpecEvalDictFun ])
   = Just (if uses_o2_flag then 2 else 1)
   | otherwise = Nothing
   where

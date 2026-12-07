@@ -1078,7 +1078,7 @@ mkWWstr_one opts arg str_mark =
     DontUnbox
       | isStrictDmd arg_dmd || isMarkedStrict str_mark
       , wwUseForUnlifting opts  -- See Note [Worker/wrapper for strict arguments]
-      , not (isFunTy arg_ty)
+      , not (is_fun_or_retained_fun arg_ty)
       , not (isUnliftedType arg_ty) -- Already unlifted!
         -- NB: function arguments have a fixed RuntimeRep,
         -- so it's OK to call isUnliftedType here
@@ -1087,6 +1087,11 @@ mkWWstr_one opts arg str_mark =
       | otherwise -> do_nothing
 
   where
+    is_fun_or_retained_fun ty = case coreFullView ty of
+      FunTy {}     -> True
+      DepFunTy {}  -> True
+      DepDictTy {} -> True
+      _            -> False
     fam_envs   = wo_fam_envs opts
     arg_ty     = idType arg
     arg_dmd    = idDemandInfo arg
