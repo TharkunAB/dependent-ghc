@@ -45,8 +45,10 @@ import GHC.Core.Opt.Arity ( ArityType, exprArity, arityTypeBotSigs_maybe
                           , typeArity, arityTypeArity, etaExpandAT )
 import GHC.Core.SimpleOpt ( exprIsConAppFor_maybe, joinPointBinding_maybe, joinPointBindings_maybe )
 import qualified GHC.Core.Subst as CoreSubst
+import GHC.Core.Dependent ( mayHaveNativeDepFunType )
 import GHC.Core.FVs     ( mkRuleInfo, hasFreeVarInCoreAnnotationsWith, coreAnnotationVarSets
-                        , bindsAnnotationVarsWith, exprAnnotationVarsWith, exprFreeVars )
+                        , bindsAnnotationVarsWith, bindsAnnotationVarsWithApps
+                        , exprAnnotationVarsWith, exprFreeIds, exprFreeVars )
 import GHC.Core.Rules   ( lookupRule, getRules )
 import GHC.Core.Multiplicity
 
@@ -386,9 +388,9 @@ simplLazyBind keep_index top_lvl is_rec (bndr,unf_se) (bndr1,env) (rhs,rhs_se)
                      return (body_floats2, body2)
 
                 else if sm_core_mode (seMode env) == RetainedCore
-                        && any (isRetainedUserUnfolding . realIdUnfolding)
-                             (bindersOfBinds (letFloatBinds (sfLetFloats body_floats2))) then
-                     -- See Note [Floating retained user unfoldings] in GHC.Core.Opt.SetLevels.
+                        && blocks_abstract_floats body_floats2 body2 then
+                     -- See Note [Floating index binders] in GHC.Core.Opt.SetLevels
+                     -- and Note [Floating retained user unfoldings] in GHC.Core.Opt.SetLevels.
                      return (emptyFloats env, wrapFloats body_floats2 body2)
 
                 else -- Non-empty floats, and non-empty tyvars: do type-abstraction first
@@ -402,6 +404,20 @@ simplLazyBind keep_index top_lvl is_rec (bndr,unf_se) (bndr1,env) (rhs,rhs_se)
         ; rhs' <- rebuildLam env1 tvs' body3 rhs_cont
         ; (bind_float, env2) <- completeBind keep_index (BC_Let top_lvl is_rec) (bndr,unf_se) (bndr1,rhs',env1)
         ; return (rhs_floats `addFloats` bind_float, env2) }
+  where
+    -- Do not type-abstract floated bindings whose binders appear in Core
+    -- annotations, retained dependent operands, or retained user unfoldings:
+    -- abstractFloats substitutes @b := poly_b @a@, which is not a valid
+    -- retained index in types or dependent applications.
+    -- See Note [Floating index binders] in GHC.Core.Opt.SetLevels.
+    blocks_abstract_floats floats expr =
+      let float_binds = letFloatBinds (sfLetFloats floats)
+          float_bndrs = bindersOfBinds float_binds
+          index_uses  = bindsAnnotationVarsWithApps retainedSpineOperandVars
+                          (NonRec bndr1 expr : float_binds)
+      in any (\b -> isRetainedUserUnfolding (realIdUnfolding b)
+                    || b `elemVarSet` index_uses)
+             float_bndrs
 
 --------------------------
 simplJoinBind :: RecFlag
@@ -2402,6 +2418,40 @@ setExprAnnotationVars env expr
   | sm_core_mode (seMode env) == RetainedCore
   = env { seAnnotationVars = Just (exprAnnotationVarsWith retainedCallbackOperandVars expr) }
   | otherwise = env
+
+-- | Collect local variables in the retained operands of an application spine.
+-- See Note [Floating index binders] in GHC.Core.Opt.SetLevels.
+retainedSpineOperandVars :: CoreExpr -> [CoreExpr] -> VarSet
+retainedSpineOperandVars fun args
+  | not (any isValArg args) = emptyVarSet
+  | not (mayHaveNativeDepFunType fun_ty) = emptyVarSet
+  | otherwise = go fun_ty args
+  where
+    fun_ty = exprType fun
+
+    go _ [] = emptyVarSet
+    go ty (arg : rest)
+      | isTypeArg arg
+      , let (ty_args, rest') = span isTypeArg rest
+      = case rest' of
+          [] -> emptyVarSet
+          _  -> let ty' = applyTypeToArgs ty (arg : ty_args)
+                in if mayHaveNativeDepFunType ty'
+                     then go ty' rest'
+                     else emptyVarSet
+      | otherwise = case coreFullView ty of
+          DepFunTy _ b body ->
+            (if not (isVacuousRetainedBinder b body) then exprFreeIds arg else emptyVarSet)
+            `unionVarSet` step (applyTypeToArgs ty [arg]) rest
+          DepDictTy{} ->
+            exprFreeIds arg `unionVarSet` step (applyTypeToArgs ty [arg]) rest
+          FunTy _ _ _ _ res_ty ->
+            go res_ty rest
+          _ ->
+            step (applyTypeToArgs ty [arg]) rest
+      where
+        step _   [] = emptyVarSet
+        step ty' rs = go ty' rs
 
 -- | A callback operand can determine the type of later arguments in its spine.
 retainedCallbackOperandVars :: InExpr -> InExpr -> VarSet
