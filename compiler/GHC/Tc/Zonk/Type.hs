@@ -1370,6 +1370,11 @@ zonkCoFn (WpExistsPack schema witness) = noBinders $
   WpExistsPack <$> zonkTcTypeToTypeX schema <*> zonkTcTypeToTypeX witness
 zonkCoFn (WpQualifiedPack schema ev) = noBinders $
   WpQualifiedPack <$> zonkTcTypeToTypeX schema <*> zonkEvTerm ev
+zonkCoFn (WpSizeCoerce rep actual expected ev) = noBinders $
+  WpSizeCoerce <$> zonkTcTypeToTypeX rep
+               <*> zonkTcTypeToTypeX actual
+               <*> zonkTcTypeToTypeX expected
+               <*> zonkEvTerm ev
 zonkCoFn (WpCast co)   = WpCast <$> noBinders
                           (mapNativeIndexCastCoM zonkCoToCo co)
   -- See Note [Zonking nominal native index casts] in GHC.Core.Coercion.

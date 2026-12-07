@@ -1156,6 +1156,8 @@ test('SizedTypeParamPolarityVoidFail', normal, compile_fail,
 test('SizedMutualNonRegularPolarityFail', normal, compile_fail, ['-package ghc-experimental'])
 test('SizedExistsGadtPolarityFail', normal, compile_fail, ['-package ghc-experimental'])
 test('SizedMultiParamVarianceFail', normal, compile_fail, ['-package ghc-experimental'])
+test('SizedImplicitSubFail', normal, compile_fail, ['-package ghc-experimental'])
+test('SizedImplicitSubCompatFail', normal, compile_fail, ['-package ghc-experimental'])
 test('SizedIfaceShrinkFail',
      [only_ways(['normal']), extra_files(['../should_compile/SizedIfaceProvider.hs'])],
      multimod_compile_fail, ['SizedIfaceShrinkFail', '-v0 -package ghc-experimental'])

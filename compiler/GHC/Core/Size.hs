@@ -24,7 +24,9 @@ module GHC.Core.Size
   , flipSizeVariance
   , composeSizeVariance
   , inferSizeVariances
+  , freshSizeTyVar
   , expandDelayedBody
+  , expandClosedPure
   , checkSizedDatatypeRecDecrease
   , SizeInspectionFailure(..)
   , findSizeInspection

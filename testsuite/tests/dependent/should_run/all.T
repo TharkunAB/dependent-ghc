@@ -532,3 +532,10 @@ test('SizedSubtypingO2',
       use_specs({'stdout': 'SizedSubtyping.stdout'})],
      multimod_compile_and_run,
      ['SizedSubtyping', '-O2 -dcore-lint -dstg-lint -dcmm-lint -Werror=incomplete-patterns -package ghc-experimental'])
+test('SizedImplicitSub', [only_ways(['normal'])], compile_and_run,
+     ['-O0 -dcore-lint -dstg-lint -dcmm-lint -package ghc-experimental'])
+test('SizedImplicitSubO2',
+     [only_ways(['normal']), extra_files(['SizedImplicitSub.hs']),
+      use_specs({'stdout': 'SizedImplicitSub.stdout'})],
+     multimod_compile_and_run,
+     ['SizedImplicitSub', '-O2 -dcore-lint -dstg-lint -dcmm-lint -package ghc-experimental'])

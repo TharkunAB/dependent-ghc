@@ -711,6 +711,8 @@ instance ToHie (LocatedA HsWrapper) where
         (WpExistsPack _ _)  -> pure []
         (WpQualifiedPack _ a) ->
           concatMapM (toHie . C EvidenceVarUse . L osp) $ hieEvIdsOfTerm a
+        (WpSizeCoerce _ _ _ a) ->
+          concatMapM (toHie . C EvidenceVarUse . L osp) $ hieEvIdsOfTerm a
         (WpEvLam a) ->
           toHie $ C (EvidenceVarBind EvWrapperBind (mkScope osp) (getRealSpanA osp))
                 $ L osp a

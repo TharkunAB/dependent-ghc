@@ -6,7 +6,7 @@ module GHC.Tc.Types.Evidence (
   -- * HsWrapper
   HsWrapper(..),
   (<.>), mkWpTyApps, mkWpEvApps, mkWpEvVarApps, mkWpTyLams, mkWpForAllCast,
-  mkWpEvLams, mkWpLet, mkWpFun, mkWpRetainedFun, mkWpExistsPack, mkWpCastN, mkWpCastR, mkWpEta, mkWpSubType,
+  mkWpEvLams, mkWpLet, mkWpFun, mkWpRetainedFun, mkWpExistsPack, mkWpSizeCoerce, mkWpCastN, mkWpCastR, mkWpEta, mkWpSubType,
   SubMultCo(..), mkSubMultFunCo, subMultCoRKind,
   collectHsWrapBinders,
   idHsWrapper, isIdHsWrapper, isReflHsWrapper, hsWrapperCast_maybe,
@@ -322,6 +322,10 @@ data HsWrapper
   -- GHC.Tc.Utils.Unify.
   | WpQualifiedPack TcType EvTerm
 
+  -- | @WpSizeCoerce rep actual expected ev[e] = coerceSize# \@rep \@actual \@expected ev e@.
+  -- See Note [Rigid-size implicit subtyping] in GHC.Tc.Utils.Unify.
+  | WpSizeCoerce TcType TcType TcType EvTerm
+
   deriving Data.Data
 
 -- | The Semigroup instance is a bit fishy, since @WpCompose@, as a data
@@ -448,6 +452,9 @@ mkWpRetainedFun b wrap = WpRetainedFun False b wrap
 -- | Pack a payload into an implicit existential schema at a chosen witness.
 mkWpExistsPack :: TcType -> TcType -> HsWrapper
 mkWpExistsPack = WpExistsPack
+
+mkWpSizeCoerce :: TcType -> TcType -> TcType -> EvTerm -> HsWrapper
+mkWpSizeCoerce = WpSizeCoerce
 
 mkWpSubType :: HsWrapper -> HsWrapper
 -- See (DSST2) in Note [Deep subsumption and WpSubType]
@@ -580,6 +587,7 @@ hsWrapDictBinders wrap = go wrap
    go (WpRetainedFun {})  = emptyBag
    go (WpExistsPack {})   = emptyBag
    go (WpQualifiedPack {}) = emptyBag
+   go (WpSizeCoerce {})   = emptyBag
 
 collectHsWrapBinders :: HsWrapper -> ([Var], HsWrapper)
 -- Collect the outer lambda binders of a HsWrapper,
@@ -633,6 +641,7 @@ optSubTypeHsWrapper wrap
           w'        -> w' : ws
     opt1 w@(WpExistsPack {}) ws = w : ws
     opt1 w@(WpQualifiedPack {}) ws = w : ws
+    opt1 w@(WpSizeCoerce {}) ws = w : ws
 
     -----------------
     -- (WpTyLam a <.> WpTyApp a <.> w) = w
@@ -709,6 +718,7 @@ optSubTypeHsWrapper wrap
     not_in _ (WpRetainedFun {}) = False
     not_in v (WpExistsPack s w) = not (anyFreeVarsOfType (== v) s) && not (anyFreeVarsOfType (== v) w)
     not_in _ (WpQualifiedPack {}) = False  -- Conservative
+    not_in _ (WpSizeCoerce {}) = False     -- Conservative
 
     not_in_submult :: TyVar -> SubMultCo -> Bool
     not_in_submult v = \case
@@ -1508,6 +1518,8 @@ pprHsWrapper wrap pp_thing_inside
       = add_parens $ sep [text "pack" <> braces (ppr schema <> comma <+> ppr witness), it True]
     help it (WpQualifiedPack schema ev)
       = add_parens $ sep [text "MkCPair" <> braces (ppr schema <> comma <+> ppr ev), it True]
+    help it (WpSizeCoerce _ actual expected ev)
+      = add_parens $ sep [text "coerceSize#" <> braces (ppr actual <+> text "<:" <+> ppr expected <> comma <+> ppr ev), it True]
     help it (WpCast co)   = add_parens $ sep [it False, nest 2 (text "|>"
                                               <+> pprParendCo co)]
     help it (WpEvApp id)  = no_parens  $ sep [it True, nest 2 (ppr id)]

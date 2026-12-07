@@ -68,6 +68,7 @@ import GHC.Core.TyCo.Rep ( Type(DepDictTy, DepFunTy) )
 
 import GHC.Builtin.KnownKeys( typeableClassKey )
 import GHC.Builtin.KnownOccs
+import GHC.Builtin.WiredIn.Size ( coerceSizePrimId )
 import GHC.Builtin.WiredIn.Types ( naturalTy, typeSymbolKind, charTy )
 
 import GHC.Tc.Types.Evidence
@@ -1782,6 +1783,11 @@ ds_hs_wrapper hs_wrap
            ; k $ \e -> mkCoreApps (Var (dataConWrapId dc)) (map Type tys ++ [core_tm, e]) }
       | otherwise
       = pprPanic "ds_hs_wrapper: qualified pair" (ppr schema)
+    -- See Note [Rigid-size implicit subtyping] in GHC.Tc.Utils.Unify.
+    go (WpSizeCoerce rep actual expected tm) k
+      = do { core_tm <- dsEvTerm tm
+           ; k $ \e -> Var coerceSizePrimId `mkTyApps` [rep, actual, expected]
+                         `App` core_tm `App` e }
 
 --------------------------------------
 dsTcEvBinds_s :: [TcEvBinds] -> ([CoreBind] -> DsM a) -> DsM a
