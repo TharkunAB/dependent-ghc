@@ -5214,12 +5214,23 @@ buildOrderedTypeCase root infos = do
               _ -> do
                 let promotable dc = case dataConFullSig dc of
                       (_, _, _, theta, _, _) -> null theta
-                results <- forM (filter promotable cs) $ \dc -> do
-                  let promoted = promoteDataCon dc
-                      selected = mapMaybe (specialize field promoted) liveRows
-                  if null selected then pure Nothing else do
-                    unless (null (dataConRepArgBinders dc)) unsupported
-                    onConstructor sourceArgs variables slots result row_loc field scrut promoted selected
+                    supported_retained dc =
+                      null (dataConRepArgBinders dc)
+                      || dataConHasPromotedRetainedCon dc
+                    is_wildcard_at (_, pats) = case drop field pats of
+                      CheckedCaseField : _ -> True
+                      _ -> False
+                results <- forM (filter promotable cs) $ \dc ->
+                  if not (supported_retained dc)
+                    then if any is_wildcard_at liveRows
+                           then unsupported
+                           else pure Nothing
+                    else do
+                      let promoted = promoteDataCon dc
+                          selected = mapMaybe (specialize field promoted) liveRows
+                      if null selected then pure Nothing else do
+                        unless (all (isTyVar . binderVar) (tyConBinders promoted)) unsupported
+                        onConstructor sourceArgs variables slots result row_loc field scrut promoted selected
                 let branches = catMaybes results
                 if null branches then unsupported else
                   pure ([branch lhs rhs | (_, lhs, rhs, _) <- branches],
@@ -5299,7 +5310,21 @@ buildOrderedTypeCase root infos = do
                 pat = case kind_co of
                   Nothing -> con_pat
                   Just co -> mkCastTy con_pat (substCo renaming (substCo refine co))
-                replace = substTyWith [scrut] [pat] . retag
+                -- Re-kind variables whose kind mentions the specialized scrutinee
+                -- (for example, a later field of a retained constructor).
+                pat_sub = substTyWith [scrut] [pat]
+                apply_pat = pat_sub . retag
+                post_extras = result : sourceArgs ++ slots ++ mkTyVarTys variables ++ mkTyVarTys binders
+                post_live = scopedSort (tyCoVarsOfTypesList (map apply_pat post_extras))
+                rekind_scrut s v
+                  | v == scrut = pure s
+                  | otherwise =
+                      let nk = substTyUnchecked s (pat_sub (varType v))
+                      in if nk `eqType` varType v then pure s
+                         else do v' <- fresh nk
+                                 pure (extendTvSubstAndInScope s v (mkTyVarTy v'))
+            rekinded <- foldM rekind_scrut (mkEmptySubst (mkInScopeSet (mkVarSet post_live))) post_live
+            let replace = substTyUnchecked rekinded . apply_pat
                 fields = [replace (mkTyVarTy v) | (b, v) <- zip bndrs binders
                                                , isVisibleTyConBinder b]
                 source = map replace sourceArgs

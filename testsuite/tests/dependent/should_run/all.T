@@ -938,3 +938,11 @@ test('NativeForEachSpecialiseRunO2',
       extra_files(['NativeForEachSpecialiseRun.hs']),
       use_specs({'stdout': 'NativeForEachSpecialiseRun.stdout'})],
      multimod_compile_and_run, ['NativeForEachSpecialiseRun', '-O2 -dcore-lint -dstg-lint'])
+test('NativeNestedRetainedTypeCaseRun',
+     normal,
+     compile_and_run, ['-O0 -dcore-lint -dstg-lint'])
+test('NativeNestedRetainedTypeCaseRunO1',
+     [only_ways(['normal']),
+      extra_files(['NativeNestedRetainedTypeCaseRun.hs']),
+      use_specs({'stdout': 'NativeNestedRetainedTypeCaseRun.stdout'})],
+     multimod_compile_and_run, ['NativeNestedRetainedTypeCaseRun', '-O1 -dcore-lint -dstg-lint'])
