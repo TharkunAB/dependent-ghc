@@ -341,7 +341,7 @@ test('LateConstructorResultKindFail',
      compile_fail, [''])
 test('NativeRetainedReflGivenFail', normal, compile_fail, [''])
 test('NativeRetainedReflGivenCycleFail', normal, compile_fail, [''])
-test('NativeUnsupportedOptionFail', normal, compile_fail, ['-fwrite-if-simplified-core'])
+test('NativeUnsupportedOptionFail', normal, compile_fail, ['-O1 -flate-specialise'])
 
 # See Note [Exporting function bodies] in GHC.Tc.Gen.SourceTable.
 test('NativeBodyExportTypeOnly',

@@ -44,7 +44,7 @@ PatSynInterleaved:
 
 .PHONY: NativeClosedCallNoCodeObjects HasochismOrderedMerge LateConstructorResult \
         RetainedResultTransport UnpackRetainedTelescope UnpackRetainedWitness \
-        NativeRetainedFamilyField
+        NativeRetainedFamilyField NativeSimplifiedCoreHydrate
 
 # Give each client only the provider's interface and object on its import path.
 HasochismOrderedMerge: provider = HasochismOrderedList
@@ -97,6 +97,24 @@ NativeClosedCallNoCodeObjects:
 	$(HC_BASE) -v1 -O0 --make -no-link -outputdir nc_obj NativeClosedCallDependencyCode.hs > nc_obj.log 2>&1; \
 	if grep -Fq 'Compiling ' nc_obj.log; then cat nc_obj.log; exit 1; fi; \
 	test -z "$$(find . -maxdepth 1 -name '*.gbc')"
+
+# Compile a native dependent provider with -fno-code -fwrite-if-simplified-core
+# at -O0 and -O2, then hydrate bytecode from its .hi file during TH evaluation.
+NativeSimplifiedCoreHydrate:
+	@set -euo pipefail; \
+	for opt in 0 2; do \
+	  dir="sc-$$opt"; \
+	  mkdir -p "$$dir"; \
+	  cp NativeSimplifiedCoreProv.hs NativeSimplifiedCoreTH.hs "$$dir/"; \
+	  ( cd "$$dir" && \
+	    $(HC_BASE) $(ghcThWayFlags) -v0 -O$$opt -fno-code -fwrite-if-simplified-core -dcore-lint -c NativeSimplifiedCoreProv.hs && \
+	    test ! -f NativeSimplifiedCoreProv.o && \
+	    test -f NativeSimplifiedCoreProv.hi && \
+	    $(HC_BASE) --show-iface NativeSimplifiedCoreProv.hi > iface.txt && \
+	    grep -Fq 'extra decls:' iface.txt && \
+	    $(HC_BASE) $(ghcThWayFlags) -O0 -fprefer-byte-code -dcore-lint -ddump-if-trace -c NativeSimplifiedCoreTH.hs > th.log 2>&1 && \
+	    grep -Fq 'Generating ByteCode for NativeSimplifiedCoreProv' th.log ); \
+	done
 
 # The client compiles with only the provider interface on its import path.
 NativeRetainedFamilyField:

@@ -615,3 +615,17 @@ test('RetainedSortedConArgRunO2',
                    'RetainedSortedConArgRun.hs']),
       use_specs({'stdout': 'RetainedSortedConArgRun.stdout'})],
      multimod_compile_and_run, ['RetainedSortedConArgRun', '-O2 -dcore-lint -dstg-lint'])
+test('NativeSimplifiedCore',
+     [extra_files(['NativeSimplifiedCoreProv.hs'])],
+     multimod_compile_and_run,
+     ['NativeSimplifiedCore', '-O0 -fwrite-if-simplified-core -dcore-lint -dstg-lint'])
+test('NativeSimplifiedCoreO2',
+     [only_ways(['normal']),
+      extra_files(['NativeSimplifiedCoreProv.hs', 'NativeSimplifiedCore.hs']),
+      use_specs({'stdout': 'NativeSimplifiedCore.stdout'})],
+     multimod_compile_and_run,
+     ['NativeSimplifiedCore', '-O2 -fwrite-if-simplified-core -dcore-lint -dstg-lint'])
+test('NativeSimplifiedCoreHydrate',
+     [req_th, req_interp, unless(ghc_dynamic(), skip), only_ways(['normal']),
+      extra_files(['NativeSimplifiedCoreProv.hs', 'NativeSimplifiedCoreTH.hs'])],
+     makefile_test, ['NativeSimplifiedCoreHydrate'])

@@ -1758,10 +1758,9 @@ modules.
 
 A cheaper alternative is byte code made lazily from the Core in the
 interface (-fwrite-if-simplified-core). This costs code only for a module
-that a closed call runs, and a new session does not compile it again. It
-does not work yet: GHC cannot write the Core of a module with retained
-dependent types to an interface, and it refuses
--fwrite-if-simplified-core for such a module (GHC-47213).
+that a closed call runs, and a new session does not compile it again. The
+driver currently still uses .gbc files here until the lazy Core path is
+benchmarked across dependent packages.
 -}
 
 {- Note [-fno-code mode]
