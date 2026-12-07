@@ -9221,6 +9221,7 @@ classifySynthSite mode = do
           | isExternalName val_nm -> SynthTopSig val_nm
           | otherwise -> SynthLocalSig (occNameString (nameOccName val_nm))
         UserSigCtxt (ExprSigCtxt _) _ -> SynthLocalSig "$expression"
+        UserSigCtxt PatSigCtxt _      -> SynthLocalSig "$pattern"
         _ -> from_ctxts cs
       site
         | Just (r, o) <- mode_lambda_root mode = SynthInLambda r o
@@ -10271,7 +10272,11 @@ tcHsTypeLambda mb_pre_syn mode src binders0 body0 exp_kind = do
                           , vi_case_pattern = Just (fam_name, abs_col, sourceCasePatternRn pat_hs, pat_ty')
                           , vi_rhs = rhs_ty' }
         pure (mkCoAxBranch qtvs [] [] lhs_tys rhs_ty' (map (const Nominal) qtvs) rloc, vi, deps)
-      fam_tc <- finalizeCaseFamily fam_name fam_kind tcbs res_k' (Just (root_fam, False)) built_rows
+      let allow_undec = case site of
+            SynthLocalSig{} -> True
+            SynthExprT2T    -> True
+            _               -> False
+      fam_tc <- finalizeCaseFamily allow_undec fam_name fam_kind tcbs res_k' (Just (root_fam, False)) built_rows
       _ <- registerSynthTyCon fam_tc
       finish_lambda_app site wrap_syn_mb fam_tc p_invis p_vis (map res_rec cap_args0)
 
@@ -10457,7 +10462,11 @@ tcHsTypeCase mode src scrut_hs rows exp_kind = do
                   | SynthInSigma root_fam _ <- site  = Just (root_fam, False)
                   | SynthInLambda root_fam _ <- site = Just (root_fam, False)
                   | otherwise = Nothing
-            fam_tc <- finalizeCaseFamily fam_name fam_kind tcbs res_k_sub mb_scope built_rows
+            let allow_undec = case site of
+                  SynthLocalSig{} -> True
+                  SynthExprT2T    -> True
+                  _               -> False
+            fam_tc <- finalizeCaseFamily allow_undec fam_name fam_kind tcbs res_k_sub mb_scope built_rows
             _ <- registerSynthTyCon fam_tc
             let exp_let_ty
                   | null let_fam_pairs = id
@@ -10522,6 +10531,8 @@ tcHsTypeCase mode src scrut_hs rows exp_kind = do
               go ty = pure (ty, [])
           go ki0
     allowed_case_site SynthTopSig{}   = True
+    allowed_case_site SynthLocalSig{} = True
+    allowed_case_site SynthExprT2T    = True
     allowed_case_site SynthConField{} = True
     allowed_case_site SynthTySyn{}    = True
     allowed_case_site SynthInLambda{} = True
@@ -10625,6 +10636,18 @@ tcHsTypeCase mode src scrut_hs rows exp_kind = do
           sn <- mk_g s_str
           fn <- mk_g ("$case:" ++ s_str ++ ":0")
           pure (Just sn, sn, fn, True)
+        SynthLocalSig label -> do
+          idx <- next_ord (mkTcOcc ("$signature-case:" ++ label))
+          let s_str = "$signature-case:" ++ label ++ ":local-" ++ show idx
+          sn <- mk_g s_str
+          fn <- mk_g ("$case:" ++ s_str ++ ":0")
+          pure (Just sn, sn, fn, True)
+        SynthExprT2T -> do
+          idx <- next_ord (mkTcOcc "$expr-case")
+          let s_str = "$expr-case:" ++ show idx
+          sn <- mk_g s_str
+          fn <- mk_g ("$case:" ++ s_str ++ ":0")
+          pure (Just sn, sn, fn, True)
         SynthConField con_nm _ -> do
           let c_occ = nameOccName con_nm
           idx <- next_ord (mkTcOcc ("$field-case:" ++ occNameString c_occ))
@@ -10675,10 +10698,10 @@ data CheckedSynthPattern
   | SynthCaseConstructor [Int] SrcSpan TyCon [CheckedSynthPattern]
 
 finalizeCaseFamily
-  :: Name -> Kind -> [TyConBinder] -> Kind -> Maybe (Name, Bool)
+  :: Bool -> Name -> Kind -> [TyConBinder] -> Kind -> Maybe (Name, Bool)
   -> [(CoAxBranch, TyFamEqnValidityInfo, [SourceProofRule])]
   -> TcM TyCon
-finalizeCaseFamily fam_name fam_kind tcbs res_kind mb_scope built_rows = do
+finalizeCaseFamily allow_undec fam_name fam_kind tcbs res_kind mb_scope built_rows = do
   ax_name <- newImplicitBinder fam_name mkInstTyCoOcc
   let branches   = [b | (b, _, _) <- built_rows]
       infos      = [v | (_, v, _) <- built_rows]
@@ -10692,6 +10715,7 @@ finalizeCaseFamily fam_name fam_kind tcbs res_kind mb_scope built_rows = do
       raw_mb_ax  = if null branches then Nothing else Just raw_ax
       fam_tc     = mkFamilyTyCon fam_name fam_kind tcbs 0 res_kind Nothing
                      (ClosedTypeFamilyTyCon (mk_ctf mb_scope raw_mb_ax)) Nothing NotInjective
+      with_undec = if allow_undec then setXOptM LangExt.UndecidableInstances else id
   ordered <- synthNeedsOrderedCase fam_tc infos
   let flav = TyConInstFlavour ClosedTypeFamilyFlavour False
   if not ordered
@@ -10699,9 +10723,10 @@ finalizeCaseFamily fam_name fam_kind tcbs res_kind mb_scope built_rows = do
       runOrDeferSynthCheck $
         setErrCtxt [] $
           addErrCtxt (TyConInstCtxt fam_name flav) $
-            addErrCtxt (ClosedFamEqnCtxt fam_tc) $ do
-              mapM_ (checkTyFamEqnValidityInfo fam_tc) infos
-              forM_ raw_mb_ax (checkValidCoAxiom emptyNameEnv)
+            addErrCtxt (ClosedFamEqnCtxt fam_tc) $
+              with_undec $ do
+                mapM_ (checkTyFamEqnValidityInfo fam_tc) infos
+                forM_ raw_mb_ax (checkValidCoAxiom emptyNameEnv)
       pure fam_tc
     else do
       in_decl <- isInDeclKnotM
@@ -10713,7 +10738,7 @@ finalizeCaseFamily fam_name fam_kind tcbs res_kind mb_scope built_rows = do
             setErrCtxt [] $
               addErrCtxt (TyConInstCtxt fam_name flav) $
                 addErrCtxt (ClosedFamEqnCtxt ord_tc) $ do
-                  mapM_ (checkTyFamEqnValidityInfo fam_tc) infos
+                  with_undec $ mapM_ (checkTyFamEqnValidityInfo fam_tc) infos
                   setXOptM LangExt.UndecidableInstances $ do
                     checkValidCoAxiom emptyNameEnv ord_ax
                     forM_ node_tcs $ \ntc ->

@@ -911,3 +911,11 @@ test('NativeHigherRankConFieldRunO1',
       extra_files(['NativeHigherRankConFieldRun.hs']),
       use_specs({'stdout': 'NativeHigherRankConFieldRun.stdout'})],
      multimod_compile_and_run, ['NativeHigherRankConFieldRun', '-O1 -dcore-lint -dstg-lint'])
+test('NativeTypeCaseExtraSitesRun',
+     normal,
+     compile_and_run, ['-O0 -dcore-lint -dstg-lint'])
+test('NativeTypeCaseExtraSitesRunO1',
+     [only_ways(['normal']),
+      extra_files(['NativeTypeCaseExtraSitesRun.hs']),
+      use_specs({'stdout': 'NativeTypeCaseExtraSitesRun.stdout'})],
+     multimod_compile_and_run, ['NativeTypeCaseExtraSitesRun', '-O1 -dcore-lint -dstg-lint'])

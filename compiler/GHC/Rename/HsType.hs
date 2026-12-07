@@ -1600,11 +1600,14 @@ rnTypeCaseRows env whole case_span scrutinee alts rename_scrutinee rename_pat = 
       pure (XHsType (HsTypeCaseRn scrutinee' rows'), scrutinee_fvs `plusFN` rows_fvs)
     _ -> setSrcSpan case_span $ failWithTc TcRnTypeCaseContext
   where
-    allowed_case_ctxt TySynCtx{}      = True
-    allowed_case_ctxt TypeSigCtx{}    = True
-    allowed_case_ctxt ConDeclCtx{}    = True
-    allowed_case_ctxt SpliceTypeCtx{} = True
-    allowed_case_ctxt _               = False
+    allowed_case_ctxt TySynCtx{}          = True
+    allowed_case_ctxt TypeSigCtx{}        = True
+    allowed_case_ctxt ConDeclCtx{}        = True
+    allowed_case_ctxt SpliceTypeCtx{}     = True
+    allowed_case_ctxt ExprWithTySigCtx{}  = True
+    allowed_case_ctxt PatCtx{}            = True
+    allowed_case_ctxt ClassMethodSigCtx{} = True
+    allowed_case_ctxt _                   = False
 
     rn_row warn_unused (pat, rhs) = do
       names <- mapM newLocalBndrRn (extractHsTyRdrTyVars pat)
