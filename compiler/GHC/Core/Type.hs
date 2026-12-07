@@ -2675,6 +2675,7 @@ nativeIndexTypeWith use_cache structural_fields root_ty =
       | TyConApp tc args <- coreFullView ty
       -- See Note [No newtype domains for retained binders] in GHC.Core.
       , isVanillaAlgTyCon tc, isLiftedDataOrNewTyCon tc, not (isNewTyCon tc)
+      , structural_fields || not (isAssumedTrustedTyCon tc)
       , tyConArity tc == length args
       , tcIsLiftedTypeKind (typeKind ty)
       , null (tyConStupidTheta tc)

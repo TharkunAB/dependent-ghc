@@ -237,6 +237,7 @@ import GHC.Core.Reduction (reductionReducedType)
 import GHC.Core.InstEnv (LookupInstanceErrReason, ClsInst, DFunId)
 import GHC.Core.PatSyn (PatSyn)
 import GHC.Core.Predicate (EqRel, Pred(..), classifyPredType, getEqPredTys, predTypeEqRel)
+import GHC.Core.Termination (LogicalSoundnessFailure(..))
 import GHC.Core.TyCon (TyCon, FamTyConFlav, AlgTyConRhs)
 import GHC.Core.Type (Kind, Type, ThetaType, PredType, ErrorMsgType, ForAllTyFlag, ForAllTyBinder, splitTyConAppNoView_maybe)
 
@@ -5512,6 +5513,7 @@ data LogicalArrowRestriction
   | LogicalArrowImplicitApplication
   | LogicalArrowWrapper
   | LogicalArrowDeferredErrors
+  | LogicalArrowSoundness !LogicalSoundnessFailure
 
 -- | The restriction that prevented erased logical forall checking.
 data ErasedLogicalProblem
@@ -5522,6 +5524,7 @@ data ErasedLogicalProblem
   | ErasedLogicalContext
   | ErasedLogicalQuotation
   | ErasedLogicalDeferredErrors
+  | ErasedLogicalSoundness !LogicalSoundnessFailure
 
 -- | The premise that prevented a checked source reflection.
 data ReflectEqProblem
@@ -5531,6 +5534,7 @@ data ReflectEqProblem
   | ReflectEqDeferredErrors
   | ReflectEqWitness
   | ReflectEqEndpoints !Type !Type
+  | ReflectEqSoundness !LogicalSoundnessFailure
 
 data RetainedQuantificationError
   = RetainedBinderCount

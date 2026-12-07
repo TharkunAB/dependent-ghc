@@ -112,6 +112,7 @@ import GHC.Utils.Monad.StrictReader (StrictReaderT(..))
 
 import GHC.Iface.Errors.Types
 import GHC.Iface.Errors.Ppr
+import GHC.Core.Termination (LogicalSoundnessFailure(..))
 import GHC.Iface.Syntax
 
 import GHC.Unit.State
@@ -2324,6 +2325,8 @@ instance Diagnostic TcRnMessage where
         text "An explicit logical type argument cannot be checked in a typed quotation."
       ErasedLogicalDeferredErrors ->
         text "Erased logical binders require immediate type errors, unbound variable errors, and typed hole errors."
+      ErasedLogicalSoundness failure ->
+        pprLogicalSoundnessFailure failure
     TcRnUnexpectedErasedBinderModifier mod kind -> mkSimpleDecorated $
       hang (text "An erased forall binder accepts only a termination modifier.") 2 $
         text "Modifier" <+> pprHsModifier mod <+> text "has kind" <+> quotes (ppr kind)
@@ -2344,6 +2347,8 @@ instance Diagnostic TcRnMessage where
         text "This use of a logical arrow requires an unsupported function wrapper."
       LogicalArrowDeferredErrors ->
         text "Logical arrows require immediate type errors, unbound variable errors, and typed hole errors."
+      LogicalArrowSoundness failure ->
+        pprLogicalSoundnessFailure failure
 
     TcRnReflectEq problem -> mkSimpleDecorated $ case problem of
       ReflectEqExtension -> text "reflectEq requires LogicalTypes."
@@ -2358,6 +2363,8 @@ instance Diagnostic TcRnMessage where
       ReflectEqEndpoints lhs rhs ->
         hang (text "reflectEq requires convertible endpoints or a matching primitive nominal equality in scope.") 2 $
           vcat [ppr lhs, ppr rhs]
+      ReflectEqSoundness failure ->
+        pprLogicalSoundnessFailure failure
 
   diagnosticReason :: TcRnMessage -> DiagnosticReason
   diagnosticReason = \case
@@ -3937,6 +3944,22 @@ instance Diagnostic TcRnMessage where
       -> noHints
 
   diagnosticCode = constructorCode @GHC
+
+-- | Print a logical-fragment soundness or universe-stratification failure.
+-- See Note [Logical sorts and universe stratification] in GHC.Core.Termination.
+pprLogicalSoundnessFailure :: LogicalSoundnessFailure -> SDoc
+pprLogicalSoundnessFailure = \case
+  LogicalNonPositiveDatatype nm ->
+    text "Logical types cannot use the non-strictly-positive datatype" <+> quotes (ppr nm) <> dot
+  LogicalTrustedDatatype nm ->
+    text "Logical types cannot rely on the TRUSTED datatype" <+> quotes (ppr nm) <> dot
+  LogicalAssumedTotalBinding nm ->
+    text "Logical mode cannot rely on the TERMINATING or TRUSTED binding" <+> quotes (ppr nm) <> dot
+  LogicalUniverseViolation ty ->
+    vcat
+      [ text "Logical type violates predicative universe stratification:" <+> quotes (ppr ty) <> dot
+      , text "Type :: Type and impredicative quantification are not permitted in %L."
+      ]
 
 -- | Print the checked restriction that prevents retained source elaboration.
 pprRetainedQuantificationError :: RetainedQuantificationError -> SDoc

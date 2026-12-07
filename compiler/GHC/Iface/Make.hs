@@ -36,7 +36,7 @@ import GHC.Driver.Errors ( printOrThrowDiagnostics )
 import GHC.Driver.Errors.Types ( GhcMessage(GhcTcRnMessage) )
 import GHC.Driver.Config.Diagnostic ( initDiagOpts, initPrintConfig )
 import GHC.Iface.Env ( lookupNameCache )
-import GHC.Core.Termination ( logicalConstructorFnSig_maybe )
+import GHC.Core.Termination ( logicalConstructorFnSig_maybe, totalityInfoAssumesPragmas )
 import GHC.Core.TyCon ( tyConName, isAlgTyCon, isClassTyCon, isNewTyCon, tyConDataCons )
 import GHC.Utils.Error ( mkMsgEnvelope )
 import GHC.Types.Error ( mkMessages )
@@ -757,12 +757,16 @@ binding relies on a TERMINATING assumption.
 -}
 
 -- | Drop local names in 'ifIdTotality' that are absent from the interface
--- declarations, and clear 'ifIdTotality' when '-fwrite-totality' is off.
--- See Note [Sanitising totality culprits in interfaces].
+-- declarations, and clear unrequested totality verdicts when '-fwrite-totality'
+-- is off while preserving @TERMINATING@ and @TRUSTED@ assumptions.
+-- See Note [Sanitising totality culprits in interfaces] and
+-- Note [Logical sorts and universe stratification] in GHC.Core.Termination.
 sanitizeIfaceDeclTotality :: Bool -> Module -> OccSet -> NameSet -> IfaceDecl -> IfaceDecl
 sanitizeIfaceDeclTotality write_totality semantic_mod local_occs _trusted_tcs decl@(IfaceId { ifIdTotality = tot })
-  | not write_totality = decl { ifIdTotality = TotalityUnchecked }
-  | otherwise          = decl { ifIdTotality = sanitize_info tot }
+  | write_totality || totalityInfoAssumesPragmas tot
+  = decl { ifIdTotality = sanitize_info tot }
+  | otherwise
+  = decl { ifIdTotality = TotalityUnchecked }
   where
     sanitize_info TotalityUnchecked            = TotalityUnchecked
     sanitize_info (TotalityFunInfo v cb fp)    = TotalityFunInfo (sanitize_verdict v) cb fp

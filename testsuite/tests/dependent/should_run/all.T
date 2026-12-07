@@ -581,6 +581,11 @@ test('SystemDENamedLogicalResult',
                    'SystemDENamedLogicalResultClient.hs'])],
      run_command, ['bash SystemDENamedLogicalResult.sh "{compiler}" "{libdir}"'])
 
+test('SystemDELogicalSoundness',
+     [only_ways(['normal']),
+      extra_files(['SystemDELogicalSoundness.sh'])],
+     run_command, ['bash SystemDELogicalSoundness.sh "{compiler}" "{libdir}"'])
+
 test('CastCoercionArgLint',
      [req_host_target_ghc, extra_run_opts(f'"{config.libdir}"'), only_ways(['normal'])],
      compile_and_run, ['-package ghc'])

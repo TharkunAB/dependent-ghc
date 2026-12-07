@@ -8,41 +8,61 @@ module GHC.Core.Termination
   , isFiniteLogicalIndex
   , isPublishedLogicalConstructorFn
   , logicalConstructorFnSig_maybe
+  , LogicalLevel(..)
+  , logicalLevel0
+  , logicalLevel1
+  , LogicalSoundnessFailure(..)
+  , totalityInfoAssumesPragmas
+  , checkLogicalDomainType
+  , checkLogicalTypePredicative
+  , checkLogicalTypeWith
   ) where
 
 import GHC.Prelude
 
+import GHC.Builtin.KnownKeys (cONSTRAINTTyConKey, tYPETyConKey)
 import GHC.Builtin.WiredIn.Types (manyDataConTy, unboxedUnitDataCon, unboxedUnitTy, unmatchableDataConTy)
 import GHC.Core (Alt(..), AltCon(..), Bind(..), CoreExpr, Expr(..), collectArgsTicks,
                  collectBinders, isTypeArg, ltAlt, mkApps)
 import GHC.Core.Coercion (isReflCo)
-import GHC.Core.DataCon (dataConInstArgTys, dataConInstOrigArgTys, dataConOrigArgTys,
-                         dataConOrigResTy, dataConRepArgTys, dataConTyCon, dataConUnivTyVars,
-                         dataConWorkId)
+import GHC.Core.DataCon (dataConExTyCoVars, dataConInstArgTys, dataConInstOrigArgTys,
+                         dataConOrigArgTys, dataConOrigResTy, dataConRepArgTys,
+                         dataConTyCon, dataConUnivTyVars, dataConWorkId)
 import GHC.Core.FVs (exprFreeVars)
 import GHC.Core.TyCo.Compare (eqType, eqTypes)
+import GHC.Core.TyCo.FVs (tyCoVarsOfTypes)
 import GHC.Core.TyCo.Rep (Coercion(FunCo, SubCo, TransCo, UnivCo, fco_afl, fco_afr, fco_arg,
                                    fco_ma, fco_mult, fco_res),
-                          Type(TyConApp, TyVarTy, TermVarTy), UnivCoDeps(NoUnivCoDeps),
+                          Type(..), UnivCoDeps(NoUnivCoDeps),
                           UnivCoProvenance(SubMultProv), scaledThing)
-import GHC.Core.TyCon (isPromotedDataCon_maybe, tyConDataCons)
-import GHC.Core.Type (coreView, isManyTy, isNativeClosedIndexType, isOneTy, mkVisFunTyManyU,
-                      splitFunTy_maybe, splitTyConApp_maybe, substTyWith)
+import GHC.Core.TyCon (TyCon, isAlgTyCon, isAssumedTrustedTyCon, isClassTyCon,
+                       isNewTyCon, isPromotedDataCon_maybe, isTcTyCon,
+                       isTypeFamilyTyCon, newTyConRhs, tyConDataCons, tyConName,
+                       tyConTyVars)
+import GHC.Core.Type (coreFullView, coreView, isManyTy, isNativeClosedIndexType, isOneTy,
+                      mkVisFunTyManyU, splitFunTy_maybe, splitTyConApp_maybe, substTyWith)
 import GHC.Core.Utils (applyTypeToArgs_maybe, exprType)
 import GHC.Data.FastString (fsLit)
 import GHC.Types.Basic (isOneShotInfo)
-import GHC.Types.Id (Id, idInlinePragma, idMult, idOneShotInfo, isDataConWorkId,
+import GHC.Types.Id (Id, idInfo, idInlinePragma, idMult, idName, idOneShotInfo, isDataConWorkId,
                      isDataConWorkId_maybe, isDataConWrapId, isExportedId, isGlobalId,
                      isJoinId, isWithheldBodyId, mkSysLocal)
+import GHC.Types.Id.Info (totalityInfo)
 import GHC.Types.InlinePragma (isOpaquePragma)
+import GHC.Types.Name (Name)
+import GHC.Types.Name.Set (NameSet, elemNameSet, emptyNameSet, extendNameSet, unitNameSet)
 import GHC.Types.Tickish (tickishCounts)
-import GHC.Types.Unique (mkUniqueGrimilyWithTag)
-import GHC.Types.Var (Var, isFUNArg, isLocalId, isNonCoVarId, isTyVar, varType)
+import GHC.Types.Totality (TotalityInfo(..), TotalityProvenance(..), TotalityVerdict(..),
+                           isEmptyTotalityAssumptions, isPluginTotalityProv)
+import GHC.Types.Unique (hasKey, mkUniqueGrimilyWithTag)
+import GHC.Types.Var (Var, VarBndr(..), isCoVar, isFUNArg, isLocalId, isNonCoVarId,
+                      isTyVar, tyVarKind, varType)
 import GHC.Types.Var.Env (VarEnv, emptyVarEnv, extendInScopeSet, extendVarEnv,
                           extendVarEnvList, lookupVarEnv, mkInScopeSet, uniqAway)
-import GHC.Types.Var.Set (mkVarSet, unionVarSet)
+import GHC.Types.Var.Set (elemVarSet, mkVarSet, unionVarSet)
 import GHC.Utils.Misc (equalLength, splitAtList)
 
+import Control.Monad (foldM)
 import Data.Maybe (fromMaybe, isJust, isNothing)
 
 -- | Finite values and the validated continuation used by match compilation.
@@ -70,6 +90,7 @@ isFiniteLogicalArgumentWith lookup_fn in_scope expr =
         , not (isDataConWrapId v)
         , not (isWithheldBodyId v)
         , not (isOpaquePragma (idInlinePragma v))
+        , not (totalityInfoAssumesPragmas (totalityInfo (idInfo v)))
         , isNativeClosedIndexType (varType v)
         , Just body <- lookup_fn v
         , exprType body `eqType` varType v
@@ -96,6 +117,7 @@ isFiniteLogicalArgumentWith lookup_fn in_scope expr =
         , not (isDataConWrapId fun)
         , not (isWithheldBodyId fun)
         , not (isOpaquePragma (idInlinePragma fun))
+        , not (totalityInfoAssumesPragmas (totalityInfo (idInfo fun)))
         , Just body <- lookup_fn fun
         , Just (domains, res_ty) <- logicalConstructorFnSig_maybe (varType fun)
         , equalLength domains args
@@ -189,7 +211,385 @@ isPublishedLogicalConstructorFn v =
   isExportedId v
   && not (isWithheldBodyId v)
   && not (isOpaquePragma (idInlinePragma v))
+  && not (totalityInfoAssumesPragmas (totalityInfo (idInfo v)))
   && isJust (logicalConstructorFnSig_maybe (varType v))
+
+-- | Predicative universe level inferred for a type in the logical fragment (%L).
+-- See Note [Logical sorts and universe stratification].
+newtype LogicalLevel = LogicalLevel { unLogicalLevel :: Int }
+  deriving (Eq, Ord)
+
+-- | Small predicative level (L0): strictly positive predicative datatypes
+-- and values.
+logicalLevel0 :: LogicalLevel
+logicalLevel0 = LogicalLevel 0
+
+-- | First large predicative level (L1): Rank-1 polymorphic signatures and
+-- type-classifying kinds over L0.
+logicalLevel1 :: LogicalLevel
+logicalLevel1 = LogicalLevel 1
+
+-- | Reason why a type, datatype, or binding cannot enter the logical fragment (%L).
+-- See Note [Logical sorts and universe stratification].
+data LogicalSoundnessFailure
+  = LogicalNonPositiveDatatype !Name
+  | LogicalTrustedDatatype !Name
+  | LogicalAssumedTotalBinding !Name
+  | LogicalUniverseViolation !Type
+
+-- | Report whether recorded totality evidence relies on a @TERMINATING@ or
+-- @TRUSTED@ pragma or a non-core plugin verdict.
+-- See Note [Logical sorts and universe stratification].
+totalityInfoAssumesPragmas :: TotalityInfo -> Bool
+totalityInfoAssumesPragmas info = case info of
+  TotalityUnchecked    -> False
+  TotalityFun v        -> verdict_assumes v
+  TotalityDFunInfo v _ -> verdict_assumes v
+  TotalityDefault v _  -> verdict_assumes v
+  where
+    verdict_assumes (VerdictTotalAssuming _)              = True
+    verdict_assumes (VerdictTotal (PluginTotalityProv _)) = True
+    verdict_assumes (VerdictTotalPendingBoot p ta _)      =
+      isPluginTotalityProv p || not (isEmptyTotalityAssumptions ta)
+    verdict_assumes _                                     = False
+
+-- | Check that a logical domain type is a small (L0) strictly positive,
+-- non-TRUSTED predicative type.
+-- See Note [Logical sorts and universe stratification].
+checkLogicalDomainType :: (TyCon -> [Type] -> Maybe Type)
+                       -> NameSet
+                       -> Type
+                       -> Either LogicalSoundnessFailure ()
+checkLogicalDomainType expand_fam trusted_tcs ty = do
+  lvl <- checkLogicalTypeWith expand_fam trusted_tcs ty
+  if lvl <= logicalLevel0
+    then Right ()
+    else Left (LogicalUniverseViolation ty)
+
+-- | Check that a type is predicatively stratified (at most L1 for signatures
+-- and kinds, with no Type :: Type self-typing, impredicative constructors,
+-- non-positive datatypes, or TRUSTED datatypes).
+-- See Note [Logical sorts and universe stratification].
+checkLogicalTypePredicative :: (TyCon -> [Type] -> Maybe Type)
+                            -> NameSet
+                            -> Type
+                            -> Either LogicalSoundnessFailure LogicalLevel
+checkLogicalTypePredicative = checkLogicalTypeWith
+
+-- | Infer the predicative universe level of a type in %L while checking
+-- strict positivity, guarded newtypes, absence of TRUSTED datatypes, and
+-- predicative constructor and application stratification on demand.
+-- See Note [Logical sorts and universe stratification].
+checkLogicalTypeWith :: (TyCon -> [Type] -> Maybe Type)
+                     -> NameSet
+                     -> Type
+                     -> Either LogicalSoundnessFailure LogicalLevel
+checkLogicalTypeWith expand_fam trusted_tcs root_ty =
+    infer emptyNameSet 32 root_ty
+  where
+    is_trusted_tc tc =
+      isAssumedTrustedTyCon tc || tyConName tc `elemNameSet` trusted_tcs
+
+    is_type_sort ty = case coreFullView ty of
+      TyConApp tc _ -> tc `hasKey` tYPETyConKey || tc `hasKey` cONSTRAINTTyConKey
+      _             -> False
+
+    view_type fuel ty0 = case coreFullView ty0 of
+      ty@(TyConApp tc args)
+        | fuel > 0
+        , isTypeFamilyTyCon tc
+        , Just ty' <- expand_fam tc args
+        -> view_type (fuel - 1) ty'
+        | otherwise -> ty
+      ty -> ty
+
+    -- Mark which TyCon parameters are kind parameters (mentioned in the kind
+    -- of a later parameter of the same TyCon, e.g. @k@ in @Proxy :: forall k. k -> Type@).
+    kind_param_flags :: [Var] -> [Bool]
+    kind_param_flags [] = []
+    kind_param_flags (tv : rest) =
+      let later_fvs = tyCoVarsOfTypes (map tyVarKind rest)
+      in (tv `elemVarSet` later_fvs) : kind_param_flags rest
+
+    infer :: NameSet -> Int -> Type -> Either LogicalSoundnessFailure LogicalLevel
+    infer checked fuel ty0 = case view_type fuel ty0 of
+      ty | is_type_sort ty -> Right logicalLevel1
+      TyVarTy tv -> do
+        lk <- infer checked fuel (tyVarKind tv)
+        Right (LogicalLevel (max 0 (unLogicalLevel lk - 1)))
+      TermVarTy v -> do
+        lk <- infer checked fuel (varType v)
+        Right (LogicalLevel (max 0 (unLogicalLevel lk - 1)))
+      ty@(TermAppTy f arg) -> do
+        if totalityInfoAssumesPragmas (totalityInfo (idInfo f))
+          then Left (LogicalAssumedTotalBinding (idName f))
+          else do
+            lf <- infer checked fuel (varType f)
+            la <- infer checked fuel arg
+            if la > logicalLevel0
+              then Left (LogicalUniverseViolation ty)
+              else Right (max (LogicalLevel (max 0 (unLogicalLevel lf - 1))) la)
+      ty@(ClassAppTy _ insts dict operand _kind) -> do
+        mapM_ (\a -> do
+                 la <- infer checked fuel a
+                 if la <= logicalLevel1
+                   then Right ()
+                   else Left (LogicalUniverseViolation ty))
+              insts
+        ld <- infer checked fuel dict
+        lo <- infer checked fuel operand
+        if ld > logicalLevel0 || lo > logicalLevel0
+          then Left (LogicalUniverseViolation ty)
+          else Right logicalLevel0
+      LitTy _ -> Right logicalLevel0
+      CoercionTy _ -> Right logicalLevel0
+      CastTy t _ -> infer checked fuel t
+      ty@(AppTy f a) -> do
+        lf <- infer checked fuel f
+        la <- infer checked fuel a
+        if la > logicalLevel0
+          then Left (LogicalUniverseViolation ty)
+          else Right (max lf la)
+      FunTy _ _ _ arg res -> do
+        la <- infer checked fuel arg
+        lr <- infer checked fuel res
+        Right (max la lr)
+      DepFunTy _ b res -> do
+        lb <- infer checked fuel (varType b)
+        lr <- infer checked fuel res
+        Right (max lb lr)
+      DepDictTy b res -> do
+        lb <- infer checked fuel (varType b)
+        lr <- infer checked fuel res
+        Right (max lb lr)
+      ForAllTy _ (Bndr tv _) body -> do
+        lk <- infer checked fuel (tyVarKind tv)
+        lb <- infer checked fuel body
+        Right (max lk lb)
+      ExistsTy _ tv body -> do
+        lk <- infer checked fuel (tyVarKind tv)
+        lb <- infer checked fuel body
+        Right (max lk lb)
+      ty@(TyConApp tc args)
+        | Just dc <- isPromotedDataCon_maybe tc -> do
+            let parent = dataConTyCon dc
+            checked' <- check_alg_tycon checked fuel parent
+            check_tycon_args checked' fuel ty (tyConTyVars tc) args
+            Right logicalLevel0
+        | isAlgTyCon tc, not (isClassTyCon tc), not (isTcTyCon tc) -> do
+            checked' <- check_alg_tycon checked fuel tc
+            check_tycon_args checked' fuel ty (tyConTyVars tc) args
+            Right logicalLevel0
+        | otherwise -> do
+            check_tycon_args checked fuel ty (tyConTyVars tc) args
+            Right logicalLevel0
+
+    check_tycon_args checked fuel whole_ty tvs args = go (kind_param_flags tvs) args
+      where
+        go _ [] = Right ()
+        go flags (arg : rest) = do
+          let is_kind_param = case flags of { f : _ -> f; [] -> False }
+              rest_flags    = case flags of { _ : fs -> fs; [] -> [] }
+          la <- infer checked fuel arg
+          if is_kind_param
+            then if la <= logicalLevel1
+                   then go rest_flags rest
+                   else Left (LogicalUniverseViolation whole_ty)
+            else if la <= logicalLevel0
+                   then go rest_flags rest
+                   else Left (LogicalUniverseViolation whole_ty)
+
+    check_alg_tycon :: NameSet -> Int -> TyCon -> Either LogicalSoundnessFailure NameSet
+    check_alg_tycon checked fuel tc
+      | is_trusted_tc tc = Left (LogicalTrustedDatatype (tyConName tc))
+      | tyConName tc `elemNameSet` checked = Right checked
+      | otherwise = do
+          when_newtype_guarded (unitNameSet (tyConName tc)) fuel tc
+          check_positivity_root fuel tc
+          let checked' = extendNameSet checked (tyConName tc)
+          mapM_ (check_datacon_predicative checked' fuel) (tyConDataCons tc)
+          Right checked'
+
+    -- Reject unguarded recursive newtypes (for example @newtype Loop = Loop Loop@).
+    when_newtype_guarded :: NameSet -> Int -> TyCon -> Either LogicalSoundnessFailure ()
+    when_newtype_guarded seen fuel tc
+      | not (isNewTyCon tc) = Right ()
+      | otherwise =
+          let (_, rhs) = newTyConRhs tc
+          in case view_type fuel rhs of
+               TyConApp tc' _
+                 | tyConName tc' `elemNameSet` seen ->
+                     Left (LogicalNonPositiveDatatype (tyConName tc))
+                 | isNewTyCon tc', not (isTcTyCon tc') ->
+                     when_newtype_guarded (extendNameSet seen (tyConName tc')) fuel tc'
+               _ -> Right ()
+
+    -- Check strict positivity of @root_tc@ on demand (including mutual
+    -- recursion and contravariant wrappers).
+    check_positivity_root :: Int -> TyCon -> Either LogicalSoundnessFailure ()
+    check_positivity_root fuel root_tc = do
+      let root_name = tyConName root_tc
+          ancestors = unitNameSet root_name
+          pos_seen0 = unitNameSet root_name
+      if isNewTyCon root_tc
+        then let (_, rhs) = newTyConRhs root_tc
+             in () <$ check_pos root_name ancestors pos_seen0 emptyNameSet False fuel rhs
+        else () <$ foldM (\seen dc ->
+                            foldM (\s sfty ->
+                                     check_pos root_name ancestors s emptyNameSet False fuel (scaledThing sfty))
+                                  seen (dataConOrigArgTys dc))
+                         pos_seen0 (tyConDataCons root_tc)
+
+    check_pos :: Name -> NameSet -> NameSet -> NameSet -> Bool -> Int -> Type
+              -> Either LogicalSoundnessFailure NameSet
+    check_pos root_name ancestors pos_seen neg_seen in_neg fuel ty0 = case view_type fuel ty0 of
+      TyVarTy _ -> Right pos_seen
+      TermVarTy _ -> Right pos_seen
+      LitTy _ -> Right pos_seen
+      CoercionTy _ -> Right pos_seen
+      CastTy t _ -> check_pos root_name ancestors pos_seen neg_seen in_neg fuel t
+      TermAppTy _ arg ->
+        if not in_neg && mentions_ancestors ancestors fuel arg
+          then Left (LogicalNonPositiveDatatype root_name)
+          else check_pos root_name ancestors pos_seen neg_seen in_neg fuel arg
+      ClassAppTy _ insts dict operand _ ->
+        foldM (\s t -> check_pos root_name ancestors s neg_seen in_neg fuel t)
+              pos_seen (insts ++ [dict, operand])
+      AppTy f a -> do
+        s1 <- check_pos root_name ancestors pos_seen neg_seen in_neg fuel f
+        if not in_neg && mentions_ancestors ancestors fuel a
+          then Left (LogicalNonPositiveDatatype root_name)
+          else check_pos root_name ancestors s1 neg_seen in_neg fuel a
+      FunTy _ _ _ arg res -> do
+        s1 <- check_pos root_name ancestors pos_seen neg_seen True fuel arg
+        check_pos root_name ancestors s1 neg_seen in_neg fuel res
+      DepFunTy _ b res -> do
+        s1 <- check_pos root_name ancestors pos_seen neg_seen True fuel (varType b)
+        check_pos root_name ancestors s1 neg_seen in_neg fuel res
+      DepDictTy b res -> do
+        s1 <- check_pos root_name ancestors pos_seen neg_seen True fuel (varType b)
+        check_pos root_name ancestors s1 neg_seen in_neg fuel res
+      ForAllTy _ (Bndr tv _) body -> do
+        s1 <- check_pos root_name ancestors pos_seen neg_seen True fuel (tyVarKind tv)
+        check_pos root_name ancestors s1 neg_seen in_neg fuel body
+      ExistsTy _ tv body -> do
+        s1 <- check_pos root_name ancestors pos_seen neg_seen True fuel (tyVarKind tv)
+        check_pos root_name ancestors s1 neg_seen in_neg fuel body
+      TyConApp tc args
+        | is_trusted_tc tc -> Left (LogicalTrustedDatatype (tyConName tc))
+        | in_neg -> do
+            if tyConName tc `elemNameSet` ancestors
+              then Left (LogicalNonPositiveDatatype (tyConName tc))
+              else do
+                s1 <- foldM (\s a -> check_pos root_name ancestors s neg_seen True fuel a) pos_seen args
+                if isAlgTyCon tc && not (isClassTyCon tc) && not (isTcTyCon tc)
+                   && not (tyConName tc `elemNameSet` neg_seen)
+                  then let neg_seen' = extendNameSet neg_seen (tyConName tc)
+                       in if isNewTyCon tc
+                            then check_pos root_name ancestors s1 neg_seen' True fuel (snd (newTyConRhs tc))
+                            else foldM (\s dc ->
+                                          foldM (\s' sfty ->
+                                                   check_pos root_name ancestors s' neg_seen' True fuel (scaledThing sfty))
+                                                s (dataConOrigArgTys dc))
+                                       s1 (tyConDataCons tc)
+                  else Right s1
+        | tyConName tc `elemNameSet` ancestors ->
+            -- Positive recursive occurrence: check arguments and reject any
+            -- ancestor passed into a contravariant parameter of tc.
+            foldM (\s (tv, arg) -> do
+                     if mentions_ancestors ancestors fuel arg && tyvar_occurs_negatively fuel tc tv
+                       then Left (LogicalNonPositiveDatatype (tyConName tc))
+                       else Right ()
+                     check_pos root_name ancestors s neg_seen False fuel arg)
+                  pos_seen (zip (tyConTyVars tc) args)
+        | isAlgTyCon tc, not (isClassTyCon tc), not (isTcTyCon tc) -> do
+            let arg_has_anc = any (mentions_ancestors ancestors fuel) args
+            if arg_has_anc
+              then do
+                let ancestors' = extendNameSet ancestors (tyConName tc)
+                if isNewTyCon tc
+                  then let (nt_tvs, rhs) = newTyConRhs tc
+                           rhs' = if nt_tvs `equalLength` args then substTyWith nt_tvs args rhs else rhs
+                       in check_pos root_name ancestors' pos_seen neg_seen False fuel rhs'
+                  else foldM (\s dc ->
+                                let univs = dataConUnivTyVars dc
+                                    ftys  = if univs `equalLength` args
+                                              then map scaledThing (dataConInstOrigArgTys dc args)
+                                              else map scaledThing (dataConOrigArgTys dc)
+                                in foldM (\s' fty -> check_pos root_name ancestors' s' neg_seen False fuel fty)
+                                         s ftys)
+                             pos_seen (tyConDataCons tc)
+              else do
+                s1 <- foldM (\s a -> check_pos root_name ancestors s neg_seen False fuel a) pos_seen args
+                if tyConName tc `elemNameSet` s1
+                  then Right s1
+                  else let s2 = extendNameSet s1 (tyConName tc)
+                           ancestors' = extendNameSet ancestors (tyConName tc)
+                       in if isNewTyCon tc
+                            then check_pos root_name ancestors' s2 neg_seen False fuel (snd (newTyConRhs tc))
+                            else foldM (\s dc ->
+                                          foldM (\s' sfty ->
+                                                   check_pos root_name ancestors' s' neg_seen False fuel (scaledThing sfty))
+                                                s (dataConOrigArgTys dc))
+                                       s2 (tyConDataCons tc)
+        | otherwise ->
+            foldM (\s a -> check_pos root_name ancestors s neg_seen False fuel a) pos_seen args
+
+    mentions_ancestors ancestors fuel ty0 = go fuel ty0
+      where
+        go f t = case view_type f t of
+          TyConApp tc args ->
+            tyConName tc `elemNameSet` ancestors || any (go f) args
+          AppTy a b -> go f a || go f b
+          TermAppTy _ a -> go f a
+          ClassAppTy _ insts dict op _ -> any (go f) (insts ++ [dict, op])
+          FunTy _ _ _ a b -> go f a || go f b
+          DepFunTy _ b r -> go f (varType b) || go f r
+          DepDictTy b r -> go f (varType b) || go f r
+          ForAllTy _ (Bndr tv _) b -> go f (tyVarKind tv) || go f b
+          ExistsTy _ tv b -> go f (tyVarKind tv) || go f b
+          CastTy x _ -> go f x
+          TyVarTy _ -> False
+          TermVarTy _ -> False
+          LitTy _ -> False
+          CoercionTy _ -> False
+
+    tyvar_occurs_negatively fuel tc tv =
+      if isNewTyCon tc
+        then occurs_neg False fuel (snd (newTyConRhs tc))
+        else any (\dc -> any (occurs_neg False fuel . scaledThing) (dataConOrigArgTys dc))
+                 (tyConDataCons tc)
+      where
+        occurs_neg neg f t = case view_type f t of
+          TyVarTy v -> neg && v == tv
+          TermVarTy _ -> False
+          LitTy _ -> False
+          CoercionTy _ -> False
+          CastTy x _ -> occurs_neg neg f x
+          AppTy a b -> occurs_neg neg f a || occurs_neg neg f b
+          TermAppTy _ a -> occurs_neg neg f a
+          ClassAppTy _ insts dict op _ -> any (occurs_neg neg f) (insts ++ [dict, op])
+          FunTy _ _ _ a b -> occurs_neg True f a || occurs_neg neg f b
+          DepFunTy _ b r -> occurs_neg True f (varType b) || occurs_neg neg f r
+          DepDictTy b r -> occurs_neg True f (varType b) || occurs_neg neg f r
+          ForAllTy _ (Bndr b _) r -> occurs_neg True f (tyVarKind b) || (b /= tv && occurs_neg neg f r)
+          ExistsTy _ b r -> occurs_neg True f (tyVarKind b) || (b /= tv && occurs_neg neg f r)
+          TyConApp _ args -> any (occurs_neg neg f) args
+
+    check_datacon_predicative checked fuel dc = do
+      mapM_ (\tv -> do
+               lk <- infer checked fuel (tyVarKind tv)
+               if lk <= logicalLevel0
+                 then Right ()
+                 else Left (LogicalUniverseViolation (tyVarKind tv)))
+            [tv | tv <- dataConExTyCoVars dc, not (isCoVar tv)]
+      mapM_ (\sfty -> do
+               let fty = scaledThing sfty
+               fl <- infer checked fuel fty
+               if fl <= logicalLevel0
+                 then Right ()
+                 else Left (LogicalUniverseViolation fty))
+            (dataConOrigArgTys dc)
 
 -- | Split a monomorphic function type over closed structural domains into its
 -- argument types and closed structural result type.
@@ -403,4 +803,37 @@ body of a nonrecursive published logical constructor function so optimization
 does not replace its published body with an alias or an unboxed worker call.
 Core Lint rechecks the same bodies independently across every Core pass
 without changing the runtime call or its lazy demand.
+-}
+
+{- Note [Logical sorts and universe stratification]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+Outside @-XLogicalTypes@, ordinary Haskell (%P) and @-XDependentTypes@ keep
+@Type :: Type@ unchanged with no universe levels and no syntax changes.
+
+Inside the logical fragment (%L) under @-XLogicalTypes@, type safety,
+erasure, and termination alone do not establish logical consistency (that
+@Void@ is uninhabited). Three static gates close the known paradoxes:
+
+1. Strict positivity and guarded newtypes: every datatype used in %L must be
+   strictly positive (no recursive occurrence to the left of an arrow,
+   directly, through mutual recursion, through a contravariant wrapper, or
+   under an abstract higher-order type variable) and every recursive newtype
+   must be guarded by a boxed data constructor.
+2. Unconditional totality and no TRUSTED assumptions: %L rejects any datatype
+   marked @TRUSTED@ (either locally in @tcg_trusted_tcs@ or imported with
+   @isAssumedTrustedTyCon@) and any binding whose totality relies on a
+   @TERMINATING@ or @TRUSTED@ pragma or a non-core plugin verdict.
+3. Variant A inferred predicative universe stratification: small strictly
+   positive predicative datatypes (such as @Bool@, @Nat@, @Maybe@, @Tree@,
+   and @Vec@) live at level L0. Rank-1 polymorphic signatures and
+   type-classifying kinds over L0 (such as @forall (a :: Type). a -> a@ and
+   @Nat -> Type@) live at L1. The checker rejects @Type :: Type@ self-typing,
+   impredicative datatype constructors (existential or higher-rank
+   @forall (a :: Type)@ inside a @Type@-kinded datatype), and impredicative
+   instantiation of L0 parameters with L1+ types (closing Hurkens' paradox).
+
+Declarations imported from ordinary (non-@-XLogicalTypes@) modules are
+level-checked and positivity-checked on demand when they cross into %L, so
+@base@ and @dependent-base@ remain usable without edits while failing closed
+on non-positive, @TRUSTED@, or impredicative declarations.
 -}

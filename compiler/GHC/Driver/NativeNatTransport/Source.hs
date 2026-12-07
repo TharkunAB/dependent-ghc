@@ -15,10 +15,13 @@ import Control.Monad.IO.Class (liftIO)
 import Data.IORef (IORef, newIORef, readIORef, writeIORef)
 import qualified Data.List.NonEmpty as NE
 import Data.Maybe (isJust, mapMaybe)
+import GHC.Core.FamInstEnv (reduceTyFamApp_maybe)
+import GHC.Core.Reduction (reductionReducedType)
+import GHC.Core.Termination (LogicalSoundnessFailure(..), checkLogicalTypePredicative)
 import GHC.Core.TyCo.Rep (Type)
 import GHC.Data.Bag (emptyBag)
 import GHC.Driver.Config.Diagnostic (initDiagOpts, initPrintConfig)
-import GHC.Driver.Env (HscEnv(hsc_logger, hsc_plugins), hscSetActiveUnitId, hscSetFlags)
+import GHC.Driver.Env (HscEnv(hsc_logger, hsc_plugins), hscEPS, hscSetActiveUnitId, hscSetFlags)
 import GHC.Driver.Errors (printOrThrowDiagnostics)
 import GHC.Driver.Main.Passes (hscParse, hscTypecheckRenameWithDiagnostics)
 import GHC.Driver.NativeNatTransport.Proof (CheckedBoxedProof, branchingInductionShape, checkReflectedProof,
@@ -49,6 +52,7 @@ import GHC.Types.Totality (TotalityInfo(..), TotalityProvenance(..), TotalityVer
 import GHC.Types.TyThing (TyThing(AnId))
 import GHC.Types.TypeEnv (extendTypeEnv)
 import GHC.Types.Var (varType)
+import GHC.Unit.External (eps_fam_inst_env)
 import GHC.Unit.Module (moduleUnit, toUnitId)
 import GHC.Unit.Module.Location (ml_hs_file)
 import GHC.Unit.Module.ModSummary (ModSummary, ms_hsc_src, ms_hs_hash, ms_hspp_opts, ms_location, ms_mod)
@@ -88,6 +92,8 @@ checkNativeDefinition env summary = do
   parsed <- hscParse source_env summary
   case unLoc (hpm_module parsed) of
     HsModule _ (Just _) (Just _) _ decls
+      | any isAssumedTotalDecl decls ->
+          reject "checked native logical proof cannot rely on TERMINATING or TRUSTED pragmas"
       | all allowed decls -> pure ()
     _ -> reject "expected a named module with one transport and one retained proof"
   binding <- newIORef Nothing
@@ -108,15 +114,47 @@ checkNativeDefinition env summary = do
           ordinary = filter (/= transport_name) exports
       unless (transport_name `elem` exports && all (`elem` (proof : helpers)) ordinary) $
         reject "export the transport and only its local proof or helper"
+      when (isJust (tcg_module_trusted tc)) $
+        reject "checked native logical transport cannot be declared in a TRUSTED module"
+      terminating <- readIORef (tcg_terminating tc)
+      trusted_ids <- readIORef (tcg_trusted tc)
+      trusted_tcs <- readIORef (tcg_trusted_tcs tc)
+      let checked_names =
+            if isBranchingBoxed boxed_result (idType transport)
+              then proof : helpers
+              else [proof]
+      when (any (\n -> n `elemNameSet` terminating || n `elemNameSet` trusted_ids)
+                (transport_name : checked_names)) $
+        reject "checked native logical proof cannot rely on TERMINATING or TRUSTED pragmas"
+      eps <- hscEPS source_env
+      let fam_envs = (eps_fam_inst_env eps, tcg_fam_inst_env tc)
+          expand_fam fam args = reductionReducedType <$> reduceTyFamApp_maybe fam_envs Nominal fam args
+      case checkLogicalTypePredicative expand_fam trusted_tcs (idType transport) of
+        Right _ -> pure ()
+        Left (LogicalNonPositiveDatatype _) ->
+          reject "checked native logical transport cannot use a non-strictly-positive datatype"
+        Left (LogicalTrustedDatatype _) ->
+          reject "checked native logical transport cannot rely on a TRUSTED datatype"
+        Left (LogicalAssumedTotalBinding _) ->
+          reject "checked native logical transport cannot rely on a TERMINATING or TRUSTED binding"
+        Left (LogicalUniverseViolation _) ->
+          reject "checked native logical transport violates predicative universe stratification"
       boxed <- either reject pure (checkReflectedProof transport proof helpers boxed_result tc)
-      -- The recursive-field check certifies the induction calls. Check the
-      -- totality of auxiliary calls and their value operands before erasure.
-      when (not (null helpers) && isBranchingBoxed boxed_result (idType transport)) $ do
-        let totality_env = hscSetFlags (gopt_set flags Opt_WriteTotality) source_env
-        (_, verdicts) <- checkModuleTotality totality_env tc Nothing
-        let total n = lookupNameEnv verdicts n == Just (TotalityFun (VerdictTotal CoreTotalityProv))
-        unless (all total (proof : helpers)) $
-          reject "branching proof and its calls must pass the built-in totality check"
+      -- Require strictly assumption-free unconditional built-in totality for
+      -- the retained induction proof (and branching auxiliary helpers) before
+      -- erasure. See Note [Logical sorts and universe stratification] in GHC.Core.Termination.
+      let totality_env = hscSetFlags (gopt_set flags Opt_WriteTotality) source_env
+      (_, verdicts) <- checkModuleTotality totality_env tc Nothing
+      let total n = case lookupNameEnv verdicts n of
+            Just (TotalityFun (VerdictTotal CoreTotalityProv)) -> True
+            _ -> False
+          totality_msg
+            | isBranchingBoxed boxed_result (idType transport) =
+                "branching proof and its calls must pass the built-in totality check without TERMINATING or TRUSTED assumptions"
+            | otherwise =
+                "checked proof and its calls must pass the built-in totality check without TERMINATING or TRUSTED assumptions"
+      unless (all total checked_names) $
+        reject totality_msg
       current <- getFileHash source
       unless (current == ms_hs_hash summary) $ reject "source changed during checking"
       -- The checked binding captures no other top-level values. Compile
@@ -126,6 +164,10 @@ checkNativeDefinition env summary = do
         [] -> CheckedNativeDefinition summary (tc { tcg_binds = [], tcg_ev_binds = emptyBag }) Nothing boxed
     Nothing -> reject "expected a checked source definition"
   where
+    isAssumedTotalDecl (L _ (SigD _ TerminatingSig{})) = True
+    isAssumedTotalDecl (L _ (SigD _ TrustedSig{}))     = True
+    isAssumedTotalDecl _                               = False
+
     allowed (L _ (SigD _ TypeSig{})) = True
     allowed (L _ (ValD _ FunBind{})) = True
     allowed _ = False

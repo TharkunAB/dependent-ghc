@@ -149,6 +149,7 @@ import GHC.Tc.Utils.Instantiate ( tcInstInvisibleTyBinders, tcInstInvisibleTyCoB
 import GHC.Tc.Zonk.TcType
 
 import GHC.Core.Reduction (Reduction(..), reductionCoercion, reductionReducedType)
+import GHC.Core.Termination (LogicalSoundnessFailure(..), checkLogicalDomainType, checkLogicalTypePredicative)
 import GHC.Core.Coercion (coercionKind, emptyLiftingContext,
                           extendLiftingContextAndInScope, hasCoercionHole, liftCoSubst,
                           mkGReflRightMCo, mkNomReflCo, mkTransCo, mkTyConAppCo,
@@ -1361,6 +1362,7 @@ tcCheckRetainedType allow_function witness_skol = go
                    ; domain_ty <- tcRetainedBinderDomain valid_domain mode domain
                    -- See Note [Visible logical retained arguments].
                    ; when (term == LogicalMode) $ setSrcSpanA term_loc $ do
+                       tcCheckLogicalDomainType (TcRnLogicalArrowRestriction . LogicalArrowSoundness) domain_ty
                        unless (visible && bndr_mult `tcEqType` ManyTy &&
                                isNativeClosedIndexType domain_ty) $
                          failWithTc TcRnLogicalModifierUnavailable
@@ -4473,11 +4475,44 @@ tc_fun_type_x check type_level_ma mode mult ty1 ty2 exp_kind = case mode_tyki mo
                       (tcMkVisFunTy ma (fromMaybe manyDataConTy mult') ty1' ty2')
                       liftedTypeKind exp_kind }
 
+-- | Check that a logical domain type satisfies strict positivity, has no
+-- TRUSTED datatype dependencies, and obeys Variant A predicative universe
+-- stratification.
+-- See Note [Logical sorts and universe stratification] in GHC.Core.Termination.
+tcCheckLogicalDomainType :: (LogicalSoundnessFailure -> TcRnMessage) -> TcType -> TcM ()
+tcCheckLogicalDomainType mk_err ty = do
+  gbl_env <- getGblEnv
+  trusted_tcs <- readTcRef (tcg_trusted_tcs gbl_env)
+  fam_envs <- tcGetFamInstEnvs
+  let expand_fam tc args = reductionReducedType <$> reduceTyFamApp_maybe fam_envs Nominal tc args
+  case checkLogicalDomainType expand_fam trusted_tcs ty of
+    Right ()     -> pure ()
+    Left failure -> failWithTc (mk_err failure)
+
+-- | Check that a logical arrow result type satisfies strict positivity,
+-- has no TRUSTED datatype dependencies, and obeys Variant A predicative
+-- universe stratification (rejecting bare Type/Constraint sorts while
+-- allowing Rank-1 L1 signatures to be checked by the arrow shape gate).
+-- See Note [Logical sorts and universe stratification] in GHC.Core.Termination.
+tcCheckLogicalResultType :: (LogicalSoundnessFailure -> TcRnMessage) -> TcType -> TcM ()
+tcCheckLogicalResultType mk_err ty = do
+  gbl_env <- getGblEnv
+  trusted_tcs <- readTcRef (tcg_trusted_tcs gbl_env)
+  fam_envs <- tcGetFamInstEnvs
+  let expand_fam tc args = reductionReducedType <$> reduceTyFamApp_maybe fam_envs Nominal tc args
+  if isTYPEorCONSTRAINT (coreFullView ty)
+    then failWithTc (mk_err (LogicalUniverseViolation ty))
+    else case checkLogicalTypePredicative expand_fam trusted_tcs ty of
+           Right _      -> pure ()
+           Left failure -> failWithTc (mk_err failure)
+
 -- | Construct an ordinary source arrow with a closed logical argument.
 tcLogicalArrow :: TcType -> TcType -> Mult -> Matchability -> TcM TcType
 tcLogicalArrow arg res mult ma = do
   (arg', res', mult', ma') <- liftZonkM $
     (,,,) <$> zonkTcType arg <*> zonkTcType res <*> zonkTcType mult <*> zonkTcType ma
+  tcCheckLogicalDomainType (TcRnLogicalArrowRestriction . LogicalArrowSoundness) arg'
+  tcCheckLogicalResultType (TcRnLogicalArrowRestriction . LogicalArrowSoundness) res'
   -- The result check limits the source types. It provides no logical evidence.
   unless (isNativeClosedIndexType arg' && isNativeClosedIndexType res'
           && mult' `tcEqType` manyDataConTy && ma' `tcEqType` unmatchableDataConTy) $
@@ -13148,6 +13183,7 @@ bindExplicitTKBndrsX skol_mode@(SM { sm_parent = check_parent, sm_kind = ctxt_ki
                                                   Opt_DeferOutOfScopeVariables]
                   ; when deferred $
                       failWithTc (TcRnErasedLogicalModifierUnavailable ErasedLogicalDeferredErrors)
+                  ; tcCheckLogicalDomainType (TcRnErasedLogicalModifierUnavailable . ErasedLogicalSoundness) domain
                   ; unless (isNativeClosedIndexType domain) $
                       failWithTc (TcRnErasedLogicalModifierUnavailable ErasedLogicalDomain)
                   ; pure (setVarTermMode LogicalMode tv0) }

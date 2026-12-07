@@ -38,7 +38,7 @@ import GHC.Core.OpenWhnf ( EvalFailure(UnsupportedCore) )
 import GHC.Float ( castWord32ToFloat, castWord64ToDouble )
 import GHC.Builtin.WiredIn.Types ( integerINDataCon, integerIPDataCon, integerISDataCon, listTyCon, naturalTy )
 import GHC.Platform ( Platform )
-import GHC.Tc.Gen.SourceTable ( tcLookupSourceTableId, sourceTableOccurrence, recordSourceMethodUse, recordSourceLiteralUse, recordUnfoldedSourceUses, lookupBootModuleIdMaybe, currentImportedId, visibleSourceMethodRules, unloadedSourceRuleHeads, recordCommittedHomeRules )
+import GHC.Tc.Gen.SourceTable ( tcLookupSourceTableId, sourceTableOccurrence, sourceTableOwner, recordSourceMethodUse, recordSourceLiteralUse, recordUnfoldedSourceUses, lookupBootModuleIdMaybe, currentImportedId, visibleSourceMethodRules, unloadedSourceRuleHeads, recordCommittedHomeRules )
 import GHC.Tc.Gen.Sig ( isCompleteHsSig )
 import GHC.Tc.Errors.Types
 import GHC.Tc.Errors.Ppr
@@ -81,7 +81,7 @@ import GHC.Core.Make ( mkCharExpr, mkCoreTup, mkIfThenElse, mkIntegerExpr, mkNat
 import GHC.Core.Multiplicity ( mkMultMul )
 import GHC.Core.Reduction ( Reduction(..), mkReduction )
 import GHC.Core.Rules ( getRules )
-import GHC.Core.Termination ( isFiniteLogicalArgument, isFiniteLogicalArgumentWith, isFiniteLogicalFunctionBody, isFiniteLogicalIndex, logicalConstructorFnSig_maybe )
+import GHC.Core.Termination ( LogicalSoundnessFailure(..), checkLogicalDomainType, isFiniteLogicalArgument, isFiniteLogicalArgumentWith, isFiniteLogicalFunctionBody, isFiniteLogicalIndex, logicalConstructorFnSig_maybe, totalityInfoAssumesPragmas )
 import GHC.Core.Utils ( applyTypeToArgs, exprType, isVacuousRetainedBinder )
 import GHC.Core.FVs ( exprFreeVars, exprFreeVarsList, exprSomeFreeVarsList )
 import GHC.Core.InstEnv ( ClsInst(is_tys), classNameInstances, lookupUniqueInstEnv, instanceDFunId )
@@ -109,9 +109,9 @@ import GHC.Types.Basic ( LeftOrRight(..), pickLR, RecFlag(NonRecursive), TypeOrK
                        , Origin(Generated), GenReason(OtherExpansion), DoPmc(SkipPmc) )
 import GHC.Types.TypeEnv ( lookupTypeEnv )
 import GHC.Types.Var
-import GHC.Types.Id ( idDetails, idInlinePragma, idName, idType, isDataConWorkId, isDataConWorkId_maybe, isDataConWrapId, isDataConWrapId_maybe, isFCallId, isPrimOpId, isRecordSelector, isWithheldBodyId, mkLocalId, isClassOpId_maybe, isDFunId, realIdUnfolding, recordSelectorTyCon_maybe, setInlinePragma, sourceTableId_maybe, sourceMethodTarget_maybe, sourceLiteralCons_maybe )
+import GHC.Types.Id ( idDetails, idInfo, idInlinePragma, idName, idType, isDataConWorkId, isDataConWorkId_maybe, isDataConWrapId, isDataConWrapId_maybe, isFCallId, isPrimOpId, isRecordSelector, isWithheldBodyId, mkLocalId, isClassOpId_maybe, isDFunId, realIdUnfolding, recordSelectorTyCon_maybe, setInlinePragma, sourceTableId_maybe, sourceMethodTarget_maybe, sourceLiteralCons_maybe )
 import GHC.Types.InlinePragma ( isNeverActive, isOpaquePragma, neverInlinePragma )
-import GHC.Types.Id.Info ( IdDetails(UninterpTableId, VanillaId, WithheldBodyId), RecSelParent(RecSelData) )
+import GHC.Types.Id.Info ( IdDetails(UninterpTableId, VanillaId, WithheldBodyId), RecSelParent(RecSelData), totalityInfo )
 import GHC.Types.FieldLabel ( FieldLabel(flSelector) )
 import GHC.Types.Var.Set ( VarSet, IdSet, elemVarSet, emptyVarSet, extendVarSet, intersectVarSet, isEmptyVarSet, lookupVarSet, mkVarSet, nonDetVarSetElems, sizeVarSet, unionVarSet, unitVarSet
                          , emptyDVarSet, isEmptyDVarSet, elemDVarSet, unionDVarSet, dVarSetElems )
@@ -122,6 +122,7 @@ import GHC.Unit.Types ( isInteractiveModule )
 import GHC.Types.Name.Env
 import GHC.Types.Name.Set ( NameSet, elemNameSet, emptyNameSet, extendNameSet, extendNameSetList, mkNameSet, unionNameSet )
 import GHC.Types.Unique ( getKey )
+import GHC.Types.Unique.Set ( nonDetEltsUniqSet )
 import GHC.Types.Name.Reader
 import GHC.Types.SrcLoc
 import GHC.Types.SourceText ( SourceText(NoSourceText) )
@@ -583,6 +584,7 @@ tcReflectEq original args result_ty = do
     _ -> reject ReflectEqSaturation
   outer <- getLclEnv
   (lhs, rhs, co) <- setLclEnv outer $ check_in emptyNameEnv witness
+  check_reflect_soundness lhs rhs co
   given <- newEvVar (mkNomEqPred lhs rhs)
   (ev_binds, checked) <- checkConstraints (SigTypeSkol GenSigCtxt) [] [given] $
     setSrcSpanA (getLoc body) $ tcPolyExpr (unLoc body) result_ty
@@ -597,6 +599,42 @@ tcReflectEq original args result_ty = do
   where
     reject :: ReflectEqProblem -> TcM a
     reject = failWithTc . TcRnReflectEq
+
+    -- Reject TRUSTED/non-positive datatypes, Type :: Type / impredicative
+    -- endpoints, and TERMINATING/TRUSTED source-table equations in reflectEq.
+    -- See Note [Logical sorts and universe stratification] in GHC.Core.Termination.
+    check_reflect_soundness lhs rhs co = do
+      gbl_env <- getGblEnv
+      trusted_tcs <- readTcRef (tcg_trusted_tcs gbl_env)
+      terminating <- readTcRef (tcg_terminating gbl_env)
+      trusted_ids <- readTcRef (tcg_trusted gbl_env)
+      partial_ids <- readTcRef (tcg_partial gbl_env)
+      fam_envs <- tcGetFamInstEnvs
+      let expand_fam tc fs = reductionReducedType <$> reduceTyFamApp_maybe fam_envs Nominal tc fs
+          this_mod = tcg_semantic_mod gbl_env
+          mod_trusted = isJust (tcg_module_trusted gbl_env)
+      forM_ [lhs, rhs] $ \ep ->
+        case checkLogicalDomainType expand_fam trusted_tcs ep of
+          Right ()     -> pure ()
+          Left failure -> reject (ReflectEqSoundness failure)
+      let tcs = nonDetEltsUniqSet (tyConsOfTypes [lhs, rhs, mkCoercionTy co])
+      forM_ tcs $ \tc ->
+        case (sourceTableTermOcc (nameOccName (tyConName tc)), nameModule_maybe (tyConName tc)) of
+          (Just term_occ, Just mod) -> do
+            if mod == this_mod
+              then do
+                nm <- lookupOrig mod term_occ
+                when (nm `elemNameSet` terminating
+                      || nm `elemNameSet` trusted_ids
+                      || (mod_trusted && not (nm `elemNameSet` partial_ids))) $
+                  reject (ReflectEqSoundness (LogicalAssumedTotalBinding nm))
+              else do
+                mb_owner <- sourceTableOwner tc
+                case mb_owner of
+                  Just owner | totalityInfoAssumesPragmas (totalityInfo (idInfo owner)) ->
+                    reject (ReflectEqSoundness (LogicalAssumedTotalBinding (idName owner)))
+                  _ -> pure ()
+          _ -> pure ()
 
     paren (EWrap EPar{}) = True
     paren _ = False
@@ -6376,8 +6414,11 @@ checkLogicalSourceArgument ordinary_arrow dom arg = setSrcSpanA (getLoc arg) $ d
   when deferred $ failWithTc (TcRnLogicalArrowRestriction LogicalArrowDeferredErrors)
   gbl_env <- getGblEnv
   lcl <- getLclEnvTypeEnv <$> getLclEnv
+  trusted_tcs <- readTcRef (tcg_trusted_tcs gbl_env)
+  fam_envs <- tcGetFamInstEnvs
   used_ref <- newTcRef ([] :: [(SrcSpan, Id, Core.CoreExpr, [(Id, Core.CoreExpr)])])
   let this_mod = tcg_semantic_mod gbl_env
+      expand_fam tc fs = reductionReducedType <$> reduceTyFamApp_maybe fam_envs Nominal tc fs
       wrapProviderCafs fun body0 = case nameModule_maybe (idName fun) of
         Nothing -> pure (body0, [])
         Just prov_mod -> do
@@ -6391,6 +6432,7 @@ checkLogicalSourceArgument ordinary_arrow dom arg = setSrcSpanA (getLoc arg) $ d
                 , nameModule_maybe (idName v) == Just prov_mod
                 , not (isWithheldBodyId v)
                 , not (isOpaquePragma (idInlinePragma v))
+                , not (totalityInfoAssumesPragmas (totalityInfo (idInfo v)))
                 , isNativeClosedIndexType (idType v)
                 ]
               collect _ done [] = pure done
@@ -6432,7 +6474,15 @@ checkLogicalSourceArgument ordinary_arrow dom arg = setSrcSpanA (getLoc arg) $ d
                    && not (isPrimOpId fun)
                    && not (isWithheldBodyId fun)
                    && not (isOpaquePragma (idInlinePragma fun)))
+            when (totalityInfoAssumesPragmas (totalityInfo (idInfo fun))) $
+              liftMaybeT $ failWithTc $
+                TcRnLogicalArrowRestriction (LogicalArrowSoundness (LogicalAssumedTotalBinding (idName fun)))
             (domains, res_ty) <- MaybeT (pure (logicalConstructorFnSig_maybe (idType fun)))
+            forM_ (res_ty : domains) $ \d ->
+              case checkLogicalDomainType expand_fam trusted_tcs d of
+                Right ()     -> pure ()
+                Left failure -> liftMaybeT $ failWithTc $
+                  TcRnLogicalArrowRestriction (LogicalArrowSoundness failure)
             pure (fun, domains, res_ty)
         | otherwise = mzero
 
