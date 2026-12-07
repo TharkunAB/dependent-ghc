@@ -32,7 +32,7 @@ decisions. Entry E3 there (syntactic unification) also has status Partial.
 | L15 | Closed evaluation and imported tables | Open |
 | L16 | Retained arguments | Open |
 | L17 | Compiler options and backends | Open |
-| L18 | Template Haskell | Open |
+| L18 | Template Haskell | Implemented |
 | L19 | Existential types | Open |
 | L20 | Visible `forall` in pattern synonyms | Implemented |
 | L21 | Boot and signature files | Open |
@@ -558,21 +558,50 @@ decisions. Entry E3 there (syntactic unification) also has status Partial.
 
 ## L18. Template Haskell
 
-- **Limit:**
-  - A typed quotation cannot contain a `foreach` signature. In a quotation,
-    a dependent `case` does not refine, and constructor equations with later
-    retained arguments are rejected. An untyped quotation cannot contain a
-    constructor pattern in a type `let`.
-  - `reify` succeeds for a retained constructor with a strict or unpacked
-    field. But `reify 'MkT` returns a `DataConI` in which a `foreach` binder
-    is an ordinary arrow, while `reify ''T` shows the `foreach`. The
-    `DataConI` type loses the binder. A retained type that contains a scoped
-    dictionary or a term application has not been probed.
-  - Template Haskell has no representation for a class method header, or
-    for a modifier other than an arrow modifier.
-- **Where:** `GHC.Tc.Gen.Splice`, `GHC.Rename.HsType` and
-  `GHC.Tc.Errors.Ppr` (`RetainedStaging`).
-- **Status:** Open.
+- **Former limit:**
+  - Typed quotations rejected `foreach` signatures, dependent `case` did not
+    refine in quotations, constructor equations with later retained arguments
+    rejected quotations, and untyped quotations rejected constructor patterns
+    in `type let`.
+  - `reify 'MkT` lost `ForEachT` binders on vacuous retained fields in
+    `DataConI`, and `reify` rejected types containing scoped dictionaries
+    (`ClassAppTy`) or unprobed term applications.
+  - Template Haskell had no AST representation for `-XClassMethodHeaders` or
+    for `-XModifiers` outside function arrows.
+- **Resolution:**
+  - **Quotations:** Typed and untyped quotations support `foreach` signatures,
+    dependent `case` refinement, constructor equations with later retained
+    arguments (via lexical aliasing through `tcExtendIdEnv2`, leaving quotation
+    ASTs intact), and constructor patterns in `type let`.
+  - **Reification:** `reify 'MkT` and `reifyType 'MkT` walk
+    `dataConRepArgBinders` (`reifyDataConWrapType`) to preserve `ForEachT`
+    binders, including vacuous, strict, and unpacked fields.
+    `reifyTypeInScopeWith` tracks in-scope retained terms, scoped dictionaries
+    (`DepDictTy`), and class predicates so `ClassAppTy`, `TermAppTy`, opaque
+    `TermVarTy`, and `T:f`/`U:f` applications reify to source syntax and splice
+    back cleanly.
+  - **Class method headers and general modifiers:** Backwards-compatible
+    wrapper constructors `ClassMethodHeaderD` (`classMethodHeaderD`),
+    `ModifiedD` (`modifiedD`), `ModifiedC` (`modifiedC`), and `ModifiedP`
+    (`modifiedP`) support quoting, splicing (`GHC-50908` and `GHC-50909` on
+    malformed wrappers), pretty-printing, `Lift`, `Data`, and `reifyClass`
+    (including `DefaultSigD` and kind variables exposed by `reifyTyConBinders`).
+    No interface format change is required.
+- **Remaining boundary:** Genuine cross-stage retained index captures inside
+  quotations and splices remain rejected with `RetainedStaging`
+  (test `ThCrossStageIndexFail`). Reification of first-class existential types
+  (`ExistsTy`), strict fields after a constructor telescope
+  (`StrictFieldAfterTelescope`), and multiple modifiers on a single function
+  arrow remain unsupported in Template Haskell.
+- **Where:** `GHC.Internal.TH.Syntax`, `GHC.HsToCore.Quote`, `GHC.ThToHs`,
+  `GHC.Tc.Gen.Splice`, `GHC.Tc.Gen.Match`, `GHC.Tc.Gen.HsType`, and
+  `GHC.Tc.Validity`.
+- **Status:** Implemented (tests `ReifyDataConForEach`, `NativeTHForEach`,
+  `ThTypedQuotePlumbing`, `NativeTypeLetQuote`, `ThReifyRetainedApps`,
+  `ThReifyRetainedAppsO2`, `ThRetainedConQuote`, `ThRetainedConQuoteO2`,
+  `ThCrossStageIndexFail`, `ThClassMethodHeaders`, `ThClassMethodHeadersO2`,
+  `ThModifiers`, `ThModifiersO2`, `ThBadClassMethodHeaderFail`, and
+  `ThBadModifiedDeclFail`).
 
 ## L19. Existential types
 
