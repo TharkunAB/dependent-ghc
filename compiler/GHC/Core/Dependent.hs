@@ -441,7 +441,7 @@ rejectNative context found =
 -- | Inspect expression annotations. Pipeline selection also checks the source
 -- tag of imported unfoldings. The tag is available before the template.
 scanExpr :: CoreExpr -> NativeScan
-scanExpr (Var v) = scanAnnotations v <> NativeScan (\s ->
+scanExpr (Var v) = scanVarKind v <> NativeScan (\s ->
     ScanRes (case scanPurpose s of
       DetectNative -> scanMetadata s == AllMetadata && isGlobalId v
                       && isRetainedUserUnfolding (realIdUnfolding v)
@@ -482,7 +482,7 @@ scanAltCon (DataAlt con) = scanType (dataConRepType con)
 
 -- | Inspect annotations on breakpoint variables.
 scanTick :: CoreTickish -> NativeScan
-scanTick (Breakpoint _ _ ids) = scanList scanAnnotations ids
+scanTick (Breakpoint _ _ ids) = scanList scanVarKind ids
 scanTick _ = mempty
 
 -- | Inspect a variable's type and multiplicity.
@@ -492,7 +492,7 @@ scanAnnotations v = scanType (varType v) <> maybe mempty scanType (varMultMaybe 
 -- | Inspect bound-identifier metadata once per identifier.
 scanBinder :: Var -> NativeScan
 scanBinder v =
-    scanAnnotations v
+    scanVarKind v
         <> NativeScan
             ( \s ->
                 let seen = scannedMetadata s

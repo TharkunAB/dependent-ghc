@@ -15,8 +15,9 @@ module GHC.Tc.Gen.OpenTypeEval
 
 import GHC.Prelude
 
+import qualified Data.Map.Strict as Map
 import qualified Data.Set as Set
-import Control.Monad (foldM, guard)
+import Control.Monad (foldM, guard, when)
 import Data.List (elemIndex, sortBy)
 import Control.Monad.Trans.Class (lift)
 import Control.Monad.Trans.Except (runExceptT, throwE)
@@ -59,12 +60,13 @@ import GHC.IfaceToCore (tcIfaceExpr, tcIfaceGlobal)
 import GHC.Rename.Env (DeprecationWarnings(NoDeprecationWarnings), addUsedGREs)
 import GHC.Tc.Gen.SourceTable (groundFirstHead, isImportedTableWithoutEquations,
                                readCachedTypeEvalBodies, sameTemplateType, sourceTableCoreTemplate)
-import GHC.Tc.Types (IfL, TypeEvalResult(..), TypeEvalStep)
+import GHC.Tc.Types (IfL, SourceCheckState(..), TypeEvalResult(..), TypeEvalStep)
 import GHC.Tc.Types.Constraint (ExpectedSourceDFun(..))
 import GHC.Tc.Utils.Env (tcGetInstEnvs, tcLookupGlobal)
 import GHC.Tc.Utils.Monad (TcM, getGblEnv, getTopEnv, initIfaceLcl, initIfaceTcRn,
                            liftIO, liftZonkM, mkTypeEvalCtx, newTcRef, newUnique, readTcRef, tcg_imports,
-                           tcg_rdr_env, tcg_semantic_mod, tcg_local_open_defs, tcg_local_open_owners,
+                           tcg_mod, tcg_rdr_env, tcg_semantic_mod, tcg_local_open_defs,
+                           tcg_local_open_owners, tcg_source_check,
                            traceTc, tryTcDiscardingErrs, updTcRef)
 import GHC.Tc.Utils.TcType (TcTyVarDetails(SkolemTv), isMetaTyVar, isTyFamFree, noFreeVarsOfType, tcEqType, tcSplitDFunTy, tcSplitSigmaTy)
 import GHC.Tc.Zonk.TcType (zonkCo, zonkTcType)
@@ -738,10 +740,31 @@ readOpenDefinition :: Id -> TcM (Either DefinitionFailure CoreExpr)
 readOpenDefinition identifier = do
   tcgEnv <- getGblEnv
   let this_mod = tcg_semantic_mod tcgEnv
+      can_cache = not (isInteractiveModule (tcg_mod tcgEnv))
+                  && isGlobalId identifier
+                  && nameModule_maybe (idName identifier) /= Just this_mod
   if isWithheldBodyId identifier
      || maybe False (isImportedTableWithoutEquations this_mod) (sourceTableId_maybe identifier)
     then pure (Left MissingTemplate)
     else do
+      cached <- if can_cache
+                  then (\s -> lookupVarEnv (scs_open_eval_defs s) identifier)
+                         <$> readTcRef (tcg_source_check tcgEnv)
+                  else pure Nothing
+      case cached of
+        Just body -> pure (Right body)
+        Nothing -> do
+          res <- readOpenDefinitionUncached identifier
+          case res of
+            Right body | can_cache ->
+              updTcRef (tcg_source_check tcgEnv) $ \s ->
+                let !defs' = extendVarEnv (scs_open_eval_defs s) identifier body
+                in s { scs_open_eval_defs = defs' }
+            _ -> pure ()
+          pure res
+
+readOpenDefinitionUncached :: Id -> TcM (Either DefinitionFailure CoreExpr)
+readOpenDefinitionUncached identifier = do
       hscEnv <- getTopEnv
       info <- readOpenIdInfo identifier
       let fallback = do
@@ -846,21 +869,40 @@ readOpenIdInfo identifier = do
         , not (isInteractiveModule mod)
         , (installed, Nothing) <- getModuleInstantiation mod
         , not (isBootImport tcgEnv installed) -> do
-            readResult <- liftIO (openDefinitionIface hscEnv mod installed)
+            let can_cache = not (isInteractiveModule (tcg_mod tcgEnv))
+            cached <- if can_cache
+                        then Map.lookup mod . scs_open_eval_ifaces <$> readTcRef (tcg_source_check tcgEnv)
+                        else pure Nothing
+            readResult <- case cached of
+              Just entry -> pure (Right entry)
+              Nothing -> do
+                loaded <- liftIO (openDefinitionIface hscEnv mod installed)
+                case loaded of
+                  Left failure -> pure (Left failure)
+                  Right iface
+                    | isHsBootOrSig (mi_hsc_src iface) -> pure (Left UnavailableModule)
+                    | otherwise -> do
+                        let !decl_env = indexIfaceIdDecls iface
+                            entry = (iface, decl_env)
+                        when can_cache $
+                          updTcRef (tcg_source_check tcgEnv) $ \s ->
+                            s { scs_open_eval_ifaces = Map.insert mod entry (scs_open_eval_ifaces s) }
+                        pure (Right entry)
             case readResult of
               Left failure -> pure (Left failure)
-              Right iface
-                | isHsBootOrSig (mi_hsc_src iface) -> pure (Left UnavailableModule)
-                | otherwise ->
-                    case [ (dets, info)
-                         | (_, IfaceId { ifName = name, ifIdDetails = dets, ifIdInfo = info }) <- mi_decls iface
-                         , name == requested
-                         ] of
-                      [(dets, info)]
-                        | not (is_withheld_dets dets) -> pure (Right (iface, info))
-                      _ -> pure (Left MissingTemplate)
+              Right (iface, decl_env) ->
+                case lookupNameEnv decl_env requested of
+                  Just [(dets, info)]
+                    | not (is_withheld_dets dets) -> pure (Right (iface, info))
+                  _ -> pure (Left MissingTemplate)
       _ -> pure (Left UnavailableModule)
   where
+    indexIfaceIdDecls iface =
+      foldl' add_decl emptyNameEnv (mi_decls iface)
+      where
+        add_decl acc (_, IfaceId { ifName = name, ifIdDetails = dets, ifIdInfo = info }) =
+          extendNameEnv_C (++) acc name [(dets, info)]
+        add_decl acc _ = acc
     is_withheld_dets IfWithheldBodyId           = True
     is_withheld_dets (IfUninterpTableId _ True) = True
     is_withheld_dets _                          = False

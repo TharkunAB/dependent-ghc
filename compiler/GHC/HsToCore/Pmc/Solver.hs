@@ -1964,23 +1964,37 @@ varNeedsTesting old_ty_st MkNabla{nabla_ty_st = new_ty_st} vi
   , Just (_, _, ret_ids) <- ty_st_ret_equiv new_ty_st
   , anyFreeVarsOfType (`elemVarSet` ret_ids) (idType (vi_id vi))
   = pure True
-  -- When neither TyState carries canonical type/family equalities and the
-  -- variable type is a type-family-free algebraic application with no affected
-  -- runtime Ids, pmTopNormaliseType produces the same result in both states.
-  | let vi_ty = idType (vi_id vi)
-        no_can_eqs st =
-          let ic = inert_cans (ty_st_inert st)
-          in isEmptyDVarEnv (inert_eqs ic)
-             && foldFunEqs (\_ _ -> False) (inert_funeqs ic) True
-  , no_can_eqs old_ty_st
-  , no_can_eqs new_ty_st
-  , not (anyFreeVarsOfType isRuntimeId vi_ty)
-    || ty_st_ret_n old_ty_st == ty_st_ret_n new_ty_st
+  -- When the variable type is a type-family-free algebraic application with no
+  -- affected runtime Ids and every transitively reachable TyVar has identical
+  -- type-family-free canonical equalities in both TyStates, inert_funeqs
+  -- cannot fire on it and pmTopNormaliseType produces the same result in both
+  -- states.
+  | let vi_ty   = idType (vi_id vi)
+        old_eqs = inert_eqs (inert_cans (ty_st_inert old_ty_st))
+        new_eqs = inert_eqs (inert_cans (ty_st_inert new_ty_st))
+        ret_same = ty_st_ret_n old_ty_st == ty_st_ret_n new_ty_st
+        same_ty seen ty =
+          isTyFamFree ty
+          && (ret_same || not (anyFreeVarsOfType isRuntimeId ty))
+          && all (same_tv seen) (dVarSetElems (tyCoVarsOfTypeDSet ty))
+        same_eq seen c1 c2 =
+          eq_eq_rel c1 == eq_eq_rel c2
+          && eq_rhs c1 `eqType` eq_rhs c2
+          && same_ty seen (eq_rhs c1)
+        same_tv seen v
+          | not (isTyVar v) || v `elemVarSet` seen = True
+          | otherwise =
+              let seen' = extendVarSet seen v
+              in same_ty seen' (tyVarKind v) &&
+                 case (lookupDVarEnv old_eqs v, lookupDVarEnv new_eqs v) of
+                   (Nothing, Nothing) -> True
+                   (Just e1, Just e2) -> equalLength e1 e2 && and (zipWith (same_eq seen') e1 e2)
+                   _                  -> False
   , Just (tc, args) <- splitTyConApp_maybe vi_ty
   , isAlgTyCon tc
   , not (isNewTyCon tc)
   , not (isFamilyTyCon tc)
-  , all isTyFamFree args
+  , all (same_ty emptyVarSet) args
   = pure False
 varNeedsTesting old_ty_st MkNabla{nabla_ty_st=new_ty_st} vi = do
   -- These normalisations are relatively expensive, but still better than having
@@ -2140,16 +2154,20 @@ compareConLikeTestability :: ConLike -> ConLike -> Ordering
 compareConLikeTestability PatSynCon{}     _               = GT
 compareConLikeTestability _               PatSynCon{}     = GT
 compareConLikeTestability (RealDataCon a) (RealDataCon b) = mconcat
-  -- Thetas are most expensive to check, as they might incur a whole new round
-  -- of inhabitation testing
-  [ comparing (fast_length . dataConTheta)
+  -- Thetas and late telescope constraints are most expensive to check, as they
+  -- might incur a whole new round of inhabitation testing.
+  [ comparing theta_count
   -- Unlifted or strict fields only incur an inhabitation test for that
   -- particular field. Still something to avoid.
   , comparing unlifted_or_strict_fields
   ] a b
   where
+    theta_count :: DataCon -> Int
+    theta_count dc = fast_length (dataConTheta dc)
+                   + fast_length (filter (not . isTyVar . ctb_var) (dataConTeleBndrs dc))
+
     fast_length :: [a] -> Int
-    fast_length xs = atLength length 6 xs 5 -- @min 6 (length xs)@, but O(1)
+    fast_length = length . take 6 -- @min 6 (length xs)@, in O(1)
 
     -- An upper bound on the number of strict or unlifted fields. Approximate in
     -- the unlikely bogus case of an unlifted field that has a bang.
