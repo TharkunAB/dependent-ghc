@@ -4722,7 +4722,7 @@ tcTermAppInType mode rn_ty exp_kind
               | is_local, ordinary_call
               , Just table <- local_certified_table env fun args
               -> use_source_table table
-              | not is_local, ordinary_call, null exp_ty_args, null args, isQual rdr
+              | not is_local, ordinary_call, null exp_ty_args, null args, isQual rdr || isOrig rdr
               , isNativeNamedOpaqueFunctionId fun, isNothing (sourceTableId_maybe fun)
               -> checkExpKind mode rn_ty (TermVarTy fun) (varType fun) exp_kind
               | not is_local, ordinary_call

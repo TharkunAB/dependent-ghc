@@ -2615,15 +2615,15 @@ cvtNameWith allow_lifted ctxt_ns (TH.Name occ flavour)
     occ_str = TH.occString occ
 
     -- Reified types can refer to a private lifted family or synonym.
-    -- A type quote of a source function call refers to the function's
-    -- closed family T:f.
+    -- A type quote or reified type of a source function call refers to the
+    -- function's closed family T:f or uninterpreted family U:f.
     -- Only an exact original type occurrence can round-trip the internal spelling.
     liftedTypeName
       | TH.NameG TH.TcClsName _ _ <- flavour
       , ctxt_ns == OccName.tcClsName
       = any (`isPrefixOf` occ_str)
             [ "$lambda:", "$case:", "$signature-lambda:", "$signature-sum:", "$signature-case:"
-            , "$field-lambda:", "$field-sum:", "$field-case:", "T:" ]
+            , "$field-lambda:", "$field-sum:", "$field-case:", "T:", "U:" ]
       | otherwise = False
 
 okOcc :: OccName.NameSpace -> String -> Bool
