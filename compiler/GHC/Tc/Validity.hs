@@ -42,6 +42,8 @@ import GHC.Tc.Types.Constraint ( userTypeError_maybe, mkNonCanonical, wc_simple,
 import GHC.Tc.Utils.TcMType (newEvVars, newWanted, newMetaTyVarsX)
 import GHC.Tc.Utils.Env (tcLookupId, tcLookupLcl_maybe, tcExtendIdEnv)
 import GHC.Tc.Utils.TcType
+import GHC.Tc.Types.TH ( thLevelIndex )
+import GHC.Tc.Types.LclEnv ( getLclEnvThBndrs )
 import GHC.Tc.Utils.Monad
 import GHC.Tc.Zonk.TcType
 
@@ -1636,7 +1638,14 @@ check_retained_index ve v
                                || isNativeNamedOpaqueValueId actual)
                            && varType actual `eqType` varType v) out_of_scope }
          else unless (maybe False valid_bound (lookupVarSet (ve_indices ve) v)) $
-         do { mb_thing <- tcLookupLcl_maybe (getName v)
+         do { case level of
+                TypedBrack{} -> do
+                  th_bndrs <- getLclEnvThBndrs <$> getLclEnv
+                  case lookupNameEnv th_bndrs (getName v) of
+                    Just (_, bind_lvl) | bind_lvl == thLevelIndex level -> return ()
+                    _ -> failWithTc $ TcRnRetainedQuantificationError RetainedStaging
+                _ -> return ()
+            ; mb_thing <- tcLookupLcl_maybe (getName v)
             ; motive_scrutinees <- getMotiveScrutinees
             ; case mb_thing of
                 -- A dependent-case motive rebinds the name of its scrutinee.
