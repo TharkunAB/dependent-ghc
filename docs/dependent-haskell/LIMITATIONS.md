@@ -31,11 +31,11 @@ decisions. Entry E3 there (syntactic unification) also has status Partial.
 | L14 | Calls in types that do not reduce | Open |
 | L15 | Closed evaluation and imported tables | Open |
 | L16 | Retained arguments | Open |
-| L17 | Compiler options and backends | Open |
+| L17 | Compiler options and backends | Partial |
 | L18 | Template Haskell | Implemented |
 | L19 | Existential types | Open |
 | L20 | Visible `forall` in pattern synonyms | Implemented |
-| L21 | Boot and signature files | Open |
+| L21 | Boot and signature files | Implemented |
 | L22 | The totality and positivity checks | Open |
 | L23 | Interactions with other GHC extensions | Open |
 
@@ -372,14 +372,9 @@ decisions. Entry E3 there (syntactic unification) also has status Partial.
 - **Limit:** GHC rejects `foreach` in these positions:
   - a kind, for example `forall (a :: foreach (b :: Bool) -> Bool). Proxy a`
     (GHC-43582);
-  - an expression signature, for example
-    `(f :: foreach (n :: Nat) -> Vec n Int -> Int) Z VNil`. A signature of a
-    `let` binding works;
   - the inferred type of a binding without a signature, for example `h = f`;
-  - a `SPECIALISE` pragma;
-  - a higher-rank `forall` under a `foreach` binder in a constructor field
-    or a quantified constraint, for example
-    `MkD :: foreach (n :: Nat) -> (forall a. a -> Vec n a) -> D`;
+  - a higher-rank `forall` under a `foreach` binder in a quantified
+    constraint;
   - a type family constraint on a `foreach` index, for example
     `h :: foreach (n :: Nat) -> C n => Int`, and a constrained family whose
     class domain cannot be abstracted over the index;
@@ -390,17 +385,36 @@ decisions. Entry E3 there (syntactic unification) also has status Partial.
     `let` signature, a class method signature, a closed type family
     equation and an expression annotation (test `DependentSumSites`);
   - a record field that a later field type mentions, in a `data`
-    declaration with a parameter whose kind is not `Type` (GHC-83605), or
-    in a `data instance` (GHC-45510). For example,
-    `data M (m :: Nat) = MkM { len :: Nat, vec :: Vec len Int }`.
+    declaration with an unlifted, representation-polymorphic, constraint,
+    kind-polymorphic, or arrow-kinded parameter (GHC-83605), or in a
+    `data instance` (GHC-45510).
   Some impredicative instantiations at retained types are also rejected.
   An equality between retained function types is rejected when the
   function-valued domains differ and the body uses the binder. For example,
   with `type family Id a = a`, a function of type
   `(foreach (g :: Nat -> Id Nat) -> Proxy' g -> Int) -> (foreach (g :: Nat -> Nat) -> Proxy' g -> Int)`
   is rejected with GHC-83865. The same function without `Proxy' g` in the
-  body is accepted. A type `case` is rejected in an expression annotation
-  (GHC-97233), a class method signature and a lambda pattern signature.
+  body is accepted.
+- **Resolved positions:**
+  - Complete expression type signatures with `foreach` (including
+    function-valued retained domains) are accepted (`NativeForEachExprSigRun`,
+    `NativeForEachExprSigRunO1`); partial `foreach` signatures remain
+    rejected (`DependentPartialSigForeachFail`).
+  - Local `SPECIALISE` pragmas on `foreach` functions (both single-signature
+    and multi-signature forms, including function-valued domains) are
+    accepted and serialize across interfaces without changing the interface
+    format (`NativeForEachSpecialiseRun`, `NativeForEachSpecialiseRunO2`).
+  - Higher-rank `forall` fields under `foreach` in data constructors, such
+    as `MkD :: foreach (n :: Nat) -> (forall a. a -> Vec n a) -> D`, are
+    accepted and excluded from constructor promotion
+    (`NativeHigherRankConFieldRun`, `NativeHigherRankConFieldRunO1`).
+  - Dependent records with lifted non-`Type` data-kinded parameters, such as
+    `data M (m :: Nat) = MkM { len :: Nat, vec :: Vec len Int }`, are
+    accepted for lazy and strict records (`NativeNonTypeParamRecordRun`,
+    `NativeNonTypeParamRecordRunO1`).
+  - Type-level `case` is accepted in expression annotations, class method
+    signatures, and lambda pattern signatures (`NativeTypeCaseExtraSitesRun`,
+    `NativeTypeCaseExtraSitesRunO1`).
 - **Where:** `GHC.Rename.HsType`, `GHC.Tc.Gen.HsType`, `GHC.Tc.Gen.Sig`,
   `GHC.Tc.Utils.Unify` and `GHC.Tc.Validity`.
 - **Workaround:** give the binding a signature, or move the `foreach` to a
@@ -419,8 +433,9 @@ decisions. Entry E3 there (syntactic unification) also has status Partial.
     (`RetainedResultWrapper`; not currently reproduced).
   - Nested patterns on a retained field together with a later linear
     argument are rejected (test `NativeNestedRetainedLinearFail`).
-  - A type-level `case` cannot match a nested pattern on a constructor with
-    retained fields, for example `case m of { Just (MkBox Z) -> Int; _ -> Char }`.
+  - A type-level `case` rejects nested patterns on constructors whose
+    retained fields require post-field equality telescopes or are
+    unpromotable (such as strict retained constructors).
   - The pattern-match checker can report a missing alternative that the
     branch cannot reach, when a Given mentions a family call such as
     `plus n m` (`Note [Kind-dependent variables of a dependent case]` in
@@ -451,9 +466,11 @@ decisions. Entry E3 there (syntactic unification) also has status Partial.
   before `foreach` matches (`RetainedLeadingReqForAllMatch`), retained
   constructor domains refined under Givens and type families
   (`RetainedGadtCastConArg`), nested retained constructor arguments
-  (`NestedConRetainedArg`), and rule-checked `GHC.Internal.Base.build` list
-  literals inside indexed-GADT functions at `-O1`/`-O2` (`GadtListLitO1Cert`)
-  are implemented.
+  (`NestedConRetainedArg`), nested patterns on promotable retained
+  constructors in type-level `case` (`NativeNestedRetainedTypeCaseRun`,
+  `NativeNestedRetainedTypeCaseRunO1`), and rule-checked
+  `GHC.Internal.Base.build` list literals inside indexed-GADT functions at
+  `-O1`/`-O2` (`GadtListLitO1Cert`) are implemented.
 - **Status:** Open (remaining shapes above).
 
 ## L14. Calls in types that do not reduce
@@ -487,10 +504,14 @@ decisions. Entry E3 there (syntactic unification) also has status Partial.
     fields under `-XStrictData` (for example, `plus (S n) m = S (plus n m)`
     stays stuck while `plus Z n = n` reduces), or a clause with a bang
     pattern on a variable, wildcard, tuple, or newtype (`-XBangPatterns`,
-    test `DependentBangPatternSoundnessFail`). Redundant bang patterns on
-    already-strict data constructor, list, or literal patterns (such as
-    `plusB !Z m = m; plusB !(S n) m = S (plusB n m)`) certify cleanly (test
-    `DependentBangPatternConCert`);
+    tests `DependentBangPatternSoundnessFail` and `OpenWhnfNewtypeBangFail`).
+    Open evaluation keeps neutral values under newtype wraps neutral so a
+    newtype bang reduces on concrete constructors while staying stuck on a
+    neutral variable, and still cancels wrap/unwrap pairs
+    (`OpenWhnfNewtypeBang`, `OpenWhnfNewtypeBangO1`). Redundant bang
+    patterns on already-strict data constructor, list, or literal patterns
+    (such as `plusB !Z m = m; plusB !(S n) m = S (plusB n m)`) certify
+    cleanly (test `DependentBangPatternConCert`);
   - a function whose equations use a pattern synonym (`-XPatternSynonyms`,
     `GHC-70566`);
   - a scoped dictionary method call when `-XIncoherentInstances` is enabled
@@ -517,13 +538,6 @@ decisions. Entry E3 there (syntactic unification) also has status Partial.
     `(c ~ 'q') => toUpper c :~: 'Q'` reports GHC-05617. So a constraint
     such as `(toUpper c ~ uc, KnownChar uc)` does not reduce for a known `c`
     that arrives later;
-  - a polymorphic function at an existential package whose payload
-    mentions a stuck type family (GHC-91028). For example, with
-    `type family H (n :: Nat) :: Nat` and
-    `type HiddenH = exists (b :: Nat) | Flag (H b)`, the binding
-    `hh :: HiddenH; hh = undefined` reports GHC-91028
-    (`Note [Closed existential packages in type inference]` in
-    `GHC.Core.Type`);
   - a synonym in a mutually recursive group that contains a class, when the
     synonym has no complete kind signature and its kind needs inference. For
     example, a group of `type S3 = Map (Either Dummy)`, a class `C` and
@@ -531,6 +545,11 @@ decisions. Entry E3 there (syntactic unification) also has status Partial.
     (`Unmatchable` against `Matchable`). A group with only data
     declarations works. Kind inference for synonyms covers only a singleton
     group (`GHC.Tc.TyCl`). Give the synonym a complete kind signature.
+- **Resolved shapes:** Polymorphic instantiation at a closed existential
+  package whose payload mentions a stuck type family (for example
+  `type HiddenH = exists (b :: Nat) | Flag (H b)`) is accepted without
+  floating the witness out of scope (`ExistsStuckFamilyPayload`,
+  `ExistsStuckFamilyPayloadO1`).
 - **Where:** `GHC.Tc.Gen.SourceClosure`, `GHC.Tc.Gen.SourceTable`,
   `GHC.Tc.Gen.OpenTypeEval` and `GHC.Tc.Module`.
 - **Status:** Open.
@@ -569,9 +588,7 @@ decisions. Entry E3 there (syntactic unification) also has status Partial.
   argument. Under `Strict`, an immediate lambda application cannot be a
   retained argument. A function-valued retained argument must be an
   unrestricted local function or a named unary function with checked
-  equations. Binding an intermediate ordinary call with
-  `let e' = substE LZ e2 body` does not carry the `let`-equality into a
-  dependent `case` refinement (`GHC-83865`). Under `-XLinearTypes`, a
+  equations. Under `-XLinearTypes`, a
   pattern-bound variable whose multiplicity is not `Many` cannot be passed
   as a retained argument (`GHC-83605`); a closed constructor or an outer
   `foreach (k %1 :: T)` binder is accepted (test `DependentLinearRetained`).
@@ -585,35 +602,38 @@ decisions. Entry E3 there (syntactic unification) also has status Partial.
   constructors and ordinary constructors of unindexed types (such as
   `law (Node Z Leaf)` and `law (Leaf :: R)`), indexed retained constructors
   with post-field equality telescopes or computed result indices
-  (`RetainedConArg`, `RetainedSortedConArg`, `RetainedSortedConArgRun`), and
+  (`RetainedConArg`, `RetainedSortedConArg`, `RetainedSortedConArgRun`),
   direct checked-function calls such as the beta clause
-  `Stepped (substE LZ e2 body) Refl` (`TerminatingStlcEval`) are accepted as
-  retained arguments.
-- **Workaround:** write the retained call directly instead of binding it
-  through an intermediate `let`, or bind the index in a module when GHCi
-  rejects a prior-command binding.
+  `Stepped (substE LZ e2 body) Refl` (`TerminatingStlcEval`), and
+  intermediate `let`-bound indexed calls carrying `NativeLetAlias`
+  equalities into dependent `case` refinement (`NativeLetIndexedCaseRun`,
+  `NativeLetIndexedCaseRunO1`) are accepted as retained arguments.
+- **Workaround:** bind the index in a module when GHCi rejects a
+  prior-command binding.
 - **Status:** Open (remaining shapes above).
 
 ## L17. Compiler options and backends
 
 - **Limit:** a module with native dependent Core rejects the JavaScript
-  backend and unsupported optimisation flags (`-flate-specialise`,
-  `-fworker-wrapper-unlift`, `-fspec-eval-dictfun`) with `GHC-47213`.
+  backend and Core simplification without a code-generating backend with
+  `GHC-47213` (`NativeUnsupportedOptionFail`).
   An `INLINE` or `INLINABLE` pragma on an ordinary signature whose right-hand
   side contains unsupported retained Core (such as a scoped class-selector
   `ClassAppTy` call) is an error (`GHC-92256`, checked in
   `GHC.HsToCore.Binds`).
-  `-fwrite-if-simplified-core`, profiling options (`-prof`, `-fprof-auto*`,
-  `-fprof-callers`, `-fprof-late*`, manual `{-# SCC #-}`), `-g` source notes,
-  `latePlugin`, and opaque call refinement under `-fhpc`, `-prof`, or source
-  notes are supported; same-module `-fhpc` source-equation certification keeps
-  its soundness boundary from L14 (`NativeSameModHpcReject`).
-- **Where:** `GHC.Driver.Main.Hsc`, `GHC.Driver.Main.Compile`, and
-  `GHC.HsToCore.Binds`.
-- **Status:** Partially closed (tests `NativeUnsupportedOptionFail`,
-  `NativeSimplifiedCore`, `NativeSimplifiedCoreHydrate`,
-  `NativeDependentProf`, `NativeWayProfLint`, `NativeOpaqueCallHpc`,
-  `NativeTickHeadRetained`).
+  `-flate-specialise`, `-fworker-wrapper-cbv` (`-fworker-wrapper-unlift`),
+  `-fspec-eval-dictfun`, `-fwrite-if-simplified-core`, profiling options
+  (`-prof`, `-fprof-auto*`, `-fprof-callers`, `-fprof-late*`, manual
+  `{-# SCC #-}`), `-g` source notes, `latePlugin`, and opaque call
+  refinement under `-fhpc`, `-prof`, or source notes are supported;
+  same-module `-fhpc` source-equation certification keeps its soundness
+  boundary from L14 (`NativeSameModHpcReject`).
+- **Where:** `GHC.Driver.Main.Hsc`, `GHC.Driver.Main.Compile`,
+  `GHC.Core.Opt.WorkWrap.Utils`, and `GHC.HsToCore.Binds`.
+- **Status:** Partial (tests `NativeOptFlagsRun`,
+  `NativeUnsupportedOptionFail`, `NativeSimplifiedCore`,
+  `NativeSimplifiedCoreHydrate`, `NativeDependentProf`, `NativeWayProfLint`,
+  `NativeOpaqueCallHpc`, `NativeTickHeadRetained`).
 
 ## L18. Template Haskell
 
@@ -709,10 +729,17 @@ decisions. Entry E3 there (syntactic unification) also has status Partial.
 
 ## L21. Boot and signature files
 
-- **Limit:** a type family with class constraints in its kind cannot be
-  declared in an hs-boot file or a Backpack signature.
-- **Where:** `GHC.Tc.TyCl`.
-- **Status:** Open.
+- **Former limit:** a type family with class constraints in its kind could
+  not be declared in an `.hs-boot` file or a Backpack `.hsig` signature.
+- **Resolution:** associated constrained type families, standalone open
+  constrained type families, and closed or abstract constrained type
+  families are accepted in `.hs-boot` files and Backpack `.hsig` signatures.
+  `checkBootTyCon` compares standalone constrained family premises
+  (`standaloneFamilyConstrainedKind_maybe`) as well as family flavours so
+  mismatched constraints are rejected.
+- **Where:** `GHC.Tc.TyCl` and `GHC.Tc.Module`.
+- **Status:** Implemented (tests `ConstrainedFamBoot`,
+  `ConstrainedFamHsig`, and `ConstrainedFamBootMismatchFail`).
 
 ## L22. The totality and positivity checks
 
