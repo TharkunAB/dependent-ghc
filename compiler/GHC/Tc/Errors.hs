@@ -851,11 +851,13 @@ reportWanteds ctxt tc_lvl wc@(WC { wc_simple = simples, wc_impl = implics
     is_given_eq item pred
        | Given <- ei_flavour item
        , EqPred {} <- pred = True
+       | Given <- ei_flavour item
+       , Just SizeContradictionReason <- ei_m_reason item = True
        | otherwise         = False
-       -- I think all given residuals are equalities
+       -- Given residuals are equalities or contradictory size constraints
 
     -- Constraints that have insoluble functional dependencies
-    is_insoluble item _ = ei_insoluble item
+    is_insoluble item pred = ei_insoluble item && is_dict item pred
 
     -- Things like (Int ~N Bool)
     utterly_wrong _ (EqPred NomEq ty1 ty2) = isRigidTy ty1 && isRigidTy ty2
@@ -1259,9 +1261,14 @@ mkGivenErrorReporter ctxt items@(item:|_)
                    -- with one from the immediately-enclosing implication.
                    -- See Note [Inaccessible code]
 
-       ; eq_err_msg <- mkEqErr_help ctxt item' ty1 ty2
+       ; err_msg <- case ei_m_reason item' of
+           Just SizeContradictionReason ->
+             mkPlainMismatchMsg <$> mkCouldNotDeduceErr [] (item' :| []) Nothing
+           _ ->
+             let (ty1, ty2) = errorItemEqTys item
+             in mkEqErr_help ctxt item' ty1 ty2
        ; let msg = TcRnInaccessibleCode innermost_implic
-                         (SolverReportWithCtxt ctxt eq_err_msg)
+                         (SolverReportWithCtxt ctxt err_msg)
        ; msg <- mkErrorReport (ctLocEnv loc') msg (Just ctxt)
                       [SupplementaryBindings relevant_binds] []
        ; reportDiagnostic msg }
@@ -1273,7 +1280,6 @@ mkGivenErrorReporter ctxt items@(item:|_)
 
   where
     enclosing_implics = cec_encl ctxt
-    (ty1, ty2)        = errorItemEqTys item
 
     -- Report only when -Winaccessible-code is on and no enclosing pattern
     -- match with given equalities is generated code. Code under a generated

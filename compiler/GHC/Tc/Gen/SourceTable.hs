@@ -23,7 +23,7 @@ module GHC.Tc.Gen.SourceTable
   , sourceLocalBooleanCases, isFinalStructuralSource, isStructuralSourceTable
   , isNominalStructuralSource, isSimpleNominalTable, isLargeElimTable, isLargeElimResultKind
   , pruneDeadNonRecLets, hasPendingTypedSplice, hasExprHole, toKindMatchableArrows, rebuildSourceFamilyWith, tidySourceAxBranch
-  , visibleSourceMethodRules, unloadedSourceRuleHeads, hasSourceMethodRule, hasSourceMethodRuleAt
+  , visibleSourceMethodRules, unloadedSourceRuleHeads, recordCommittedHomeRules, hasSourceMethodRule, hasSourceMethodRuleAt
   , unfoldingTemplateOrDFun, readCachedTypeEvalBodies
   , sourceEquationDatatypes, publicCaseType, ordinaryImport, isReflexiveNominalProof
   , splitRequiredForeach, sourceTableKind
@@ -66,7 +66,8 @@ import GHC.Core.Coercion.Axiom
   , coAxBranchCoVars, coAxBranchLHS, coAxBranchRHS, coAxBranchRoles, coAxBranchSpan, coAxBranchTyVars, fromBranches )
 import GHC.Core.ConLike (ConLike(..))
 import GHC.Core.DataCon
-import GHC.Core.Dependent (hasExistentialExpr, hasNativeDependentExpr, hasNativeDependentExprRhs)
+import GHC.Core.Dependent (hasExistentialExpr, hasNativeDepFunType, hasNativeDependentExpr, hasNativeDependentExprRhs)
+import GHC.Core.Termination (logicalConstructorFnSig_maybe)
 import GHC.Core.FVs (exprSomeFreeVarsList, exprsFreeVars)
 import GHC.Core.FamInstEnv (FamInstEnvs, mkBranchedCoAxiom, mkCoAxBranch, reduceTyFamApp_maybe)
 import GHC.Core.InstEnv
@@ -154,7 +155,7 @@ import GHC.Types.Id
   , mkLocalId, mkSysLocal, mkSysLocalM, mkVanillaGlobal, realIdUnfolding, setIdExported, setIdInfo, setIdType, setSourceMethodIds
   , sourceLiteralCons_maybe, sourceMethodAliases, sourceMethodDFunClass, sourceMethodTarget_maybe, sourceTableId_maybe
   , splitSourceDFunTy, uninterpTableId_maybe )
-import GHC.Types.Id.Info (IdDetails(CheckedClosureSourceTableId, DFunId, RecSelId, SourceTableId, UninterpTableId, VanillaId, WithheldBodyId, sel_sourceTable), SourceDFun(..), setSourceProofRuleInfo)
+import GHC.Types.Id.Info (IdDetails(CheckedClosureSourceTableId, DFunId, RecSelId, SourceTableId, UninterpTableId, VanillaId, WithheldBodyId, sel_sourceTable), SourceDFun(..), logicalResultInfo, setLogicalResultInfo, setSourceProofRuleInfo)
 import GHC.Types.Id.Make (mkDictSelRhs)
 import GHC.Types.InlinePragma (ActivationX(ActiveAfter, ActiveBefore), PhaseNum, isDefaultInlinePragma, isNeverActive, isOpaquePragma)
 import GHC.Types.Name
@@ -176,7 +177,7 @@ import GHC.Types.Unique (hasKey, minLocalUnique)
 import GHC.Types.Unique.FM (plusUFM_C)
 import GHC.Types.Unique.Set (addOneToUniqSet, elementOfUniqSet, emptyUniqSet, mkUniqSet, nonDetEltsUniqSet, sizeUniqSet)
 import GHC.Types.Unique.Supply (UniqSupply)
-import GHC.Types.Var (CoVar, ForAllTyFlag(Invisible), Id, VarBndr(..), idDetails, isCoVar, isGlobalId, isId, mkTyVar, setIdDetails, setVarType, varName)
+import GHC.Types.Var (CoVar, ForAllTyFlag(Invisible), Id, VarBndr(..), forAllTermMode, funTyShape, idDetails, isCoVar, isFUNArg, isGlobalId, isId, mkTyVar, setIdDetails, setVarType, varName)
 import GHC.Types.Var.Env (InScopeSet, VarEnv, emptyVarEnv, extendInScopeSet, extendVarEnv, extendVarEnvList, lookupVarEnv, mkInScopeSet, uniqAway)
 import GHC.Types.Var.Set (TyCoVarSet, VarSet, delVarSet, elemVarSet, emptyVarSet, extendVarSet, extendVarSetList, intersectVarSet, isEmptyVarSet, mkVarSet, unionVarSet, unionVarSets)
 import GHC.Unit.External (eps_PIT, eps_PTE, eps_rule_base)
@@ -783,16 +784,20 @@ withholdSourceBodies withheld type_env
   | isEmptyNameSet withheld = type_env
   | otherwise = extendTypeEnvList type_env $
       [ATyCon (without_equations t) | t <- tables] ++
-      [ AnId (case idDetails v of
+      [ AnId (clear_logical_result $ case idDetails v of
                 UninterpTableId nm tbl False -> setIdDetails v (UninterpTableId nm tbl True)
-                _                            -> setIdDetails v WithheldBodyId)
+                VanillaId                    -> setIdDetails v WithheldBodyId
+                _                            -> v)
       | AnId v <- typeEnvElts type_env
       , idName v `elemNameSet` withheld
       , case idDetails v of
-          VanillaId               -> True
+          VanillaId                 -> True
           UninterpTableId _ _ False -> True
-          _                       -> False ]
+          _                         -> logicalResultInfo (idInfo v) ]
   where
+    clear_logical_result v
+      | logicalResultInfo (idInfo v) = setIdInfo v (setLogicalResultInfo (idInfo v) False)
+      | otherwise                    = v
     tables = [ t | AnId v <- typeEnvElts type_env
                  , idName v `elemNameSet` withheld
                  , function_table v
@@ -1619,11 +1624,14 @@ sameTemplateType t1 t2
   | (b1, r1) <- splitForAllForAllTyBinders t1
   , (b2, r2) <- splitForAllForAllTyBinders t2
   , not (null b1), equalLength b1 b2
+  , and (zipWith same_mode b1 b2)
   , let vs1 = [v | (_, Bndr v _) <- b1]
         vs2 = [v | (_, Bndr v _) <- b2]
   , and (zipWith (\v1 v2 -> eqTypeIgnoringMultiplicity (tyVarKind v1) (tyVarKind v2)) vs1 vs2)
   = sameTemplateType (substTyWith vs1 (map mkTyVarTy vs2) r1) r2
   | otherwise = False
+  where
+    same_mode (_, Bndr _ f1) (_, Bndr _ f2) = forAllTermMode f1 == forAllTermMode f2
 
 -- | Reconstruct a pure Core template from a single-column certified 'SourceTable'
 -- when an imported function omits its 'IfCoreUnfold' due to phase pragmas (e.g. 'map', '++').
@@ -1637,23 +1645,39 @@ sourceTableCoreTemplate owner table
   , Just (doms, res_ty) <- peelValArrows rho
   , not (null doms) = do
       arg_ids <- mapM (freshLocal "st_arg") doms
-      wild_ids <- mapM (freshLocal "st_wild") doms
-      let try_col col_idx
-            | Just (tc, tc_args) <- splitTyConApp_maybe (doms !! col_idx)
-            , isBoxedDataTyCon tc = do
-                mb_alts <- traverse (build_alt col_idx tc tc_args arg_ids) branches
-                pure $ do
-                  alts <- sequence mb_alts
-                  let sorted = sortBy (\(Core.Alt c1 _ _) (Core.Alt c2 _ _) -> compare c1 c2) alts
-                      scrut  = arg_ids !! col_idx
-                      wild   = wild_ids !! col_idx
-                      tmpl   = Core.mkLams (tvs ++ arg_ids) (Core.Case (Core.Var scrut) wild res_ty sorted)
-                  tmpl <$ guard (sameTemplateType (exprType tmpl) (idType owner))
-            | otherwise = pure Nothing
-      candidates <- mapM try_col [0 .. length doms - 1]
-      pure (foldr (\a b -> case a of { Just{} -> a; Nothing -> b }) Nothing candidates)
+      case branches of
+        [br]
+          | let (q_tys, lhs_pats) = splitAt (length tvs) (coAxBranchLHS br)
+          , equalLength lhs_pats arg_ids
+          , Just q_tvs <- traverse getTyVar_maybe q_tys
+          , Just lhs_tvs <- traverse getTyVar_maybe lhs_pats
+          , distinct_tvs lhs_tvs
+          , let ty_subst = zipTvSubst q_tvs (map mkTyVarTy tvs)
+                term_env = zip lhs_tvs (map Core.Var arg_ids)
+          , Just rhs <- trans_rhs ty_subst term_env (coAxBranchRHS br)
+          , let tmpl = Core.mkLams (tvs ++ arg_ids) rhs
+          , sameTemplateType (exprType tmpl) (idType owner)
+          -> pure (Just tmpl)
+        _ -> do
+          wild_ids <- mapM (freshLocal "st_wild") doms
+          let try_col col_idx
+                | Just (tc, tc_args) <- splitTyConApp_maybe (doms !! col_idx)
+                , isBoxedDataTyCon tc = do
+                    mb_alts <- traverse (build_alt col_idx tc tc_args arg_ids) branches
+                    pure $ do
+                      alts <- sequence mb_alts
+                      let sorted = sortBy (\(Core.Alt c1 _ _) (Core.Alt c2 _ _) -> compare c1 c2) alts
+                          scrut  = arg_ids !! col_idx
+                          wild   = wild_ids !! col_idx
+                          tmpl   = Core.mkLams (tvs ++ arg_ids) (Core.Case (Core.Var scrut) wild res_ty sorted)
+                      tmpl <$ guard (sameTemplateType (exprType tmpl) (idType owner))
+                | otherwise = pure Nothing
+          candidates <- mapM try_col [0 .. length doms - 1]
+          pure (foldr (\a b -> case a of { Just{} -> a; Nothing -> b }) Nothing candidates)
   | otherwise = pure Nothing
   where
+    distinct_tvs [] = True
+    distinct_tvs (v : vs) = v `notElem` vs && distinct_tvs vs
     freshLocal :: String -> Type -> TcM Id
     freshLocal lbl ty = do
       u <- newUnique
@@ -1661,8 +1685,8 @@ sourceTableCoreTemplate owner table
 
     peelValArrows :: Type -> Maybe ([Type], Type)
     peelValArrows ty
-      | Just (FTF_T_T, ma, mult, d, r) <- splitFunTy_maybe ty
-      , ma `tcEqType` unmatchableDataConTy, isManyTy mult =
+      | Just (af, ma, mult, d, r) <- splitFunTy_maybe ty
+      , isFUNArg af, ma `tcEqType` unmatchableDataConTy, isManyTy mult =
           case peelValArrows r of
             Just (ds, out) -> Just (d : ds, out)
             Nothing        -> Just ([d], r)
@@ -3863,8 +3887,8 @@ isRetainedCaseRoot domain tc
 
 caseArrow :: Type -> Maybe (Type, Type)
 caseArrow ty = do
-    (FTF_T_T, ma, mult, arg, res) <- splitFunTy_maybe ty
-    (arg, res) <$ guard (ma `eqType` unmatchableDataConTy && isManyTy mult && all (isLiftedTypeKind . typeKind) [arg, res])
+    (af, ma, mult, arg, res) <- splitFunTy_maybe ty
+    (arg, res) <$ guard (isFUNArg af && ma `eqType` unmatchableDataConTy && isManyTy mult && all (isLiftedTypeKind . typeKind) [arg, res])
 
 splitCaseOperand :: Int -> [a] -> Maybe ([a], a, [a])
 splitCaseOperand i xs = case splitAt i xs of { (before, x : after) -> Just (before, x, after); _ -> Nothing }
@@ -4701,7 +4725,10 @@ compileCoreEquations spec owner original_rhs = do
     (telescope, domains, result) <- splitCoreSignature (exprType rhs0)
     let has_retained_root = isJust (ccs_witness_root spec) ||
                             any (\d -> maybe False (isRetainedCaseRoot d . fst) (caseDatatype d)) domains
-    guard (has_retained_root || not (hasNativeDependentExprRhs original_rhs))
+        has_logical_sig = isJust (logicalConstructorFnSig_maybe (varType owner))
+                          && not (hasNativeDepFunType (varType owner))
+                          && not (hasExistentialExpr original_rhs)
+    guard (has_retained_root || has_logical_sig || not (hasNativeDependentExprRhs original_rhs))
     let (all_lams, raw_body) = Core.collectBinders rhs0
         (parameters, prefix_terms) = splitAt (length telescope) all_lams
     guard (parameters == binderVars telescope && all isId prefix_terms &&
@@ -6471,7 +6498,7 @@ sourceTableKind ty
   | Just (tv, body) <- splitRequiredForeach ty = mkForAllTy unmatchableDataConTy (Bndr tv Required) (sourceTableKind body)
   | otherwise = case coreFullView ty of
       ForAllTy ma bndr body    -> ForAllTy ma bndr (sourceTableKind body)
-      FunTy af ma mult arg res -> FunTy af ma mult arg (sourceTableKind res)
+      FunTy af ma mult arg res -> FunTy (funTyShape af) ma mult arg (sourceTableKind res)
       _                        -> ty
 
 matchesSourceFamilyKind :: Type -> TyCon -> Bool
@@ -6482,7 +6509,8 @@ matchesSourceFamilyKind term_ty fam
           vis_arity = length [() | Bndr _ AnonTCB <- tyConBinders fam]
           peel 0 t = toKindMatchableArrows t
           peel n t
-            | Just (FTF_T_T, ma, mult, dom, cod) <- splitFunTy_maybe t
+            | Just (af, ma, mult, dom, cod) <- splitFunTy_maybe t
+            , isFUNArg af
             = FunTy FTF_T_T ma mult dom (peel (n - 1) cod)
             | otherwise = t
           norm_ty = foldr (\(ma, bndr) acc -> ForAllTy ma bndr acc) (peel vis_arity tau) tele

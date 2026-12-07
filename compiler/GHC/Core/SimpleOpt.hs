@@ -880,6 +880,9 @@ simple_app env (Var v) as
     || v `hasKey` leftSectionKey
     || v `hasKey` rightSectionKey
     || v `hasKey` coerceKey
+    || v `hasKey` coerceSizeIdKey
+    || v `hasKey` delayIdKey
+    || v `hasKey` forceIdKey
     || v `hasKey` oneShotKey
     || v `hasKey` runRWKey
     || (v `hasKey` unsafeCoercePrimIdKey && is_ghci_result_box as)

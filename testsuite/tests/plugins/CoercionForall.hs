@@ -61,6 +61,7 @@ check guts = do
                 , l_platform = targetPlatform flags
                 , l_flags = LF True True RejectEverywhere True True True True False False False False False
                 , l_vars = []
+                , l_logical_bodies = emptyVarEnv
                 }
     pairName <- external (mg_module guts) (mkTcOcc "EqualityPair")
     conName <- external (mg_module guts) (mkDataOcc "EqualityPair")

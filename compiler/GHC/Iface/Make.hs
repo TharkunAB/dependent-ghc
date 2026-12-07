@@ -36,7 +36,8 @@ import GHC.Driver.Errors ( printOrThrowDiagnostics )
 import GHC.Driver.Errors.Types ( GhcMessage(GhcTcRnMessage) )
 import GHC.Driver.Config.Diagnostic ( initDiagOpts, initPrintConfig )
 import GHC.Iface.Env ( lookupNameCache )
-import GHC.Core.TyCon ( tyConName, isAlgTyCon, isClassTyCon, isNewTyCon, tyConDataCons )
+import GHC.Core.Termination ( logicalConstructorFnSig_maybe, totalityInfoAssumesPragmas )
+import GHC.Core.TyCon ( TyConBndrVis(..), tyConName, isAlgTyCon, isClassTyCon, isNewTyCon, tyConDataCons )
 import GHC.Utils.Error ( mkMsgEnvelope )
 import GHC.Types.Error ( mkMessages )
 import GHC.Data.Bag ( listToBag )
@@ -76,19 +77,19 @@ import GHC.Driver.Env
 import GHC.Driver.DynFlags
 import GHC.Driver.Plugins
 
-import GHC.Types.Basic (isStableUserSource)
+import GHC.Types.Basic (DefMethSpec(GenericDM), isStableUserSource)
 import GHC.Types.Id
 import GHC.Types.Id.Info (IdDetails(UninterpTableId, WithheldBodyId), vanillaIdInfo)
 import GHC.Types.Unique (hasKey)
 import GHC.Types.Unique.Set (nonDetEltsUniqSet)
-import GHC.Types.Var ( VarBndr(..), isCoVar )
+import GHC.Types.Var ( TerminationMode(..), VarBndr(..), depFunTermMode, forAllTermMode, funTyTermMode, isCoVar )
 import GHC.Types.Var.Env ( lookupVarEnv, mkVarEnv )
 import GHC.Types.Var.Set ( elemVarSet, emptyVarSet
                            , isEmptyVarSet, minusVarSet
                            , unionVarSet, unionVarSets )
 import GHC.Types.Fixity.Env
 import GHC.Types.ForeignStubs (ForeignStubs (NoStubs))
-import GHC.Types.InlinePragma (isNeverActive)
+import GHC.Types.InlinePragma (isNeverActive, isOpaquePragma)
 import GHC.Types.SafeHaskell
 import GHC.Types.Annotations
 import GHC.Types.Name
@@ -464,8 +465,19 @@ mkIface_ hsc_env
           [ occ
           | d <- raw_decls
           , occ <- getOccName d : ifaceDeclImplicitBndrs d ]
+        iface_rule_heads = mkNameSet
+          [ ifRuleHead rule
+          | rule <- iface_rules
+          , not (ifRuleAuto rule)
+          , not (isNeverActive (ifActivation rule)) ]
+        all_rule_heads_set = source_rule_owners `unionNameSet` iface_rule_heads
+        local_rule_occs = mkOccSet
+          [ nameOccName nm
+          | nm <- nameSetElemsStable all_rule_heads_set
+          , nameIsLocalOrFrom semantic_mod nm ]
         decls = map (sanitizeIfaceDeclTotality (gopt Opt_WriteTotality dflags)
-                                               semantic_mod local_iface_occs trusted_tcs) raw_decls
+                                               semantic_mod local_iface_occs trusted_tcs
+                                               all_rule_heads_set local_rule_occs) raw_decls
 
         fixities    = sortBy (comparing fst)
           [(occ,fix) | FixItem occ fix <- nonDetNameEnvElts fix_env]
@@ -480,13 +492,7 @@ mkIface_ hsc_env
         icomplete_matches = map mkIfaceCompleteMatch complete_matches
         !rdrs = mkIfaceTopEnv rdr_env
 
-    let iface_rule_heads = mkNameSet
-          [ ifRuleHead rule
-          | rule <- iface_rules
-          , not (ifRuleAuto rule)
-          , not (isNeverActive (ifActivation rule)) ]
-        all_rule_heads = nameSetElemsStable $ filterNameSet isExternalName $
-          source_rule_owners `unionNameSet` iface_rule_heads
+    let all_rule_heads = nameSetElemsStable $ filterNameSet isExternalName all_rule_heads_set
         stripped_rule_heads = nameSetElemsStable $ filterNameSet isExternalName $
           source_rule_owners `minusNameSet` iface_rule_heads
     let withheld_set = fromMaybe emptyNameSet withheld_bodies
@@ -503,10 +509,13 @@ mkIface_ hsc_env
       Just teb -> writeFieldWith typeEvalBodiesField
                     (\bh -> putWithUserData QuietBinIFace NormalCompression bh teb)
                     fields0
-    direct_dep_has_dep <- fmap or $ forM (Set.toList (dep_direct_mods deps)) $ \(_, uid, gwib) -> do
+    direct_dep_flags <- forM (Set.toList (dep_direct_mods deps)) $ \(_, uid, gwib) -> do
       let mod = mkModule (RealUnit (Definite uid)) (gwib_mod gwib)
-      maybe False mi_has_dep_constructs <$> lookupIfaceByModuleHsc hsc_env mod
-    let has_existential = any decl_has_existential decls || any rule_has_existential iface_rules
+      maybe (False, False) (\i -> (mi_has_dep_constructs i, mi_has_logical_constructs i))
+        <$> lookupIfaceByModuleHsc hsc_env mod
+    let direct_dep_has_dep     = any fst direct_dep_flags
+        direct_dep_has_logical = any snd direct_dep_flags
+        has_existential = any decl_has_existential decls || any rule_has_existential iface_rules
         has_depfun_unfold = any has_special_depfun_unfold decls
         -- Ordinary user RULES (all_rule_heads / sourceRuleHeadsField) do not
         -- make a module dependently typed; gating mi_has_dep_constructs on
@@ -517,10 +526,14 @@ mkIface_ hsc_env
                           || any decl_has_dep decls
                           || any rule_has_dep iface_rules
                           || direct_dep_has_dep
+        has_logical_constructs = direct_dep_has_logical
+                              || any decl_has_logical decls
+                              || any rule_has_logical iface_rules
         dep_flags :: Word8
         !dep_flags = (if has_dep_constructs then Bits.bit ifaceHasDepConstructsBit else 0)
                  .|. (if has_existential then Bits.bit ifaceHasExistentialBit else 0)
                  .|. (if has_depfun_unfold then Bits.bit ifaceHasDepFunUnfoldingBit else 0)
+                 .|. (if has_logical_constructs then Bits.bit ifaceHasLogicalConstructsBit else 0)
 
     pure $ emptyPartialModIface this_mod
           -- Need to record this because it depends on the -instantiated-with flag
@@ -596,7 +609,7 @@ mkIface_ hsc_env
          go_expr (IfaceType ty) = hasIfaceScopedDictType ty
          go_expr (IfaceCo co) = hasIfaceScopedDictCo co
          go_expr (IfaceTuple _ args) = any go_expr args
-         go_expr (IfaceLam (bndr, _) rhs) = go_bndr bndr || go_expr rhs
+         go_expr (IfaceLam (bndr, _, _) rhs) = go_bndr bndr || go_expr rhs
          go_expr (IfaceApp fun arg) = go_expr fun || go_expr arg
          go_expr (IfaceIndexedConArg _ arg) = go_expr arg
          go_expr (IfaceRetainedCharArg arg) = go_expr arg
@@ -740,6 +753,169 @@ mkIface_ hsc_env
        ifRuleKind r `notElem` [IfaceUserRule, IfaceAutoRule]
        || hasIfacePackageExpr (ifRuleRhs r)
 
+     app_args_has_logical IA_Nil = False
+     app_args_has_logical (IA_Arg ty vis rest) =
+       forAllTermMode (ifaceForAllTyFlag vis) == LogicalMode
+       || type_has_logical ty
+       || app_args_has_logical rest
+
+     id_bndr_has_logical (w, _, t) = type_has_logical w || type_has_logical t
+
+     bndr_has_logical (IfaceTvBndr (_, k)) = type_has_logical k
+     bndr_has_logical (IfaceIdBndr b)      = id_bndr_has_logical b
+
+     tcb_has_logical (Bndr b vis) =
+       (case vis of
+          NamedTCB flag -> forAllTermMode flag == LogicalMode
+          AnonTCB       -> False)
+       || bndr_has_logical b
+
+     fa_bndr_has_logical (Bndr b vis) =
+       forAllTermMode (ifaceForAllTyFlag vis) == LogicalMode
+       || bndr_has_logical b
+
+     type_has_logical (IfaceFunTy af ma w arg res) =
+       funTyTermMode af == LogicalMode
+       || type_has_logical ma || type_has_logical w
+       || type_has_logical arg || type_has_logical res
+     type_has_logical (IfaceForAllTy ma b body) =
+       type_has_logical ma || fa_bndr_has_logical b || type_has_logical body
+     type_has_logical (IfaceDepFunTy vis b res) =
+       depFunTermMode vis == LogicalMode || id_bndr_has_logical b || type_has_logical res
+     type_has_logical (IfaceDepDictTy b res) =
+       id_bndr_has_logical b || type_has_logical res
+     type_has_logical (IfaceExistsTy _ (_, k) body) =
+       type_has_logical k || type_has_logical body
+     type_has_logical (IfaceAppTy f args) =
+       type_has_logical f || app_args_has_logical args
+     type_has_logical (IfaceTyConApp _ args) = app_args_has_logical args
+     type_has_logical (IfaceTupleTy _ _ args) = app_args_has_logical args
+     type_has_logical (IfaceCastTy ty co) = type_has_logical ty || co_has_logical co
+     type_has_logical (IfaceCoercionTy co) = co_has_logical co
+     type_has_logical (IfaceTermAppTy _ arg) = type_has_logical arg
+     type_has_logical (IfaceFreeTermAppTy _ arg) = type_has_logical arg
+     type_has_logical (IfaceClassAppTy _ insts fn arg) =
+       any type_has_logical insts || type_has_logical fn || type_has_logical arg
+     type_has_logical _ = False
+
+     mco_has_logical IfaceMRefl    = False
+     mco_has_logical (IfaceMCo co) = co_has_logical co
+
+     co_has_logical (IfaceFunCo mode _ c1 c2 c3 c4) =
+       mode == LogicalMode
+       || co_has_logical c1 || co_has_logical c2
+       || co_has_logical c3 || co_has_logical c4
+     co_has_logical (IfaceDepFunCo f1 f2 b mco body) =
+       depFunTermMode f1 == LogicalMode || depFunTermMode f2 == LogicalMode
+       || id_bndr_has_logical b || mco_has_logical mco || co_has_logical body
+     co_has_logical (IfaceForAllCo b f1 f2 kco mco body) =
+       forAllTermMode (ifaceForAllTyFlag f1) == LogicalMode
+       || forAllTermMode (ifaceForAllTyFlag f2) == LogicalMode
+       || bndr_has_logical b || co_has_logical kco
+       || mco_has_logical mco || co_has_logical body
+     co_has_logical (IfaceReflCo t) = type_has_logical t
+     co_has_logical (IfaceGReflCo _ t mco) = type_has_logical t || mco_has_logical mco
+     co_has_logical (IfaceTermAppCo _ c) = co_has_logical c
+     co_has_logical (IfaceTyConAppCo _ _ cs) = any co_has_logical cs
+     co_has_logical (IfaceAppCo c1 c2) = co_has_logical c1 || co_has_logical c2
+     co_has_logical (IfaceAxiomCo _ cs) = any co_has_logical cs
+     co_has_logical (IfaceUnivCo _ _ t1 t2 _) = type_has_logical t1 || type_has_logical t2
+     co_has_logical (IfaceSymCo c) = co_has_logical c
+     co_has_logical (IfaceTransCo c1 c2) = co_has_logical c1 || co_has_logical c2
+     co_has_logical (IfaceSelCo _ c) = co_has_logical c
+     co_has_logical (IfaceLRCo _ c) = co_has_logical c
+     co_has_logical (IfaceInstCo c1 c2) = co_has_logical c1 || co_has_logical c2
+     co_has_logical (IfaceKindCo c) = co_has_logical c
+     co_has_logical (IfaceSubCo c) = co_has_logical c
+     co_has_logical _ = False
+
+     expr_has_logical (IfaceType t) = type_has_logical t
+     expr_has_logical (IfaceCo c) = co_has_logical c
+     expr_has_logical (IfaceTuple _ args) = any expr_has_logical args
+     expr_has_logical (IfaceLam (b, _, mode) rhs) =
+       mode == LogicalMode || bndr_has_logical b || expr_has_logical rhs
+     expr_has_logical (IfaceApp f a) = expr_has_logical f || expr_has_logical a
+     expr_has_logical (IfaceDictApp f _) = expr_has_logical f
+     expr_has_logical (IfaceIndexedConArg _ a) = expr_has_logical a
+     expr_has_logical (IfaceRetainedCharArg a) = expr_has_logical a
+     expr_has_logical (IfaceRetainedNaturalArg a) = expr_has_logical a
+     expr_has_logical (IfaceCase scrut _ alts) =
+       expr_has_logical scrut || any (\(IfaceAlt _ _ rhs) -> expr_has_logical rhs) alts
+     expr_has_logical (IfaceECase scrut ty) = expr_has_logical scrut || type_has_logical ty
+     expr_has_logical (IfaceLet binding rhs) = bind_has_logical binding || expr_has_logical rhs
+     expr_has_logical (IfaceCast e c) = expr_has_logical e || co_has_logical c
+     expr_has_logical (IfaceLitRubbish _ t) = type_has_logical t
+     expr_has_logical (IfaceFCall _ t) = type_has_logical t
+     expr_has_logical (IfaceTick (IfaceBreakpoint _ args) rhs) =
+       any expr_has_logical args || expr_has_logical rhs
+     expr_has_logical (IfaceTick _ rhs) = expr_has_logical rhs
+     expr_has_logical (IfacePack s w rhs) =
+       type_has_logical s || type_has_logical w || expr_has_logical rhs
+     expr_has_logical (IfaceUnpack (_, k) b pkg body) =
+       type_has_logical k || id_bndr_has_logical b
+       || expr_has_logical pkg || expr_has_logical body
+     expr_has_logical _ = False
+
+     bind_has_logical (IfaceNonRec b rhs) = pair_has_logical (b, rhs)
+     bind_has_logical (IfaceRec prs)      = any pair_has_logical prs
+
+     pair_has_logical (IfLetBndr _ ty infos _, rhs) =
+       type_has_logical ty || expr_has_logical rhs || any info_has_logical infos
+
+     info_has_logical (HsUnfold _ (IfCoreUnfold _ _ _ rhs)) = expr_has_logical rhs
+     info_has_logical (HsUnfold _ (IfDFunUnfold bs args)) =
+       any bndr_has_logical bs || any expr_has_logical args
+     info_has_logical _ = False
+
+     decl_has_logical (IfaceId { ifType = ty, ifIdInfo = infos }) =
+       type_has_logical ty || any info_has_logical infos
+     decl_has_logical (IfaceData { ifKind = k, ifBinders = bs, ifResKind = rk, ifCtxt = ctxt, ifCons = cons }) =
+       type_has_logical k || any tcb_has_logical bs || type_has_logical rk
+       || any type_has_logical ctxt || any con_has_logical (visibleIfConDecls cons)
+       where
+         con_has_logical c =
+           any bndr_has_logical (ifConUnivTvs c)
+           || any bndr_has_logical (ifConExTCvs c)
+           || any fa_bndr_has_logical (ifConUserTvBinders c)
+           || any (\flag -> depFunTermMode flag == LogicalMode) (ifConRetainedFlags c)
+           || any (fa_bndr_has_logical . snd) (ifConTeleBndrs c)
+           || any (\(w, t) -> type_has_logical w || type_has_logical t) (ifConArgTys c)
+           || any (type_has_logical . snd) (ifConEqSpec c)
+           || any type_has_logical (ifConCtxt c)
+     decl_has_logical (IfaceSynonym { ifKind = k, ifBinders = bs, ifResKind = rk, ifSynRhs = rhs }) =
+       type_has_logical k || any tcb_has_logical bs || type_has_logical rk || type_has_logical rhs
+     decl_has_logical (IfaceFamily { ifKind = k, ifBinders = bs, ifResKind = rk }) =
+       type_has_logical k || any tcb_has_logical bs || type_has_logical rk
+     decl_has_logical (IfaceAxiom { ifAxBranches = bs }) =
+       any (\b -> any (type_has_logical . snd) (ifaxbTyVars b)
+                  || any (type_has_logical . snd) (ifaxbEtaTyVars b)
+                  || any id_bndr_has_logical (ifaxbCoVars b)
+                  || app_args_has_logical (ifaxbLHS b)
+                  || type_has_logical (ifaxbRHS b)) bs
+     decl_has_logical (IfaceClass { ifKind = k, ifBinders = bs, ifBody = body }) =
+       type_has_logical k || any tcb_has_logical bs || body_has_logical body
+       where
+         body_has_logical IfAbstractClass = False
+         body_has_logical (IfConcreteClass { ifClassCtxt = ctxt, ifATs = ats, ifSigs = sigs }) =
+           any type_has_logical ctxt
+           || any (\(IfaceAT d defs) -> decl_has_logical d || any type_has_logical defs) ats
+           || any (\(IfaceClassOp _ ty dm hdr) ->
+                    type_has_logical ty
+                    || (case dm of
+                          Just (GenericDM dm_ty) -> type_has_logical dm_ty
+                          _                      -> False)
+                    || maybe False (any (\(_, flag) -> forAllTermMode flag == LogicalMode)) hdr) sigs
+     decl_has_logical (IfacePatSyn { ifPatUnivBndrs = ubs, ifPatExBndrs = ebs
+                                   , ifPatProvCtxt = pctx, ifPatReqCtxt = rctx
+                                   , ifPatArgs = args, ifPatTy = pat_ty }) =
+       any fa_bndr_has_logical ubs || any fa_bndr_has_logical ebs
+       || any type_has_logical pctx || any type_has_logical rctx
+       || any type_has_logical (pat_ty : args)
+
+     rule_has_logical r =
+       any bndr_has_logical (ifRuleBndrs r)
+       || any expr_has_logical (ifRuleRhs r : ifRuleArgs r)
+
 {- Note [Sanitising totality culprits in interfaces]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 An exported binding's totality verdict can name a local binding or datatype
@@ -756,12 +932,20 @@ binding relies on a TERMINATING assumption.
 -}
 
 -- | Drop local names in 'ifIdTotality' that are absent from the interface
--- declarations, and clear 'ifIdTotality' when '-fwrite-totality' is off.
--- See Note [Sanitising totality culprits in interfaces].
-sanitizeIfaceDeclTotality :: Bool -> Module -> OccSet -> NameSet -> IfaceDecl -> IfaceDecl
-sanitizeIfaceDeclTotality write_totality semantic_mod local_occs _trusted_tcs decl@(IfaceId { ifIdTotality = tot })
-  | not write_totality = decl { ifIdTotality = TotalityUnchecked }
-  | otherwise          = decl { ifIdTotality = sanitize_info tot }
+-- declarations, and clear unrequested totality verdicts when '-fwrite-totality'
+-- is off while preserving @TERMINATING@ and @TRUSTED@ assumptions.
+-- See Note [Sanitising totality culprits in interfaces] and
+-- Note [Logical sorts and universe stratification] in GHC.Core.Termination.
+sanitizeIfaceDeclTotality :: Bool -> Module -> OccSet -> NameSet -> NameSet -> OccSet -> IfaceDecl -> IfaceDecl
+sanitizeIfaceDeclTotality write_totality semantic_mod local_occs trusted_tcs rule_heads local_rule_occs
+  decl@(IfaceId { ifName = nm, ifIdTotality = tot, ifIdLogicalResult = lr }) =
+  decl { ifIdTotality      = if write_totality || totalityInfoAssumesPragmas tot
+                               then sanitize_info tot
+                               else TotalityUnchecked
+       , ifIdLogicalResult = lr && not (totalityInfoAssumesPragmas tot)
+                                && not (nm `elemNameSet` rule_heads)
+                                && not (intersectsNameSet trusted_tcs (freeNamesIfDecl decl))
+       }
   where
     sanitize_info TotalityUnchecked            = TotalityUnchecked
     sanitize_info (TotalityFunInfo v cb fp)    = TotalityFunInfo (sanitize_verdict v) cb fp
@@ -775,6 +959,7 @@ sanitizeIfaceDeclTotality write_totality semantic_mod local_occs _trusted_tcs de
     sanitize_field f@(DFunParamField _ _)   = f
 
     sanitize_verdict (VerdictTotal p) = VerdictTotal p
+    sanitize_verdict (VerdictProductive p) = VerdictProductive p
     sanitize_verdict (VerdictTotalAssuming ta) =
       VerdictTotalAssuming (filterTotalityAssumptions (not . drop_name) ta)
     sanitize_verdict (VerdictTotalPendingBoot p ta bs) =
@@ -794,9 +979,14 @@ sanitizeIfaceDeclTotality write_totality semantic_mod local_occs _trusted_tcs de
       && (not (isExternalName n)
           || (nameModule n == semantic_mod
               && not (getOccName n `elemOccSet` local_occs)))
-sanitizeIfaceDeclTotality _ _ _ trusted_tcs decl@(IfaceData { ifName = nm, ifAssumedTrusted = cur }) =
+sanitizeIfaceDeclTotality _ _ _ trusted_tcs _ _ decl@(IfaceData { ifName = nm, ifAssumedTrusted = cur }) =
   decl { ifAssumedTrusted = cur || nm `elemNameSet` trusted_tcs }
-sanitizeIfaceDeclTotality _ _ _ _ decl = decl
+sanitizeIfaceDeclTotality _ _ _ trusted_tcs _ local_rule_occs decl@(IfaceFamily { ifName = nm, ifFamLogicalResult = lr }) =
+  decl { ifFamLogicalResult = lr
+                              && not (maybe False (`elemOccSet` local_rule_occs)
+                                            (sourceEquationOwnerOcc (nameOccName nm)))
+                              && not (intersectsNameSet trusted_tcs (freeNamesIfDecl decl)) }
+sanitizeIfaceDeclTotality _ _ _ _ _ _ decl = decl
 
 --------------------------
 defaultsToIfaceDefaults :: DefaultEnv -> [IfaceDefault]
@@ -992,7 +1182,7 @@ mkTypeEvalBodies dflags semantic_mod withheld_set type_env local_iface_occs decl
         is_unfold (HsUnfold _ IfDFunUnfold{}) = True
         is_unfold _                           = False
 
-    top_rhs_env = mkVarEnv (flattenBinds core_prog)
+    top_bind_env = mkVarEnv [(b, (b, rhs)) | (b, rhs) <- flattenBinds core_prog]
 
     -- Private non-external top-level bindings, kept in CoreProgram order.
     -- CoreTidy globalises every top-level binder, so private helpers are
@@ -1042,7 +1232,7 @@ mkTypeEvalBodies dflags semantic_mod withheld_set type_env local_iface_occs decl
       , getOccName v `elemOccSet` local_iface_occs
       , not (getOccName v `elemOccSet` has_iface_unfold)
       , Just (cls, [domain]) <- [getClassPredTys_maybe (idType v)]
-      , Just rhs <- [lookupVarEnv top_rhs_env v]
+      , Just (_, rhs) <- [lookupVarEnv top_bind_env v]
       , let raw_workers = extract_dfun_workers cls rhs
             valid = [ (idName sel, w)
                     | (sel, w) <- raw_workers
@@ -1169,8 +1359,10 @@ mkTypeEvalBodies dflags semantic_mod withheld_set type_env local_iface_occs decl
                        || is_const
                        || idName v `elemNameSet` dfun_worker_names
                        || isJust (openTypeFunctionSignature False v)
+                       || isJust (logicalConstructorFnSig_maybe (idType v))
       , eligible
-      , Just rhs0 <- [lookupVarEnv top_rhs_env v]
+      , Just (orig_v, rhs0) <- [lookupVarEnv top_bind_env v]
+      , not (isOpaquePragma (idInlinePragma orig_v))
       , Just wrapped <- [wrap_local_helpers rhs0]
       , not (hasExistentialExpr wrapped)
       , not (has_fcall wrapped)

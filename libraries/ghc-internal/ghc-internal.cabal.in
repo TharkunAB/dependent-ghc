@@ -285,6 +285,7 @@ Library
         GHC.Internal.StaticPtr.Internal
         GHC.Internal.STRef
         GHC.Internal.Show
+        GHC.Internal.Size
         GHC.Internal.STM
         GHC.Internal.Stable
         GHC.Internal.StableName

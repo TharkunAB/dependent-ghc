@@ -669,6 +669,7 @@ are the most common patterns, rewritten as regular expressions for clarity:
  '{-# TERMINATING'        { L _ (ITterminating_prag _)}
  '{-# TOTAL'              { L _ (ITtotal_prag _)}
  '{-# PARTIAL'            { L _ (ITpartial_prag _)}
+ '{-# COINDUCTIVE'        { L _ (ITcoinductive_prag _)}
  '{-# TRUSTED'            { L _ (ITtrusted_prag _)}
  '{-# DEPRECATED'         { L _ (ITdeprecated_prag _) }
  '{-# WARNING'            { L _ (ITwarning_prag _) }
@@ -2094,7 +2095,7 @@ rule_vars :: { [LRuleTyTmVar] }
 
 rule_var :: { LRuleTyTmVar }
         : varid                         { sL1a $1 (RuleTyTmVar noAnn $1 Nothing) }
-        | '(' varid '::' ctype ')'      {% amsA' (sLL $1 $> (RuleTyTmVar (AnnTyVarBndr [glR $1] [glR $5] noAnn (epUniTok $3)) $2 (Just $4))) }
+        | '(' varid '::' ctype ')'      {% amsA' (sLL $1 $> (RuleTyTmVar (AnnTyVarBndr [glR $1] [glR $5] noAnn (epUniTok $3) []) $2 (Just $4))) }
 
 {- Note [Parsing explicit foralls in Rules]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -2329,13 +2330,13 @@ forall_matchability :: { Located (Maybe (EpToken "@"), Maybe (LHsType GhcPs)) }
         | {- empty -}     { noLoc (Nothing, Nothing) }
 
 forall_telescope :: { Located (HsForAllTelescope GhcPs) }
-        : 'forall' tv_bndrs '.' forall_matchability
+        : 'forall' forall_bndrs '.' forall_matchability
              {% do { hintExplicitForall $1
                    ; acs (comb3 $1 $3 $4) (\loc cs -> L loc $
                        (mkHsForAllInvisTele
                          (EpAnn (glEE $1 $3) (epUniTok $1, epTok $3, fst (unLoc $4)) cs) $2)
                          { hsf_matchability = snd (unLoc $4) }) }}
-        | 'forall' tv_bndrs '->' forall_matchability
+        | 'forall' forall_bndrs '->' forall_matchability
              {% do { hintExplicitForall $1
                    ; req_tvbs <- fromSpecTyVarBndrs $2
                    ; acs (comb3 $1 $3 $4) (\loc cs -> L loc $
@@ -2737,6 +2738,18 @@ unboxed_sum_arm :: { ([EpToken "|"], LHsType GhcPs, [EpToken "|"]) }
         : ktype bars                  { ([], $1, fst $2) }
         | bars ktype bars0            { (fst $1, $2, fst $3) }
 
+forall_bndrs :: { [LHsTyVarBndr Specificity GhcPs] }
+         : tv_bndr_group forall_bndrs { $1 ++ $2 }
+         | '(' tyvar_wc modifiers1 '::' kind ')' forall_bndrs
+             {% do { bndr <- amsA' (sLL $1 $6
+                       (HsTvb { tvb_ext  = AnnTyVarBndr [glR $1] [glR $6] noAnn (epUniTok $4)
+                                             (reverse (unLoc $3))
+                              , tvb_flag = SpecifiedSpec
+                              , tvb_var  = unLoc $2
+                              , tvb_kind = HsBndrKind noExtField $5 }))
+                   ; return (bndr : $7) } }
+         | {- empty -}                { [] }
+
 tv_bndrs :: { [LHsTyVarBndr Specificity GhcPs] }
          : tv_bndr_group tv_bndrs       { $1 ++ $2 }
          | {- empty -}                  { [] }
@@ -2853,12 +2866,12 @@ foreach_bndr :: { LHsTyVarBndr Specificity GhcPs }
 tv_bndr :: { LHsTyVarBndr Specificity GhcPs }
         : tv_bndr_no_braces             { $1 }
         | '{' tyvar '}'                 {% amsA' (sLL $1 $>
-                                                (HsTvb { tvb_ext  = AnnTyVarBndr [glR $1] [glR $3] noAnn noAnn
+                                                (HsTvb { tvb_ext  = AnnTyVarBndr [glR $1] [glR $3] noAnn noAnn []
                                                        , tvb_flag = InferredSpec
                                                        , tvb_var  = HsBndrVar noExtField $2
                                                        , tvb_kind = HsBndrNoKind noExtField })) }
         | '{' tyvar '::' kind '}'       {% amsA' (sLL $1 $>
-                                                (HsTvb { tvb_ext  = AnnTyVarBndr [glR $1] [glR $5] noAnn (epUniTok $3)
+                                                (HsTvb { tvb_ext  = AnnTyVarBndr [glR $1] [glR $5] noAnn (epUniTok $3) []
                                                        , tvb_flag = InferredSpec
                                                        , tvb_var  = HsBndrVar noExtField $2
                                                        , tvb_kind = HsBndrKind noExtField $4 })) }
@@ -2870,7 +2883,7 @@ tv_bndr_no_braces :: { LHsTyVarBndr Specificity GhcPs }
                                                        , tvb_var  = unLoc $1
                                                        , tvb_kind = HsBndrNoKind noExtField })) }
         | '(' tyvar_wc '::' kind ')'    {% amsA' (sLL $1 $>
-                                                (HsTvb { tvb_ext  = AnnTyVarBndr [glR $1] [glR $5] noAnn (epUniTok $3)
+                                                (HsTvb { tvb_ext  = AnnTyVarBndr [glR $1] [glR $5] noAnn (epUniTok $3) []
                                                        , tvb_flag = SpecifiedSpec
                                                        , tvb_var  = unLoc $2
                                                        , tvb_kind = HsBndrKind noExtField $4 })) }
@@ -3246,6 +3259,9 @@ sigdecl_rest :: { LHsDecl GhcPs }
 
         | '{-# PARTIAL' qvar '#-}'
           {% amsA' (sLL $1 $> (SigD noExtField (PartialSig ((glR $1, epTok $3), (getPARTIAL_PRAGs $1)) $2))) }
+
+        | '{-# COINDUCTIVE' oqtycon '#-}'
+          {% amsA' (sLL $1 $> (SigD noExtField (CoinductiveSig ((glR $1, epTok $3), (getCOINDUCTIVE_PRAGs $1)) $2))) }
 
         | '{-# TRUSTED' qcname '#-}'
           {% amsA' (sLL $1 $> (SigD noExtField (TrustedSig ((glR $1, epTok $3), (getTRUSTED_PRAGs $1)) $2))) }
@@ -4496,7 +4512,7 @@ type_lambda_bndr :: { LHsTyVarBndr () GhcPs }
                                                        , tvb_var  = unLoc $1
                                                        , tvb_kind = HsBndrNoKind noExtField })) }
         | '(' tyvar_wc '::' kind ')'    {% amsA' (sLL $1 $>
-                                                (HsTvb { tvb_ext  = AnnTyVarBndr [glR $1] [glR $5] noAnn (epUniTok $3)
+                                                (HsTvb { tvb_ext  = AnnTyVarBndr [glR $1] [glR $5] noAnn (epUniTok $3) []
                                                        , tvb_flag = ()
                                                        , tvb_var  = unLoc $2
                                                        , tvb_kind = HsBndrKind noExtField $4 })) }
@@ -4818,6 +4834,7 @@ getSCC_PRAGs          (L _ (ITscc_prag          src)) = src
 getTERMINATING_PRAGs  (L _ (ITterminating_prag  src)) = src
 getTOTAL_PRAGs        (L _ (ITtotal_prag        src)) = src
 getPARTIAL_PRAGs      (L _ (ITpartial_prag      src)) = src
+getCOINDUCTIVE_PRAGs  (L _ (ITcoinductive_prag  src)) = src
 getTRUSTED_PRAGs      (L _ (ITtrusted_prag      src)) = src
 getUNPACK_PRAGs       (L _ (ITunpack_prag       src)) = src
 getNOUNPACK_PRAGs     (L _ (ITnounpack_prag     src)) = src
@@ -5340,7 +5357,7 @@ mkModifiedForEachBndr :: SrcSpan
                       -> P (LHsTyVarBndr Specificity GhcPs)
 mkModifiedForEachBndr span opens closes spec bvar mods mb_kind =
   amsA' $ L (noAnnSrcSpan span) $
-    HsTvb { tvb_ext  = AnnTyVarBndr opens closes (EpTok (EpaDelta noSrcSpan (SameLine tag) [])) dcol
+    HsTvb { tvb_ext  = AnnTyVarBndr opens closes (EpTok (EpaDelta noSrcSpan (SameLine tag) [])) dcol []
           , tvb_flag = spec
           , tvb_var  = bvar
           , tvb_kind = HsBndrKind noExtField payload }

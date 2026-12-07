@@ -276,6 +276,8 @@ module Language.Haskell.TH where
     | DependentTypes
     | UnsaturatedTypeFamilies
     | ClassMethodHeaders
+    | SizedTypes
+    | LogicalTypes
   type FamilyResultSig :: *
   data FamilyResultSig = NoSig | KindSig Kind | TyVarSig (TyVarBndr ())
   type FamilyResultSigQ :: *
@@ -948,6 +950,8 @@ module Language.Haskell.TH.LanguageExtensions where
     | DependentTypes
     | UnsaturatedTypeFamilies
     | ClassMethodHeaders
+    | SizedTypes
+    | LogicalTypes
 
 module Language.Haskell.TH.Lib where
   -- Safety: Safe
@@ -1720,6 +1724,8 @@ module Language.Haskell.TH.Syntax where
     | DependentTypes
     | UnsaturatedTypeFamilies
     | ClassMethodHeaders
+    | SizedTypes
+    | LogicalTypes
   type FamilyResultSig :: *
   data FamilyResultSig = NoSig | KindSig Kind | TyVarSig (TyVarBndr ())
   type FieldExp :: *

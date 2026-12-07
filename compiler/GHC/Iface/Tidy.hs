@@ -50,6 +50,7 @@ import GHC.Core.DataCon ( dataConTyCon, dataConUnivTyVars, dataConWorkId, dataCo
 import GHC.Core.Unfold
 import GHC.Core.FVs
 import GHC.Core.Rules ( canShareRetainedSpecRule, mkRule )
+import GHC.Core.Termination ( certifyLogicalResultBinds )
 import GHC.Core.Dependent
     ( hasExistentialExpr, hasNativeDepFunType, hasNativeDependentExprRhs
     , hasNativeDependentProgram, hasRetainedRuleHead, hasScopedDictionaryExpr
@@ -84,7 +85,7 @@ import GHC.Types.Var.Set
 import GHC.Types.Var
 import GHC.Types.Id
 import GHC.Types.Id.Info
-import GHC.Types.InlinePragma ( ActivationX (AlwaysActive), inlinePragmaActivation, isNeverActive )
+import GHC.Types.InlinePragma ( ActivationX (AlwaysActive), inlinePragmaActivation, isNeverActive, isOpaquePragma )
 import GHC.Types.Demand  ( isDeadEndAppSig, isNopSig, nopSig, isDeadEndSig )
 import GHC.Types.Basic
 import GHC.Types.TyThing( implicitTyConThings )
@@ -426,6 +427,7 @@ data TidyOpts = TidyOpts
       -- ^ Options for generated static pointers, if enabled (/= Nothing).
   , opt_has_retained_core :: !Bool
   , opt_has_scoped_dict_core :: !Bool
+  , opt_certify_logical_results :: !Bool
   , opt_check_imported_rule :: CoreRule -> IO (Maybe (Id, Bool))
   , opt_keep_auto_rules :: !Bool
   }
@@ -449,6 +451,8 @@ tidyProgram opts (ModGuts { mg_module           = mod
                           , mg_boot_exports     = boot_exports
                           , mg_hpc_info         = hpc_info
                           , mg_has_dep_constructs = has_dep_constructs
+                          , mg_has_logical_constructs = has_logical_constructs
+                          , mg_logical_bodies   = logical_bodies
                           }) = do
 
   let marked = retainedUserReferences binds
@@ -498,7 +502,23 @@ tidyProgram opts (ModGuts { mg_module           = mod
   local_index_binds <- if opt_has_retained_core opts
                          then localiseNativeTopIndices (opt_name_cache opts) trimmed_binds
                          else pure trimmed_binds
-  (tidy_env, tidy_binds) <- tidyTopBinds unfold_env boot_exports tidy_occ_env local_index_binds
+  let certified_lr
+        | opt_certify_logical_results opts
+        = certifyLogicalResultBinds trimmed_rules emptyNameSet local_index_binds
+        | otherwise
+        = emptyVarSet
+      certified_binds
+        | isEmptyVarSet certified_lr = local_index_binds
+        | otherwise =
+            let mark_lr b
+                  | b `elemVarSet` certified_lr = b `setIdInfo` setLogicalResultInfo (idInfo b) True
+                  | otherwise                   = b
+            in [ case bind of
+                   NonRec b rhs -> NonRec (mark_lr b) rhs
+                   Rec prs      -> Rec [(mark_lr b, rhs) | (b, rhs) <- prs]
+               | bind <- local_index_binds
+               ]
+  (tidy_env, tidy_binds) <- tidyTopBinds unfold_env boot_exports tidy_occ_env certified_binds
 
   -- See Note [Grand plan for static forms] in GHC.Iface.Tidy.StaticPtrTable.
   (spt_entries, mcstub, tidy_binds') <- case opt_static_ptr_opts opts of
@@ -528,8 +548,25 @@ tidyProgram opts (ModGuts { mg_module           = mod
                    , not (isWiredIn id)
                    ]   -- See Note [Drop wired-in things]
 
-      final_tcs      = filterOut isWiredIn tcs
-                       -- See Note [Drop wired-in things]
+      certified_fam_names
+        | isEmptyVarSet certified_lr = emptyNameSet
+        | otherwise = mkNameSet
+            [ tyConName tc
+            | id <- final_ids
+            , logicalResultInfo (idInfo id)
+            , tc <- case sourceTableId_maybe id of
+                      Just t  -> [t]
+                      Nothing -> maybe [] (:[]) (uninterpTableId_maybe id)
+            ]
+      final_tcs
+        | isEmptyNameSet certified_fam_names = filterOut isWiredIn tcs
+        | otherwise =
+            [ if tyConName tc `elemNameSet` certified_fam_names
+                then setFamilyTyConLogicalResult True tc
+                else tc
+            | tc <- filterOut isWiredIn tcs
+            ]
+            -- See Note [Drop wired-in things]
       tidy_type_env  = typeEnvFromEntities final_ids final_tcs patsyns fam_insts
       tidy_cls_insts = mkFinalClsInsts tidy_type_env $ mkInstEnv cls_insts
       tidy_rules     = tidyRules tidy_env trimmed_rules
@@ -564,6 +601,8 @@ tidyProgram opts (ModGuts { mg_module           = mod
                  , cg_spt_entries   = spt_entries
                  , cg_hpc_info      = hpc_info
                  , cg_has_dep_constructs = has_dep_constructs || opt_has_retained_core opts
+                 , cg_has_logical_constructs = has_logical_constructs
+                 , cg_logical_bodies = logical_bodies
                  }
          , ModDetails { md_types            = tidy_type_env
                       , md_rules            = tidy_rules
@@ -633,8 +672,10 @@ trimId :: Bool -> Id -> Id
 trimId do_trim id
   | do_trim, not (isImplicitId id)
   , not (hasNativeDepFunType (idType id) && isStableUserUnfolding (idUnfolding id))
-  = id `setIdInfo`      (vanillaIdInfo `setSourceProofRuleInfo` sourceProofRuleInfo (idInfo id)
-                                        `setTotalityInfo` totalityInfo (idInfo id))
+  = id `setIdInfo`      (keep_opaque_prag $
+                         vanillaIdInfo `setSourceProofRuleInfo` sourceProofRuleInfo (idInfo id)
+                                       `setTotalityInfo` totalityInfo (idInfo id)
+                                       `setLogicalResultInfo` logicalResultInfo (idInfo id))
        `setIdUnfolding` idUnfolding id
        -- We respect the final unfolding chosen by tidyTopIdInfo.
        -- We have already trimmed it if we don't want it for -O0;
@@ -642,6 +683,12 @@ trimId do_trim id
 
   | otherwise   -- No trimming
   = id
+  where
+    prag = inlinePragInfo (idInfo id)
+    keep_opaque_prag info
+      | isOpaquePragma prag, isJust (sourceTableId_maybe id)
+      = info `setInlinePragInfo` prag
+      | otherwise = info
 
 {- Note [Drop wired-in things]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -1930,6 +1977,7 @@ tidyTopIdInfo rhs_tidy_env name rhs_ty orig_rhs tidy_rhs idinfo show_unfold
                         -- Arity, strictness, and totality info are enough;
                         --      c.f. GHC.Core.Tidy.tidyLetBndr
         `setTotalityInfo`   totalityInfo idinfo
+        `setLogicalResultInfo` logicalResultInfo idinfo
         `setArityInfo`      arity
         `setDmdSigInfo`     final_sig
         `setCprSigInfo`     final_cpr
@@ -1939,6 +1987,7 @@ tidyTopIdInfo rhs_tidy_env name rhs_ty orig_rhs tidy_rhs idinfo show_unfold
   | otherwise           -- Externally-visible Ids get the whole lot
   = vanillaIdInfo `setSourceProofRuleInfo` sourceProofRuleInfo idinfo
         `setTotalityInfo`    totalityInfo idinfo
+        `setLogicalResultInfo` logicalResultInfo idinfo
         `setArityInfo`       arity
         `setDmdSigInfo`      final_sig
         `setCprSigInfo`      final_cpr

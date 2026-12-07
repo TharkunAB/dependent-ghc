@@ -539,6 +539,11 @@ data CtIrredReason
     -- Bool = True <=> insolubility arises from top-level constraints only
     --    See (IFD2) in the Note [Insoluble fundeps]
 
+  | SizeContradictionReason
+    -- ^ A Given @Size@ ordering constraint that forms a negative cycle
+    -- (such as @j <# Size0@ or @i <# i@) with the ambient Given size graph.
+    -- See Note [Difference-constraint solver for SizedTypes] in GHC.Core.Size.
+
 instance Outputable CtIrredReason where
   ppr IrredShapeReason          = text "(irred)"
   ppr (NonCanonicalReason cter) = ppr cter
@@ -547,6 +552,7 @@ instance Outputable CtIrredReason where
   ppr AbstractTyConReason       = text "(abstc)"
   ppr PluginReason              = text "(plugin)"
   ppr (InsolubleFunDepReason _) = text "(fundep)"
+  ppr SizeContradictionReason   = text "(size contradiction)"
 
 -- | Are we sure that more solving will never solve this constraint?
 isInsolubleReason :: CtIrredReason -> Bool
@@ -557,6 +563,7 @@ isInsolubleReason ShapeMismatchReason        = True
 isInsolubleReason AbstractTyConReason        = True
 isInsolubleReason PluginReason               = True
 isInsolubleReason (InsolubleFunDepReason {}) = True
+isInsolubleReason SizeContradictionReason    = True
   -- We only say that insoluble
 
 ------------------------------------------------------------------------------

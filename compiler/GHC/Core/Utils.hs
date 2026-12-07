@@ -90,7 +90,7 @@ import GHC.Core.Reduction
 import GHC.Core.TyCon
 import GHC.Core.Multiplicity
 
-import GHC.Builtin.KnownKeys ( makeStaticKey, unsafeEqualityProofIdKey, unsafeReflDataConKey )
+import GHC.Builtin.KnownKeys ( isSizeEvidenceIdKey, isSizeLoweredPrimIdKey, makeStaticKey, unsafeEqualityProofIdKey, unsafeReflDataConKey )
 import GHC.Builtin.PrimOps
 import GHC.Builtin.WiredIn.Types (unmatchableDataConTy)
 
@@ -187,7 +187,7 @@ mkLamTypes :: [Var] -> Type -> Type
 
 mkLamType v body_ty
    | isTyVar v
-   = mkForAllTy unmatchableDataConTy (Bndr v coreTyLamForAllTyFlag) body_ty
+   = mkForAllTy unmatchableDataConTy (Bndr v forall_flag) body_ty
      -- coreTyLamForAllTyFlag: see Note [Required foralls in Core]
      --                        in GHC.Core.TyCo.Rep
 
@@ -201,12 +201,12 @@ mkLamType v body_ty
    , typeKind body_ty `eqType` liftedTypeKind
    = DepDictTy v body_ty
 
-   | depends_on_v
+   | depends_on_v || varTermMode v == LogicalMode
    , isNativeOpaqueValueId v
      -- See Note [Opaque runtime index values] in GHC.Core.Type.
    = assertPpr (isNativeOpaqueValueId v && typeKind body_ty `eqType` liftedTypeKind)
        (text "Unsupported retained dependent lambda:" <+> ppr v <+> dcolon <+> ppr body_ty) $
-     DepFunTy DepFunVisible v body_ty
+     mkDepFunTy v body_ty
 
    | depends_on_v
    = pprPanic "mkLamType: unsupported runtime dependency"
@@ -215,6 +215,7 @@ mkLamType v body_ty
    | otherwise
    = mkFunctionType unmatchableDataConTy (idMult v) (idType v) body_ty
   where
+    forall_flag = setForAllTermMode (varTermMode v) coreTyLamForAllTyFlag
     depends_on_v = anyFreeVarsOfType (== v) body_ty
 
 mkLamTypes vs ty = foldr mkLamType ty vs
@@ -2635,6 +2636,10 @@ app_ok fun_ok primop_ok fun val_args
          -- See (U12) of Note [Implementing unsafeCoerce]
          | fun `hasKey` unsafeEqualityProofIdKey -> True
 
+         -- Pure zero-bit size evidence combinators always terminate without
+         -- allocating or throwing exceptions.
+         | isSizeEvidenceIdKey (getUnique fun) -> args_ok
+
          | otherwise -> False
              -- NB: even in the nullary case, do /not/ check
              --     for evaluated-ness of the fun;
@@ -2719,6 +2724,9 @@ cantEtaReduceFun fun
     || isJust (idCbvMarks_maybe fun) -- (W)
        -- Don't undersaturate StrictWorkerIds.
        -- See Note [CBV Function Ids: overview] in GHC.Types.Id.Info.
+
+    || isSizeLoweredPrimIdKey (getUnique fun)
+       -- Don't undersaturate coerceSize#, delay#, or force#, which are lowered in CoreToStg.
 
 {- Note [exprOkForSpeculation]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~

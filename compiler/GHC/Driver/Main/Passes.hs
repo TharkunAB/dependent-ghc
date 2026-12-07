@@ -30,7 +30,7 @@ module GHC.Driver.Main.Passes
     , makeSimpleDetails
     , hscSimplify
     , hscSimplify'
-    , hscDesugarAndSimplify
+    , hscDesugarAndSimplify, hscDesugarAndSimplifyWithOpaqueBinding
     , hscTidy, hscTidyScopedDictionary
 
     ) where
@@ -58,7 +58,7 @@ import GHC.Driver.Errors
 import GHC.Driver.Messager
 import GHC.Driver.Errors.Types
 import GHC.Driver.Config.Core.Opt.Simplify ( initSimplifyExprOpts )
-import GHC.Driver.Config.Core.Lint ( endPassHscEnvIO, initEndPassConfig )
+import GHC.Driver.Config.Core.Lint ( endPassHscEnvIO, endPassHscEnvIOWithBodies, ensureLogicalEndPassLint, initEndPassConfig )
 import GHC.Driver.Config.Core.Lint.Interactive ( lintInteractiveExpr, lintInteractiveExprAfterPrep )
 import GHC.Driver.Config.CoreToStg
 import GHC.Driver.Config.CoreToStg.Prep
@@ -105,12 +105,12 @@ import GHC.Iface.Ext.Debug  ( diffFile, validateScopes )
 import qualified GHC.ByteCode.Serialize as ByteCode
 
 import GHC.Core
-import GHC.Core.Dependent ( hasExistentialExpr, hasNativeDependentExpr, hasNativeDependentProgram
+import GHC.Core.Dependent ( hasExistentialExpr, hasLogicalProgram, hasNativeDependentExpr, hasNativeDependentProgram
                           , rejectNativeDependentExpr
                           , hasScopedDictionaryExpr, hasScopedDictionaryProgram, supportsScopedDictionaryCore
                           , supportsNativeGentle, supportsNativeRuleBinds, supportsLocalUserRule
                           , supportsNativeUserUnfolding )
-import GHC.Core.Lint ( endScopedDictionaryPassIO )
+import GHC.Core.Lint ( endScopedDictionaryPassIO, withLintLogicalBodies, withLogicalBodies )
 import GHC.Core.Lint.Interactive ( interactiveInScope )
 import GHC.Core.TyCon (TyCon, tyConName, tyConDataCons, isBoxedDataTyCon, isTypeDataTyCon)
 import GHC.Core.DataCon (dataConName)
@@ -118,7 +118,7 @@ import GHC.Core.FVs            ( exprSomeFreeVarsList, mkRuleInfo )
 import GHC.Core.Tidy           ( tidyExpr )
 import GHC.Core.Utils          ( exprType )
 import GHC.Core.Opt.Pipeline
-import GHC.Core.Opt.Simplify (simplifyPgm)
+import GHC.Core.Opt.Simplify ( SimplifyOpts(..), simplifyPgm )
 import GHC.Core.Opt.Simplify.Env (SimplMode(..))
 import GHC.Core.Opt.Simplify.Inline (activeUnfolding)
 import GHC.Core.Opt.Simplify.Utils (activeRule)
@@ -180,7 +180,7 @@ import GHC.Types.SourceError
 import GHC.Types.SafeHaskell
 import GHC.Types.SourceFile
 import GHC.Types.SrcLoc
-import GHC.Types.TypeEnv (TypeEnv, lookupTypeEnv, plusTypeEnv, typeEnvFromEntities, typeEnvIds)
+import GHC.Types.TypeEnv (TypeEnv, extendTypeEnv, lookupTypeEnv, plusTypeEnv, typeEnvFromEntities, typeEnvIds)
 import GHC.Types.TyThing (TyThing(..), implicitTyConThings)
 import GHC.Types.Unique.Supply ( UniqSupply, mkSplitUniqSupply, splitUniqSupply, uniqFromTag, UniqueTag(BcoTag, HscTag) )
 import GHC.Types.Unique.Set
@@ -934,7 +934,19 @@ hscDesugarAndSimplify :: ModSummary
        -> Messages GhcMessage
        -> Maybe Fingerprint
        -> Hsc HscBackendAction
-hscDesugarAndSimplify summary (FrontendTypecheck tc_result) tc_warnings mb_old_hash = do
+hscDesugarAndSimplify = hscDesugarAndSimplifyInternal Nothing
+
+-- | Compile the ordinary bindings and include the separately checked native Id
+-- in the interface. The caller must supply its implementation to the backend.
+hscDesugarAndSimplifyWithOpaqueBinding :: Id -> ModSummary -> FrontendResult
+                                      -> Messages GhcMessage -> Maybe Fingerprint
+                                      -> Hsc HscBackendAction
+hscDesugarAndSimplifyWithOpaqueBinding = hscDesugarAndSimplifyInternal . Just
+
+hscDesugarAndSimplifyInternal :: Maybe Id -> ModSummary -> FrontendResult
+                              -> Messages GhcMessage -> Maybe Fingerprint
+                              -> Hsc HscBackendAction
+hscDesugarAndSimplifyInternal opaque summary (FrontendTypecheck tc_result) tc_warnings mb_old_hash = do
   hsc_env <- getHscEnv
   dflags <- getDynFlags
   logger <- getLogger
@@ -1028,12 +1040,18 @@ hscDesugarAndSimplify summary (FrontendTypecheck tc_result) tc_warnings mb_old_h
                   method_details { md_types = md_types method_details `plusTypeEnv` typeEnvFromEntities ids fams [] [] }
                 _ -> method_details
 
+          public_details <- case opaque of
+            Nothing -> pure details
+            Just i -> do
+              when (isJust (lookupTypeEnv (md_types details) (idName i))) $
+                liftIO $ throwGhcExceptionIO (ProgramError "duplicate checked native binding after Tidy")
+              pure details { md_types = extendTypeEnv (md_types details) (AnId i) }
           trusted_tcs <- liftIO $ readIORef (tcg_trusted_tcs tc_result)
           !partial_iface <- liftIO $
                 {-# SCC "GHC.Driver.Main.mkPartialIface" #-}
                 -- This `force` saves 2M residency in test T10370
                 -- See Note [Avoiding space leaks in toIface*] for details.
-                fmap force (mkPartialIfaceWithRuleHeads hsc_env (cg_binds cg_guts) details summary
+                fmap force (mkPartialIfaceWithRuleHeads hsc_env (cg_binds cg_guts) public_details summary
                               (tcg_import_decls tc_result) simplified_guts
                               (sourceRuleOwners (tcg_rules tc_result))
                               (tcg_withheld_bodies tc_result)
@@ -2158,6 +2176,7 @@ hscSimplifyWithPluginMutations mb_mut_ref plugins ds_result = do
               rules = mg_rules ds_result
               env = hsc_env_with_plugins
               finish = endScopedDictionaryPassIO (hsc_logger env)
+                . withLogicalBodies (mg_logical_bodies ds_result)
                 . initEndPassConfig (hsc_dflags env) (interactiveInScope (hsc_IC env)) alwaysQualify
               module_loc = mg_loc ds_result
           let flat_binds = flattenBinds binds
@@ -2196,6 +2215,8 @@ hscSimplifyWithPluginMutations mb_mut_ref plugins ds_result = do
           let name_ppr_ctx = alwaysQualify
               binds = mg_binds ds_result
               rules = mg_rules ds_result
+              has_logical = mg_has_logical_constructs ds_result || hasActiveCorePlugins hsc_env_with_plugins
+              end_pass = endPassHscEnvIOWithBodies has_logical (mg_logical_bodies ds_result) hsc_env_with_plugins name_ppr_ctx
               report = throw_driver hsc_env_with_plugins
               module_loc = mg_loc ds_result
               check_binds_supported pred_fn level candidate_binds =
@@ -2210,9 +2231,9 @@ hscSimplifyWithPluginMutations mb_mut_ref plugins ds_result = do
                     [] -> report module_loc (DriverUnsupportedRetainedBinding Nothing level)
           -- Desugaring can bind a GADT's existential with a type let.
           -- See Note [Substituting type-lets] in GHC.Core.Lint.SubstTypeLets.
-          endPassHscEnvIO hsc_env_with_plugins name_ppr_ctx CoreDesugar binds rules
+          end_pass CoreDesugar binds rules
           let simplified = simpleOptNativeProgram binds
-          endPassHscEnvIO hsc_env_with_plugins name_ppr_ctx CoreDesugarOpt simplified rules
+          end_pass CoreDesugarOpt simplified rules
           let result = ds_result { mg_binds = simplified }
               dflags = hsc_dflags hsc_env_with_plugins
               needs_retained_gentle
@@ -2230,7 +2251,7 @@ hscSimplifyWithPluginMutations mb_mut_ref plugins ds_result = do
               check_binds_supported supportsNativeRuleBinds level
                 (stripSupportedAutoRules simplified)
               optimized <- core2coreRetainedWithPluginMutations mb_mut_ref hsc_env_with_plugins result
-              endPassHscEnvIO hsc_env_with_plugins name_ppr_ctx CoreDesugarOpt (mg_binds optimized) (mg_rules optimized)
+              end_pass CoreDesugarOpt (mg_binds optimized) (mg_rules optimized)
               when (hasActiveCorePlugins hsc_env_with_plugins) $
                 check_binds_supported supportsNativeRuleBinds level
                   (stripSupportedAutoRules (mg_binds optimized))
@@ -2244,18 +2265,18 @@ hscSimplifyWithPluginMutations mb_mut_ref plugins ds_result = do
                       gentle_in  = if hide_rules then result { mg_rules = [] } else result
                   gentle0 <- simplifyRetainedGentle hsc_env_with_plugins gentle_in
                   let gentle = if hide_rules then gentle0 { mg_rules = rules } else gentle0
-                  endPassHscEnvIO hsc_env_with_plugins name_ppr_ctx CoreDesugarOpt (mg_binds gentle) rules
+                  end_pass CoreDesugarOpt (mg_binds gentle) rules
                   if hasActiveCorePlugins hsc_env_with_plugins
                     then do
                       optimized <- runRetainedCorePluginPassesWithPluginMutations mb_mut_ref hsc_env_with_plugins gentle
-                      endPassHscEnvIO hsc_env_with_plugins name_ppr_ctx CoreDesugarOpt (mg_binds optimized) (mg_rules optimized)
+                      end_pass CoreDesugarOpt (mg_binds optimized) (mg_rules optimized)
                       check_binds_supported supportsNativeGentle 0 (mg_binds optimized)
                       return optimized
                     else return gentle
             Nothing
               | hasActiveCorePlugins hsc_env_with_plugins -> do
                   optimized <- runRetainedCorePluginPassesWithPluginMutations mb_mut_ref hsc_env_with_plugins result
-                  endPassHscEnvIO hsc_env_with_plugins name_ppr_ctx CoreDesugarOpt (mg_binds optimized) (mg_rules optimized)
+                  end_pass CoreDesugarOpt (mg_binds optimized) (mg_rules optimized)
                   return optimized
               | otherwise -> return result
         else {-# SCC "Core2Core" #-} core2coreWithPluginMutations mb_mut_ref hsc_env_with_plugins ds_result
@@ -2300,7 +2321,10 @@ simplifyRetainedGentle :: HscEnv -> ModGuts -> IO ModGuts
 simplifyRetainedGentle env result = do
   let df = hsc_dflags env
       mode = (initGentleSimplMode df) { sm_core_mode = RetainedCore }
-      opts = initSimplifyOpts df [] 1 mode emptyRuleBase
+      opts0 = initSimplifyOpts df [] 1 mode emptyRuleBase
+      opts = opts0
+        { so_pass_result_cfg =
+            fmap (withLintLogicalBodies (mg_logical_bodies result)) (so_pass_result_cfg opts0) }
   -- See Note [Timing the native dependent passes]
   (_, optimized) <- withTiming (hsc_logger env) (text "Simplifier" <+> brackets (ppr (mg_module result)))
                                (const ()) $
@@ -2463,6 +2487,9 @@ checker or from a pass of GHC that the type checker relies on:
   errors.
 * The final-Core check of certified source equations
   (Note [Certifying source equations from Core] in GHC.Tc.Gen.SourceTable).
+* Pre-erasure logical verification for -XLogicalTypes and logical-mode Core
+  evidence (Note [Always-on pre-erasure logical verification] in
+  GHC.Driver.Config.Core.Lint).
 
 Forced whole-program Lint took 15-30% of compile time on dependent library
 modules (Core Lint frames in stack samples of an optimised compiler).
@@ -2510,10 +2537,16 @@ hscTidy hsc_env guts = do
   let scoped = native && hasScopedDictionaryProgram (mg_binds guts)
       logger   = hsc_logger hsc_env
   let this_mod = mg_module guts
-      end_pass ppr_ctx pass
-        | scoped = endScopedDictionaryPassIO logger $
-            initEndPassConfig (hsc_dflags hsc_env) (interactiveInScope (hsc_IC hsc_env)) ppr_ctx pass
-        | otherwise = endPassHscEnvIO hsc_env ppr_ctx pass
+      has_logical = mg_has_logical_constructs guts || hasActiveCorePlugins hsc_env
+      end_pass ppr_ctx pass binds rules
+        | scoped =
+            let dflags = hsc_dflags hsc_env
+                extra_vars = interactiveInScope (hsc_IC hsc_env)
+                cfg = ensureLogicalEndPassLint dflags extra_vars has_logical (mg_logical_bodies guts) pass binds rules $
+                  withLogicalBodies (mg_logical_bodies guts) $
+                    initEndPassConfig dflags extra_vars ppr_ctx pass
+            in endScopedDictionaryPassIO logger cfg binds rules
+        | otherwise = endPassHscEnvIOWithBodies has_logical (mg_logical_bodies guts) hsc_env ppr_ctx pass binds rules
 
   when native $
     end_pass alwaysQualify CoreDesugarOpt (mg_binds guts) (mg_rules guts)
@@ -2781,6 +2814,10 @@ hscLoadSameModuleClosedBcos hsc_env srcspan tycons binds = do
             , ml_bytecode_file_ospath = panic "hscLoadSameModuleClosedBcos:ml_bytecode_file_ospath"
             }
           core_binds = if null prepd then [] else [Rec prepd]
+      -- Verify logical Core before bytecode erasure even when -dcore-lint is off.
+      -- See Note [Always-on pre-erasure logical verification] in GHC.Driver.Config.Core.Lint.
+      when (hasLogicalProgram core_binds []) $
+        endPassHscEnvIO hsc_env alwaysQualify CorePrep core_binds []
       (stg_binds_with_deps, _, _, _) <-
         myCoreToStg logger dflags (interactiveInScope ic) True this_mod this_loc core_binds
       let (stg_binds, _) = unzip stg_binds_with_deps

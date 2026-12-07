@@ -1335,6 +1335,8 @@ withSpeculativeTcGblState action = do
   safe_inf_st  <- readTcRef (tcg_safe_infer gbl)
   safe_rsn_st  <- readTcRef (tcg_safe_infer_reasons gbl)
   dep_imp_st   <- readTcRef (tcg_has_dep_imports gbl)
+  log_imp_st   <- readTcRef (tcg_has_logical_imports gbl)
+  close_co_st  <- readTcRef (tcg_has_close_co gbl)
   th_used_st   <- readTcRef (tcg_th_used gbl)
   th_deps_st   <- readTcRef (tcg_th_needed_deps gbl)
   th_decls_st  <- readTcRef (tcg_th_topdecls gbl)
@@ -1357,6 +1359,8 @@ withSpeculativeTcGblState action = do
         writeTcRef (tcg_safe_infer gbl) safe_inf_st
         writeTcRef (tcg_safe_infer_reasons gbl) safe_rsn_st
         writeTcRef (tcg_has_dep_imports gbl) dep_imp_st
+        writeTcRef (tcg_has_logical_imports gbl) log_imp_st
+        writeTcRef (tcg_has_close_co gbl) close_co_st
         writeTcRef (tcg_th_used gbl) th_used_st
         writeTcRef (tcg_th_needed_deps gbl) th_deps_st
         writeTcRef (tcg_th_topdecls gbl) th_decls_st

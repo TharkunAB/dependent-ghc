@@ -603,6 +603,44 @@ test('ClosedEvalNestedNumeralO2',
 test('NativeRetainedFullLaziness', normal, compile, ['-O2 -dcore-lint -dstg-lint'])
 test('UninterpTablePreInline', normal, compile, ['-O2 -dcore-lint -dstg-lint'])
 test('SpecConstrDepRuleMatch', normal, compile, ['-O2 -dcore-lint -dstg-lint'])
+test('CoinductiveStream', normal, compile, ['-dcore-lint -dstg-lint -Werror=non-total'])
+test('CoinductiveBisim', normal, compile, ['-dcore-lint -dstg-lint -Werror=non-total'])
+test('CoinductiveStrictDataLazy', normal, compile, ['-dcore-lint -dstg-lint -Werror=non-total'])
+test('CoinductiveIfaceClient',
+     [only_ways(['normal']), extra_files(['CoinductiveIfaceProvider.hs'])],
+     multimod_compile, ['CoinductiveIfaceClient', '-v0 -dcore-lint -dstg-lint -Werror=non-total'])
+test('CoinductiveBoot',
+     [only_ways(['normal']), extra_files(['CoinductiveBoot.hs-boot', 'CoinductiveBootUse.hs'])],
+     multimod_compile, ['CoinductiveBoot', '-v0 -dcore-lint -dstg-lint'])
+
+test('SizedBisim', [only_ways(['normal'])], compile,
+     ['-O0 -dcore-lint -dstg-lint -dcmm-lint -Werror=non-total -package ghc-experimental'])
+test('SizedBisimO2',
+     [only_ways(['normal']), extra_files(['SizedBisim.hs'])],
+     multimod_compile,
+     ['SizedBisim', '-v0 -O2 -dcore-lint -dstg-lint -dcmm-lint -Werror=non-total -package ghc-experimental'])
+test('SizedIfaceClient',
+     [only_ways(['normal']), extra_files(['SizedIfaceProvider.hs'])],
+     multimod_compile,
+     ['SizedIfaceClient', '-v0 -O0 -dcore-lint -dstg-lint -dcmm-lint -Werror=non-total -Werror=incomplete-patterns -package ghc-experimental'])
+test('SizedIfaceClientO2',
+     [only_ways(['normal']), extra_files(['SizedIfaceProvider.hs', 'SizedIfaceClient.hs'])],
+     multimod_compile,
+     ['SizedIfaceClient', '-v0 -O2 -dcore-lint -dstg-lint -dcmm-lint -Werror=non-total -Werror=incomplete-patterns -package ghc-experimental'])
+test('SizedDelaySub', [only_ways(['normal'])], compile,
+     ['-O0 -dcore-lint -dstg-lint -dcmm-lint -package ghc-experimental'])
+test('SizedDelaySubO2',
+     [only_ways(['normal']), extra_files(['SizedDelaySub.hs'])],
+     multimod_compile,
+     ['SizedDelaySub', '-v0 -O2 -dcore-lint -dstg-lint -dcmm-lint -package ghc-experimental'])
+test('SizedExtIfaceClient',
+     [only_ways(['normal']), extra_files(['SizedExtIfaceProvider.hs'])],
+     multimod_compile,
+     ['SizedExtIfaceClient', '-v0 -O0 -dcore-lint -dstg-lint -dcmm-lint -Werror=non-total -Werror=incomplete-patterns -package ghc-experimental'])
+test('SizedExtIfaceClientO2',
+     [only_ways(['normal']), extra_files(['SizedExtIfaceProvider.hs', 'SizedExtIfaceClient.hs'])],
+     multimod_compile,
+     ['SizedExtIfaceClient', '-v0 -O2 -dcore-lint -dstg-lint -dcmm-lint -Werror=non-total -Werror=incomplete-patterns -package ghc-experimental'])
 test('RetainedFieldTable',
      [extra_files(['RetainedFieldTableLib.hs'])],
      multimod_compile, ['RetainedFieldTable', '-v0 -O0 -dcore-lint'])
@@ -1112,3 +1150,9 @@ test('TotalityEraseProofCore',
 test('DependentBangPatternConCert',
      normal,
      compile, ['-O1 -dcore-lint -dstg-lint'])
+test('CoreToStgEtaCastDepFun',
+     normal,
+     compile, ['-O2 -ferase-total-proofs -dcore-lint -dstg-lint'])
+test('SizedLogicalStratification',
+     normal,
+     compile, ['-O0 -dcore-lint'])

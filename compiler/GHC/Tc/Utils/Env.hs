@@ -19,7 +19,7 @@ module GHC.Tc.Utils.Env(
         tcLookupLocatedGlobal, tcLookupGlobal, tcLookupGlobalOnly,
         tcLookupTyCon, tcLookupClass,
         tcLookupDataCon, tcLookupPatSyn, tcLookupConLike,
-        isExistsPackName, isQualifiedPairTyCon, experimentalUnitId,
+        isExistsPackOcc, isExistsPackName, isQualifiedPairTyCon, experimentalUnitId,
         tcLookupRecSelParent,
         tcLookupLocatedGlobalId, tcLookupLocatedTyCon,
         tcLookupLocatedClass, tcLookupAxiom,
@@ -336,21 +336,41 @@ tcLookupConLike qname@(WithUserRdr _ name) = do
         ATyCon  {}  -> failIllegalTyCon WL_ConLike qname
         _           -> wrongThingErr WrongThingConLike (AGlobal thing) name
 
+existsPackOcc :: OccName
+existsPackOcc = mkDataOcc "Pack"
+
+qualifiedPairOcc :: OccName
+qualifiedPairOcc = mkTcOcc "/\\"
+
+ghcExistsModName :: ModuleName
+ghcExistsModName = mkModuleName "GHC.Exists"
+
+-- | Fast pure OccName filter for the existential @Pack@ constructor.
+isExistsPackOcc :: Name -> Bool
+isExistsPackOcc name = nameOccName name == existsPackOcc
+{-# INLINE isExistsPackOcc #-}
+
 -- | Recognize the constructor supplied by the configured base unit.
 isExistsPackName :: Name -> TcM Bool
-isExistsPackName = isGhcExistsName (mkDataOcc "Pack")
+isExistsPackName name
+  | isExistsPackOcc name = isGhcExistsName_slow name
+  | otherwise            = return False
+{-# INLINE isExistsPackName #-}
 
 -- | Recognize the qualified pair type constructor @(/\\)@ of the configured
 -- base unit. See Note [Checking against a qualified pair] in GHC.Tc.Utils.Unify.
 isQualifiedPairTyCon :: TyCon -> TcM Bool
-isQualifiedPairTyCon tc = isGhcExistsName (mkTcOcc "/\\") (tyConName tc)
+isQualifiedPairTyCon tc
+  | nameOccName (tyConName tc) == qualifiedPairOcc = isGhcExistsName_slow (tyConName tc)
+  | otherwise                                      = return False
+{-# INLINE isQualifiedPairTyCon #-}
 
--- | Recognize a name that module GHC.Exists of ghc-experimental defines.
-isGhcExistsName :: OccName -> Name -> TcM Bool
-isGhcExistsName occ name
-  | nameOccName name == occ
-  , Just mod <- nameModule_maybe name
-  , moduleName mod == mkModuleName "GHC.Exists"
+-- | Check the defining module and unit for a name whose OccName already matched
+-- a @GHC.Exists@ entity.
+isGhcExistsName_slow :: Name -> TcM Bool
+isGhcExistsName_slow name
+  | Just mod <- nameModule_maybe name
+  , moduleName mod == ghcExistsModName
   = do { experimental <- experimentalUnitId
        ; return (Just (toUnitId (moduleUnit mod)) == experimental) }
   | otherwise = return False

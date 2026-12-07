@@ -208,6 +208,7 @@ Library
         GHC.Builtin.TH
         GHC.Builtin.WiredIn.Types
         GHC.Builtin.WiredIn.Types.Box
+        GHC.Builtin.WiredIn.Size
         GHC.Builtin.WiredIn.TypeLits
         GHC.Builtin.WiredIn.Prim
         GHC.Builtin.WiredIn.Ids
@@ -367,6 +368,7 @@ Library
         GHC.Core.FVs
         GHC.Core.InstEnv
         GHC.Core.Lint
+        GHC.Core.Lint.Induction
         GHC.Core.Lint.Interactive
         GHC.Core.Lint.SubstTypeLets
         GHC.Core.LateCC
@@ -412,6 +414,7 @@ Library
         GHC.Core.Opt.WorkWrap
         GHC.Core.Opt.WorkWrap.Utils
         GHC.Core.PatSyn
+        GHC.Core.Positivity
         GHC.Core.Ppr
         GHC.Types.TyThing.Ppr
         GHC.Core.Predicate
@@ -421,8 +424,10 @@ Library
         GHC.Core.Rules.Trust
         GHC.Core.Seq
         GHC.Core.SimpleOpt
+        GHC.Core.Size
         GHC.Core.Stats
         GHC.Core.Subst
+        GHC.Core.Termination
         GHC.Core.Tidy
         GHC.CoreToIface
         GHC.CoreToStg
@@ -546,6 +551,7 @@ Library
         GHC.Driver.MakeSem
         GHC.Driver.Main
         GHC.Driver.Main.Compile
+        GHC.Driver.NativeNatTransport
         GHC.Driver.Main.Hsc
         GHC.Driver.Main.Interactive
         GHC.Driver.Main.Passes
@@ -1091,6 +1097,10 @@ Library
         Language.Haskell.Syntax.Specificity
         Language.Haskell.Syntax.Text
         Language.Haskell.Syntax.Type
+
+    Other-Modules:
+        GHC.Driver.NativeNatTransport.Proof
+        GHC.Driver.NativeNatTransport.Source
 
     autogen-modules: GHC.Platform.Constants
                      GHC.Settings.Config

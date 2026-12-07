@@ -2793,9 +2793,9 @@ bindAuxiliaryDict
      , OutExpr)       -- Witnessing expression (always trivial)
 bindAuxiliaryDict subst orig_dict_id fresh_dict_id dict_arg
 
-  -- If the dictionary argument is trivial,
-  -- don’t bother creating a new dict binding; just substitute
-  | exprIsTrivial dict_arg
+  -- If the dictionary argument is trivial or unlifted (e.g. zero-bit size
+  -- evidence), do not create an auxiliary top-level dict binding; just substitute.
+  | exprIsTrivial dict_arg || isUnliftedType (idType fresh_dict_id)
   , let subst' = Core.extendSubst subst orig_dict_id dict_arg
   = -- pprTrace "bindAuxiliaryDict:trivial" (ppr orig_dict_id <+> ppr dict_arg) $
     (subst', Nothing, dict_arg)
@@ -3159,7 +3159,8 @@ mkCallUDs' env f args
     _trace_doc = vcat [ppr f, ppr args, ppr ci_key]
     pis                = split_spec_pis (idType f)
     constrained_tyvars = tyCoVarsOfTypes $
-                         filter (not . anyFreeVarsOfType isId) (getTheta pis)
+                         filter (\p -> not (isUnliftedType p) && not (anyFreeVarsOfType isId p))
+                                (getTheta pis)
 
     -- Peel value and type binders across DepFunTy and DepDictTy so class
     -- dictionaries after a retained argument can still specialise. Treat
@@ -3193,9 +3194,13 @@ mkCallUDs' env f args
 
     -- For "invisibleFunArg", which are the type-class dictionaries,
     -- we decide on a case by case basis if we want to specialise
-    -- on this argument; if so, SpecDict, if not UnspecArg
+    -- on this argument; if so, SpecDict, if not UnspecArg.
+    -- Never treat unlifted zero-bit predicates (such as Size ordering or
+    -- SizeSub# evidence) as specialisable dictionaries, because floating
+    -- them to top level violates Core Lint.
     mk_spec_arg arg (Anon pred af)
       | isInvisibleFunArg af
+      , not (isUnliftedType (scaledThing pred))
       , not (anyFreeVarsOfType isId (scaledThing pred))
       , interestingDict env arg
               -- See Note [Interesting dictionary arguments]

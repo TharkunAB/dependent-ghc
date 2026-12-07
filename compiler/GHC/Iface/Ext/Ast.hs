@@ -711,6 +711,8 @@ instance ToHie (LocatedA HsWrapper) where
         (WpExistsPack _ _)  -> pure []
         (WpQualifiedPack _ a) ->
           concatMapM (toHie . C EvidenceVarUse . L osp) $ hieEvIdsOfTerm a
+        (WpSizeCoerce _ _ _ a) ->
+          concatMapM (toHie . C EvidenceVarUse . L osp) $ hieEvIdsOfTerm a
         (WpEvLam a) ->
           toHie $ C (EvidenceVarBind EvWrapperBind (mkScope osp) (getRealSpanA osp))
                 $ L osp a
@@ -1936,6 +1938,9 @@ instance HiePass p => ToHie (SigContext (LocatedA (Sig (GhcPass p)))) where
         PartialSig _ name ->
           [ toHie $ (C Use) name
           ]
+        CoinductiveSig _ name ->
+          [ toHie $ (C Use) name
+          ]
         TrustedSig _ name ->
           [ toHie $ (C Use) name
           ]
@@ -2106,8 +2111,9 @@ instance (ToHie tm, ToHie ty) => ToHie (HsArg (GhcPass p) tm ty) where
 
 instance Data flag => ToHie (TVScoped (LocatedA (HsTyVarBndr flag GhcRn))) where
   toHie (TVS tsc sc (L span bndr)) =
-    concatM $ makeNodeA bndr span : (name' ++ kind')
+    concatM $ makeNodeA bndr span : (name' ++ mods' ++ kind')
     where
+      mods' = map toHie (atv_modifiers (tvb_ext bndr))
       name' = case hsBndrVar bndr of
         HsBndrWildCard _ -> []
         HsBndrVar _ tv   -> [toHie $ C (TyVarBind sc tsc) tv]

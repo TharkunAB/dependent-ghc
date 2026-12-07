@@ -49,10 +49,12 @@ import GHC.Tc.Zonk.TcType
 
 import GHC.Builtin.WiredIn.Types
 import GHC.Builtin.KnownKeys
-import GHC.Builtin.Modules( gHC_CLASSES )
+import GHC.Builtin.Modules( gHC_CLASSES, gHC_INTERNAL_SIZE )
+import GHC.Builtin.WiredIn.Size( isAnySizeKind )
 import GHC.Builtin.Uniques  ( mkAlphaTyVarUnique )
 
 import GHC.Core.Type
+import GHC.Core.Termination (isFiniteLogicalIndex)
 import GHC.Core.Unify ( typesAreApart, tcMatchTyKis, tcMatchTyX_BM, BindFlag(..) )
 import GHC.Core.Coercion
 import GHC.Core.Coercion.Axiom
@@ -60,6 +62,7 @@ import GHC.Core.Class
 import GHC.Core.TyCon
 import GHC.Core.TyCon.Set (emptyTyConSet, elemTyConSet, extendTyConSet)
 import GHC.Core.Predicate
+import GHC.Core.Size ( findSizeInspection )
 import GHC.Core.Reduction ( Reduction(..), mkReflRedn, mkReduction, mkFunRedn, mkForAllRedn )
 import GHC.Core.TyCo.FVs
 import GHC.Core.TyCo.Rep
@@ -84,8 +87,8 @@ import GHC.Types.Name.Reader (unLocWithUserRdr)
 import GHC.Types.Var.Env
 import GHC.Types.Var.Set
 import GHC.Types.Var     ( Id, ExistsTyFlag(ImplicitExists), VarBndr(..)
-                        , isInvisibleFunArg, isVisibleFunArg, mkTyVar, tyVarName
-                        , isId, setVarType )
+                        , isInvisibleDepFunFlag, isInvisibleFunArg, isVisibleFunArg, mkTyVar, tyVarName
+                        , isId, setVarType, varTermMode, TerminationMode(..) )
 import GHC.Types.SourceFile
 import GHC.Types.SrcLoc
 import GHC.Types.TyThing ( TyThing(..) )
@@ -1500,8 +1503,15 @@ check_type ve (TermAppTy head_id arg)
        ; check_retained_index ve head_id
        ; check_type ve arg
        ; case nativeTermAppKind_maybe head_id arg of
-           Just (domain, _) | typeKind arg `eqType` domain -> return ()
+           Just (domain, _) | typeKind arg `eqType` domain ->
+             when (nativeDependentCallMode_maybe head_id == Just LogicalMode) $
+               unless (isFiniteLogicalIndex bound domain arg) $
+                 failWithTc $ TcRnRetainedQuantificationError RetainedCallIndex
            _ -> failWithTc $ TcRnRetainedQuantificationError RetainedCallIndex }
+  where
+    bound v = case lookupVarSet (ve_indices ve) v of
+      Just actual -> varTermMode actual == LogicalMode && varType actual `eqType` varType v
+      Nothing -> False
 check_type ve (TermVarTy v)
   = do { unless (isNativeOpaqueValueId v
                  || isNativeNamedOpaqueFunctionId v
@@ -1509,7 +1519,7 @@ check_type ve (TermVarTy v)
            failWithTc $ TcRnRetainedQuantificationError (RetainedInvalidBinder v)
        ; check_retained_index ve v }
 check_type ve ty@(DepFunTy vis v body)
-  = do { when (vis == DepFunInvisible) $
+  = do { when (isInvisibleDepFunFlag vis) $
            checkTcM (forAllAllowed (ve_rank ve)) $
              let (env1, tidy_ty) = tidyOpenTypeX (ve_tidy_env ve) ty
              in (env1, TcRnForAllRankErr (ve_rank ve) tidy_ty)
@@ -1552,6 +1562,13 @@ check_type ve ty@(TyConApp tc tys)
          -- See Note [Checking for DataKinds].
          unless (isKindTyCon tc || isTypeDataTyCon tc) $
          checkDataKinds ve ty
+       ; when (tc `hasKey` sizeLtTyConKey || tc `hasKey` sizeLeTyConKey || tc `hasKey` delayedTyConKey) $
+           case tys of
+             k : _ -> do
+               this_mod <- fmap tcg_mod getGblEnv
+               unless (this_mod == gHC_INTERNAL_SIZE || isAnySizeKind k) $
+                 addErrTc (TcRnInvalidSizeKindArg tc k)
+             [] -> pure ()
        ; mapM_ (check_arg_type False ve) tys }
 
 check_type ve ty@(LitTy {}) =
@@ -3916,7 +3933,14 @@ checkValidTypePatsWith mb_qtvs record tc pat_ty_args
             ((tf_is_invis_arg, tf_tc, tf_args):_) ->
               failWithTc $ TcRnIllegalInstance $
                 IllegalFamilyApplicationInInstance inst_ty
-                  tf_is_invis_arg tf_tc tf_args }
+                  tf_is_invis_arg tf_tc tf_args
+
+       -- Parametric non-inspection of Size in type family equations and class
+       -- instance heads.
+       ; when (isNothing mb_qtvs && not (isWiredInName (tyConName tc))) $
+           case findSizeInspection pat_ty_args of
+             Just failure -> addErrTc (TcRnIllegalSizeInspection tc failure)
+             Nothing      -> pure () }
   where
     inst_ty = mkTyConApp tc pat_ty_args
     skol_info

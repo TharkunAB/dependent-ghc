@@ -114,6 +114,7 @@ module GHC.Internal.Base(
   ) where
 
 import GHC.Internal.Types hiding (
+  TerminationMode(..),
   Unit#,
   Solo#,
   Tuple0#,

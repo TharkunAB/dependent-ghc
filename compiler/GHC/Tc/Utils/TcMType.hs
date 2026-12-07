@@ -819,10 +819,12 @@ newPatTyVar name kind
 cloneAnonMetaTyVar :: MetaInfo -> TyVar -> TcKind -> TcM TcTyVar
 -- Make a fresh MetaTyVar, basing the name
 -- on that of the supplied TyVar
+-- Keep the original argument obligation when instantiating the binder.
+-- Core checks the chosen argument against its enclosing logical context.
 cloneAnonMetaTyVar info tv kind
   = do  { details <- newMetaDetails info
         ; name    <- cloneMetaTyVarName (tyVarName tv)
-        ; let tyvar = mkTcTyVar name kind details
+        ; let tyvar = setVarTermMode (varTermMode tv) (mkTcTyVar name kind details)
         ; traceTc "cloneAnonMetaTyVar" (ppr tyvar <+> dcolon <+> ppr (tyVarKind tyvar))
         ; return tyvar }
 
@@ -870,7 +872,7 @@ cloneMetaTyVar tv
         ; let details' = case tcTyVarDetails tv of
                            details@(MetaTv {}) -> details { mtv_ref = ref }
                            _ -> pprPanic "cloneMetaTyVar" (ppr tv)
-              tyvar = mkTcTyVar name' (tyVarKind tv) details'
+              tyvar = setVarTermMode (varTermMode tv) (mkTcTyVar name' (tyVarKind tv) details')
         ; traceTc "cloneMetaTyVar" (ppr tyvar)
         ; return tyvar }
 
@@ -887,7 +889,7 @@ cloneMetaTyVarWithInfoAndDepth info tc_lvl term_depth tv
                                , mtv_ref        = ref
                                , mtv_tclvl      = tc_lvl
                                , mtv_term_depth = term_depth }
-              tyvar = mkTcTyVar name' (tyVarKind tv) details
+              tyvar = setVarTermMode (varTermMode tv) (mkTcTyVar name' (tyVarKind tv) details)
         ; traceTc "cloneMetaTyVarWithInfo" (ppr tyvar)
         ; return tyvar }
 

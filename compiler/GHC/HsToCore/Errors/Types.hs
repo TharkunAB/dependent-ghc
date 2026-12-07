@@ -219,6 +219,7 @@ data ThRejectionReason
   | ThTerminatingPragmas
   | ThTotalPragmas
   | ThPartialPragmas
+  | ThCoinductivePragmas
   | ThTrustedPragmas
   | ThNoUserInline
   | ThExoticFormOfType !(HsType GhcRn)
@@ -237,6 +238,7 @@ data ThRejectionReason
   | ThSplicesWithinDeclBrackets
   | ThNonLinearDataCon
   | ThDataConVisibleForall
+  | ThErasedBinderModifier
   | ThUnclassifiedArrowModifier (LHsModifier GhcRn)
   | ThUnexpectedModifier [LHsModifier GhcRn]
   | ThUnexpectedModifierExpr [LHsModifierOf (LocatedA (HsExpr GhcRn)) GhcRn]

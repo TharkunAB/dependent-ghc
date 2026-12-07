@@ -16,6 +16,7 @@ module GHC.Tc.Gen.Head
 
        , tcInferAppHead, tcInferAppHead_maybe
        , tcInferId, tcCheckId, tcInferConLike, obviousSig
+       , isReflectEqOcc, isReflectEqName
        , tyConOf, tyConOfET
        , nonBidirectionalErr
 
@@ -56,6 +57,7 @@ import GHC.Core.DataCon
 import GHC.Core.TyCon
 import GHC.Core.TyCo.Rep
 import GHC.Core.Type
+import GHC.Builtin.WiredIn.Size ( isCloseCoId )
 import GHC.Builtin.WiredIn.Types ( unmatchableDataConTy )
 
 import GHC.Types.Id
@@ -64,11 +66,13 @@ import GHC.Types.Name
 import GHC.Types.Name.Reader
 import GHC.Types.SrcLoc
 import GHC.Types.Error
+import GHC.Unit.Module (ModuleName, mkModuleName, moduleName, moduleUnitId)
 
 import GHC.Builtin.KnownOccs
 import GHC.Builtin.KnownKeys
 
 import GHC.Driver.DynFlags
+import qualified GHC.LanguageExtensions as LangExt
 import GHC.Utils.Misc
 import GHC.Utils.Outputable as Outputable
 
@@ -466,9 +470,11 @@ tcInferAppHead_maybe :: HsExpr GhcRn
 -- XExpr's although complicated needs to be looked through, useful for QL things when
 -- the argument is an XExpr
 tcInferAppHead_maybe fun = case fun of
-      HsVar _ nm@(L _ (WithUserRdr _ name)) ->
-        do { pack <- isExistsPackName name
-           ; if pack then return Nothing else Just <$> tcInferId nm }
+      HsVar _ nm@(L _ (WithUserRdr _ name))
+        | isExistsPackOcc name ->
+            do { pack <- isExistsPackName name
+               ; if pack then return Nothing else Just <$> tcInferId nm }
+        | otherwise -> Just <$> tcInferId nm
       ExprWithTySig _ e hs_ty -> Just <$> tcExprWithSig e hs_ty
       HsOverLit _ lit         -> Just <$> tcInferOverLit lit
       XExpr (HsRecSelRn f)    -> Just <$> tcInferRecSelId f
@@ -703,19 +709,29 @@ tcInferId lname@(L loc (WithUserRdr rdr id_name))
 
 tc_infer_id :: LocatedN (WithUserRdr Name) -> TcM (HsExpr GhcTc, TcSigmaType)
 tc_infer_id (L loc (WithUserRdr rdr id_name))
- = do { pack <- isExistsPackName id_name
-      ; when pack $ failWithTc (TcRnExistsPack ExistsPackInvalidContext)
+ = do { when (isExistsPackOcc id_name) $ do
+          { pack <- isExistsPackName id_name
+          ; when pack $ failWithTc (TcRnExistsPack ExistsPackInvalidContext) }
+      ; when (isReflectEqOcc id_name) $ do
+          { reflect <- isReflectEqName id_name
+          ; when reflect $
+              do { enabled <- xoptM LangExt.LogicalTypes
+                 ; failWithTc $ TcRnReflectEq $
+                     if enabled then ReflectEqSaturation else ReflectEqExtension } }
       ; thing <- tcLookup id_name
       ; (expr,ty) <- case thing of
              ATcId { tct_id = id }
                -> do { check_local_id id
                      ; return_id id }
 
-             AGlobal (AnId id)
-               | deps@(_ : _) <- sourceProofRuleInfo (idInfo id)
-               -> do { recordSourceProofUse (locA loc) (idName id) deps
-                     ; return_id id }
-               | otherwise -> return_id id
+             AGlobal (AnId id) -> do
+               when (isCloseCoId id) $ do
+                 gbl <- getGblEnv
+                 writeTcRef (tcg_has_close_co gbl) True
+               case sourceProofRuleInfo (idInfo id) of
+                 deps@(_ : _) -> recordSourceProofUse (locA loc) (idName id) deps
+                 []           -> pure ()
+               return_id id
                -- A global cannot possibly be ill-staged
                -- nor does it need the 'lifting' treatment
                -- Hence no checkTh stuff here
@@ -731,6 +747,28 @@ tc_infer_id (L loc (WithUserRdr rdr id_name))
        ; return (expr, ty) }
   where
     return_id id = return (mkHsVar (L loc id), idType id)
+
+reflectEqOcc :: OccName
+reflectEqOcc = mkVarOcc "reflectEq"
+
+ghcTerminationModeModName :: ModuleName
+ghcTerminationModeModName = mkModuleName "GHC.TerminationMode"
+
+-- | Fast pure OccName filter for @reflectEq@.
+isReflectEqOcc :: Name -> Bool
+isReflectEqOcc name = nameOccName name == reflectEqOcc
+{-# INLINE isReflectEqOcc #-}
+
+-- | Recognize the reflection entry of the configured base unit.
+isReflectEqName :: Name -> TcM Bool
+isReflectEqName name
+  | isReflectEqOcc name
+  , Just mod <- nameModule_maybe name
+  , moduleName mod == ghcTerminationModeModName
+  = do { dflags <- getDynFlags
+       ; return (moduleUnitId mod == baseUnitId dflags) }
+  | otherwise = return False
+{-# INLINE isReflectEqName #-}
 
 {- Note [Overview of assertions]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~

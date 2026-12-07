@@ -1,0 +1,23 @@
+CoinductiveUnguardedFail.hs:32:1: error: [GHC-92844]
+    Binding ‘badSelf’ has a TOTAL pragma, but could not be verified as total: recursion does not decrease: ‘badSelf’ -> ‘badSelf’ at 32:11.
+
+CoinductiveUnguardedFail.hs:36:1: error: [GHC-92844]
+    Binding ‘badDrop’ has a TOTAL pragma, but could not be verified as total: recursion does not decrease: ‘badDrop’ -> ‘badDrop’ at 36:24.
+
+CoinductiveUnguardedFail.hs:40:1: error: [GHC-92844]
+    Binding ‘badTail’ has a TOTAL pragma, but could not be verified as total: recursion does not decrease: ‘badTail’ -> ‘badTail’ at 40:29.
+
+CoinductiveUnguardedFail.hs:44:1: error: [GHC-92844]
+    Binding ‘badMap’ has a TOTAL pragma, but could not be verified as total: recursion does not decrease: ‘badMap’ -> ‘badMap’ at 44:32.
+
+CoinductiveUnguardedFail.hs:48:1: error: [GHC-92844]
+    Binding ‘badStrictLet’ has a TOTAL pragma, but could not be verified as total: recursion does not decrease: ‘badStrictLet’ -> ‘badStrictLet’ at 48:26.
+
+CoinductiveUnguardedFail.hs:52:1: error: [GHC-92844]
+    Binding ‘badCase’ has a TOTAL pragma, but could not be verified as total: recursion does not decrease: ‘badCase’ -> ‘badCase’ at 52:28.
+
+CoinductiveUnguardedFail.hs:56:1: error: [GHC-92844]
+    Binding ‘badHead’ has a TOTAL pragma, but could not be verified as total: recursion does not decrease: ‘badHead’ -> ‘badHead’ at 56:24.
+
+CoinductiveUnguardedFail.hs:60:1: error: [GHC-92844]
+    Binding ‘badFibs’ has a TOTAL pragma, but could not be verified as total: recursion does not decrease: ‘badFibs’ -> ‘badFibs’ at 60:58.

@@ -1,0 +1,5 @@
+CoinductiveInductiveConsumeFail.hs:14:1: error: [GHC-92844]
+    Binding ‘countS’ has a TOTAL pragma, but could not be verified as total: recursion does not decrease: ‘countS’ -> ‘countS’ at 14:29.
+
+CoinductiveInductiveConsumeFail.hs:26:1: error: [GHC-92844]
+    Binding ‘empty’ has a TOTAL pragma, but could not be verified as total: recursion does not decrease: ‘empty’ -> ‘empty’ at 26:17.

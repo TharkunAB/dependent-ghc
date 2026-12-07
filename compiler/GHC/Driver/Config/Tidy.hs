@@ -60,6 +60,8 @@ initTidyOpts native scoped hsc_env guts = do
     , opt_static_ptr_opts   = static_ptr_opts
     , opt_has_retained_core = native
     , opt_has_scoped_dict_core = scoped
+    , opt_certify_logical_results = xopt LangExt.LogicalTypes dflags
+                                    || xopt LangExt.DependentTypes dflags
     , opt_check_imported_rule = checkImportedUserRule hsc_env (mg_module guts) (mg_binds guts)
     , opt_keep_auto_rules   = gopt Opt_KeepAutoRules dflags
     }

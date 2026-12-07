@@ -1,0 +1,1104 @@
+-- | Checks for arguments at logical Core binders.
+module GHC.Core.Termination
+  ( isFiniteLogicalArgument
+  , isFiniteLogicalArgumentIn
+  , isFiniteLogicalArgumentWith
+  , isFiniteLogicalArgumentInWith
+  , isFiniteLogicalArgumentCertified
+  , isFiniteLogicalFunctionBody
+  , isFiniteLogicalFunctionBodyWith
+  , isFiniteLogicalIndex
+  , isPublishedLogicalConstructorFn
+  , logicalConstructorFnSig_maybe
+  , certifyLogicalResultBinds
+  , LogicalLevel(..)
+  , logicalLevel0
+  , logicalLevel1
+  , LogicalSoundnessFailure(..)
+  , totalityInfoAssumesPragmas
+  , checkLogicalDomainType
+  , checkLogicalTypePredicative
+  , checkLogicalTypeWith
+    -- * Shared strict positivity core
+  , PosFamEnv(..)
+  , defaultLogicalPosFamEnv
+  , FamReachCache
+  , isAlgDataTyCon
+  , isLogicalAlgOrClassTyCon
+  , computeDatatypeSccs
+  , computeDatatypeSccsWith
+  , mkFamReachCache
+  , mkFamReachCacheWith
+  , mkEqSpecsClean
+  , isStrictlyPositiveDatatype
+  , isStrictlyPositiveDatatypeWith
+  , normaliseField
+  , whnfField
+  , reachableTyConsWith
+  , reachableFromTyConsSetWith
+  , reachableFromTyConsWith
+  , reachableFromTyConsSet
+  , closedFamilyBranches
+  , closedFamilyBranchesWith
+  , isOpaqueFamilyWith
+  , isOpaqueEmptyClosed
+  , kindHoldsTypes
+  , kindHoldsTypesState
+  , hasDirectRecTyCon
+  , mentionsTyConsWith
+  , hasHigherKinded
+  , tyConsUnderFamily
+  ) where
+
+import GHC.Prelude
+
+import GHC.Builtin.KnownKeys (cONSTRAINTTyConKey, extSizeTyConKey, sizeMaxTyConKey,
+                              sizeTyConKey, tYPETyConKey)
+import GHC.Builtin.WiredIn.Size (isSizeKind)
+import GHC.Builtin.WiredIn.Types (manyDataConTy, unboxedUnitDataCon, unboxedUnitTy, unmatchableDataConTy)
+import GHC.Core (Alt(..), AltCon(..), Bind(..), CoreExpr, CoreProgram, CoreRule(..),
+                 Expr(..), collectArgsTicks, collectBinders, flattenBinds, isAutoRule,
+                 isTypeArg, ltAlt, mkApps, ruleActivation)
+import GHC.Core.Coercion (Role(Nominal), coercionLKind, coercionRKind, isReflCo)
+import GHC.Core.Coercion.Axiom (ClosedTyFam(..), coAxBranchRHS, coAxBranchTyVars,
+                                coAxiomBranches, fromBranches)
+import GHC.Core.DataCon (DataCon, dataConEqSpecPreds, dataConExTyCoVars, dataConFullSig,
+                         dataConInstArgTys, dataConInstOrigArgTys, dataConOrigArgTys,
+                         dataConOrigResTy, dataConRepArgTys, dataConTyCon, dataConUnivTyVars,
+                         dataConWorkId)
+import GHC.Core.FamInstEnv (FamInstEnvs, emptyFamInstEnvs, reduceTyFamApp_maybe)
+import GHC.Core.FVs (exprFreeVars)
+import GHC.Core.Map.Type (TypeMap, emptyTypeMap, extendTypeMap, lookupTypeMap)
+import GHC.Core.Positivity
+  ( FamReachCache
+  , PosFamEnv(..)
+  , closedFamilyBranches
+  , closedFamilyBranchesWith
+  , computeDatatypeSccs
+  , computeDatatypeSccsWith
+  , defaultLogicalPosFamEnv
+  , hasDirectRecTyCon
+  , hasHigherKinded
+  , isAlgDataTyCon
+  , isLogicalAlgOrClassTyCon
+  , isOpaqueEmptyClosed
+  , isOpaqueFamilyWith
+  , isStrictlyPositiveDatatype
+  , isStrictlyPositiveDatatypeWith
+  , kindHoldsTypes
+  , kindHoldsTypesState
+  , mentionsTyConsWith
+  , mkEqSpecsClean
+  , mkFamReachCache
+  , mkFamReachCacheWith
+  , normaliseField
+  , reachableFromTyConsSet
+  , reachableFromTyConsSetWith
+  , reachableFromTyConsWith
+  , reachableTyConsWith
+  , tyConsUnderFamily
+  , whnfField
+  )
+import GHC.Core.Reduction (reductionReducedType)
+import GHC.Core.TyCo.Compare (eqType, eqTypes)
+import GHC.Core.TyCo.FVs (tyCoVarsOfType, tyCoVarsOfTypes)
+import GHC.Core.TyCo.Rep (Coercion(FunCo, SubCo, TransCo, UnivCo, fco_afl, fco_afr, fco_arg,
+                                   fco_ma, fco_mult, fco_res),
+                          Kind, Type(..), UnivCoDeps(NoUnivCoDeps),
+                          UnivCoProvenance(SubMultProv), scaledThing)
+import GHC.Core.TyCon (TyCon, closedTypeFamily_maybe,
+                       isAbstractTyCon, isAssumedTrustedTyCon,
+                       isCoinductiveTyCon, isDataFamilyTyCon, isFamilyTyCon, isLogicalResultTyCon,
+                       isNamedTyConBinder, isNewTyCon, isPrimTyCon,
+                       isPromotedDataCon, isPromotedDataCon_maybe, isTcTyCon,
+                       isTypeFamilyTyCon, isTypeSynonymTyCon, newTyConRhs, tyConArity,
+                       tyConBinders, tyConDataCons, tyConName, tyConResKind, tyConTyVars)
+import GHC.Core.Type (coreFullView, coreView,
+                      isManyTy, isNativeClosedIndexType, isOneTy, mkAppTys,
+                      mkVisFunTyManyU, splitAppTys,
+                      splitFunTy_maybe, splitTyConApp_maybe, substTy, substTyWith)
+import GHC.Core.Utils (applyTypeToArgs_maybe, exprType)
+import GHC.Data.FastString (fsLit)
+import GHC.Types.Basic (isOneShotInfo)
+import GHC.Types.Id (Id, idCoreRules, idInfo, idInlinePragma, idMult, idName, idOneShotInfo,
+                     isDataConWorkId, isDataConWorkId_maybe, isDataConWrapId, isExportedId,
+                     isGlobalId, isJoinId, isWithheldBodyId, mkSysLocal)
+import GHC.Types.Id.Info (logicalResultInfo, totalityInfo)
+import GHC.Types.InlinePragma (isNeverActive, isOpaquePragma)
+import GHC.Types.Name (Name)
+import GHC.Types.Name.Env (lookupNameEnv)
+import GHC.Types.Name.Set (NameSet, elemNameSet, emptyNameSet, extendNameSet,
+                           extendNameSetList, mkNameSet, unitNameSet)
+import GHC.Types.Tickish (tickishCounts)
+import GHC.Types.Totality (TotalityInfo(..), TotalityProvenance(..), TotalityVerdict(..),
+                           isEmptyTotalityAssumptions, isPluginTotalityProv)
+import GHC.Types.Unique (hasKey, mkUniqueGrimilyWithTag)
+import GHC.Types.Var (Var, VarBndr(..), binderType, isCoVar, isFUNArg,
+                      isLocalId, isNonCoVarId, isTyVar, tyVarKind, varType)
+import GHC.Types.Var.Env (VarEnv, emptyVarEnv, extendInScopeSet, extendVarEnv,
+                          extendVarEnvList, lookupVarEnv, mkInScopeSet, uniqAway)
+import GHC.Types.Var.Set (VarSet, elemVarSet, emptyVarSet,
+                          extendVarSetList,
+                          mkVarSet, unionVarSet, unitVarSet)
+import GHC.Utils.Misc (equalLength, splitAtList)
+
+import Control.Monad (foldM, forM_, unless, when)
+import Data.Maybe (fromMaybe, isJust, isNothing)
+
+-- | Finite values and the validated continuation used by match compilation.
+data LogicalFact = FiniteValue | FiniteFallback | UncheckedValue
+
+-- | Recognize a tree of fully applied constructors of closed types and
+-- variables whose lexical binders establish the logical judgment.
+-- The caller checks the ordinary Core type of the expression.
+-- See Note [Finite constructor arguments].
+isFiniteLogicalArgument :: (Id -> Bool) -> CoreExpr -> Bool
+isFiniteLogicalArgument = isFiniteLogicalArgumentWith (const Nothing)
+
+-- | Like 'isFiniteLogicalArgument', and also admit saturated calls to
+-- published nonrecursive constructor functions supplied by @lookup_fn@ or
+-- certified in interfaces via 'logicalResultInfo'.
+-- See Note [Published logical constructor functions] and
+-- Note [Certified logical return values].
+isFiniteLogicalArgumentWith :: (Id -> Maybe CoreExpr) -> (Id -> Bool) -> CoreExpr -> Bool
+isFiniteLogicalArgumentWith =
+    isFiniteLogicalArgumentCertified (\v -> isGlobalId v && logicalResultInfo (idInfo v))
+
+-- | Generalization of 'isFiniteLogicalArgumentWith' parameterized by the
+-- predicate recognizing already-certified logical-result bindings.
+-- See Note [Certified logical return values].
+isFiniteLogicalArgumentCertified :: (Id -> Bool) -> (Id -> Maybe CoreExpr) -> (Id -> Bool) -> CoreExpr -> Bool
+isFiniteLogicalArgumentCertified is_certified lookup_fn in_scope expr =
+    check emptyVarEnv expr
+  where
+    eligible_binding v =
+      not (isDataConWorkId v)
+      && not (isDataConWrapId v)
+      && not (isWithheldBodyId v)
+      && not (isOpaquePragma (idInlinePragma v))
+      && not (totalityInfoAssumesPragmas (totalityInfo (idInfo v)))
+
+    check locals value = case collectArgsTicks (not . tickishCounts) value of
+      (Var v, [], _)
+        | finiteValue locals v -> True
+        | eligible_binding v
+        , isNativeClosedIndexType (varType v)
+        , is_certified v
+        -> True
+        | isGlobalId v
+        , eligible_binding v
+        , isNativeClosedIndexType (varType v)
+        , Just body <- lookup_fn v
+        , exprType body `eqType` varType v
+        , isFiniteLogicalArgument (const False) body
+        -> True
+      (Var v, [Var unit], _)
+        | Just FiniteFallback <- lookupVarEnv locals v
+        , unit == dataConWorkId unboxedUnitDataCon -> True
+      (Var worker, args, _)
+        | Just con <- isDataConWorkId_maybe worker
+        , let (type_args, fields) = span isTypeArg args
+              actuals = [ty | Type ty <- type_args]
+              univs = dataConUnivTyVars con
+              res = dataConOrigResTy con
+        , univs `equalLength` actuals
+        , isNativeClosedIndexType
+            (if null univs then res else substTyWith univs actuals res)
+        , fields `equalLength` dataConRepArgTys con
+        -> all (check locals) fields
+           && (null univs || and (zipWith fieldType fields (dataConInstArgTys con actuals)))
+      (Var fun, args@(_:_), _)
+        | eligible_binding fun
+        , is_certified fun
+        , Just (domains, _res_ty) <- logicalConstructorFnSig_maybe (varType fun)
+        , equalLength domains args
+        , and (zipWith (\d a -> check locals a && exprType a `eqType` d) domains args)
+        -> True
+        | isGlobalId fun
+        , eligible_binding fun
+        , Just body <- lookup_fn fun
+        , Just (domains, res_ty) <- logicalConstructorFnSig_maybe (varType fun)
+        , equalLength domains args
+        , and (zipWith (\d a -> check locals a && exprType a `eqType` d) domains args)
+        , isFiniteLogicalFunctionBody domains res_ty body
+        -> True
+      (Let (Rec [(v, rhs)]) (Var result), [], _)
+        | isNonCoVarId v, not (isJoinId v), result == v
+        -> check (extendVarEnv locals v UncheckedValue) rhs
+      (lam@Lam{}, args@(_:_), _)
+        | let (binders, body) = collectBinders lam
+        , equalLength binders args
+        -> and (zipWith (checkLambdaArg locals) binders args)
+           && check (extendVarEnvList locals [(v, FiniteValue) | v <- binders]) body
+      (Let (NonRec v rhs) body, [], _)
+        | isNonCoVarId v, not (isJoinId v)
+        -> check (extendVarEnv locals v (bindingFact locals v rhs)) body
+      (Case scrut b result alts, [], _)
+        | isNonCoVarId b, not (isJoinId b)
+        , Just (tc, actuals) <- splitTyConApp_maybe (varType b)
+        , isNativeClosedIndexType (varType b)
+        , exhaustive tc alts
+        -> check locals scrut
+           && exprType scrut `eqType` varType b
+           && all (checkAlt tc actuals (extendVarEnv locals b FiniteValue) result) alts
+      (Cast body co, [], _) | isReflCo co -> check locals body
+      (Cast head_expr co, args@(_:_), _)
+        | isMultiplicityWeakeningCo co
+        -> check locals (mkApps head_expr args)
+      _ -> False
+
+    finiteValue locals v = case lookupVarEnv locals v of
+      Just FiniteValue -> True
+      Just _ -> False
+      Nothing -> in_scope v
+
+    bindingFact locals fn (Lam token body)
+      | isNonCoVarId token, isOneShotInfo (idOneShotInfo token)
+      , varType token `eqType` unboxedUnitTy
+      , check (extendVarEnv locals token UncheckedValue) body
+      , varType fn `eqType` mkVisFunTyManyU unboxedUnitTy (exprType body)
+      = FiniteFallback
+    bindingFact locals _ rhs
+      | check locals rhs = FiniteValue
+      | otherwise = UncheckedValue
+
+    fieldType expr ty = exprType expr `eqType` scaledThing ty
+
+    checkLambdaArg locals v arg =
+      isNonCoVarId v && not (isJoinId v)
+      && isNativeClosedIndexType (varType v)
+      && check locals arg && exprType arg `eqType` varType v
+
+    -- See Note [Finite constructor arguments].
+    exhaustive _ [] = False
+    exhaustive _ (Alt DEFAULT [] _ : alts) =
+      all (isJust . alternative) alts && and (zipWith ltAlt alts (drop 1 alts))
+    exhaustive tc alts = Just (tyConDataCons tc) == traverse alternative alts
+    alternative (Alt (DataAlt con) _ _) = Just con
+    alternative _ = Nothing
+
+    checkAlt tc actuals locals result (Alt con fields rhs) = case con of
+      DEFAULT | null fields -> checkRhs locals
+      DataAlt dc
+        | dataConTyCon dc == tc
+        , dataConUnivTyVars dc `equalLength` actuals
+        , let types = if null actuals then dataConRepArgTys dc else dataConInstArgTys dc actuals
+        , equalLength fields types && and (zipWith validField fields types)
+        -> checkRhs (extendVarEnvList locals [(v, FiniteValue) | v <- fields])
+      _ -> False
+      where
+        checkRhs env = check env rhs && exprType rhs `eqType` result
+
+    validField v field =
+      isNonCoVarId v && not (isJoinId v) && varType v `eqType` scaledThing field
+
+-- | Consult the finite values established by enclosing Core binders.
+isFiniteLogicalArgumentIn :: VarEnv Bool -> CoreExpr -> Bool
+isFiniteLogicalArgumentIn = isFiniteLogicalArgumentInWith (const Nothing)
+
+-- | Consult enclosing Core binders and published nonrecursive constructor bodies.
+isFiniteLogicalArgumentInWith :: (Id -> Maybe CoreExpr) -> VarEnv Bool -> CoreExpr -> Bool
+isFiniteLogicalArgumentInWith lookup_fn env =
+    isFiniteLogicalArgumentWith lookup_fn (fromMaybe False . lookupVarEnv env)
+
+-- | Recognize an exported, non-withheld, non-OPAQUE binding whose type can
+-- supply a published logical constructor function.
+-- See Note [Published logical constructor functions].
+isPublishedLogicalConstructorFn :: Id -> Bool
+isPublishedLogicalConstructorFn v =
+  isExportedId v
+  && not (isWithheldBodyId v)
+  && not (isOpaquePragma (idInlinePragma v))
+  && not (totalityInfoAssumesPragmas (totalityInfo (idInfo v)))
+  && isJust (logicalConstructorFnSig_maybe (varType v))
+
+-- | Predicative universe level inferred for a type in the logical fragment (%L).
+-- See Note [Logical sorts and universe stratification].
+newtype LogicalLevel = LogicalLevel { unLogicalLevel :: Int }
+  deriving (Eq, Ord)
+
+-- | Small predicative level (L0): strictly positive predicative datatypes
+-- and values.
+logicalLevel0 :: LogicalLevel
+logicalLevel0 = LogicalLevel 0
+
+-- | First large predicative level (L1): Rank-1 polymorphic signatures and
+-- type-classifying kinds over L0.
+logicalLevel1 :: LogicalLevel
+logicalLevel1 = LogicalLevel 1
+
+-- | Reason why a type, datatype, or binding cannot enter the logical fragment (%L).
+-- See Note [Logical sorts and universe stratification].
+data LogicalSoundnessFailure
+  = LogicalNonPositiveDatatype !Name
+  | LogicalTrustedDatatype !Name
+  | LogicalAssumedTotalBinding !Name
+  | LogicalUniverseViolation !Type
+
+-- | Report whether recorded totality evidence relies on a @TERMINATING@ or
+-- @TRUSTED@ pragma or a non-core plugin verdict.
+-- See Note [Logical sorts and universe stratification].
+totalityInfoAssumesPragmas :: TotalityInfo -> Bool
+totalityInfoAssumesPragmas info = case info of
+  TotalityUnchecked    -> False
+  TotalityFun v        -> verdict_assumes v
+  TotalityDFunInfo v _ -> verdict_assumes v
+  TotalityDefault v _  -> verdict_assumes v
+  where
+    verdict_assumes (VerdictTotalAssuming _)              = True
+    verdict_assumes (VerdictTotal (PluginTotalityProv _)) = True
+    verdict_assumes (VerdictTotalPendingBoot p ta _)      =
+      isPluginTotalityProv p || not (isEmptyTotalityAssumptions ta)
+    verdict_assumes _                                     = False
+
+-- | Check that a logical domain type is a small (L0) strictly positive,
+-- non-TRUSTED predicative type.
+-- See Note [Logical sorts and universe stratification].
+checkLogicalDomainType :: FamInstEnvs
+                       -> NameSet
+                       -> Type
+                       -> Either LogicalSoundnessFailure ()
+checkLogicalDomainType fam_envs trusted_tcs ty = do
+  lvl <- checkLogicalTypeWith fam_envs trusted_tcs ty
+  if lvl <= logicalLevel0
+    then Right ()
+    else Left (LogicalUniverseViolation ty)
+
+-- | Check that a type is predicatively stratified (at most L1 for signatures
+-- and kinds, with no Type :: Type self-typing, impredicative constructors,
+-- non-positive datatypes, TRUSTED datatypes, or unexpanded open families).
+-- See Note [Logical sorts and universe stratification].
+checkLogicalTypePredicative :: FamInstEnvs
+                            -> NameSet
+                            -> Type
+                            -> Either LogicalSoundnessFailure LogicalLevel
+checkLogicalTypePredicative = checkLogicalTypeWith
+
+-- | Infer the predicative universe level of a type in %L while checking
+-- strict positivity (via the shared SCC/family/GADT positivity checker),
+-- guarded newtypes, absence of TRUSTED datatypes, and predicative
+-- stratification on demand. Fails closed on unexpanded open/opaque type
+-- families, abstract datatypes, unknown type constructors, and fuel
+-- exhaustion.
+-- See Note [Logical sorts and universe stratification].
+checkLogicalTypeWith :: FamInstEnvs
+                     -> NameSet
+                     -> Type
+                     -> Either LogicalSoundnessFailure LogicalLevel
+checkLogicalTypeWith fam_envs trusted_tcs root_ty =
+    fst <$> checkLogicalTypeWithState fam_envs trusted_tcs emptyNameSet root_ty
+
+-- | Like 'checkLogicalTypeWith', threading the set of already-verified
+-- algebraic and class 'TyCon' names so repeated checks in the same module
+-- run the SCC positivity analysis at most once per 'TyCon'.
+checkLogicalTypeWithState :: FamInstEnvs
+                          -> NameSet
+                          -> NameSet
+                          -> Type
+                          -> Either LogicalSoundnessFailure (LogicalLevel, NameSet)
+checkLogicalTypeWithState fam_envs trusted_tcs init_checked root_ty =
+    infer init_checked emptyNameSet 64 root_ty
+  where
+    is_trusted_tc tc =
+      isAssumedTrustedTyCon tc || tyConName tc `elemNameSet` trusted_tcs
+
+    is_type_sort_tc tc =
+      tc `hasKey` tYPETyConKey
+        || tc `hasKey` cONSTRAINTTyConKey
+        || tc `hasKey` sizeTyConKey
+        || tc `hasKey` extSizeTyConKey
+
+    -- Normalise outermost type family applications (including oversaturated
+    -- applications via 'splitAppTys') with a strict fuel bound, failing closed
+    -- when fuel is exhausted while reduction can still make progress.
+    view_type :: Int -> Type -> Either LogicalSoundnessFailure (Int, Type)
+    view_type fuel ty0 =
+      let ty1 = coreFullView ty0
+      in case splitAppTys ty1 of
+           (TyConApp tc head_args, extra_args)
+             | isTypeFamilyTyCon tc
+             , let all_args = head_args ++ extra_args
+             , let arity = tyConArity tc
+             , length all_args >= arity
+             , let (sat_args, rest_args) = splitAt arity all_args
+             , Just red <- reduceTyFamApp_maybe fam_envs Nominal tc sat_args ->
+                 if fuel > 0
+                   then view_type (fuel - 1) (mkAppTys (reductionReducedType red) rest_args)
+                   else Left (LogicalUniverseViolation root_ty)
+           _ -> Right (fuel, ty1)
+
+    -- Mark which TyCon parameters are named kind parameters mentioned in a
+    -- later binder's kind/type or in the result kind (for example @k@ in
+    -- @Proxy :: forall k. k -> Type@ or @k1, k2@ in @(~#) :: forall k1 k2. k1 -> k2 -> TYPE ...@).
+    kind_param_flags :: TyCon -> [Bool]
+    kind_param_flags tc = go (tyConBinders tc)
+      where
+        res_fvs = tyCoVarsOfType (tyConResKind tc)
+        go [] = []
+        go (bndr@(Bndr tv _) : rest) =
+          let later_fvs = res_fvs `unionVarSet` tyCoVarsOfTypes (map binderType rest)
+          in (isNamedTyConBinder bndr && tv `elemVarSet` later_fvs) : go rest
+
+    check_kind_predicative :: NameSet -> NameSet -> Int -> Kind
+                           -> Either LogicalSoundnessFailure NameSet
+    check_kind_predicative checked seen_fams fuel k = do
+      (lk, checked') <- infer checked seen_fams fuel k
+      if lk <= logicalLevel1
+        then Right checked'
+        else Left (LogicalUniverseViolation k)
+
+    check_small_predicative :: NameSet -> NameSet -> Int -> Type
+                            -> Either LogicalSoundnessFailure NameSet
+    check_small_predicative checked seen_fams fuel t = do
+      (lt, checked') <- infer checked seen_fams fuel t
+      if lt <= logicalLevel0
+        then Right checked'
+        else Left (LogicalUniverseViolation t)
+
+    check_co_endpoints :: NameSet -> NameSet -> Int -> Coercion
+                       -> Either LogicalSoundnessFailure NameSet
+    check_co_endpoints checked seen_fams fuel co = do
+      c1 <- check_kind_predicative checked seen_fams fuel (coercionLKind co)
+      check_kind_predicative c1 seen_fams fuel (coercionRKind co)
+
+    infer :: NameSet -> NameSet -> Int -> Type
+          -> Either LogicalSoundnessFailure (LogicalLevel, NameSet)
+    infer checked seen_fams fuel0 ty0
+      | fuel0 <= 0 = Left (LogicalUniverseViolation root_ty)
+      | otherwise = do
+          (fuel, ty) <- view_type fuel0 ty0
+          case ty of
+            TyVarTy tv -> do
+              (lk, c1) <- infer checked seen_fams fuel (tyVarKind tv)
+              Right (LogicalLevel (max 0 (unLogicalLevel lk - 1)), c1)
+            TermVarTy v -> do
+              (lk, c1) <- infer checked seen_fams fuel (varType v)
+              Right (LogicalLevel (max 0 (unLogicalLevel lk - 1)), c1)
+            TermAppTy f arg -> do
+              if totalityInfoAssumesPragmas (totalityInfo (idInfo f))
+                then Left (LogicalAssumedTotalBinding (idName f))
+                else do
+                  (lf, c1) <- infer checked seen_fams fuel (varType f)
+                  (la, c2) <- infer c1 seen_fams fuel arg
+                  if la > logicalLevel0
+                    then Left (LogicalUniverseViolation ty)
+                    else Right (max (LogicalLevel (max 0 (unLogicalLevel lf - 1))) la, c2)
+            ClassAppTy _ insts dict operand kind -> do
+              c1 <- foldM (\c a -> do
+                             (la, c') <- infer c seen_fams fuel a
+                             unless (la <= logicalLevel1) $
+                               Left (LogicalUniverseViolation ty)
+                             Right c')
+                          checked insts
+              c2 <- check_small_predicative c1 seen_fams fuel dict
+              c3 <- check_small_predicative c2 seen_fams fuel operand
+              c4 <- check_kind_predicative c3 seen_fams fuel kind
+              Right (logicalLevel0, c4)
+            LitTy _ -> Right (logicalLevel0, checked)
+            CoercionTy co -> do
+              c1 <- check_co_endpoints checked seen_fams fuel co
+              Right (logicalLevel0, c1)
+            CastTy t co -> do
+              c1 <- check_co_endpoints checked seen_fams fuel co
+              infer c1 seen_fams fuel t
+            AppTy f a -> do
+              (lf, c1) <- infer checked seen_fams fuel f
+              (la, c2) <- infer c1 seen_fams fuel a
+              if la > logicalLevel0
+                then Left (LogicalUniverseViolation ty)
+                else Right (max lf la, c2)
+            FunTy _ ma mult arg res -> do
+              c1 <- check_small_predicative checked seen_fams fuel ma
+              c2 <- check_small_predicative c1 seen_fams fuel mult
+              (la, c3) <- infer c2 seen_fams fuel arg
+              (lr, c4) <- infer c3 seen_fams fuel res
+              Right (max la lr, c4)
+            DepFunTy _ b res -> do
+              c1 <- check_small_predicative checked seen_fams fuel (idMult b)
+              (lb, c2) <- infer c1 seen_fams fuel (varType b)
+              (lr, c3) <- infer c2 seen_fams fuel res
+              Right (max lb lr, c3)
+            DepDictTy b res -> do
+              (lb, c1) <- infer checked seen_fams fuel (varType b)
+              (lr, c2) <- infer c1 seen_fams fuel res
+              Right (max lb lr, c2)
+            ForAllTy ma (Bndr tv _) body -> do
+              c1 <- check_small_predicative checked seen_fams fuel ma
+              (lk, c2) <- infer c1 seen_fams fuel (tyVarKind tv)
+              (lb, c3) <- infer c2 seen_fams fuel body
+              Right (max lk lb, c3)
+            ExistsTy _ tv body -> do
+              (lk, c1) <- infer checked seen_fams fuel (tyVarKind tv)
+              (lb, c2) <- infer c1 seen_fams fuel body
+              Right (max lk lb, c2)
+            TyConApp tc args
+              | is_type_sort_tc tc -> do
+                  c1 <- foldM (\c a -> do
+                                 (la, c') <- infer c seen_fams fuel a
+                                 unless (la <= logicalLevel0) $
+                                   Left (LogicalUniverseViolation ty)
+                                 Right c')
+                              checked args
+                  Right (logicalLevel1, c1)
+              | Just dc <- isPromotedDataCon_maybe tc -> do
+                  let parent = dataConTyCon dc
+                  c1 <- check_alg_or_class_tycon checked seen_fams fuel parent
+                  c2 <- check_tycon_args c1 seen_fams fuel ty tc args
+                  Right (logicalLevel0, c2)
+              | isLogicalAlgOrClassTyCon tc -> do
+                  c1 <- check_alg_or_class_tycon checked seen_fams fuel tc
+                  c2 <- check_tycon_args c1 seen_fams fuel ty tc args
+                  Right (logicalLevel0, c2)
+              | isPrimTyCon tc -> do
+                  c1 <- check_tycon_args checked seen_fams fuel ty tc args
+                  Right (logicalLevel0, c1)
+              | isTypeFamilyTyCon tc ->
+                  check_stuck_type_family checked seen_fams fuel ty tc args
+              | isDataFamilyTyCon tc ->
+                  -- Unreduced open data family: fail closed.
+                  Left (LogicalNonPositiveDatatype (tyConName tc))
+              | isAbstractTyCon tc || isTcTyCon tc ->
+                  -- Abstract (hs-boot) or unfinished datatype: fail closed.
+                  Left (LogicalNonPositiveDatatype (tyConName tc))
+              | isTypeSynonymTyCon tc ->
+                  -- Unsaturated type synonym: fail closed.
+                  Left (LogicalUniverseViolation ty)
+              | otherwise ->
+                  -- Any unrecognized TyCon fails closed.
+                  Left (LogicalUniverseViolation ty)
+
+    check_stuck_type_family :: NameSet -> NameSet -> Int -> Type -> TyCon -> [Type]
+                            -> Either LogicalSoundnessFailure (LogicalLevel, NameSet)
+    check_stuck_type_family checked seen_fams fuel ty tc args
+      | tc `hasKey` sizeMaxTyConKey = do
+          c1 <- check_tycon_args checked seen_fams fuel ty tc args
+          Right (logicalLevel0, c1)
+      | otherwise =
+      case closedTypeFamily_maybe tc of
+        Just (CTF (Just ax)) -> do
+          c1 <- check_tycon_args checked seen_fams fuel ty tc args
+          if tyConName tc `elemNameSet` seen_fams
+            then do
+              (rk, c2) <- infer c1 seen_fams fuel (tyConResKind tc)
+              Right (LogicalLevel (max 0 (unLogicalLevel rk - 1)), c2)
+            else do
+              let seen_fams' = extendNameSet seen_fams (tyConName tc)
+                  branches   = fromBranches (coAxiomBranches ax)
+              (rk, c2) <- infer c1 seen_fams' fuel (tyConResKind tc)
+              let base_lvl = LogicalLevel (max 0 (unLogicalLevel rk - 1))
+              foldM (\(acc_lvl, c) br -> do
+                       c' <- foldM (\ci tv -> check_kind_predicative ci seen_fams' fuel (tyVarKind tv))
+                                   c (coAxBranchTyVars br)
+                       (blvl, c'') <- infer c' seen_fams' fuel (coAxBranchRHS br)
+                       Right (max acc_lvl blvl, c''))
+                    (base_lvl, c2) branches
+        Just (CTF Nothing)
+          | not (isOpaqueEmptyClosed defaultLogicalPosFamEnv tc) -> do
+              c1 <- check_tycon_args checked seen_fams fuel ty tc args
+              (rk, c2) <- infer c1 seen_fams fuel (tyConResKind tc)
+              Right (LogicalLevel (max 0 (unLogicalLevel rk - 1)), c2)
+        Just (CTF_BuiltIn _)
+          | not (kindHoldsTypes (tyConResKind tc)) -> do
+              c1 <- check_tycon_args checked seen_fams fuel ty tc args
+              Right (logicalLevel0, c1)
+        _ ->
+          -- Open type families, abstract closed families (hs-boot), withheld
+          -- source tables (T:f), pair placeholders, uninterpreted families
+          -- (U:f), and unknown families fail closed.
+          Left (LogicalUniverseViolation ty)
+
+    check_tycon_args :: NameSet -> NameSet -> Int -> Type -> TyCon -> [Type]
+                     -> Either LogicalSoundnessFailure NameSet
+    check_tycon_args checked seen_fams fuel whole_ty tc args =
+      go checked (kind_param_flags tc) args
+      where
+        go c _ [] = Right c
+        go c flags (arg : rest) = do
+          let is_kind_param = case flags of { f : _ -> f; [] -> False }
+              rest_flags    = case flags of { _ : fs -> fs; [] -> [] }
+          (la, c') <- infer c seen_fams fuel arg
+          if is_kind_param
+            then if la <= logicalLevel1
+                   then go c' rest_flags rest
+                   else Left (LogicalUniverseViolation whole_ty)
+            else if la <= logicalLevel0
+                   then go c' rest_flags rest
+                   else Left (LogicalUniverseViolation whole_ty)
+
+    check_alg_or_class_tycon :: NameSet -> NameSet -> Int -> TyCon
+                             -> Either LogicalSoundnessFailure NameSet
+    check_alg_or_class_tycon checked seen_fams fuel tc
+      | is_trusted_tc tc = Left (LogicalTrustedDatatype (tyConName tc))
+      | isCoinductiveTyCon tc = Left (LogicalNonPositiveDatatype (tyConName tc))
+      | isAbstractTyCon tc || isTcTyCon tc = Left (LogicalNonPositiveDatatype (tyConName tc))
+      | tyConName tc `elemNameSet` checked = Right checked
+      | otherwise = do
+          let fam_cache = mkFamReachCacheWith isLogicalAlgOrClassTyCon defaultLogicalPosFamEnv fam_envs [tc]
+              scc_env   = computeDatatypeSccsWith isLogicalAlgOrClassTyCon fam_cache fam_envs [tc]
+              (scc_members, scc_names) =
+                fromMaybe ([tc], unitNameSet (tyConName tc))
+                          (lookupNameEnv scc_env (tyConName tc))
+              eq_clean = mkEqSpecsClean defaultLogicalPosFamEnv fam_cache fam_envs scc_members scc_names
+          forM_ scc_members $ \m -> do
+            when (is_trusted_tc m) $
+              Left (LogicalTrustedDatatype (tyConName m))
+            when (isCoinductiveTyCon m) $
+              Left (LogicalNonPositiveDatatype (tyConName m))
+            when_newtype_guarded (unitNameSet (tyConName m)) fuel m
+            unless (isStrictlyPositiveDatatypeWith isLogicalAlgOrClassTyCon
+                      defaultLogicalPosFamEnv fam_cache fam_envs eq_clean scc_names m) $
+              Left (LogicalNonPositiveDatatype (tyConName m))
+            -- Check universal TyVar kinds and existential TyVar/CoVar kinds
+            -- against the SCC and opaque families.
+            when (any (mentionsTyConsWith defaultLogicalPosFamEnv fam_cache fam_envs scc_names . varType)
+                      (tyConTyVars m)) $
+              Left (LogicalNonPositiveDatatype (tyConName m))
+            forM_ (tyConDataCons m) $ \dc ->
+              when (any (mentionsTyConsWith defaultLogicalPosFamEnv fam_cache fam_envs scc_names . varType)
+                        (dataConExTyCoVars dc)) $
+                Left (LogicalNonPositiveDatatype (tyConName m))
+          let checked' = extendNameSetList checked (map tyConName scc_members)
+          foldM (\c m -> do
+                   c1 <- check_kind_predicative c seen_fams fuel (tyConResKind m)
+                   c2 <- foldM (\ci tv -> check_kind_predicative ci seen_fams fuel (tyVarKind tv))
+                               c1 (tyConTyVars m)
+                   c3 <- foldM (\ci dc -> check_datacon_predicative ci seen_fams fuel dc)
+                               c2 (tyConDataCons m)
+                   if isNewTyCon m
+                     then check_small_predicative c3 seen_fams fuel (snd (newTyConRhs m))
+                     else Right c3)
+                checked' scc_members
+
+    -- Reject unguarded recursive newtypes (for example @newtype Loop = Loop Loop@).
+    when_newtype_guarded :: NameSet -> Int -> TyCon -> Either LogicalSoundnessFailure ()
+    when_newtype_guarded seen fuel tc
+      | not (isNewTyCon tc) = Right ()
+      | otherwise = do
+          let (_, rhs) = newTyConRhs tc
+          (fuel', rhs') <- view_type fuel rhs
+          case rhs' of
+            TyConApp tc' _
+              | tyConName tc' `elemNameSet` seen ->
+                  Left (LogicalNonPositiveDatatype (tyConName tc))
+              | isNewTyCon tc', not (isTcTyCon tc'), not (isAbstractTyCon tc') ->
+                  when_newtype_guarded (extendNameSet seen (tyConName tc')) fuel' tc'
+            _ -> Right ()
+
+    check_datacon_predicative :: NameSet -> NameSet -> Int -> DataCon
+                              -> Either LogicalSoundnessFailure NameSet
+    check_datacon_predicative checked seen_fams fuel dc = do
+      let (_, ex_tvs, _, theta, orig_args, _) = dataConFullSig dc
+      c1 <- foldM (\c tv ->
+                     if isCoVar tv
+                       then check_small_predicative c seen_fams fuel (varType tv)
+                       else if isSizeKind (tyVarKind tv)
+                              then Right c
+                              else check_small_predicative c seen_fams fuel (tyVarKind tv))
+                  checked ex_tvs
+      c2 <- foldM (\c p -> check_small_predicative c seen_fams fuel p)
+                  c1 (dataConEqSpecPreds dc)
+      c3 <- foldM (\c p -> check_small_predicative c seen_fams fuel p)
+                  c2 theta
+      foldM (\c sfty -> check_small_predicative c seen_fams fuel (scaledThing sfty))
+            c3 orig_args
+
+-- | Split a monomorphic function type over closed structural domains into its
+-- argument types and closed structural result type.
+-- See Note [Published logical constructor functions].
+logicalConstructorFnSig_maybe :: Type -> Maybe ([Type], Type)
+logicalConstructorFnSig_maybe = go []
+  where
+    go rev_doms ty
+      | Just (af, ma, mult, dom, res) <- splitFunTy_maybe ty
+      , isFUNArg af
+      , ma `eqType` unmatchableDataConTy
+      , isManyTy mult
+      , isNativeClosedIndexType dom
+      = go (dom : rev_doms) res
+      | not (null rev_doms)
+      , isNothing (splitFunTy_maybe ty)
+      , isNativeClosedIndexType ty
+      = Just (reverse rev_doms, ty)
+      | otherwise = Nothing
+
+-- | Recognize a compiler-generated coercion that only weakens function arrow
+-- multiplicities from 'One' to 'Many' without changing arrow flags,
+-- matchability, or types.
+-- See Note [Published logical constructor functions].
+isMultiplicityWeakeningCo :: Coercion -> Bool
+isMultiplicityWeakeningCo co
+  | isReflCo co = True
+  | otherwise = case co of
+      SubCo inner -> isMultiplicityWeakeningCo inner
+      TransCo co1 co2 ->
+        isMultiplicityWeakeningCo co1 && isMultiplicityWeakeningCo co2
+      FunCo { fco_afl = afl, fco_afr = afr, fco_ma = ma, fco_mult = mult
+            , fco_arg = arg, fco_res = res }
+        -> afl == afr && isFUNArg afl
+           && isReflCo ma && isReflCo mult && isReflCo arg
+           && isMultiplicityWeakeningCo res
+      UnivCo SubMultProv _ lhs rhs NoUnivCoDeps
+        | Just (af, ma, mult, arg, res) <- splitFunTy_maybe lhs
+        , Just (af', ma', mult', arg', res') <- splitFunTy_maybe rhs
+        -> af == af' && isFUNArg af
+           && isOneTy mult && isManyTy mult'
+           && ma `eqType` ma' && arg `eqType` arg' && res `eqType` res'
+      _ -> False
+
+-- | Check that an imported function body is a closed, nonrecursive finite
+-- constructor function for the given argument domains and result type.
+-- See Note [Published logical constructor functions].
+isFiniteLogicalFunctionBody :: [Type] -> Type -> CoreExpr -> Bool
+isFiniteLogicalFunctionBody = isFiniteLogicalFunctionBodyWith (const False)
+
+-- | Like 'isFiniteLogicalFunctionBody', allowing calls to already-certified
+-- logical-result bindings recognized by @is_certified@.
+-- See Note [Certified logical return values].
+isFiniteLogicalFunctionBodyWith :: (Id -> Bool) -> [Type] -> Type -> CoreExpr -> Bool
+isFiniteLogicalFunctionBodyWith is_certified domains res_ty body
+  | null domains || not (all isNativeClosedIndexType (res_ty : domains))
+  = False
+  | otherwise
+  = go emptyVarEnv [] domains body
+  where
+    strip (Tick t e) | not (tickishCounts t)         = strip e
+    strip (Cast e co) | isMultiplicityWeakeningCo co = strip e
+    strip e                                          = e
+
+    finite_in bound e =
+      isFiniteLogicalArgumentCertified is_certified (const Nothing)
+        (fromMaybe False . lookupVarEnv bound) e
+
+    go bound bound_list doms expr = case strip expr of
+      Let (NonRec v rhs) inner
+        | isNonCoVarId v
+        , not (isJoinId v)
+        -> let finite = finite_in bound rhs
+           in go (extendVarEnv bound v finite) (v : bound_list) doms inner
+      Lam b rhs
+        | dom : rest_doms <- doms
+        , isNonCoVarId b
+        , not (isJoinId b)
+        , isManyTy (idMult b) || isOneTy (idMult b)
+        , varType b `eqType` dom
+        , isNativeClosedIndexType (varType b)
+        -> go (extendVarEnv bound b True) (b : bound_list) rest_doms rhs
+      rest -> finish bound bound_list doms rest
+
+    finish bound bound_list rem_doms rest =
+      let in_scope0 = mkInScopeSet (exprFreeVars rest `unionVarSet` mkVarSet bound_list)
+          mk_dummies _ [] = []
+          mk_dummies in_scope ((i, d) : ds) =
+            let raw = mkSysLocal (fsLit "logical_param") (mkUniqueGrimilyWithTag 'L' i) manyDataConTy d
+                fresh = uniqAway in_scope raw
+            in fresh : mk_dummies (extendInScopeSet in_scope fresh) ds
+          dummies = mk_dummies in_scope0 (zip [1..] rem_doms)
+          bound' = extendVarEnvList bound [(d, True) | d <- dummies]
+          applied = mkApps rest (map Var dummies)
+      in case applyTypeToArgs_maybe (exprType rest) (map Var dummies) of
+           Just applied_ty -> applied_ty `eqType` res_ty
+                              && finite_in bound' applied
+           Nothing -> False
+
+-- | Certify the nonrecursive top-level bindings in a module whose bodies
+-- construct hereditarily finite values over closed structural domains.
+-- Runs a monotone bottom-up fixpoint so acyclic chains of local helpers and
+-- floated CAFs certify cleanly while direct or mutual recursion, partial
+-- branches, @TERMINATING@/@TRUSTED@ bindings, @OPAQUE@ bindings, and
+-- bindings targeted by active user @RULES@ are never certified.
+-- See Note [Certified logical return values].
+certifyLogicalResultBinds :: [CoreRule] -> NameSet -> CoreProgram -> VarSet
+certifyLogicalResultBinds extra_rules trusted_tcs binds =
+    extendVarSetList certified_cafs certified_fns
+  where
+    pairs = flattenBinds binds
+
+    blocks_rule BuiltinRule{} = False
+    blocks_rule r = not (isAutoRule r) && not (isNeverActive (ruleActivation r))
+
+    rule_blocked_names = mkNameSet [ru_fn r | r <- extra_rules, blocks_rule r]
+
+    has_active_rule v =
+      idName v `elemNameSet` rule_blocked_names
+      || any blocks_rule (idCoreRules v)
+
+    domain_ok :: (NameSet, TypeMap Bool) -> Type -> (Bool, (NameSet, TypeMap Bool))
+    domain_ok st@(checked_tcs, cache) ty =
+      case lookupTypeMap cache ty of
+        Just ok -> (ok, st)
+        Nothing ->
+          case checkLogicalTypeWithState emptyFamInstEnvs trusted_tcs checked_tcs ty of
+            Right (lvl, checked_tcs') ->
+              let !ok = lvl <= logicalLevel0
+              in (ok, (checked_tcs', extendTypeMap cache ty ok))
+            Left _ ->
+              (False, (checked_tcs, extendTypeMap cache ty False))
+
+    all_domains_ok :: (NameSet, TypeMap Bool) -> [Type] -> (Bool, (NameSet, TypeMap Bool))
+    all_domains_ok st [] = (True, st)
+    all_domains_ok st (t : ts) =
+      let (ok, st') = domain_ok st t
+      in if ok then all_domains_ok st' ts else (False, st')
+
+    eligible v =
+      isNonCoVarId v
+      && not (isJoinId v)
+      && not (isDataConWorkId v)
+      && not (isDataConWrapId v)
+      && not (isWithheldBodyId v)
+      && not (isOpaquePragma (idInlinePragma v))
+      && not (totalityInfoAssumesPragmas (totalityInfo (idInfo v)))
+      && not (has_active_rule v)
+
+    -- Classify each binding once while sharing the verified TyCon and Type
+    -- domain cache across the module.
+    classify (!cafs, !fns, !st) (v, rhs)
+      | not (eligible v) = (cafs, fns, st)
+      | Just (doms, res) <- logicalConstructorFnSig_maybe (varType v) =
+          let (ok, st') = all_domains_ok st (res : doms)
+          in if ok
+               then (cafs, (v, rhs, doms, res) : fns, st')
+               else (cafs, fns, st')
+      | isNativeClosedIndexType (varType v) =
+          let (ok, st') = domain_ok st (varType v)
+          in if ok
+               then ((v, rhs) : cafs, fns, st')
+               else (cafs, fns, st')
+      | otherwise = (cafs, fns, st)
+
+    (caf_candidates, fn_candidates, _) =
+      foldl' classify ([], [], (emptyNameSet, emptyTypeMap)) pairs
+
+    -- Certify 0-ary closed finite CAFs bottom-up (for example compiler-floated
+    -- constructor trees at -O2). Do not certify calls to other named functions
+    -- inside a body without propagating their rewrite-rule dependencies.
+    caf_fixpoint known =
+      let newly_certified =
+            [ v
+            | (v, rhs) <- caf_candidates
+            , not (v `elemVarSet` known)
+            , let is_caf w = w /= v && w `elemVarSet` known
+            , isFiniteLogicalArgumentCertified is_caf (const Nothing) (const False) rhs
+            ]
+      in if null newly_certified
+           then known
+           else caf_fixpoint (extendVarSetList known newly_certified)
+
+    certified_cafs = caf_fixpoint emptyVarSet
+
+    certified_fns =
+      [ v
+      | (v, rhs, doms, res) <- fn_candidates
+      , let is_caf w = w /= v && w `elemVarSet` certified_cafs
+      , isFiniteLogicalFunctionBodyWith is_caf doms res rhs
+      ]
+
+-- | Check a type-level operand at its expected closed structural kind.
+-- The scope predicate identifies variables introduced with logical evidence.
+-- See Note [Finite constructor arguments] and Note [Certified logical return values].
+isFiniteLogicalIndex :: (Var -> Bool) -> Type -> Type -> Bool
+isFiniteLogicalIndex in_scope domain index =
+    isNativeClosedIndexType domain && check domain index
+  where
+    check expected arg | Just expanded <- coreView arg = check expected expanded
+    check expected (TyVarTy v) = isTyVar v && variable expected v
+    check expected (TermVarTy v) = isLocalId v && variable expected v
+    check expected (TyConApp tc args)
+      | Just con <- isPromotedDataCon_maybe tc
+      , Just (parent, actuals) <- splitTyConApp_maybe expected
+      , dataConTyCon con == parent
+      , let univs = dataConUnivTyVars con
+            (parameters, fields) = splitAtList univs args
+      , equalLength univs actuals, eqTypes parameters actuals
+      = checkFields (if null univs then dataConOrigArgTys con
+                                   else dataConInstOrigArgTys con actuals) fields
+      | isLogicalResultTyCon tc
+      , tyConArity tc == length args
+      , let arg_kinds = map tyVarKind (tyConTyVars tc)
+      , equalLength arg_kinds args
+      , tyConResKind tc `eqType` expected
+      , all isNativeClosedIndexType arg_kinds
+      = and (zipWith check arg_kinds args)
+    check _ _ = False
+
+    variable expected v = in_scope v && varType v `eqType` expected
+
+    checkFields [] [] = True
+    checkFields (ty : tys) (field : fields) =
+      check (scaledThing ty) field && checkFields tys fields
+    checkFields _ _ = False
+
+{- Note [Finite constructor arguments]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+To admit a closed logical natural number, check each field of the
+constructor tree. Seeing the outer successor is sufficient for a Haskell
+case to select an alternative, but its tail can still be a suspended
+computation. A type-correct tree built solely out of saturated constructor
+workers of the closed structural domain supplies a finite value.
+An open tree can also use a variable whose enclosing lambda binds a
+logical argument, or whose value the caller has certified. Consult the
+binding occurrence in the lexical context.
+This judgment also applies when a function ignores its argument.
+
+For a nonrecursive let inside the argument, check the RHS in the outer
+scope and use the result only if the body refers to the binder. This
+preserves sharing and replaces any outer fact for a shadowed name.
+Look through non-counting ticks and syntactically reflexive casts. This
+does not remove ticks or coercions from Core. Do not look through
+representation changes. The desugarer can wrap a strict source binding
+as `letrec v = rhs in v` even when the RHS has no recursive occurrence.
+For that shape, check the RHS with the recursive binder unavailable. An
+occurrence of the binder cannot establish finiteness of its own value.
+
+For a fully applied value lambda, check every argument in the outer scope.
+Then check the body with its binders in scope. No binder supplies a premise
+for any argument. This rule does not inspect an unfolding or give a logical
+judgment to a function variable.
+
+An exhaustive case on a closed structural type preserves
+finiteness if the scrutinee and each branch have finite values. The finite
+scrutinee supplies a premise for the case binder and for the fields of its
+matched constructor. Match these field binders against the constructor's
+representation types. Keep their premises in that branch only. The
+alternatives must cover all constructors or start with a default. The
+constructor alternatives must be distinct and in tag order. Compare
+the scrutinee and branch types with the case binder and result types.
+An empty case supplies no value. This check introduces no strictness in Core.
+
+The match compiler can put a default branch in a local continuation.
+See 'GHC.HsToCore.Utils.mkFailurePair'. Check its one-shot unboxed unit
+lambda in its defining scope with the token unavailable. Its sole
+argument must be the wired unit constructor. This also distinguishes
+the checked default from a failure continuation that calls patError.
+An unused failure continuation needs no finiteness proof.
+
+At the type level, the input must have a promoted constructor at each
+node or a logical variable from the context. Compare each constructor
+with the declared field kind. This rules out ill-kinded subtrees when
+reading an interface. Expand type synonyms so that a finite value can
+have a name. The check never reduces a type family or reads a source
+termination annotation.
+
+A worker at an ordinary closed instantiation takes one type argument per
+universal parameter, then all its representation fields. Check the
+instantiated result type and compare the payload types with the instantiated
+representation fields. The closed domain check excludes representation-changing
+wrappers, function fields and existential constructors. In case alternatives,
+instantiate the field types with the same arguments as the scrutinee.
+Type-level operands still use monomorphic constructors. This rule does
+not evaluate a Haskell expression or change its strictness.
+
+The type constructor caches the closed domain check for nullary types.
+For other types, check the exact result type each time. Check the constructor
+worker, arity, fields, and lexical scope at every occurrence.
+-}
+
+{- Note [Published logical constructor functions]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+A logical function signature promises a finite argument, not a finite result.
+To accept a saturated call to an imported function in an ordinary logical
+argument, inspect its published Core body from its interface.
+
+Require a monomorphic chain of unrestricted unmatchable value arrows over
+closed structural domains and a closed structural result. Reject withheld and
+OPAQUE definitions. Check every actual argument in the caller's outer scope.
+
+Check the imported body in an empty outer scope with no function-body lookup.
+This prevents binder capture from the caller and rejects recursion and calls
+to other named functions. Peel explicit value lambdas against the declared
+domains, look through compiler-generated multiplicity-weakening casts on
+eta-reduced constructors, and apply fresh local placeholders for any
+eta-reduced trailing parameters. Then check the resulting body and its type
+with 'isFiniteLogicalArgumentIn'. This checks every constructor, field, let
+binding, and case branch in the body.
+
+When the provider optimizer floats a closed structural subexpression into a
+top-level CAF, record the checked CAF body alongside the function body. If
+inlining reduces a verified call to that CAF, Core Lint verifies the CAF body
+directly in an empty outer scope.
+
+The type checker records the body dependency for recompilation and rejects
+active local or imported rewrite rules on the called function and its floated
+CAFs. In 'RetainedCore' mode, CSE and worker/wrapper preserve the standalone
+body of a nonrecursive published logical constructor function so optimization
+does not replace its published body with an alias or an unboxed worker call.
+Core Lint rechecks the same bodies independently across every Core pass
+without changing the runtime call or its lazy demand.
+-}
+
+{- Note [Logical sorts and universe stratification]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+Outside @-XLogicalTypes@, ordinary Haskell (%P) and @-XDependentTypes@ keep
+@Type :: Type@ unchanged with no universe levels and no syntax changes.
+
+Inside the logical fragment (%L) under @-XLogicalTypes@, type safety,
+erasure, and termination alone do not establish logical consistency (that
+@Void@ is uninhabited). Three static gates close the known paradoxes:
+
+1. Strict positivity and guarded newtypes: every datatype and class used in %L
+   must pass the shared SCC/family/GADT strict positivity check
+   ('isStrictlyPositiveDatatypeWith' with 'isLogicalAlgOrClassTyCon', see
+   Note [Positivity through type families and indices] in GHC.Tc.Gen.Totality), including constructor
+   fields, GADT equality specs, constraints ('theta'), universal and
+   existential variable kinds (including existential 'CoVar's), and guarded
+   recursive newtypes.
+2. Unconditional totality and no TRUSTED assumptions: %L rejects any datatype
+   marked @TRUSTED@ (either locally in @tcg_trusted_tcs@ or imported with
+   @isAssumedTrustedTyCon@) and any binding whose totality relies on a
+   @TERMINATING@ or @TRUSTED@ pragma or a non-core plugin verdict.
+3. Variant A inferred predicative universe stratification: small strictly
+   positive predicative datatypes (such as @Bool@, @Nat@, @Maybe@, @Tree@,
+   @Vec@, and sized inductive types such as @SList@) live at level L0.
+   Large sorts (@TYPE r@, @CONSTRAINT r@, @Size@, and @ExtSize@), Rank-1
+   polymorphic signatures over L0 or @Size@, and type-classifying kinds over
+   L0 (such as @forall (a :: Type). a -> a@, @Nat -> Type@, and @Size -> Type@)
+   live at L1. Size variables and expressions (@Size0@, @SizeUp@, @SizeMax@,
+   @Fin@, @Infty@) infer L0, and sized inductive constructors may bind
+   existential bounded @Size@ indices (never @ExtSize@). Coinductive datatypes
+   (including @Delayed@) are rejected in %L because %L assumes finite inductive
+   values. The checker rejects @Type :: Type@ self-typing, @Size@/@ExtSize@ in
+   L0 type arguments or %L value domains, impredicative datatype constructors
+   (existential or higher-rank @forall (a :: Type)@, @Constraint@, or @ExtSize@
+   in fields, GADT equalities, constraints, or binder kinds), impredicative
+   instantiation of L0 parameters with L1+ types (closing Hurkens' paradox),
+   unexpanded open/opaque type families, abstract datatypes, and fuel
+   exhaustion.
+
+   Future extension (inferred L1 datatypes and indexed Ln inside %L):
+   'LogicalLevel' already stores an @Int@. If a %L program later needs
+   user-defined L1 datatypes (for example, records storing @forall (a :: Type)@
+   fields) or L2+ (quantifying over L1 universes), this checker can first infer
+   each 'TyCon''s level (L0 vs L1) from its fields and existentials, and later
+   generalize to a %L-only inferred universe constraint graph (Coq-style
+   algebraic levels @u_i < u_j@ checked for acyclicity per SCC), without
+   changing surface syntax, Core IR, or %P (@Type :: Type@).
+
+Declarations imported from ordinary (non-@-XLogicalTypes@) modules are
+level-checked and positivity-checked on demand when they cross into %L, so
+@base@ and @dependent-base@ remain usable without edits while failing closed
+on non-positive, coinductive, @TRUSTED@, open-family, or impredicative
+declarations.
+-}
+
+{- Note [Certified logical return values]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+A signature such as @copy :: Bool %L -> Maybe Bool@ constrains its input, not
+its result: a function of that same type may still return @Just undefined@.
+To accept @copy b@ in a %L argument or an erased @@(copy b) position across a
+separately compiled, source-hidden interface, the producer certifies the body
+in 'certifyLogicalResultBinds' during 'GHC.Iface.Tidy.tidyProgram'.
+
+Certification runs a monotone bottom-up fixpoint over the module's tidied
+bindings, verifying every constructor, lazy field, nonrecursive let, and
+exhaustive case branch under the %L premises while rejecting recursion,
+partial branches, @TERMINATING@/@TRUSTED@ assumptions, @OPAQUE@ or withheld
+definitions, and active user @RULES@.
+
+The certified verdict is stored in 'logicalResultInfo' on 'IdInfo' (serialized
+as 'ifIdLogicalResult' on 'IfaceId') and mirrored to 'famTcLogicalResult' on
+the binding's source-table 'FamilyTyCon' (serialized as 'ifFamLogicalResult'
+on 'IfaceFamily'). Both booleans select distinct 'Binary' tags in
+'GHC.Iface.Syntax' so changing a body from @Just b@ to @Just undefined@
+changes the interface ABI fingerprint and forces client recompilation even
+when the declared type is unchanged.
+-}

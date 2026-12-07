@@ -119,7 +119,9 @@ import GHC.Types.Fixity ( LexicalFixity(..) )
 import GHC.Types.SourceText
 import GHC.Types.Name
 import GHC.Types.Name.Reader ( RdrName, WithUserRdr(..), getRdrName, mkOrig, mkRdrUnqual )
-import GHC.Types.Var ( ExistsTyFlag(..), VarBndr, visArgTypeLike, pprExistsTy )
+import GHC.Types.Var ( ExistsTyFlag(..), VarBndr, visArgTypeLike, pprExistsTy
+                    , forAllTermMode, isVisibleForAllTyFlag, isInferredForAllTyFlag
+                    , pprTerminationMode, TerminationMode(..) )
 import GHC.Core.TyCo.Rep ( Type(..) )
 import GHC.Builtin.Modules ( mkGhcInternalModule )
 import GHC.Builtin.WiredIn.Types( anyTyCon, mkTupleStr )
@@ -392,7 +394,7 @@ hsIPNameFS (HsIPName n) = mkFastStringShortText n
 
 --------------------------------------------------
 
-type instance XTyVarBndr    (GhcPass _) = AnnTyVarBndr
+type instance XTyVarBndr    (GhcPass p) = AnnTyVarBndr p
 type instance XXTyVarBndr   (GhcPass _) = DataConCantHappen
 
 type instance XBndrKind   (GhcPass p) = NoExtField
@@ -407,16 +409,28 @@ type instance XBndrWildCard GhcTc = NoExtField
 
 type instance XXBndrVar (GhcPass p) = DataConCantHappen
 
-data AnnTyVarBndr
+{- Note [Erased forall binder modifiers]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+The annotation on a source @forall (a %P :: k)@ binder contains the actual
+modifier nodes. Keep them on the binder because an outer signature can move
+its binders out of the original telescope. The binder kind stays separate.
+The renamer resolves modifier names before the binder enters scope, as for
+its kind annotation. The type checker validates the modifier and uses the
+standard programmatic binder in Core. ExactPrint visits the nodes between
+the binder name and its kind signature token.
+-}
+
+data AnnTyVarBndr p
   = AnnTyVarBndr {
     atv_opens  :: [EpaLocation], -- all "(" or all "{"
     atv_closes :: [EpaLocation], -- all ")" or all "}"
     atv_tv     :: EpToken "'",
-    atv_dcolon :: TokDcolon
-  } deriving Data
+    atv_dcolon :: TokDcolon,
+    atv_modifiers :: [LHsModifier (GhcPass p)]
+  }
 
-instance NoAnn AnnTyVarBndr where
-  noAnn = AnnTyVarBndr noAnn noAnn noAnn noAnn
+instance NoAnn (AnnTyVarBndr p) where
+  noAnn = AnnTyVarBndr noAnn noAnn noAnn noAnn []
 
 -- | Return the attached flag
 hsTyVarBndrFlag :: HsTyVarBndr flag (GhcPass pass) -> flag
@@ -493,7 +507,10 @@ except the `forall _.` example is rejected by checkForAllTelescopeWildcardBndrs.
 
 -- | The modifier %1 is (with -XLinearTypes) renamed to %One, but we still want
 -- it to print as %1 if that's what it was written as.
-data ModifierPrintsAs = ModifierPrintsAs1 | ModifierPrintsAsSelf
+data ModifierPrintsAs = ModifierPrintsAs1
+                      | ModifierPrintsAsSelf
+                      | ModifierPrintsAsGenerated
+                        -- ^ No source percent token. Print as written by the generator.
 
 type instance XModifier GhcPs = EpToken "%"
 type instance XModifier GhcRn = ModifierPrintsAs
@@ -1134,7 +1151,7 @@ hsForEachVisibility (_, Right {}) = DepFunInvisible
 
 -- | Construct a retained binder with its specificity and multiplicity.
 -- See Note [Multiplicity annotations on retained foreach binders] in GHC.Rename.HsType.
-mkHsForEachBndr :: XHsStandardArr (GhcPass p) -> SrcSpanAnnA -> AnnTyVarBndr -> Specificity
+mkHsForEachBndr :: XHsStandardArr (GhcPass p) -> SrcSpanAnnA -> AnnTyVarBndr p -> Specificity
                 -> HsBndrVar (GhcPass p) -> [LHsModifier (GhcPass p)]
                 -> HsBndrKind (GhcPass p) -> HsTyVarBndr () (GhcPass p)
 mkHsForEachBndr _ _ ann SpecifiedSpec var [] kind = HsTvb ann () var kind
@@ -1154,7 +1171,7 @@ forEachBndrTag :: Int -> EpToken "'"
 forEachBndrTag tag = EpTok (EpaDelta noSrcSpan (SameLine tag) [])
 
 -- | Test whether an invisible @foreach@ binder annotation represents braces @{...}@.
-isInferredForEachAnn :: AnnTyVarBndr -> Bool
+isInferredForEachAnn :: AnnTyVarBndr p -> Bool
 isInferredForEachAnn xb = case atv_tv xb of
   EpTok (EpaDelta _ (SameLine n) _) -> n == 1 || n == 3 || n == 5
   _                                 -> False
@@ -1225,9 +1242,11 @@ hsTypeHasNoAnonWildcards lty = go lty
 -- | Check anonymous-wildcard absence in a renamed binder's kind.
 -- See Note [Anonymous wildcards in complete types].
 hsTyVarBndrHasNoAnonWildcards :: LHsTyVarBndr flag GhcRn -> Bool
-hsTyVarBndrHasNoAnonWildcards (L _ tvb) = case hsBndrKind tvb of
-  HsBndrNoKind _  -> True
-  HsBndrKind _ ki -> hsTypeHasNoAnonWildcards ki
+hsTyVarBndrHasNoAnonWildcards (L _ tvb) =
+  all (\(L _ (HsModifier _ ty)) -> hsTypeHasNoAnonWildcards ty)
+      (atv_modifiers (tvb_ext tvb)) && case hsBndrKind tvb of
+    HsBndrNoKind _  -> True
+    HsBndrKind _ ki -> hsTypeHasNoAnonWildcards ki
 
 {- Note [Anonymous wildcards in complete types]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -1901,7 +1920,7 @@ pprHsModifier (HsModifier x ty) = char '%' <> case ghcPass @p of
   GhcTc -> maybe_as_1 x ty
   where
     maybe_as_1 ModifierPrintsAs1 _ = char '1'
-    maybe_as_1 ModifierPrintsAsSelf ty = ppr ty
+    maybe_as_1 _ ty = ppr ty
 
 pprLHsModifiers :: (OutputableBndrId p, Outputable ty) => [LHsModifierOf ty (GhcPass p)] -> SDoc
 pprLHsModifiers mods = hsep $ pprHsModifier <$> fmap unLoc mods
@@ -1914,36 +1933,47 @@ class OutputableBndrFlag flag p where
   pprTyVarBndr :: OutputableBndrId p => HsTyVarBndr flag (GhcPass p) -> SDoc
 
 instance OutputableBndrFlag () p where
-  pprTyVarBndr (HsTvb _ _ bvar bkind) = decorate (ppr_hs_tvb bvar bkind)
+  pprTyVarBndr (HsTvb ann _ bvar bkind) = decorate (ppr_hs_tvb ann bvar bkind)
     where decorate :: SDoc -> SDoc
           decorate d = parens_if_kind bkind d
 
 instance OutputableBndrFlag Specificity p where
-  pprTyVarBndr (HsTvb _ spec bvar bkind) = decorate (ppr_hs_tvb bvar bkind)
+  pprTyVarBndr (HsTvb ann spec bvar bkind) = decorate (ppr_hs_tvb ann bvar bkind)
     where decorate :: SDoc -> SDoc
           decorate d = case spec of
             InferredSpec  -> braces d
             SpecifiedSpec -> parens_if_kind bkind d
 
 instance OutputableBndrFlag (HsBndrVis (GhcPass p')) p where
-  pprTyVarBndr (HsTvb _ bvis bvar bkind) = decorate (ppr_hs_tvb bvar bkind)
+  pprTyVarBndr (HsTvb ann bvis bvar bkind) = decorate (ppr_hs_tvb ann bvar bkind)
     where decorate :: SDoc -> SDoc
           decorate d = case bvis of
             HsBndrRequired  _ -> parens_if_kind bkind d
             HsBndrInvisible _ -> char '@' <> parens_if_kind bkind d
 
 instance OutputableBndrFlag ForAllTyFlag p where
-  pprTyVarBndr (HsTvb _ spec bvar bkind) =
-      text "forall" <+> decorate (ppr_hs_tvb bvar bkind)
-    where decorate :: SDoc -> SDoc
-          decorate d = case spec of
-            Inferred  -> braces d <> dot
-            Specified -> parens_if_kind bkind d <> dot
-            Required  -> parens_if_kind bkind d <+> text "->"
+  pprTyVarBndr (HsTvb ann spec bvar bkind) =
+      text "forall" <+> decorate
+    where
+      mode = forAllTermMode spec
+      bndr = case mode of
+        ProgrammaticMode -> ppr_hs_tvb ann bvar bkind
+        LogicalMode -> ppr bvar <+> pprTerminationMode mode <+> case bkind of
+          HsBndrNoKind _ -> empty
+          HsBndrKind _ k -> dcolon <+> ppr k
+      parens_bndr = case mode of
+        ProgrammaticMode -> parens_if_kind bkind bndr
+        LogicalMode -> parens bndr
+      decorate
+        | isInferredForAllTyFlag spec = braces bndr <> dot
+        | isVisibleForAllTyFlag spec = parens_bndr <+> text "->"
+        | otherwise = parens_bndr <> dot
 
-ppr_hs_tvb :: OutputableBndrId p => HsBndrVar (GhcPass p) -> HsBndrKind (GhcPass p) -> SDoc
-ppr_hs_tvb bvar (HsBndrNoKind _) = ppr bvar
-ppr_hs_tvb bvar (HsBndrKind _ k) = hsep [ppr bvar, dcolon, ppr k]
+ppr_hs_tvb :: OutputableBndrId p
+           => AnnTyVarBndr p -> HsBndrVar (GhcPass p) -> HsBndrKind (GhcPass p) -> SDoc
+ppr_hs_tvb _   bvar (HsBndrNoKind _) = ppr bvar
+ppr_hs_tvb ann bvar (HsBndrKind _ k) =
+  hsep [ppr bvar, pprLHsModifiers (atv_modifiers ann), dcolon, ppr k]
 
 parens_if_kind :: HsBndrKind (GhcPass p) -> SDoc -> SDoc
 parens_if_kind (HsBndrNoKind _) d = d
@@ -2145,8 +2175,8 @@ ppr_mono_ty (HsForEachTy { hst_xforeach = ann, hst_bndrs = bndrs, hst_body = ty 
         wrap | isInferredForEachBndr bndr = braces
              | otherwise                  = parens
     prefix = case hsForEachVisibility ann of
-      DepFunVisible   -> binders <+> arrow
-      DepFunInvisible -> binders <> dot
+      VisibleDepFun _     -> binders <+> arrow
+      InvisibleDepFun _ _ -> binders <> dot
 
 ppr_mono_ty (HsQualTy { hst_ctxt = ctxt, hst_body = ty })
   = sep [pprLHsContextAlways ctxt, ppr_mono_lty ty]
