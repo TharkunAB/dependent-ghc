@@ -41,8 +41,8 @@ DependentHoleFits.hs:38:26: error: [GHC-88464]
         _ :: Succ (plus (plus m2 n2) p) :~: Succ (plus m2 (plus n2 p))
     • In an equation for ‘plusAssoc’: plusAssoc (Succ m) n p = _
     • Relevant bindings include
-        n :: Nat (bound at DependentHoleFits.hs:38:20)
         p :: Nat (bound at DependentHoleFits.hs:38:22)
+        n :: Nat (bound at DependentHoleFits.hs:38:20)
         m :: Nat (bound at DependentHoleFits.hs:38:17)
         plusAssoc :: foreach (m :: Nat)
                      -> foreach (n :: Nat)
@@ -372,8 +372,8 @@ DependentHoleFits.hs:119:23: error: [GHC-88464]
     • Found hole: _ :: add2 m3 (Succ k) :~: Succ (add2 k m3)
     • In an equation for ‘add2Comm’: add2Comm m (Succ k) = _
     • Relevant bindings include
-        m :: Nat (bound at DependentHoleFits.hs:119:10)
         k :: Nat (bound at DependentHoleFits.hs:119:18)
+        m :: Nat (bound at DependentHoleFits.hs:119:10)
         add2Comm :: foreach (m :: Nat)
                     -> foreach (k :: Nat) -> add2 m k :~: add2 k m
           (bound at DependentHoleFits.hs:118:1)

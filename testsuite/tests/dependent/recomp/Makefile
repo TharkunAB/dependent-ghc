@@ -52,7 +52,7 @@ DepRecompScopedDictionary:
 	  $(HC_BASE) $(ghcThWayFlags) -v0 ScopedMain.o CompileTime.o -o run && \
 	  test "$$(./run)" = '((True,False),(False,True),(True,()))' ); \
 	cp sd_prov/Provider.hi recomp_home_rules/ScopedReify.hs sd_reify/; \
-	( cd sd_reify && ! $(HC_BASE) $(ghcThWayFlags) -v0 -fno-code -c ScopedReify.hs > reify.log 2>&1 && grep -Fq '[GHC-75721]' reify.log ); \
+	( cd sd_reify && $(HC_BASE) $(ghcThWayFlags) -v0 -fno-code -c ScopedReify.hs ); \
 	cp recomp_home_rules/Provider.hs recomp_home_rules/CompileTime.hs recomp_home_rules/ScopedMain.hs sd_inc/; \
 	( cd sd_inc && \
 	  printf ':main\n:quit\n' | '$(TEST_HC)' $(TEST_HC_OPTS_INTERACTIVE) -package-env - -fbyte-code -fwrite-if-simplified-core -fprefer-byte-code -DSCOPED_DICTIONARY_EXPORT -v3 -ddump-if-trace ScopedMain.hs > first.log 2>&1 && \
