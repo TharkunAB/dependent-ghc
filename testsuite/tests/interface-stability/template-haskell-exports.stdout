@@ -276,6 +276,7 @@ module Language.Haskell.TH where
     | DependentTypes
     | UnsaturatedTypeFamilies
     | ClassMethodHeaders
+    | SizedTypes
     | LogicalTypes
   type FamilyResultSig :: *
   data FamilyResultSig = NoSig | KindSig Kind | TyVarSig (TyVarBndr ())
@@ -949,6 +950,7 @@ module Language.Haskell.TH.LanguageExtensions where
     | DependentTypes
     | UnsaturatedTypeFamilies
     | ClassMethodHeaders
+    | SizedTypes
     | LogicalTypes
 
 module Language.Haskell.TH.Lib where
@@ -1722,6 +1724,7 @@ module Language.Haskell.TH.Syntax where
     | DependentTypes
     | UnsaturatedTypeFamilies
     | ClassMethodHeaders
+    | SizedTypes
     | LogicalTypes
   type FamilyResultSig :: *
   data FamilyResultSig = NoSig | KindSig Kind | TyVarSig (TyVarBndr ())
