@@ -538,16 +538,23 @@ decisions. Entry E3 there (syntactic unification) also has status Partial.
 
 ## L17. Compiler options and backends
 
-- **Limit:** a module with native dependent Core rejects
-  `-fwrite-if-simplified-core` (GHC-47213), profiling (`-prof`,
-  `-fprof-auto`, `-fprof-callers`, `-fprof-late`), an active `latePlugin`,
-  and the JavaScript backend. Opaque call refinement is rejected under
-  `-fhpc`, `-prof` or source notes. An `INLINE` or `INLINABLE` pragma whose
-  template contains unsupported retained Core is an error (GHC-92256; the
-  check is in `GHC.HsToCore.Binds`; not currently reproduced).
-- **Where:** `GHC.Driver.Main.Hsc`, `GHC.Driver.Main.Compile` and
+- **Limit:** a module with native dependent Core rejects the JavaScript
+  backend and unsupported optimisation flags (`-flate-specialise`,
+  `-fworker-wrapper-unlift`, `-fspec-eval-dictfun`) with `GHC-47213`.
+  An `INLINE` or `INLINABLE` pragma on an ordinary signature whose right-hand
+  side contains unsupported retained Core (such as a scoped class-selector
+  `ClassAppTy` call) is an error (`GHC-92256`, checked in
+  `GHC.HsToCore.Binds`).
+  `-fwrite-if-simplified-core`, profiling options (`-prof`, `-fprof-auto*`,
+  `-fprof-callers`, `-fprof-late*`, manual `{-# SCC #-}`), `-g` source notes,
+  `latePlugin`, and opaque call refinement under `-fhpc`, `-prof`, or source
+  notes are supported; same-module `-fhpc` source-equation certification keeps
+  its soundness boundary from L14 (`NativeSameModHpcReject`).
+- **Where:** `GHC.Driver.Main.Hsc`, `GHC.Driver.Main.Compile`, and
   `GHC.HsToCore.Binds`.
-- **Status:** Open (test `NativeUnsupportedOptionFail`).
+- **Status:** Partially closed (tests `NativeUnsupportedOptionFail`,
+  `NativeSimplifiedCore`, `NativeSimplifiedCoreHydrate`,
+  `NativeDependentProf`, `NativeWayProfLint`, `NativeOpaqueCallHpc`).
 
 ## L18. Template Haskell
 
