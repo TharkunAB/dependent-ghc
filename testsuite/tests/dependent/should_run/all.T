@@ -687,3 +687,20 @@ test('ThModifiersO2',
       extra_files(['ThModifiersLib.hs', 'ThModifiers.hs']),
       use_specs({'stdout': 'ThModifiers.stdout'})],
      multimod_compile_and_run, ['ThModifiers', '-O2 -dcore-lint -dstg-lint'])
+test('Ghc2024DependentBaseline',
+     [req_interp],
+     compile_and_run, ['-O0 -dcore-lint -dstg-lint'])
+test('Ghc2021DependentBaseline',
+     [req_interp],
+     compile_and_run, ['-O0 -dcore-lint -dstg-lint'])
+test('DependentDeepSubsumptionRun',
+     normal,
+     compile_and_run, ['-O0 -dcore-lint -dstg-lint'])
+test('DependentDeepSubsumptionRunO1',
+     [only_ways(['normal']),
+      extra_files(['DependentDeepSubsumptionRun.hs']),
+      use_specs({'stdout': 'DependentDeepSubsumptionRun.stdout'})],
+     multimod_compile_and_run, ['DependentDeepSubsumptionRun', '-O1 -dcore-lint -dstg-lint'])
+test('DependentImpredicativeRun',
+     normal,
+     compile_and_run, ['-O0 -dcore-lint -dstg-lint'])

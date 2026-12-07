@@ -37,6 +37,7 @@ decisions. Entry E3 there (syntactic unification) also has status Partial.
 | L20 | Visible `forall` in pattern synonyms | Implemented |
 | L21 | Boot and signature files | Open |
 | L22 | The totality and positivity checks | Open |
+| L23 | Interactions with other GHC extensions | Open |
 
 ## L1. Promotion of a constructor with a post-field telescope
 
@@ -320,6 +321,10 @@ decisions. Entry E3 there (syntactic unification) also has status Partial.
   `MkT :: foreach (n :: Nat) -> !Int -> T` (GHC-83605) and
   `MkC :: Show b => b -> C` (GHC-28374). A data family instance cannot
   match a promoted retained constructor that carries equalities.
+  Under `-XStrictData`, GHC marks `foreach` fields strict and rejects `~`
+  laziness annotations on `foreach` domains (`GHC-18932`). No retained
+  constructor promotes in a `-XStrictData` module, even with
+  `-XLazyFieldAnnotations` (test `DependentStrictDataRetainedRecordFail`).
 - **Retained records:** A retained record with several constructors is
   accepted only when every constructor starts with the same retained field.
   A field that a retained and an ordinary constructor share is rejected at
@@ -329,6 +334,11 @@ decisions. Entry E3 there (syntactic unification) also has status Partial.
   A retained field that is not the first field of a record is also not
   available to later fields (GHC-45510). For example,
   `data R = MkR { tag :: Bool, len :: Nat, vec :: Vec len Int }`.
+  GHC does not recognize a Haskell98 dependent record declaration when
+  `-XNoFieldSelectors`, `-XDuplicateRecordFields`, `-XStrictData`, `-XStrict`,
+  an inline `deriving` clause, or `-XDatatypeContexts` is active on the
+  declaration (`GHC-45510`). Use a standalone `deriving anyclass` declaration
+  or a positional GADT constructor instead.
 - **Where:** `promotedRetainedConFields` and `promotedRetainedConTelescope`
   in `GHC.Core.DataCon`; data instance patterns in `GHC.Tc.TyCl.Instance`.
 - **Workaround:** make the fields lazy, or use record syntax.
@@ -412,6 +422,12 @@ decisions. Entry E3 there (syntactic unification) also has status Partial.
   - A record update is rejected for a field that a retained constructor and
     an ordinary constructor share (`RetainedRecordUpdate`). Not reproduced:
     GHC rejects the declaration of such a record first (see L10).
+  - Under `-XOverloadedLists`, GHC rejects list patterns such as `[]` and
+    list literals such as `[1, 2]` on a `foreach (xs :: [a])` parameter
+    (`GHC-83605`, test `DependentOverloadedListsForeachFail`). View patterns
+    (`-XViewPatterns`) and or-patterns (`-XOrPatterns`) are rejected on
+    `foreach` parameters (`GHC-83605`), although functions that use them
+    certify in types (test `DependentSyntaxExtCert`).
 - **Where:** `GHC.Tc.Gen.Match`, `GHC.Tc.Gen.Pat`, `GHC.Tc.Gen.HsType`
   (type `case`) and `GHC.Tc.Gen.Expr` (record update).
 - **Workaround:** bind a retained field with a variable, and match the
@@ -449,14 +465,27 @@ decisions. Entry E3 there (syntactic unification) also has status Partial.
     reduces. A non-recursive local function that applies a constructor
     reduces (test `LocalConstructorFunction`);
   - a large elimination that a GHCi `let` defines (a declaration works);
-  - a non-structural local function in a module with `-XStrict`, `-fhpc`
-    or a `SPECIALISE` pragma: GHC refuses it instead of using the opaque
-    head (`TcRnNoSourceTable`, GHC-83865 or GHC-68947; compare L2). A soundness check causes this limit. Under
-    these options the compiled code can disagree with the open evaluator, so
-    GHC does not demote the function. See
-    `Note [Fallback for uncertified local source functions]` in
+  - a local function in a module with `-XStrict` (including structural
+    recursive functions such as `plus`), or a non-structural local function
+    under `-fhpc` or a `SPECIALISE` pragma: GHC refuses it instead of using
+    the opaque head (`TcRnNoSourceTable`, GHC-83865 or GHC-68947; compare L2).
+    A soundness check causes this limit. Under these options the compiled
+    code can disagree with the open evaluator, so GHC does not demote the
+    function. See `Note [Fallback for uncertified local source functions]` in
     `GHC.Tc.Gen.SourceTable`. This is a design item, not a missing case
     (tests `NativeSameModSpecialisePlug` and `NativeSameModHpcReject`);
+  - a constructor-building clause of a function whose datatype has strict
+    fields under `-XStrictData` (for example, `plus (S n) m = S (plus n m)`
+    stays stuck while `plus Z n = n` reduces), or a clause with a bang
+    pattern (`-XBangPatterns`, test `DependentBangPatternSoundnessFail`);
+  - a function whose equations use a pattern synonym (`-XPatternSynonyms`,
+    `GHC-70566`);
+  - a scoped dictionary method call when `-XIncoherentInstances` is enabled
+    (`GHC-83865`); ground calls and per-instance `OVERLAPPING`/`OVERLAPPABLE`
+    pragmas still reduce;
+  - a multi-parameter class method whose result type parameter depends on a
+    functional dependency (`-XFunctionalDependencies`, `GHC-70565` or
+    `GHC-68947`);
   - a call of a function with a class constraint, such as
     `szN :: Show a => a -> Nat -> Nat`, when an argument is open
     (`szN True n :~: S n`, GHC-68947). A closed call reduces. Also a class
@@ -501,9 +530,16 @@ decisions. Entry E3 there (syntactic unification) also has status Partial.
     and splices"). The same call in a signature outside the quotation works.
   - An imported function without a source table, such as `Data.Char.toUpper`,
     reduces only in a closed call. See L14.
-  - With `ExplicitLevelImports`, GHC rejects a closed call of an imported
-    function in a type when the call needs closed execution (GHC-70565). A
-    call with checked equations works.
+  - With `-XExplicitLevelImports` or `-XSafe`, GHC rejects closed calls in
+    types, including same-module calls, with `GHC-70565` (tests
+    `DependentExplicitLevelClosedFail` and `DependentSafeLocalClosedFail`).
+    Calls with checked equations still work (test `DependentSafeOpenInfer`).
+    Under `-Wunsafe` safe inference, a module that runs a closed call is
+    inferred unsafe and reports the `GHC-70565` reason (test
+    `DependentUnsafeClosedWarn`).
+  - With `-XOverloadedStrings`, a string literal at a same-module `IsString`
+    type fails (`GHC-83865` in type synonyms and `GHC-28914` in value
+    signatures); imported `IsString` instances work.
   - The JavaScript external interpreter cannot run a closed call of the
     same module.
   - An importer's orphan rewrite rule on a boot-library function, such as
@@ -522,7 +558,13 @@ decisions. Entry E3 there (syntactic unification) also has status Partial.
   unrestricted local function or a named unary function with checked
   equations. Binding an intermediate ordinary call with
   `let e' = substE LZ e2 body` does not carry the `let`-equality into a
-  dependent `case` refinement (`GHC-83865`).
+  dependent `case` refinement (`GHC-83865`). Under `-XLinearTypes`, a
+  pattern-bound variable whose multiplicity is not `Many` cannot be passed
+  as a retained argument (`GHC-83605`); a closed constructor or an outer
+  `foreach (k %1 :: T)` binder is accepted (test `DependentLinearRetained`).
+  Under `-XImpredicativeTypes`, Quick Look rejects some higher-rank retained
+  calls that typecheck without `-XImpredicativeTypes` (`GHC-83605`, test
+  `DependentImpredicativeQuickLookFail`).
 - **Resolved shapes:** Saturated applications of promotable retained
   constructors and ordinary constructors of unindexed types (such as
   `law (Node Z Leaf)` and `law (Leaf :: R)`), indexed retained constructors
@@ -554,7 +596,8 @@ decisions. Entry E3 there (syntactic unification) also has status Partial.
   `GHC.HsToCore.Binds`.
 - **Status:** Partially closed (tests `NativeUnsupportedOptionFail`,
   `NativeSimplifiedCore`, `NativeSimplifiedCoreHydrate`,
-  `NativeDependentProf`, `NativeWayProfLint`, `NativeOpaqueCallHpc`).
+  `NativeDependentProf`, `NativeWayProfLint`, `NativeOpaqueCallHpc`,
+  `NativeTickHeadRetained`).
 
 ## L18. Template Haskell
 
@@ -591,8 +634,9 @@ decisions. Entry E3 there (syntactic unification) also has status Partial.
   quotations and splices remain rejected with `RetainedStaging`
   (test `ThCrossStageIndexFail`). Reification of first-class existential types
   (`ExistsTy`), strict fields after a constructor telescope
-  (`StrictFieldAfterTelescope`), and multiple modifiers on a single function
-  arrow remain unsupported in Template Haskell.
+  (`StrictFieldAfterTelescope`), multiple modifiers on a single function
+  arrow, and dependent record datatypes (`GHC-75721`, test
+  `DependentThReifyRetainedRecordFail`) remain unsupported in Template Haskell.
 - **Where:** `GHC.Internal.TH.Syntax`, `GHC.HsToCore.Quote`, `GHC.ThToHs`,
   `GHC.Tc.Gen.Splice`, `GHC.Tc.Gen.Match`, `GHC.Tc.Gen.HsType`, and
   `GHC.Tc.Validity`.
@@ -789,3 +833,53 @@ decisions. Entry E3 there (syntactic unification) also has status Partial.
 - **Where:** `GHC.Tc.Gen.Totality`.
 - **Status:** Open (design items C1 and C10, plus remaining partial/IO/Show
   bindings in C9 and unchecked primops in C12).
+
+## L23. Interactions with other GHC extensions
+
+- **Implied bundle:** `-XDependentTypes` implies its 13 companion extensions
+  through `GHC.Driver.Flags.impliedXFlags` (`GADTs`, `DataKinds`, `PolyKinds`,
+  `TypeOperators`, `RankNTypes`, `ScopedTypeVariables`, `TypeApplications`,
+  `TypeAbstractions`, `StandaloneKindSignatures`, `EmptyCase`, `Modifiers`,
+  `RequiredTypeArguments`, and `ExplicitNamespaces`).
+  `GHC.Driver.Session.setDependentTypesBundle` enables default source-equation
+  output. Extension hints for those extensions list `DependentTypes`.
+- **Language editions:** `-XGHC2024 -XDependentTypes` is the primary baseline
+  (test `Ghc2024DependentBaseline`). Under `-XGHC2021` (test
+  `Ghc2021DependentBaseline`), `-XHaskell2010`, and `-XHaskell98`, type-level
+  `\case` requires `-XLambdaCase`. Under `-XHaskell98`, empty datatypes
+  require `-XEmptyDataDecls`. Under `GHC2024` and `GHC2021`, `-XStarIsType`
+  stays on, so type-level `(*)` requires `-XNoStarIsType`.
+- **Deriving:** Stock deriving (`Eq`, `Ord`, `Show`, `Read`, `Functor`,
+  `Foldable`, `Traversable`, `Generic`, `Data`, and `Lift`) rejects retained
+  constructors (`GHC-16437`, reporting existential type variables). For `some`
+  fields, `Generic` works while `Functor`, `Data`, and `Lift` fail; for
+  `exists` fields, stock `Generic`, `Data`, `Lift`, and `Functor` fail.
+  Standalone `deriving anyclass` works on dependent records.
+  `GeneralizedNewtypeDeriving` and `DerivingVia` work on GADTs indexed by
+  promoted functions (test `DependentSyntaxExtCert`).
+- **Numeric and rebindable syntax:** Under `-XRebindableSyntax`, type-level
+  `if` uses the in-scope `ifThenElse` (test `DependentSyntaxExtCert`).
+  Built-in `Int`, `Word`, and `Integer` type numerals ignore custom
+  `fromInteger`, and retained `Int` numerals reject custom `fromInteger` with
+  `GHC-83605` (test `DependentRebindableRetainedIntFail`). Under
+  `-XNumDecimals`, scientific literals such as `1e2` always have kind `Double`
+  in types.
+- **Partial type signatures:** GHC rejects wildcards (`_`, `_k`, and `_ =>`)
+  in any `foreach` signature (`GHC-83605`, test
+  `DependentPartialSigForeachFail`).
+- **Typeable and `StaticPointers`:** `foreach`, `some`, and `exists` types do
+  not have built-in `Typeable` instances (`GHC-39999`), so `static` cannot
+  wrap a `foreach` function.
+- **Unboxed sums with `-XNoListTuplePuns`:** Under `-XNoListTuplePuns`,
+  unboxed tuple kinds `(# a, b #)` remain accepted under `-XDependentTypes`.
+  Unboxed sum kinds require `Sum<n>#` from `GHC.Types` (`GHC-52943`, test
+  `DependentUnboxedUnliftedExtLit`).
+- **`TypeData`:** `type data` types work with type `case` and erased `forall`,
+  and are rejected as `foreach` domains (`GHC-83605`, test
+  `DependentTypeDataForeachFail`).
+- **Status:** Open (tests `Ghc2024DependentBaseline`,
+  `Ghc2021DependentBaseline`, `DependentDeepSubsumptionRun`,
+  `DependentImpredicativeRun`, `DependentLinearRetained`,
+  `DependentUnboxedUnliftedExtLit`, `DependentSyntaxExtCert`,
+  `DependentSafeOpenInfer`, `DependentLinearForeachPprFail`, and the
+  extension-interaction failure tests).
