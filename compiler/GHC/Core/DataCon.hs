@@ -2242,18 +2242,17 @@ validRetainedPayload witness (Scaled mult ty)
     && not (anyFreeVarsOfType (\v -> isId v && v /= witness) ty)
 
 -- | Test whether a constructor field type contains a higher-rank quantifier
--- or constraint that prevents promoting a retained constructor.
+-- that prevents promoting a retained constructor.
 hasHigherRankField :: Type -> Bool
 hasHigherRankField ty = case Type.coreFullView ty of
-  ForAllTy {}        -> True
-  DepFunTy {}        -> True
-  DepDictTy {}       -> True
-  FunTy { ft_af = af, ft_arg = a, ft_res = r } ->
-    not (isVisibleFunArg af) || hasHigherRankField a || hasHigherRankField r
-  TyConApp _ args    -> any hasHigherRankField args
-  AppTy f a          -> hasHigherRankField f || hasHigherRankField a
-  CastTy t _         -> hasHigherRankField t
-  _                  -> False
+  ForAllTy {}                      -> True
+  DepFunTy {}                      -> True
+  DepDictTy {}                     -> True
+  FunTy { ft_arg = a, ft_res = r } -> hasHigherRankField a || hasHigherRankField r
+  TyConApp _ args                  -> any hasHigherRankField args
+  AppTy f a                        -> hasHigherRankField f || hasHigherRankField a
+  CastTy t _                       -> hasHigherRankField t
+  _                                -> False
 
 -- | Check that the record has a closed or quantified first witness and promoted payloads.
 -- See Note [Retained constructor field telescopes].
