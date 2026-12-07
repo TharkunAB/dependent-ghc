@@ -37,6 +37,7 @@ module GHC.HsToCore.Monad (
         -- Getting and setting pattern match oracle states
         getPmNablas, updPmNablas,
         dsAssumeTotalArgs, getDsTotalVars, addDsTotalVars,
+        dsTotalityIncompleteRef, withTotalityIncompleteRef,
 
         -- Tracking evidence variable coherence
         addUnspecables, getUnspecables, zapUnspecables,
@@ -615,6 +616,7 @@ mkDsEnvs unit_env mod rdr_env type_env fam_inst_env tcm_plugins ptc msg_var
                            , ds_has_dep_constructs = has_dep_constructs
                            , ds_solver_gbl_env = solver_gbl_var
                            , ds_assume_total_args = False
+                           , ds_totality_incomplete = Nothing
                            }
         lcl_env = DsLclEnv { dsl_meta        = emptyNameEnv
                            , dsl_loc         = real_span
@@ -726,6 +728,16 @@ addDsTotalVars [] action = action
 addDsTotalVars vs action =
   updLclEnv (\env -> env { dsl_total_vars = vs ++ dsl_total_vars env }) action
 
+-- | Return the totality-incompleteness flag when the shared desugar pass is
+-- tracking coverage of @SkipPmc@ matches.
+dsTotalityIncompleteRef :: DsM (Maybe (IORef Bool))
+dsTotalityIncompleteRef = ds_totality_incomplete <$> getGblEnv
+
+-- | Run an action with the given shared-totality incompleteness reference.
+withTotalityIncompleteRef :: Maybe (IORef Bool) -> DsM a -> DsM a
+withTotalityIncompleteRef mb_ref =
+  updGblEnv (\env -> env { ds_totality_incomplete = mb_ref })
+
 addUnspecables :: [EvVar] -> DsM a -> DsM a
 addUnspecables new_unspecables
   = updLclEnv (\env -> case dsl_unspecables env of
@@ -774,7 +786,16 @@ diagnosticDs dsMessage
        ; loc <- getSrcSpanDs
        ; !diag_opts <- initDiagOpts <$> getDynFlags
        ; let msg = mkMsgEnvelope diag_opts loc (ds_name_ppr_ctx env) dsMessage
-       ; updMutVar (ds_msgs env) (\ msgs -> msg `addMessage` msgs) }
+       ; updMutVar (ds_msgs env) (\ msgs -> msg `addMessage` msgs)
+       ; case ds_totality_incomplete env of
+           Just tot_ref | is_totality_incomplete_msg dsMessage ->
+             writeTcRef tot_ref True
+           _ -> pure () }
+  where
+    is_totality_incomplete_msg DsNonExhaustivePatterns {}    = True
+    is_totality_incomplete_msg DsIncompleteRecordSelector {} = True
+    is_totality_incomplete_msg DsMaxPmCheckModelsReached {}  = True
+    is_totality_incomplete_msg _                             = False
 
 -- | Issue an error, but return the expression for (), so that we can continue
 -- reporting errors.

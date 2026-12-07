@@ -57,7 +57,9 @@ import GHC.Core.PatSyn
 import GHC.Core.Type
 import GHC.Core.TyCo.Compare( eqType, eqTypes )
 import GHC.Core.Coercion ( eqCoercion )
-import GHC.Core.TyCon    ( isNewTyCon )
+import GHC.Core.TyCon
+  ( isAbstractTyCon, isAlgTyCon, isFamilyTyCon, isNewTyCon
+  , tyConDataCons_maybe, tyConSingleDataCon_maybe )
 import GHC.Core.Multiplicity
 import GHC.Builtin.WiredIn.Types
 
@@ -76,6 +78,7 @@ import GHC.Data.Bag ( listToBag )
 import GHC.Core.Predicate ( isPredTy )
 import GHC.Types.Unique
 import GHC.Types.Unique.DFM
+import GHC.Types.Unique.Set ( mkUniqSet, elementOfUniqSet )
 
 import Control.Monad ( zipWithM, unless )
 import Data.Foldable ( find )
@@ -997,12 +1000,28 @@ matchWrapper ctxt scrs (MG { mg_alts = L _ matches
             -- When we're not doing PM checks on the match group,
             -- we still need to propagate long-distance information
             -- (including GADT pattern evidence from skipped dependent dispatches).
-            -- See Note [Long-distance information in matchWrapper] and
-            -- Note [Pattern evidence in skipped match groups] in GHC.HsToCore.Pmc.
-            else do { ldi_nablas <- getLdiNablas
-                    ; if needToRunPmCheck dflags FromSource
-                      then initNablasMatchesWithPatEvs ldi_nablas matches
-                      else pure (initNablasMatches ldi_nablas matches) }
+            -- When the shared totality pass is active, also verify
+            -- exhaustiveness of non-trivially-exhaustive SkipPmc match groups
+            -- without emitting user diagnostics.
+            -- See Note [Long-distance information in matchWrapper],
+            -- Note [Pattern evidence in skipped match groups] in GHC.HsToCore.Pmc,
+            -- and Note [Sharing desugaring with totality checking] in GHC.Tc.Gen.Totality.
+            else do { mb_tot_ref <- dsTotalityIncompleteRef
+                    ; case (mb_tot_ref, origin) of
+                        (Just tot_ref, Generated reason SkipPmc)
+                          | exhaustive dflags ctxt
+                          , not (isSyntacticallyExhaustiveMatches matches)
+                          -> let checked_origin = Generated reason DoPmc
+                             in addCoreScrutTmCs (concat scrs) new_vars $
+                                addTyCs checked_origin (listToBag (filter (isPredTy . idType) new_vars)) $
+                                pmcMatchesTotalityOnly tot_ref checked_origin (DsMatchContext ctxt locn) new_vars matches
+                        _ | needToRunPmCheck dflags FromSource
+                          -> addTyCs FromSource (listToBag (filter (isPredTy . idType) new_vars)) $ do
+                               ldi_nablas <- getLdiNablas
+                               initNablasMatchesWithPatEvs ldi_nablas matches
+                          | otherwise
+                          -> do { ldi_nablas <- getLdiNablas
+                                ; pure (initNablasMatches ldi_nablas matches) } }
 
         -- See Note [Coverage checking under total arguments] in GHC.HsToCore.Pmc.
         ; assume_total <- dsAssumeTotalArgs
@@ -1045,6 +1064,75 @@ matchWrapper ctxt scrs (MG { mg_alts = L _ matches
     isTotalArgMatchCtxt FunRhs{} = True
     isTotalArgMatchCtxt LamAlt{} = True
     isTotalArgMatchCtxt _        = False
+
+-- | True if a pattern covers every WHNF value of its type without refuting
+-- any constructor, literal, or view pattern.
+isSyntacticallyIrrefutablePat :: Pat GhcTc -> Bool
+isSyntacticallyIrrefutablePat pat = case pat of
+  WildPat {}                       -> True
+  VarPat {}                        -> True
+  LazyPat {}                       -> True
+  ParPat _ p                       -> isSyntacticallyIrrefutablePat (unLoc p)
+  BangPat _ p                      -> isSyntacticallyIrrefutablePat (unLoc p)
+  AsPat _ _ p                      -> isSyntacticallyIrrefutablePat (unLoc p)
+  SigPat _ p _                     -> isSyntacticallyIrrefutablePat (unLoc p)
+  ModifiedPat _ _ p                -> isSyntacticallyIrrefutablePat (unLoc p)
+  TuplePat _ ps _                  -> all (isSyntacticallyIrrefutablePat . unLoc) ps
+  ConPat { pat_con = L _ (RealDataCon dc), pat_args = details }
+    | let tc = dataConTyCon dc
+    , isAlgTyCon tc
+    , not (isFamilyTyCon tc)
+    , not (isAbstractTyCon tc)
+    , Just dc' <- tyConSingleDataCon_maybe tc
+    , dc' == dc
+    -> all (isSyntacticallyIrrefutablePat . unLoc) (hsConPatArgs details)
+  XPat (CoPat _ p _)               -> isSyntacticallyIrrefutablePat p
+  XPat (ExpansionPat _ p)          -> isSyntacticallyIrrefutablePat p
+  XPat (NativeExistsPat _ _ _ _ p) -> isSyntacticallyIrrefutablePat p
+  _                                -> False
+
+-- | Fast syntactic check that a generated @SkipPmc@ match group covers all
+-- constructors of its scrutinized type with unguarded right-hand sides.
+-- See Note [Sharing desugaring with totality checking] in GHC.Tc.Gen.Totality.
+isSyntacticallyExhaustiveMatches :: [LMatch GhcTc (LHsExpr GhcTc)] -> Bool
+isSyntacticallyExhaustiveMatches matches
+  = any is_irref_match matches || covers_all_cons matches
+  where
+    has_unguarded_grhs (GRHSs _ grhss _) =
+      any (\(L _ (GRHS _ guards _)) -> null guards) grhss
+
+    is_irref_match (L _ (Match { m_pats = L _ pats, m_grhss = grhss })) =
+      has_unguarded_grhs grhss && all (isSyntacticallyIrrefutablePat . unLoc) pats
+
+    covers_all_cons ms =
+      case [ dc
+           | L _ (Match { m_pats = L _ [L _ pat], m_grhss = grhss }) <- ms
+           , has_unguarded_grhs grhss
+           , Just dc <- [flat_con_pat pat] ] of
+        [] -> False
+        dcs@(dc0 : _) ->
+          let tc = dataConTyCon dc0
+          in isAlgTyCon tc
+             && not (isFamilyTyCon tc)
+             && not (isAbstractTyCon tc)
+             && case tyConDataCons_maybe tc of
+                  Just all_dcs@(_ : _) ->
+                    let covered = mkUniqSet dcs
+                    in all (`elementOfUniqSet` covered) all_dcs
+                  _ -> False
+
+    flat_con_pat pat = case pat of
+      ParPat _ p              -> flat_con_pat (unLoc p)
+      BangPat _ p             -> flat_con_pat (unLoc p)
+      AsPat _ _ p             -> flat_con_pat (unLoc p)
+      SigPat _ p _            -> flat_con_pat (unLoc p)
+      ModifiedPat _ _ p       -> flat_con_pat (unLoc p)
+      XPat (CoPat _ p _)      -> flat_con_pat p
+      XPat (ExpansionPat _ p) -> flat_con_pat p
+      ConPat { pat_con = L _ (RealDataCon dc), pat_args = details }
+        | all (isSyntacticallyIrrefutablePat . unLoc) (hsConPatArgs details)
+        -> Just dc
+      _ -> Nothing
 
 {- Note [Long-distance information in matchWrapper]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
