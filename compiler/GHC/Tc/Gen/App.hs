@@ -50,7 +50,7 @@ import GHC.Tc.Solver.Solve ( solveSimpleGivens )
 import GHC.Tc.Validity ( checkConstrainedSignature )
 import GHC.Tc.Utils.Unify
 import GHC.Tc.Utils.Instantiate
-import GHC.Tc.Utils.Env ( isExistsPackName, tcLookupId, tcLookupIdMaybe, tcLookupConLike, tcLookupKnownOccId
+import GHC.Tc.Utils.Env ( isExistsPackOcc, isExistsPackName, tcLookupId, tcLookupIdMaybe, tcLookupConLike, tcLookupKnownOccId
                         , tcLookup, tcLookupGlobal, tcLookupLcl_maybe
                         , tcExtendIdEnv, tcExtendIdEnv1, tcExtendGeneratedIdEnv )
 import GHC.Iface.Env ( lookupOrig )
@@ -553,20 +553,27 @@ tcApp :: HsExpr GhcRn        -- ^ The whole application (For error messages)
 -- See Note [tcApp: typechecking applications]
 -- See Note [splitHsApps] in GHC.Tc.Head
 tcApp rn_expr rn_fun rn_args exp_res_ty
-  = do { (pack, reflect) <- case rn_fun of
-           HsVar _ (L _ (WithUserRdr _ name)) -> (,) <$> isExistsPackName name <*> isReflectEqName name
-           _ -> return (False, False)
-       ; if pack
-         then tcExistsPack rn_expr rn_args exp_res_ty
-         else if reflect
-         then tcReflectEq rn_expr rn_args exp_res_ty
-         else do
-           { mb_dot <- if isStandardGetFieldHead rn_fun
-                       then tcRewriteDependentDotApp rn_args
-                       else pure Nothing
-           ; case mb_dot of
-               Just (sel_fun, sel_args) -> tcOrdinaryApp rn_expr sel_fun sel_args exp_res_ty
-               Nothing                  -> tcOrdinaryApp rn_expr rn_fun rn_args exp_res_ty } }
+  = case rn_fun of
+      HsVar _ (L _ (WithUserRdr _ name))
+        | isExistsPackOcc name -> do
+            pack <- isExistsPackName name
+            if pack
+              then tcExistsPack rn_expr rn_args exp_res_ty
+              else tc_ordinary
+        | isReflectEqOcc name -> do
+            reflect <- isReflectEqName name
+            if reflect
+              then tcReflectEq rn_expr rn_args exp_res_ty
+              else tc_ordinary
+      _ -> tc_ordinary
+  where
+    tc_ordinary = do
+      { mb_dot <- if isStandardGetFieldHead rn_fun
+                  then tcRewriteDependentDotApp rn_args
+                  else pure Nothing
+      ; case mb_dot of
+          Just (sel_fun, sel_args) -> tcOrdinaryApp rn_expr sel_fun sel_args exp_res_ty
+          Nothing                  -> tcOrdinaryApp rn_expr rn_fun rn_args exp_res_ty }
 
 -- | Check a source reflection before introducing the equality for its body.
 -- See Note [Reflection of convertible endpoints].
@@ -1808,9 +1815,13 @@ tcOrdinaryAppScoped fields checked_prefix rn_expr rn_head@(rn_fun, fun_lspan) tc
                         || (native_app && hasScopedDictionaryPrefix fun_sigma0)
                     then return NoQL
                     else tcRetainedKnownHeadQL native_app wanted_ql rn_args exp_res_ty tc_fun0 fun_sigma0
+       ; has_logical <- case (head_ql, tc_fun0) of
+           (DoQL, HsVar{}) -> do { l <- xoptM LangExt.LogicalTypes
+                                 ; if l then return True else tcHasLogicalImports }
+           _ -> return False
        ; tcRetainedAppEvidence dep_ev $ withLocalSynthFunIds $
          do { (prefix, do_ql, fun_sigma, remaining_args) <-
-                tcPrepareNativeQLApp native_app head_ql exp_res_ty rn_head tc_fun0 fun_sigma0 rn_args
+                tcPrepareNativeQLApp native_app has_logical head_ql exp_res_ty rn_head tc_fun0 fun_sigma0 rn_args
             ; let tc_fun = tc_fun0
                   expected_rho = case exp_res_ty of
                                    Check rho -> Just rho
@@ -2377,13 +2388,13 @@ type to a mutable metavariable. See Note [Retained application evidence].
 -- | Select ordinary checking when Quick Look is enabled on a supported native
 -- application, keeping `DoQL` on unsupported higher-rank or stuck-sum forms.
 -- See Note [Ground retained applications].
-tcPrepareNativeQLApp :: Bool -> QLFlag -> ExpRhoType -> (HsExpr GhcRn, SrcSpan)
+tcPrepareNativeQLApp :: Bool -> Bool -> QLFlag -> ExpRhoType -> (HsExpr GhcRn, SrcSpan)
                      -> HsExpr GhcTc -> TcSigmaType -> [HsExprArg 'TcpRn]
                      -> TcM ([HsExprArg 'TcpInst], QLFlag, TcSigmaType, [HsExprArg 'TcpRn])
-tcPrepareNativeQLApp _ DoQL _ _ HsVar{} sigma args
+tcPrepareNativeQLApp _ True DoQL _ _ HsVar{} sigma args
   | isKnownLogicalCallbackCall args sigma
   = return ([], NoQL, sigma, args)
-tcPrepareNativeQLApp True DoQL exp_ty rn_head fun sigma args
+tcPrepareNativeQLApp True _ DoQL exp_ty rn_head fun sigma args
   = do { impred <- xoptM LangExt.ImpredicativeTypes
        ; if not impred
          then do
@@ -2571,7 +2582,7 @@ tcPrepareNativeQLApp True DoQL exp_ty rn_head fun sigma args
                 _ -> return False)
              (zip domains val_args)
       | otherwise = return False
-tcPrepareNativeQLApp _ ql _ _ _ sigma args = return ([], ql, sigma, args)
+tcPrepareNativeQLApp _ _ ql _ _ _ sigma args = return ([], ql, sigma, args)
 
 -- | Reduce a leading type-family application when it exposes a dependent
 -- function or scoped dictionary quantifier.
@@ -11705,12 +11716,19 @@ tcQuickLookNeedsOrdinaryArgs (HsVar _ lname) args
   , not (isDataOcc (nameOccName name))
   , any isHsValArg args
   , all (\arg -> isPlainQuickLookArg arg || isETypeArg arg) args
-  = do { ident <- tcLookupIdMaybe name
-       ; return $ case ident of
-           Just var -> (all isPlainQuickLookArg args
-                         && isGroundRankedRetainedCall (count isHsValArg args) (varType var))
-                       || isKnownLogicalCallbackCall args (varType var)
-           Nothing  -> False }
+  = do { dep_on  <- xoptM LangExt.DependentTypes
+       ; has_dep <- if dep_on then return True else tcHasDepImports
+       ; log_on  <- xoptM LangExt.LogicalTypes
+       ; has_log <- if log_on then return True else tcHasLogicalImports
+       ; if not has_dep && not has_log
+         then return False
+         else do { ident <- tcLookupIdMaybe name
+                 ; return $ case ident of
+                     Just var ->
+                       (has_dep && all isPlainQuickLookArg args
+                          && isGroundRankedRetainedCall (count isHsValArg args) (varType var))
+                       || (has_log && isKnownLogicalCallbackCall args (varType var))
+                     Nothing  -> False } }
 tcQuickLookNeedsOrdinaryArgs _ _ = return False
 
 -- | Use the declared signature for a named call with an erased logical callback.

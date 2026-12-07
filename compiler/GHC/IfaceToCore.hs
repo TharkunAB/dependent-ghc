@@ -231,7 +231,8 @@ typecheckIface :: ModIface      -- Get the decls from here
                -> IfG ModDetails
 typecheckIface iface
   | let iface_mod = mi_semantic_module iface
-  = initIfaceLcl iface_mod (text "typecheckIface") (mi_boot iface) $ do
+  = initIfaceLcl iface_mod (text "typecheckIface") (mi_boot iface) $
+    withIfaceTrackLogical (mi_has_logical_constructs iface) $ do
         {       -- Get the right set of decls and rules.  If we are compiling without -O
                 -- we discard pragmas before typechecking, so that we don't "see"
                 -- information that we shouldn't.  From a versioning point of view
@@ -531,7 +532,8 @@ typecheckIfaceForInstantiate nsubst iface
   | let iface_mod = mi_semantic_module iface
   = initIfaceLclWithSubst iface_mod
                           (text "typecheckIfaceForInstantiate")
-                          (mi_boot iface) nsubst $ do
+                          (mi_boot iface) nsubst $
+    withIfaceTrackLogical (mi_has_logical_constructs iface) $ do
     ignore_prags <- goptM Opt_IgnoreInterfacePragmas
     -- See Note [Resolving never-exported Names] in GHC.IfaceToCore
     type_env <- fixM $ \type_env ->
@@ -3150,9 +3152,13 @@ tcIfaceExpr (IfaceCase scrut case_bndr alts)  = do
                 --     corresponds to the datacon in this case alternative
 
     lcl <- getLclEnv
-    let finite = isFiniteLogicalArgumentIn (if_logical_values lcl) scrut'
-              && isNativeClosedIndexType (idType case_bndr')
-    withIfaceLogicalValue case_bndr' finite $ extendIfaceIdEnv [case_bndr'] $ do
+    let extend_case_bndr
+          | if_track_logical lcl =
+              let finite = isFiniteLogicalArgumentIn (if_logical_values lcl) scrut'
+                        && isNativeClosedIndexType (idType case_bndr')
+              in withIfaceLogicalValue case_bndr' finite
+          | otherwise = id
+    extend_case_bndr $ extendIfaceIdEnv [case_bndr'] $ do
      alts' <- mapM (tcIfaceAlt scrut' scrut_index case_bndr' tc_app) resolved
      result_ty <- if native
        then do
@@ -3176,8 +3182,9 @@ tcIfaceExpr (IfaceLet (IfaceNonRec (IfLetBndr fs ty info ji) rhs) body)
                      `asJoinId_maybe` ji
         ; rhs' <- tcIfaceExpr rhs
         ; lcl <- getLclEnv
-        ; let finite = isFiniteLogicalArgumentIn (if_logical_values lcl) rhs'
-        ; body' <- withIfaceLogicalValue id finite $ extendIfaceIdEnv [id] (tcIfaceExpr body)
+        ; body' <- (if if_track_logical lcl
+                    then withIfaceLogicalValue id (isFiniteLogicalArgumentIn (if_logical_values lcl) rhs')
+                    else \m -> m) $ extendIfaceIdEnv [id] (tcIfaceExpr body)
         ; return (Let (NonRec id rhs') body') }
 
 tcIfaceExpr (IfaceLet (IfaceRec pairs) body)
@@ -3546,11 +3553,15 @@ tcIfaceAlt scrut scrut_index case_bndr (tycon, inst_tys) (DataAlt con, names, rh
     mult = idMult case_bndr
     decode_fields fields = do
       lcl <- getLclEnv
-      let finite_parent = fromMaybe False (lookupVarEnv (if_logical_values lcl) case_bndr)
+      let finite_parent = if_track_logical lcl
+                       && fromMaybe False (lookupVarEnv (if_logical_values lcl) case_bndr)
                        && dataConTyCon con == tycon
-          add field = withIfaceLogicalValue field
-                        (finite_parent && isNativeClosedIndexType (varType field))
-      foldr add (tcIfaceExpr rhs) fields
+      if not finite_parent
+        then tcIfaceExpr rhs
+        else
+          let add field = withIfaceLogicalValue field
+                            (isNativeClosedIndexType (varType field))
+          in foldr add (tcIfaceExpr rhs) fields
 
 -- | Check the payload against the capabilities advertised by its wire tag.
 matchesIndexedConShape :: IfaceIndexedConShape -> CoreExpr -> Bool

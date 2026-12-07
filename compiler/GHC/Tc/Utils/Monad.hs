@@ -151,6 +151,7 @@ module GHC.Tc.Utils.Monad(
   initIfaceCheck,
   initIfaceLcl,
   initIfaceLclWithSubst,
+  withIfaceTrackLogical,
   initIfaceLoad,
   initIfaceLoadModule,
   getIfModule,
@@ -2858,6 +2859,7 @@ mkIfLclEnv mod loc boot
                                 if_implicits_env = Nothing,
                                 if_tv_env  = emptyFsEnv,
                                 if_id_env  = emptyFsEnv,
+                                if_track_logical = True,
                                 if_logical_values = emptyVarEnv }
 
 -- | Run an 'IfG' (top-level interface monad) computation inside an existing
@@ -2949,6 +2951,11 @@ initIfaceLcl mod loc_doc hi_boot_file thing_inside
 initIfaceLclWithSubst :: Module -> SDoc -> IsBootInterface -> NameShape -> IfL a -> IfM lcl a
 initIfaceLclWithSubst mod loc_doc hi_boot_file nsubst thing_inside
   = setLclEnv ((mkIfLclEnv mod loc_doc hi_boot_file) { if_nsubst = Just nsubst }) thing_inside
+
+-- | Enable or disable finite logical-value tracking while decoding an interface.
+withIfaceTrackLogical :: Bool -> IfL a -> IfL a
+withIfaceTrackLogical track = updLclEnv (\lcl -> lcl { if_track_logical = track })
+{-# INLINE withIfaceTrackLogical #-}
 
 getIfModule :: IfL Module
 getIfModule = do { env <- getLclEnv; return (if_mod env) }

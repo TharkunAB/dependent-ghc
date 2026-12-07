@@ -113,6 +113,7 @@ import GHC.Core.TyCon
   , mkTyConKind
   , mkTyConKindWithMatchability
   )
+import GHC.Core.TyCo.Rep ( Type (ForAllTy, FunTy, TyConApp, ft_af, ft_arg, ft_res) )
 import GHC.Core.Type
   ( Kind
   , PredType
@@ -935,22 +936,29 @@ isSizeSubPredTy = isJust . splitSizeSubPred_maybe
 
 -- | Return 'True' for @(<#)@, @(<=#)@, or @SizeSub#@ predicates.
 isSizePredTy :: Type -> Bool
-isSizePredTy ty = isSizeOrdPredTy ty || isSizeSubPredTy ty
+isSizePredTy ty = case coreFullView ty of
+  TyConApp tc [_, _, _] ->
+    tc `hasKey` sizeLtTyConKey
+    || tc `hasKey` sizeLeTyConKey
+    || tc `hasKey` sizeSubTyConKey
+  _ -> False
 
 -- | Return 'True' for any zero-bit size evidence type, including a universally
 -- quantified or size-guarded size predicate such as
 -- @forall k. (k <# j) => SizeSub# (f k) (g k)@.
 isSizeEvidencePredTy :: Type -> Bool
-isSizeEvidencePredTy ty = go (coreFullView ty)
+isSizeEvidencePredTy = go
   where
-    go t
-      | Just (_, _, body) <- splitForAllTyCoVar_maybe t =
-          go (coreFullView body)
-      | Just (af, _, _, arg, res) <- splitFunTy_maybe t
-      , isInvisibleFunArg af
-      , isSizePredTy arg =
-          go (coreFullView res)
-      | otherwise = isSizePredTy t
+    go ty = case coreFullView ty of
+      ForAllTy _ _ body -> go body
+      FunTy { ft_af = af, ft_arg = arg, ft_res = res }
+        | isInvisibleFunArg af
+        , isSizePredTy arg -> go res
+      TyConApp tc [_, _, _] ->
+        tc `hasKey` sizeLtTyConKey
+        || tc `hasKey` sizeLeTyConKey
+        || tc `hasKey` sizeSubTyConKey
+      _ -> False
 
 -- | Return 'True' when @v@ is one of the unexposed @size*#@ evidence 'Id's
 -- or @sizeToken#@.

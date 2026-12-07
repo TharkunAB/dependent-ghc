@@ -833,10 +833,13 @@ coreToStgArgs (Coercion _ : args) -- Coercion argument; See Note [Coercion token
        ; return (StgVarArg coercionTokenId : args', ts, binds) }
 
 coreToStgArgs (arg : args)
-  | isSizeEvidencePredTy (exprType arg)
-  , isPureSizeEvidenceExpr arg
+  | is_size_ev_arg arg
   = do { (args', ts, binds) <- coreToStgArgs args
        ; return (StgVarArg sizeTokenId : args', ts, binds) }
+  where
+    is_size_ev_arg (Lit {}) = False
+    is_size_ev_arg (Var v)  = isSizeEvidencePredTy (idType v)
+    is_size_ev_arg e        = isSizeEvidencePredTy (exprType e) && isPureSizeEvidenceExpr e
 
 -- See Note [Naming computed retained arguments at erasure] in GHC.CoreToStg.Prep.
 coreToStgArgs (call : args)

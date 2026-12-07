@@ -550,6 +550,7 @@ data IfLclEnv
 
         if_tv_env  :: FastStringEnv TyVar,     -- Nested tyvar bindings
         if_id_env  :: FastStringEnv Id,        -- Nested id binding
+        if_track_logical :: !Bool,             -- Track finite logical values while decoding unfoldings
         if_logical_values :: VarEnv Bool       -- Finite values in the current lexical scope
     }
 

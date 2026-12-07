@@ -1035,6 +1035,7 @@ loadInterface doc_str mod from
             loc_doc = text (ml_hi_file loc)
         in
         initIfaceLcl (mi_semantic_module iface) loc_doc (mi_boot iface) $
+        withIfaceTrackLogical (mi_has_logical_constructs iface) $
 
         dontLeakTheHUG $ do
         ; note_dep_iface iface

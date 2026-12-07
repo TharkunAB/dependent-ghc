@@ -1211,59 +1211,26 @@ sizeExtLtToUpLeIdKey = mkPreludeMiscIdUnique 850
 sizeExtMaxLubLeIdKey = mkPreludeMiscIdUnique 851
 
 -- | Return 'True' when the key belongs to one of the wired-in @GHC.Internal.Size@
--- type constructors.
+-- type constructors. Relies on the contiguous range @sizeTyConKey..inftyTyConKey@
+-- (prelude TyCon uniques 430..440).
 isSizePrimTyConKey :: Unique -> Bool
 isSizePrimTyConKey u =
-     u == sizeTyConKey
-  || u == size0TyConKey
-  || u == sizeUpTyConKey
-  || u == sizeMaxTyConKey
-  || u == sizeLtTyConKey
-  || u == sizeLeTyConKey
-  || u == sizeSubTyConKey
-  || u == delayedTyConKey
-  || u == extSizeTyConKey
-  || u == finTyConKey
-  || u == inftyTyConKey
+  let !k = getKey u
+  in k >= getKey sizeTyConKey && k <= getKey inftyTyConKey
+{-# INLINE isSizePrimTyConKey #-}
 
 -- | Return 'True' when the key belongs to one of the unexposed @size*#@
--- zero-bit evidence combinators or @sizeToken#@.
+-- zero-bit evidence combinators or @sizeToken#@. Relies on the contiguous
+-- range @sizeTokenIdKey..sizeExtMaxLubLeIdKey@ (prelude MiscId uniques
+-- 816..851, excluding @closeCoPrimIdKey@ and @closeCoIdKey@ at 839..840).
 isSizeEvidenceIdKey :: Unique -> Bool
 isSizeEvidenceIdKey u =
-     u == sizeTokenIdKey
-  || u == sizeReflLeIdKey
-  || u == sizeZeroLeIdKey
-  || u == sizeUpLtIdKey
-  || u == sizeTransLeIdKey
-  || u == sizeTransLtIdKey
-  || u == sizeTransLtLeIdKey
-  || u == sizeTransLeLtIdKey
-  || u == sizeLtToLeIdKey
-  || u == sizeUpMonoLeIdKey
-  || u == sizeUpMonoLtIdKey
-  || u == sizeLtUpIdKey
-  || u == sizeUpLeIdKey
-  || u == sizeMaxLIdKey
-  || u == sizeMaxRIdKey
-  || u == sizeMaxLubLeIdKey
-  || u == sizeMaxLubLtIdKey
-  || u == sizeSubReflIdKey
-  || u == sizeSubTransIdKey
-  || u == sizeSubFunIdKey
-  || u == sizeSubDelayIdKey
-  || u == sizeSubCovIdKey
-  || u == sizeSubContraIdKey
-  || u == sizeFinInfIdKey
-  || u == sizeLeInfIdKey
-  || u == sizeExtZeroLeIdKey
-  || u == sizeFinMonoLeIdKey
-  || u == sizeFinUnpackLeIdKey
-  || u == sizeFinLtIdKey
-  || u == sizeFinUnpackLtIdKey
-  || u == sizeExtLtToLeIdKey
-  || u == sizeExtUpLeIdKey
-  || u == sizeExtLtToUpLeIdKey
-  || u == sizeExtMaxLubLeIdKey
+  let !k = getKey u
+  in k >= getKey sizeTokenIdKey
+     && k <= getKey sizeExtMaxLubLeIdKey
+     && k /= getKey closeCoPrimIdKey
+     && k /= getKey closeCoIdKey
+{-# INLINE isSizeEvidenceIdKey #-}
 
 -- | Return 'True' when the key belongs to @coerceSize#@, @delay#@, @force#@,
 -- or @closeCo#@.

@@ -7002,12 +7002,21 @@ tcTryRigidSizeSub
   -> TcRhoType   -- ^ Actual type
   -> TcRhoType   -- ^ Expected type
   -> TcM (Maybe HsWrapper)
-tcTryRigidSizeSub _ AmbiguityCheckOrigin {} _ _ = return Nothing
 tcTryRigidSizeSub unify inst_orig actual0 expected0 = do
   sized_on <- xoptM LangExt.SizedTypes
   if not sized_on
     then return Nothing
-    else do
+    else tcTryRigidSizeSub_go unify inst_orig actual0 expected0
+{-# INLINE tcTryRigidSizeSub #-}
+
+tcTryRigidSizeSub_go
+  :: (TcType -> TcType -> TcM TcCoercionN)
+  -> CtOrigin
+  -> TcRhoType
+  -> TcRhoType
+  -> TcM (Maybe HsWrapper)
+tcTryRigidSizeSub_go _ AmbiguityCheckOrigin {} _ _ = return Nothing
+tcTryRigidSizeSub_go unify inst_orig actual0 expected0 = do
       actual   <- liftZonkM (zonkTcType actual0)
       expected <- liftZonkM (zonkTcType expected0)
       if actual `tcEqType` expected

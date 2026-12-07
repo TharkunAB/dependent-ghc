@@ -110,7 +110,7 @@ import GHC.Types.Var.Set
   , mkVarSet
   , unionVarSet
   )
-import GHC.Utils.Misc (equalLength)
+import GHC.Utils.Misc (count, equalLength)
 
 import Control.Applicative ((<|>))
 import Control.Monad (foldM)
@@ -1433,19 +1433,21 @@ expandClosedPure fuel ty =
 -- Fail-closed invariant: if the fixed-point iteration exhausts its fuel, every
 -- @Size@ parameter in the group receives 'SizeInvariant'.
 inferSizeVariances :: [TyCon] -> Name -> [SizeVariance]
-inferSizeVariances group_tcs =
-  let init_env = mkNameEnv [ (tyConName tc, initOne tc) | tc <- group_tcs, isAlgTyCon tc ]
-      total_size_vars = sum
-        [ length [ tv | tv <- tyConTyVars tc, isAnySizeKind (tyVarKind tv) ]
-        | tc <- group_tcs
-        , isAlgTyCon tc
-        ]
-      -- Each Size/ExtSize parameter climbs a lattice of height 2 (Irr -> Cov/Contra -> Inv),
-      -- so 2 * total_size_vars + 1 iterations suffice to reach the fixed point.
-      fuel = max 2 (3 * total_size_vars + 2)
-      final_env = fixpoint fuel init_env
-  in \nm -> fromMaybe [] (lookupNameEnv final_env nm)
+inferSizeVariances group_tcs
+  | total_size_vars == 0 = const []
+  | otherwise =
+      let init_env = mkNameEnv [ (tyConName tc, initOne tc) | tc <- group_tcs, isAlgTyCon tc ]
+          -- Each Size/ExtSize parameter climbs a lattice of height 2 (Irr -> Cov/Contra -> Inv),
+          -- so 2 * total_size_vars + 1 iterations suffice to reach the fixed point.
+          fuel = max 2 (3 * total_size_vars + 2)
+          final_env = fixpoint fuel init_env
+      in \nm -> fromMaybe [] (lookupNameEnv final_env nm)
   where
+    total_size_vars = sum
+      [ count (isAnySizeKind . tyVarKind) (tyConTyVars tc)
+      | tc <- group_tcs
+      , isAlgTyCon tc
+      ]
     initOne tc
       | not (any (isAnySizeKind . tyVarKind) (tyConTyVars tc)) = []
       | isAbstractTyCon tc =
