@@ -109,6 +109,7 @@ import GHC.Hs
 import GHC.Rename.HsType (isInferredForEachBndr, splitForEachBndrModifiers)
 import GHC.Rename.Utils
 import GHC.Tc.Errors.Types
+import GHC.Tc.Types.TH ( thLevelIndex )
 import GHC.Tc.Utils.Monad
 import GHC.Tc.Types.Origin
 import GHC.Tc.Types.LclEnv
@@ -781,7 +782,11 @@ tcRetainedAmbientIndices invalid_reason hs_ty
                       ; level <- getThLevel
                       ; case level of
                           Comp -> return ()
-                          TypedBrack{} -> return ()
+                          TypedBrack{} -> do
+                            th_bndrs <- getLclEnvThBndrs <$> getLclEnv
+                            case lookupNameEnv th_bndrs name of
+                              Just (_, bind_lvl) | bind_lvl == thLevelIndex level -> return ()
+                              _ -> failWithTc $ TcRnRetainedQuantificationError RetainedStaging
                           _ -> failWithTc $ TcRnRetainedQuantificationError RetainedStaging
                       ; when flexible $ tcSubMult (OccurrenceOf name) ManyTy mult
                       ; index <- zonkIdIfNeeded index

@@ -1461,7 +1461,6 @@ tcDependentCaseWithMotiveNorm spec (Check result_ty) matches@(MG { mg_alts = L l
       -- scrutinee, if the alternatives form a supported constructor match.
       ty_ann <- if dependent && not explicit0
                    && isLiftedTypeKind (typeKind result_ty)
-                   && not (retainedCaseHasQuote matches)
                    && hasVarTypeAnnotation (idName index) grhss_list
                 then isJust <$> tryTcDiscardingErrs (pure Nothing)
                        (Just <$> resolve_case_rows (Scaled (idMult index) domain) True True)
@@ -1581,8 +1580,7 @@ tcDependentCaseWithMotiveNorm spec (Check result_ty) matches@(MG { mg_alts = L l
           gadt_call_trigger = do
             if not (isLiftedTypeKind (typeKind result_ty)
                     && isTauTy result_ty
-                    && (isNativeIndexType domain || isStrictRetainedRecordType domain)
-                    && not (retainedCaseHasQuote matches))
+                    && (isNativeIndexType domain || isStrictRetainedRecordType domain))
               then pure False
               else do
                 let nms = nameSetElemsStable (retainedCaseNames matches)
@@ -2092,41 +2090,14 @@ retainedMatchQuotation thing
     is_quote HsUntypedBracket{} = True
     is_quote _                  = False
 
--- | Find a quotation whose syntax mentions one of the renamed names.
--- See Note [Dependent case refinement and Template Haskell quotations].
-retainedQuoteMentions :: Data a => NameSet -> a -> Maybe SrcSpan
-retainedQuoteMentions renamed
-  | isEmptyNameSet renamed = const Nothing
-  | otherwise              = go
-  where
-    go :: Data b => b -> Maybe SrcSpan
-    go thing
-      | Just (L loc expr) <- (cast thing :: Maybe (LHsExpr GhcRn))
-      , is_quote expr
-      = if any_name expr then Just (locA loc) else Nothing
-      | Just _ <- (cast thing :: Maybe Name)    = Nothing
-      | Just _ <- (cast thing :: Maybe NameSet) = Nothing
-      | Just _ <- (cast thing :: Maybe Type)    = Nothing
-      | otherwise = msum (gmapQ go thing)
-
-    is_quote :: HsExpr GhcRn -> Bool
-    is_quote HsTypedBracket{}   = True
-    is_quote HsUntypedBracket{} = True
-    is_quote _                  = False
-
-    any_name :: Data b => b -> Bool
-    any_name thing
-      | Just nm <- (cast thing :: Maybe Name)     = nm `elemNameSet` renamed
-      | Just fvs <- (cast thing :: Maybe NameSet) = not (isEmptyNameSet (fvs `intersectNameSet` renamed))
-      | Just _ <- (cast thing :: Maybe Type)      = False
-      | otherwise = or (gmapQ any_name thing)
-
 {- Note [Dependent case refinement and Template Haskell quotations]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-'tcDependentCaseWithMotive' refines branch bindings lexically through
-'MotiveLexEnv' (see Note [Source retained case refinement]) instead of
-rewriting branch ASTs with SYB. Consequently, quotations inside dependent
-case branches do not suffer AST name corruption:
+'tcDependentCaseWithMotive', 'tcRetainedVarGroupMatches', and
+'checkRetainedRows' refine and alias branch bindings lexically through
+'TcLclEnv' ('MotiveLexEnv' and 'tcExtendIdEnv2') instead of rewriting
+branch right-hand sides with SYB. Consequently, quotations inside dependent
+case branches and retained constructor equations do not suffer AST name
+corruption:
 
 * 'retainedCaseNames' traverses 'HsTypedBracket' and the 'PendingRnSplice'
   list of 'HsUntypedBracket' (which carries both explicit splices and implicit
@@ -2134,9 +2105,10 @@ case branches do not suffer AST name corruption:
   branch-refined types in 'MotiveLexEnv'.
 * Un-typechecked untyped quote bodies (such as name quotes @''Int@) are
   skipped by 'retainedCaseNames' and left untouched.
-* Paths that still perform SYB renaming ('renameRetainedMatch') across
-  constructor equations use 'retainedQuoteMentions' to reject only quotations
-  that actually mention a renamed binder, allowing unrelated quotations.
+* 'tcRetainedVarGroupMatches', 'check_row', and 'group_linear_rows' rewrite
+  only the pattern binder slots to the shared column 'Name's and install
+  lexical aliases ('tcExtendIdEnv2') for the original user 'Name's across
+  subsequent patterns and right-hand sides, leaving quotation ASTs intact.
 -}
 
 {- Note [Source retained case refinement]
@@ -2585,22 +2557,33 @@ tcRetainedVarGroupMatches herald ctxt mctxt arity invis_pat_tys ty
         pure (Just nm, nlVarPat nm)
   let shared_names  = map fst shared_spec
       template_pats = map snd shared_spec
-  prepared_rows <- forM rows $ \(L rloc rm) -> do
-    let Match { m_pats = L _ rpats } = rm
+  (prepared_rows, row_col_aliases) <- fmap unzip $ forM rows $ \(L rloc rm) -> do
+    let Match { m_pats = L ploc1 rpats } = rm
         vis_rpats = filter isVisArgLPat rpats
-        renames = [ (old_nm, shared_nm)
-                  | (Just shared_nm, p) <- zip shared_names vis_rpats
-                  , (_, old_nm) <- pat_var_locs p
-                  , old_nm /= shared_nm ]
-    case retainedQuoteMentions (mkNameSet (map fst renames)) rm of
-      Nothing -> pure ()
-      Just sp -> setSrcSpan sp $
-        failWithTc (TcRnRetainedQuantificationError RetainedConstructorQuotation)
-    let rm1@(Match { m_pats = L ploc1 rpats1 }) = renameRetainedMatch renames rm
-        rpats2 = rewrite_vis shared_names rpats1
-    pure (L rloc (rm1 { m_pats = L ploc1 rpats2 }))
+        col_aliases =
+          [ (col, prs)
+          | (col, Just shared_nm, p) <- zip3 [0 :: Int ..] shared_names vis_rpats
+          , let prs = [ (old_nm, shared_nm)
+                      | (_, old_nm) <- pat_var_locs p
+                      , old_nm /= shared_nm ]
+          , not (null prs) ]
+        rpats2 = rewrite_vis shared_names rpats
+    pure (L rloc (rm { m_pats = L ploc1 rpats2 }), col_aliases)
+  let row_col_hook :: forall r. [(Int, [(Name, Name)])] -> Int -> TcM r -> TcM r
+      row_col_hook aliases col act = case lookup col aliases of
+        Just prs@(_ : _) -> do
+          env_prs <- forM prs $ \(old_nm, sh_nm) -> do
+            bndr <- tcLookupId sh_nm
+            let restored = mkInternalName (nameUnique (idName bndr)) (nameOccName old_nm) (nameSrcSpan old_nm)
+            pure (old_nm, setVarName bndr restored)
+          let sh_prs = case reverse env_prs of
+                         (_, b) : _ -> [(idName b, b)]
+                         []         -> []
+          tcExtendIdEnv2 (sh_prs ++ env_prs) act
+        _ -> act
   tcRetainedVarMatches herald ctxt ty template_pats $ \pat_tys rhs_ty _ _ ->
-    tcMatchesFromWithIndex Nothing (const (map unLoc rows)) mctxt tcBody
+    tcMatchesFromWithRowEnv row_col_hook (\_ act -> act) row_col_aliases
+      (const (map unLoc rows)) mctxt tcBody
       (invis_pat_tys ++ pat_tys) rhs_ty (group { mg_alts = L loc prepared_rows })
   where
     pat_var_locs (L _ (ParPat _ p))           = pat_var_locs p
@@ -2898,7 +2881,7 @@ checkRetainedRows (mb_motive_alias, capture_aliases) allow_linear allow_empty is
                      when (any (has_nested . fst) written_rows) argument_error
                    ; group_linear_rows written_rows }
            else pure [(r, m, Nothing) | (r, m) <- written_rows]
-       ; let all_rows = grouped_written ++ [(r, m, Just ([], [])) | (r, m) <- synthesized]
+       ; let all_rows = grouped_written ++ [(r, m, Just ([], [], [])) | (r, m) <- synthesized]
        ; (usages, checked) <- mapAndUnzipM
            (\(row, m, ops) -> do
               (ue, m') <- tcCollectingUsage (check_row strict ops row rt_plan_tys arg_tys result_ty m)
@@ -2963,7 +2946,7 @@ checkRetainedRows (mb_motive_alias, capture_aliases) allow_linear allow_empty is
                  , args `equalLength` written_args
                  -> do { names <- mapM (const (newSysName (mkVarOcc "arg"))) args
                        ; let ctxt = case args of [_] -> CaseAlt; _ -> LamAlt LamCases
-                       ; alts <- mapM (value_alt (erased_k + 1) fields ctxt) (cur : same)
+                       ; (alts, alt_aliases) <- mapAndUnzipM (value_alt (erased_k + 1) fields ctxt) (cur : same)
                        ; let cases = group { mg_alts = L loc alts }
                              body = case names of
                                [n] -> L (getLoc first_arg) (HsCase CaseAlt (nlHsVar n) cases)
@@ -2980,20 +2963,15 @@ checkRetainedRows (mb_motive_alias, capture_aliases) allow_linear allow_empty is
                                | otherwise = nlVarPat nm
                              outer = first { m_pats  = L pats_loc (erased_ps ++ bindRetainedConFields fields con_pat : zipWith operand_pat [0..] names)
                                            , m_grhss = unguardedGRHSs (locA row_loc) body noAnn }
-                       ; pure (row, L row_loc outer, Just (names, map (unLoc . snd) (cur : same))) }
+                       ; pure (row, L row_loc outer, Just (names, map (unLoc . snd) (cur : same), alt_aliases)) }
                _ -> setSrcSpanA row_loc argument_error
            ; (combined :) <$> group_linear_rows others }
     group_linear_rows ((row, m) : rest) = ((row, m, Nothing) :) <$> group_linear_rows rest
 
     value_alt drop_k shared ctxt ([(_, _, (_, fields))], L row_loc source@Match { m_pats = L pats_loc pats })
       | length pats >= drop_k
-      = do { let names = [(idName own, idName common) | (own, common) <- zipEqual fields shared, own /= common]
-           ; case retainedQuoteMentions (mkNameSet (map fst names)) source of
-               Just sp -> setSrcSpan sp $
-                 failWithTc (TcRnRetainedQuantificationError RetainedConstructorQuotation)
-               Nothing -> pure ()
-           ; pure (L row_loc (renameRetainedMatch names
-                     (source { m_ctxt = ctxt, m_pats = L pats_loc (drop drop_k pats) }))) }
+      = let names = [(idName own, idName common) | (own, common) <- zipEqual fields shared, own /= common]
+        in pure (L row_loc (source { m_ctxt = ctxt, m_pats = L pats_loc (drop drop_k pats) }), names)
     value_alt _ _ _ (_, L row_loc _) = setSrcSpanA row_loc argument_error
 
     split_second_col [domain_co] match@(Match { m_pats = L pats_loc pats, m_grhss = grhss })
@@ -3079,13 +3057,10 @@ checkRetainedRows (mb_motive_alias, capture_aliases) allow_linear allow_empty is
                                      _                -> pure co)
                                  rt_plan raw_arg_cos
            ; result_co <- transport result_ty
-           ; match@(Match { m_pats = L _ pats }) <-
+           ; match@(Match { m_pats = L renamed_loc pats }) <-
                if is_split then split_second_col (drop 1 arg_cos) source_match else pure source_match
-           ; names <- check_columns [column | (column, _, _) <- row] 0 plan (filter isVisArgLPat pats)
-           ; case retainedQuoteMentions (mkNameSet (map fst names)) source_match of
-               Nothing -> pure ()
-               Just sp -> setSrcSpan sp $
-                 failWithTc (TcRnRetainedQuantificationError RetainedConstructorQuotation)
+           ; let row_cols = [column | (column, _, _) <- row]
+           ; col_names <- check_columns row_cols 0 plan (filter isVisArgLPat pats)
            ; let refined_rt_domains = zipWith3 (\argument (Scaled mult ty) co ->
                                    Scaled mult (case argument of
                                      RetainedConValue -> pSnd (coercionKind co)
@@ -3096,40 +3071,71 @@ checkRetainedRows (mb_motive_alias, capture_aliases) allow_linear allow_empty is
                                     Just dom -> mkCheckExpFunPatTy dom
                                     Nothing  -> pty
                                 | (col, pty) <- zip [0..] pat_tys ]
-                 renamed@(Match { m_pats = L renamed_loc renamed_pats })
-                   = renameRetainedMatch names match
+                 renamed_pats = rewrite_retained_pats row_cols 0 plan pats
                  constructor_columns =
                    [(length (filter isRetainedSourceArg (take column plan)), fields)
                    | (column, _, (_, fields)) <- row]
                  nested_fields field = lookup field [(i, fs) | (_, i, (_, fs)) <- row]
-                 prepared = renamed
+                 prepared = match
                    { m_pats = L renamed_loc
                        (insertRetainedDictionaries plan $ retainedConPats nested_fields constructor_columns $
                         bindRetainedWildcards (retainedColumnNames plan) renamed_pats)
                    , m_ctxt = case operands of
-                       Just (_ : _ : _, _) -> LamAlt LamSingle
-                       _                   -> m_ctxt renamed }
+                       Just (_ : _ : _, _, _) -> LamAlt LamSingle
+                       _                      -> m_ctxt match }
+                 wrap_field_aliases :: forall r. [(Name, Name)] -> TcM r -> TcM r
+                 wrap_field_aliases [] act = act
+                 wrap_field_aliases prs act = do
+                   env_prs <- forM prs $ \(orig_nm, sh_nm) -> do
+                     bndr <- tcLookupId sh_nm
+                     let restored = mkInternalName (nameUnique (idName bndr)) (nameOccName orig_nm) (nameSrcSpan orig_nm)
+                     pure (orig_nm, setVarName bndr restored)
+                   tcExtendIdEnv2 env_prs act
+                 check_body (L body_loc (HsCase CaseAlt _ cases)) expected
+                   | Just ([lin_name], originals, alt_aliases) <- operands
+                   , [Scaled mult dom] <- [d | (RetainedConValue, d) <- drop 1 (zip rt_plan refined_rt_domains)] = do
+                       scrut' <- tcScalingUsage mult (tcBody (nlHsVar lin_name) (mkCheckExpType dom))
+                       checked_cases <- tcMatchesFromWithRowEnv (\_ _ act -> act) wrap_field_aliases alt_aliases
+                                          (const originals) CaseAlt tcBody
+                                          [mkCheckExpFunPatTy (Scaled mult dom)] expected cases
+                       pure (L body_loc (HsCase CaseAlt scrut' checked_cases))
                  check_body (L body_loc (HsLam _ LamCases cases)) expected
-                   | Just (lin_names@(_ : _ : _), originals) <- operands = do
+                   | Just (lin_names@(_ : _ : _), originals, alt_aliases) <- operands = do
                        let domains = [dom | (RetainedConValue, dom) <- drop 1 (zip rt_plan refined_rt_domains)]
-                       checked_cases <- tcMatchesFromWithIndex Nothing (const originals)
-                                          (LamAlt LamCases) tcBody (map mkCheckExpFunPatTy domains) expected cases
+                       checked_cases <- tcMatchesFromWithRowEnv (\_ _ act -> act) wrap_field_aliases alt_aliases
+                                          (const originals) (LamAlt LamCases) tcBody
+                                          (map mkCheckExpFunPatTy domains) expected cases
                        args <- zipWithM (\nm (Scaled mult ty) ->
                                   tcScalingUsage mult (tcBody (nlHsVar nm) (mkCheckExpType ty)))
                                   lin_names domains
                        pure (mkHsApps (L body_loc (HsLam noAnn LamCases checked_cases)) args)
                  check_body body expected = tcBody body expected
                  original = case operands of
-                   Just (_, first : _) -> first
-                   _                   -> source_match
+                   Just (_, first : _, _) -> first
+                   _                      -> source_match
+                 lookup_lcl nm def = do
+                   mb <- tcLookupLcl_maybe nm
+                   pure $ case mb of
+                     Just (ATcId { tct_id = v }) -> v
+                     _                           -> def
+                 bind_col_aliases :: forall r. Int -> TcM r -> TcM r
+                 bind_col_aliases col act =
+                   case [(orig_nm, sh_nm) | (c, orig_nm, sh_nm) <- col_names, c == col] of
+                     []  -> act
+                     prs -> do
+                       env_prs <- forM prs $ \(orig_nm, sh_nm) -> do
+                         let def_bndr = fromMaybe (pprPanic "check_row: missing shared" (ppr sh_nm))
+                                          (find ((== sh_nm) . idName) [idx | RetainedConIndex idx <- plan])
+                         bndr <- lookup_lcl sh_nm def_bndr
+                         let restored_nm = mkInternalName (nameUnique (idName bndr)) (nameOccName orig_nm) (nameSrcSpan orig_nm)
+                         pure (orig_nm, setVarName bndr restored_nm)
+                       let sh_prs = case reverse env_prs of
+                                      (_, b) : _ -> [(idName b, b)]
+                                      []         -> []
+                       tcExtendIdEnv2 (sh_prs ++ env_prs) act
                  wrap_grhss :: forall r. TcM r -> TcM r
                  wrap_grhss act = do
-                   let lookup_lcl nm def = do
-                         mb <- tcLookupLcl_maybe nm
-                         pure $ case mb of
-                           Just (ATcId { tct_id = v }) -> v
-                           _                           -> def
-                       bind_view (_, idx_id, (dc, fields)) inner_act
+                   let bind_view (_, idx_id, (dc, fields)) inner_act
                          | dataConInStrictRetainedRecord dc = inner_act
                          | otherwise = do
                              actual_fs <- mapM (\f -> lookup_lcl (idName f) f) fields
@@ -3142,21 +3148,14 @@ checkRetainedRows (mb_motive_alias, capture_aliases) allow_linear allow_empty is
                      Just (src_nms, mid) -> do
                        actual_mid <- lookup_lcl (idName mid) mid
                        pure [(nm, actual_mid) | nm <- nub (idName mid : src_nms)]
-                   var_bndrs <- forM names $ \(orig_nm, sh_nm) -> do
-                     let def_bndr = fromMaybe (pprPanic "check_row: missing shared" (ppr sh_nm))
-                                      (find ((== sh_nm) . idName) [idx | RetainedConIndex idx <- plan])
-                     bndr <- lookup_lcl sh_nm def_bndr
-                     let restored_nm = mkInternalName (nameUnique (idName bndr)) (nameOccName orig_nm) (nameSrcSpan orig_nm)
-                     pure (setVarName bndr restored_nm)
-                   let all_prs   = motive_prs ++ cap_prs
-                       with_ids  = if null all_prs then id else tcExtendIdEnv2 all_prs
-                       with_vars = if null var_bndrs then id else tcExtendIdEnv var_bndrs
-                   foldr bind_view (with_vars (with_ids act)) row
+                   let all_prs  = motive_prs ++ cap_prs
+                       with_ids = if null all_prs then id else tcExtendIdEnv2 all_prs
+                   foldr bind_view (with_ids act) row
                  fallback_binds = null cvs && not (null dictionaries)
            ; ev_binds_ref <- newTcRef ([] :: [(EvVar, TcEvBinds)])
            ; fb_binds_ref <- newTcRef emptyTcEvBinds
            ; let col_hook :: forall r. Int -> TcM r -> TcM r
-                 col_hook col act = case row of
+                 col_hook col act = bind_col_aliases col $ case row of
                    (_, _, (first_con, _)) : _
                      | let col_cvs = [cv | (c, (_, cv)) <- cvs, c == col]
                      , not (null col_cvs)
@@ -3253,20 +3252,44 @@ checkRetainedRows (mb_motive_alias, capture_aliases) allow_linear allow_empty is
             peel_leaf (L _ (SigPat _ p _))         = peel_leaf p
             peel_leaf (L _ (AsPat _ _ p))          = peel_leaf p
             peel_leaf (L _ inner_p)                = inner_p
-            outer_as = [(nm, idName shared) | nm <- as_aliases pat, nm /= idName shared]
+            outer_as = [(column, nm, idName shared) | nm <- as_aliases pat, nm /= idName shared]
         in case peel_leaf pat of
              VarPat _ (L _ name) ->
-               let pairs = outer_as ++ [(name, idName shared) | name /= idName shared]
+               let pairs = outer_as ++ [(column, name, idName shared) | name /= idName shared]
                in (pairs ++) <$> check_columns cols (column+1) args pats
              XPat (HsPatExpanded (VarPat _ (L _ tv_nm)) (VarPat _ (L _ name)))
                | isTyVarName tv_nm -> do
-                   let pairs = outer_as ++ [(nm, idName shared) | nm <- [name, tv_nm], nm /= idName shared]
+                   let pairs = outer_as ++ [(column, nm, idName shared) | nm <- [name, tv_nm], nm /= idName shared]
                    (pairs ++) <$> check_columns cols (column+1) args pats
              WildPat{} -> (outer_as ++) <$> check_columns cols (column+1) args pats
              _ | column `elem` cols -> (outer_as ++) <$> check_columns cols (column+1) args pats
                | otherwise          -> failWithTc (TcRnRetainedQuantificationError RetainedVariablePattern)
       | otherwise = check_columns cols (column+1) args pats
     check_columns _ _ _ _ = argument_error
+
+    -- Rewrite only the binder slot of each non-constructor retained variable
+    -- column to the shared column Name; lexical aliasing in col_hook maps the
+    -- original user Name across later patterns and right-hand sides.
+    rewrite_retained_pats _ _ [] ps = ps
+    rewrite_retained_pats cols column (RetainedConDict _ : args) ps =
+      rewrite_retained_pats cols (column + 1) args ps
+    rewrite_retained_pats cols column args (p : ps)
+      | not (isVisArgLPat p) = p : rewrite_retained_pats cols column args ps
+    rewrite_retained_pats cols column (argument : args) (p : ps)
+      | RetainedConIndex shared <- argument
+      , column `notElem` cols
+      = rewrite_var_bndr (idName shared) p : rewrite_retained_pats cols (column + 1) args ps
+      | otherwise = p : rewrite_retained_pats cols (column + 1) args ps
+    rewrite_retained_pats _ _ _ [] = []
+
+    rewrite_var_bndr sh (L l (ParPat x inner))   = L l (ParPat x (rewrite_var_bndr sh inner))
+    rewrite_var_bndr sh (L l (BangPat x inner))  = L l (BangPat x (rewrite_var_bndr sh inner))
+    rewrite_var_bndr sh (L l (SigPat x inner s)) = L l (SigPat x (rewrite_var_bndr sh inner) s)
+    rewrite_var_bndr sh (L l (AsPat x v inner))  = L l (AsPat x v (rewrite_var_bndr sh inner))
+    rewrite_var_bndr sh (L l (VarPat x (L nl _))) = L l (VarPat x (L nl sh))
+    rewrite_var_bndr sh (L l (XPat (HsPatExpanded (VarPat x1 (L l1 _)) (VarPat x2 (L l2 _)))))
+      = L l (XPat (HsPatExpanded (VarPat x1 (L l1 sh)) (VarPat x2 (L l2 sh))))
+    rewrite_var_bndr _ p = p
 
 -- | Give an explicit empty case its checked domain in a retained constructor branch.
 tcEmptyRetainedScrutinee :: LHsExpr GhcTc -> Type -> TcM (LHsExpr GhcTc, Type)
@@ -4337,6 +4360,31 @@ tcMatchesFrom :: (AnnoBody body, Outputable (body GhcTc))
               -> MatchGroup GhcRn (LocatedA (body GhcRn))
               -> TcM (MatchGroup GhcTc (LocatedA (body GhcTc)))
 tcMatchesFrom source = tcMatchesFromWithIndex Nothing (map (source . unLoc))
+
+tcMatchesFromWithRowEnv
+  :: (AnnoBody body, Outputable (body GhcTc))
+  => (forall r. row -> Int -> TcM r -> TcM r)
+  -> (forall r. row -> TcM r -> TcM r)
+  -> [row]
+  -> ([LMatch GhcRn (LocatedA (body GhcRn))] -> [Match GhcRn (LocatedA (body GhcRn))])
+  -> HsMatchContextRn -> TcMatchAltChecker body -> [ExpPatType] -> ExpRhoType
+  -> MatchGroup GhcRn (LocatedA (body GhcRn))
+  -> TcM (MatchGroup GhcTc (LocatedA (body GhcTc)))
+tcMatchesFromWithRowEnv col_hook wrap_row row_infos source ctxt tc_body pat_tys exp_ty
+                        group@(MG { mg_alts = L l matches, mg_ext = (origin, _) })
+  | null matches
+  = tcMatchesFromWithIndex Nothing source ctxt tc_body pat_tys exp_ty group
+  | otherwise
+  = do { let exp_ty' = adjustExpTypeForCaseBranches exp_ty matches
+             tc_match (row_info, original, match) = tcCollectingUsage $
+               wrap_row row_info $
+                 tcMatchWithColHookAndEnv (col_hook row_info) id tc_body pat_tys exp_ty' original match
+       ; (usages, matches') <- mapAndUnzipM tc_match (zip3 row_infos (source matches) matches)
+       ; tcEmitBindingUsage $ supUEs usages
+       ; pat_tys' <- mapM readScaledExpType [t | ExpFunPatTy t <- pat_tys]
+       ; rhs_ty   <- readExpType exp_ty
+       ; return (MG { mg_alts = L l matches'
+                    , mg_ext  = MatchGroupTc pat_tys' rhs_ty origin }) }
 
 tcMatchesFromWithIndex :: (AnnoBody body, Outputable (body GhcTc))
                        => Maybe ( Id

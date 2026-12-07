@@ -660,3 +660,12 @@ test('ThReifyRetainedAppsO2',
       extra_files(['ThReifyRetainedAppsLib.hs', 'ThReifyRetainedApps.hs']),
       use_specs({'stdout': 'ThReifyRetainedApps.stdout'})],
      multimod_compile_and_run, ['ThReifyRetainedApps', '-O2 -dcore-lint -dstg-lint'])
+test('ThRetainedConQuote',
+     [req_th,
+      extra_files(['ThRetainedConQuoteLib.hs'])],
+     multimod_compile_and_run, ['ThRetainedConQuote', '-O0 -dcore-lint -dstg-lint'])
+test('ThRetainedConQuoteO2',
+     [req_th, only_ways(['normal']),
+      extra_files(['ThRetainedConQuoteLib.hs', 'ThRetainedConQuote.hs']),
+      use_specs({'stdout': 'ThRetainedConQuote.stdout'})],
+     multimod_compile_and_run, ['ThRetainedConQuote', '-O2 -dcore-lint -dstg-lint'])
