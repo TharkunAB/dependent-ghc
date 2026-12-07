@@ -25,7 +25,7 @@ import GHC.Driver.DynFlags
 import GHC.Driver.Plugins ( withPlugins, installCoreToDos )
 import GHC.Driver.Env
 import GHC.Driver.Config (initSimpleOpts)
-import GHC.Driver.Config.Core.Lint ( initEndPassConfig )
+import GHC.Driver.Config.Core.Lint ( initEndPassConfig, requiresLogicalLint )
 import GHC.Driver.Config.Core.Opt.LiberateCase ( initLiberateCaseOpts )
 import GHC.Driver.Config.Core.Opt.Simplify ( initSimplifyOpts, initSimplMode, initGentleSimplMode )
 import GHC.Driver.Config.Core.Opt.WorkWrap ( initWorkWrapOpts )
@@ -642,11 +642,14 @@ runCorePasses mb_mut_ref mode passes guts
                   Just mut_ref -> modifyIORef' mut_ref (`unionNameSet` pluginMutatedBinders guts guts')
                   Nothing      -> pure ()
               _ -> pure ()
-            -- Always lint the output of a Core plugin on retained Core.
-            -- See Note [Native Core Lint is opt-in] in GHC.Driver.Main.Passes.
+            -- Always lint the output of a Core plugin on retained or logical Core.
+            -- See Note [Native Core Lint is opt-in] in GHC.Driver.Main.Passes and
+            -- Note [Always-on pre-erasure logical verification] in GHC.Driver.Config.Core.Lint.
             hsc_env <- getHscEnv
             let lint_env
-                  | mode == RetainedCore, CoreDoPluginPass{} <- pass
+                  | CoreDoPluginPass{} <- pass
+                  , mode == RetainedCore
+                    || requiresLogicalLint (hsc_dflags hsc_env) (mg_logical_bodies guts') (mg_binds guts') (mg_rules guts')
                   = hscUpdateFlags (`gopt_set` Opt_DoCoreLinting) hsc_env
                   | otherwise = hsc_env
             -- Lint selects the scoped dictionary mode itself. Only a dump of a

@@ -58,7 +58,7 @@ import GHC.Driver.Errors
 import GHC.Driver.Messager
 import GHC.Driver.Errors.Types
 import GHC.Driver.Config.Core.Opt.Simplify ( initSimplifyExprOpts )
-import GHC.Driver.Config.Core.Lint ( endPassHscEnvIOWithBodies, initEndPassConfig )
+import GHC.Driver.Config.Core.Lint ( endPassHscEnvIO, endPassHscEnvIOWithBodies, ensureLogicalEndPassLint, initEndPassConfig )
 import GHC.Driver.Config.Core.Lint.Interactive ( lintInteractiveExpr, lintInteractiveExprAfterPrep )
 import GHC.Driver.Config.CoreToStg
 import GHC.Driver.Config.CoreToStg.Prep
@@ -105,7 +105,7 @@ import GHC.Iface.Ext.Debug  ( diffFile, validateScopes )
 import qualified GHC.ByteCode.Serialize as ByteCode
 
 import GHC.Core
-import GHC.Core.Dependent ( hasExistentialExpr, hasNativeDependentExpr, rejectNativeDependentExpr
+import GHC.Core.Dependent ( hasExistentialExpr, hasLogicalProgram, hasNativeDependentExpr, rejectNativeDependentExpr
                           , hasScopedDictionaryExpr, hasScopedDictionaryProgram, supportsScopedDictionaryCore
                           , supportsNativeGentle, supportsNativeRuleBinds, supportsLocalUserRule
                           , supportsNativeUserUnfolding )
@@ -2462,6 +2462,9 @@ checker or from a pass of GHC that the type checker relies on:
   errors.
 * The final-Core check of certified source equations
   (Note [Certifying source equations from Core] in GHC.Tc.Gen.SourceTable).
+* Pre-erasure logical verification for -XLogicalTypes and logical-mode Core
+  evidence (Note [Always-on pre-erasure logical verification] in
+  GHC.Driver.Config.Core.Lint).
 
 Forced whole-program Lint took 15-30% of compile time on dependent library
 modules (Core Lint frames in stack samples of an optimised compiler).
@@ -2509,11 +2512,15 @@ hscTidy hsc_env guts = do
   let scoped = native && hasScopedDictionaryProgram (mg_binds guts)
       logger   = hsc_logger hsc_env
   let this_mod = mg_module guts
-      end_pass ppr_ctx pass
-        | scoped = endScopedDictionaryPassIO logger $
-            withLogicalBodies (mg_logical_bodies guts) $
-              initEndPassConfig (hsc_dflags hsc_env) (interactiveInScope (hsc_IC hsc_env)) ppr_ctx pass
-        | otherwise = endPassHscEnvIOWithBodies (mg_logical_bodies guts) hsc_env ppr_ctx pass
+      end_pass ppr_ctx pass binds rules
+        | scoped =
+            let dflags = hsc_dflags hsc_env
+                extra_vars = interactiveInScope (hsc_IC hsc_env)
+                cfg = ensureLogicalEndPassLint dflags extra_vars (mg_logical_bodies guts) pass binds rules $
+                  withLogicalBodies (mg_logical_bodies guts) $
+                    initEndPassConfig dflags extra_vars ppr_ctx pass
+            in endScopedDictionaryPassIO logger cfg binds rules
+        | otherwise = endPassHscEnvIOWithBodies (mg_logical_bodies guts) hsc_env ppr_ctx pass binds rules
 
   when native $
     end_pass alwaysQualify CoreDesugarOpt (mg_binds guts) (mg_rules guts)
@@ -2781,6 +2788,10 @@ hscLoadSameModuleClosedBcos hsc_env srcspan tycons binds = do
             , ml_bytecode_file_ospath = panic "hscLoadSameModuleClosedBcos:ml_bytecode_file_ospath"
             }
           core_binds = if null prepd then [] else [Rec prepd]
+      -- Verify logical Core before bytecode erasure even when -dcore-lint is off.
+      -- See Note [Always-on pre-erasure logical verification] in GHC.Driver.Config.Core.Lint.
+      when (hasLogicalProgram core_binds []) $
+        endPassHscEnvIO hsc_env alwaysQualify CorePrep core_binds []
       (stg_binds_with_deps, _, _, _) <-
         myCoreToStg logger dflags (interactiveInScope ic) True this_mod this_loc core_binds
       let (stg_binds, _) = unzip stg_binds_with_deps

@@ -1,6 +1,8 @@
 -- | Detect native dependent types in Core and its metadata.
 module GHC.Core.Dependent (
     hasNativeDependentProgram,
+    hasLogicalProgram,
+    hasLogicalExpr,
     supportsNativeGentle,
     supportsNativeRuleBinds,
     supportsNativeUserUnfolding,
@@ -67,7 +69,7 @@ data ScanState = ScanState
 
 -- | Select which retained forms the scan looks for.
 data ScanPurpose
-    = DetectNative | CheckGentle | CheckUserRules | CheckDepFunUnfolding
+    = DetectNative | DetectLogical | CheckGentle | CheckUserRules | CheckDepFunUnfolding
     | CheckErasedTypes | DetectScopedDictionaries
     | CheckScopedDictionaryCore
 
@@ -106,6 +108,18 @@ Read the source tag of imported unfoldings. Do not follow their templates.
 hasNativeDependentProgram :: CoreProgram -> [CoreRule] -> Bool
 hasNativeDependentProgram binds rules =
     runScan AllMetadata (scanList scanBind binds <> scanList scanRule rules)
+
+-- | Detect any logical-mode binder, arrow, quantifier, or coercion in a Core
+-- program or its rules.
+-- See Note [Always-on pre-erasure logical verification] in GHC.Driver.Config.Core.Lint.
+hasLogicalProgram :: CoreProgram -> [CoreRule] -> Bool
+hasLogicalProgram binds rules =
+    runScanFor DetectLogical AllMetadata (scanList scanBind binds <> scanList scanRule rules)
+
+-- | Detect any logical-mode binder, arrow, quantifier, or coercion in a Core
+-- expression.
+hasLogicalExpr :: CoreExpr -> Bool
+hasLogicalExpr = runScanFor DetectLogical AllMetadata . scanExpr
 
 -- | Admit structural indices, fixed call heads and abstract lifted witnesses.
 -- Local rules still use the restricted pipeline.
@@ -390,6 +404,7 @@ runScanFor purpose metadata scan =
 gentleForm :: NativeScan -> NativeScan
 gentleForm scan = NativeScan $ \s ->
     case scanPurpose s of
+        DetectLogical  -> runNativeScan scan s
         CheckGentle    -> runNativeScan scan s
         CheckUserRules -> runNativeScan scan s
         CheckDepFunUnfolding -> runNativeScan scan s
@@ -400,6 +415,7 @@ gentleForm scan = NativeScan $ \s ->
 dictionaryOperandForm :: NativeScan -> NativeScan
 dictionaryOperandForm children = NativeScan $ \s ->
     case scanPurpose s of
+      DetectLogical -> runNativeScan children s
       CheckScopedDictionaryCore -> runNativeScan children s
       _ -> runNativeScan (gentleForm children) s
 
@@ -407,6 +423,7 @@ dictionaryOperandForm children = NativeScan $ \s ->
 scopedDictionaryForm :: NativeScan -> NativeScan
 scopedDictionaryForm children = NativeScan $ \s ->
     case scanPurpose s of
+      DetectLogical -> runNativeScan children s
       CheckScopedDictionaryCore -> runNativeScan children s
       CheckDepFunUnfolding -> runNativeScan children s
       _ -> ScanRes True s
@@ -415,6 +432,7 @@ scopedDictionaryForm children = NativeScan $ \s ->
 unsupportedShape :: Bool -> NativeScan
 unsupportedShape invalid = NativeScan $ \s ->
     case scanPurpose s of
+      DetectLogical -> ScanRes False s
       DetectScopedDictionaries -> ScanRes False s
       _ -> ScanRes invalid s
 
@@ -494,7 +512,10 @@ scanAnnotations v = scanTerminationMode (varTermMode v) $
 -- ignores the argument and contains no retained variable occurrence.
 scanTerminationMode :: TerminationMode -> NativeScan -> NativeScan
 scanTerminationMode ProgrammaticMode children = children
-scanTerminationMode LogicalMode children = gentleForm children
+scanTerminationMode LogicalMode children = NativeScan $ \s ->
+    case scanPurpose s of
+      DetectLogical -> ScanRes True s
+      _             -> runNativeScan (gentleForm children) s
 
 -- | Inspect bound-identifier metadata once per identifier.
 scanBinder :: Var -> NativeScan
@@ -561,7 +582,10 @@ scanType (DepDictTy dict body) =
 scanType (ClassAppTy _ insts (TermVarTy dict) arg kind) =
     scopedDictionaryForm (unsupportedShape (not (isNativeClassDictionaryId dict))
                           <> scanAnnotations dict <> foldMap scanType insts <> scanType arg <> scanType kind)
-scanType ClassAppTy{} = NativeScan (ScanRes True)
+scanType (ClassAppTy _ insts fn arg kind) = NativeScan $ \s ->
+    case scanPurpose s of
+      DetectLogical -> runNativeScan (foldMap scanType insts <> scanType fn <> scanType arg <> scanType kind) s
+      _             -> ScanRes True s
 scanType (TyVarTy tv) = scanVarKind tv
 scanType (TermVarTy v) =
     dictionaryOperandForm
@@ -572,8 +596,14 @@ scanType (TermVarTy v) =
 scanType (TermAppTy f arg) = gentleForm (scanCallHead f <> scanType arg)
 -- The type binder itself is safe for Quick Look. Check its kind and payload.
 scanType (ExistsTy _ binder body) = erasedForm (scanType (varType binder) <> scanType body)
-scanType (DepFunTy _ b body) =
-    dictionaryOperandForm (scanRetainedIndex b <> scanType body)
+scanType (DepFunTy vis b body) =
+    scanTerminationMode (depFunTermMode vis) $
+      dictionaryOperandForm (scanRetainedIndex b <> scan_logical_dom <> scanType body)
+  where
+    scan_logical_dom = NativeScan $ \s ->
+      case scanPurpose s of
+        DetectLogical -> runNativeScan (scanType (varType b)) s
+        _             -> ScanRes False s
 scanType (LitTy _) = mempty
 scanType (TyConApp tc args) = scanList scanType args <> scanSynonym tc
 scanType (AppTy fun arg) = scanType fun <> scanType arg
@@ -605,8 +635,9 @@ original proof and scoped body separately.
 
 -- | Inspect coercion annotations and dependencies.
 scanCo :: Coercion -> NativeScan
-scanCo (DepFunCo _ _ b domain body) =
-    gentleForm (scanRetainedIndex b <> scanDomain domain <> scanCo body)
+scanCo (DepFunCo visL visR b domain body) =
+    scanTerminationMode (depFunTermMode visL) $ scanTerminationMode (depFunTermMode visR) $
+      gentleForm (scanRetainedIndex b <> scanDomain domain <> scanCo body)
   where
     scanDomain MRefl = mempty
     scanDomain (MCo delta) =

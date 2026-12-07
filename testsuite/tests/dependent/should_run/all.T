@@ -591,6 +591,11 @@ test('SystemDELogicalReturnIface',
       extra_files(['SystemDELogicalReturnIface.sh'])],
      run_command, ['bash SystemDELogicalReturnIface.sh "{compiler}" "{libdir}"'])
 
+test('SystemDEPreErasureVerify',
+     [req_plugins, req_rts_linker, only_ways(['normal']),
+      extra_files(['SystemDEPreErasureVerify.sh'])],
+     run_command, ['bash SystemDEPreErasureVerify.sh "{compiler}" "{libdir}"'])
+
 test('CastCoercionArgLint',
      [req_host_target_ghc, extra_run_opts(f'"{config.libdir}"'), only_ways(['normal'])],
      compile_and_run, ['-package ghc'])

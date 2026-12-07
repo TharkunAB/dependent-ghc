@@ -9,9 +9,11 @@ import GHC.Driver.DynFlags
 import GHC.Driver.Config.Core.Lint
 
 import GHC.Core
+import GHC.Core.Dependent ( hasLogicalExpr )
 import GHC.Core.Ppr
 import GHC.Core.Lint
 import GHC.Core.Lint.Interactive
+import qualified GHC.LanguageExtensions as LangExt
 
 import GHC.Data.Bag
 
@@ -26,9 +28,12 @@ lintInteractiveExpr = lintInteractiveExprWith False
 lintInteractiveExprAfterPrep :: SDoc -> HscEnv -> CoreExpr -> IO ()
 lintInteractiveExprAfterPrep = lintInteractiveExprWith True
 
+-- | Check an interactive expression when @-dcore-lint@ is active or the
+-- expression requires pre-erasure logical verification.
+-- See Note [Always-on pre-erasure logical verification] in GHC.Driver.Config.Core.Lint.
 lintInteractiveExprWith :: Bool -> SDoc -> HscEnv -> CoreExpr -> IO ()
 lintInteractiveExprWith after_prep what hsc_env expr
-  | not (gopt Opt_DoCoreLinting dflags)
+  | not (gopt Opt_DoCoreLinting dflags || xopt LangExt.LogicalTypes dflags || hasLogicalExpr expr)
   = return ()
   | Just err <- lintExpr config expr
   = displayLintResults logger what (pprCoreExpr expr) (emptyBag, err)

@@ -51,6 +51,7 @@ import GHC.Runtime.Context (emptyInteractiveContext)
 import GHC.Driver.Errors.Types
 import GHC.Driver.CodeOutput
 import GHC.Driver.Config.Cmm.Parser (initCmmParserConfig)
+import GHC.Driver.Config.Core.Lint (ensureLogicalEndPassLint)
 import GHC.Driver.Config.CoreToStg
 import GHC.Driver.Config.CoreToStg.Prep
 import GHC.Driver.Config.Stg.Ppr  (initStgPprOpts)
@@ -81,6 +82,7 @@ import GHC.Core.Dependent ( hasScopedDictionaryProgram, supportsScopedDictionary
                           , rejectNativeDependentProgram )
 import GHC.Core.Lint ( withLogicalBodies )
 import GHC.Core.Lint.Interactive ( interactiveInScope )
+import GHC.Core.Opt.Pipeline.Types ( CoreToDo(CorePrep) )
 import GHC.Types.Var.Env ( VarEnv, emptyVarEnv )
 import GHC.Core.TyCon
 import GHC.Core.LateCC
@@ -667,10 +669,18 @@ hscGenHardCodeInternal native_binding hsc_env cgguts mod_loc output_filename = d
         when (not native && (cg_has_dep_constructs cgguts || hasActiveLatePlugins hsc_env)) $
           rejectNativeDependentProgram "unchecked late-plugin or implicit-binding output" binds_to_prep []
         cp_cfg <- initCorePrepConfigFor native hsc_env
-        let prepare = if scoped then corePrepScopedDictionaryPgm else corePrepPgm
+        -- Verify logical Core right before CoreToStg erasure, including after
+        -- late plugins, even when -dcore-lint is off.
+        -- See Note [Always-on pre-erasure logical verification] in GHC.Driver.Config.Core.Lint.
+        let cp_pgm_cfg_prep = cp_pgm_cfg
+              { cpPgm_endPassConfig =
+                  ensureLogicalEndPassLint dflags (interactiveInScope $ hsc_IC hsc_env)
+                    (cg_logical_bodies cgguts) CorePrep binds_to_prep []
+                    (cpPgm_endPassConfig cp_pgm_cfg) }
+            prepare = if scoped then corePrepScopedDictionaryPgm else corePrepPgm
         prepd_binds <- {-# SCC "CorePrep" #-}
                          prepare
-                           (hsc_logger hsc_env) cp_cfg cp_pgm_cfg
+                           (hsc_logger hsc_env) cp_cfg cp_pgm_cfg_prep
                            this_mod binds_to_prep
 
         -----------------  Convert to STG ------------------
@@ -838,9 +848,16 @@ hscGenerateByteCode hsc_env cgguts location = do
     unless native $
       rejectNativeDependentProgram "unchecked implicit-binding output" binds_to_prep []
     cp_cfg <- initCorePrepConfigFor native hsc_env
-    let prepare = if scoped then corePrepScopedDictionaryPgm else corePrepPgm
+    -- Verify logical Core right before bytecode erasure even when -dcore-lint is off.
+    -- See Note [Always-on pre-erasure logical verification] in GHC.Driver.Config.Core.Lint.
+    let cp_pgm_cfg_prep = cp_pgm_cfg
+          { cpPgm_endPassConfig =
+              ensureLogicalEndPassLint dflags (interactiveInScope $ hsc_IC hsc_env)
+                (cgi_logical_bodies cgguts) CorePrep binds_to_prep []
+                (cpPgm_endPassConfig cp_pgm_cfg) }
+        prepare = if scoped then corePrepScopedDictionaryPgm else corePrepPgm
     prepd_binds <- {-# SCC "CorePrep" #-}
-                   prepare (hsc_logger hsc_env) cp_cfg cp_pgm_cfg
+                   prepare (hsc_logger hsc_env) cp_cfg cp_pgm_cfg_prep
                                this_mod binds_to_prep
 
     -- The stg cg info only provides a runtime benfit, but is not requires so we just
