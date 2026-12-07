@@ -718,3 +718,11 @@ test('DependentThReifyRetainedRecordO2',
       extra_files(['DependentThReifyRetainedRecord.hs']),
       use_specs({'stdout': 'DependentThReifyRetainedRecord.stdout'})],
      multimod_compile_and_run, ['DependentThReifyRetainedRecord', '-O2 -dcore-lint -dstg-lint'])
+test('DependentImpredicativeHigherRankRun',
+     normal,
+     compile_and_run, ['-O0 -dcore-lint -dstg-lint'])
+test('DependentImpredicativeHigherRankRunO1',
+     [only_ways(['normal']),
+      extra_files(['DependentImpredicativeHigherRankRun.hs']),
+      use_specs({'stdout': 'DependentImpredicativeHigherRankRun.stdout'})],
+     multimod_compile_and_run, ['DependentImpredicativeHigherRankRun', '-O1 -dcore-lint -dstg-lint'])
