@@ -109,6 +109,13 @@ data DsGblEnv
     -- argument of a concrete algebraic datatype is assumed non-bottom when
     -- checking coverage. See Note [Coverage checking under total arguments]
     -- in GHC.HsToCore.Pmc.
+
+  , ds_totality_incomplete :: !(Maybe (IORef Bool))
+    -- ^ When 'Just', the shared desugar pass checks exhaustiveness of
+    -- @SkipPmc@ generated matches for totality checking without emitting user
+    -- diagnostics, setting this flag if any incomplete coverage is found.
+    -- See Note [Sharing desugaring with totality checking] in
+    -- GHC.Tc.Gen.Totality.
   }
 
 instance ContainsModule DsGblEnv where

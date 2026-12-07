@@ -225,9 +225,13 @@ deSugar hsc_env
                 | want_binding_totality = hscUpdateFlags enableSharedPmcFlags hsc_env
                 | otherwise             = hsc_env
 
+        ; mb_tot_inc_ref <- if want_binding_totality
+                              then Just <$> newIORef False
+                              else pure Nothing
         ; (raw_msgs, mb_res) <- initDs ds_hsc_env tcg_env $
                        do { dsEvBinds ev_binds $ \ ds_ev_binds -> do
-                          { core_prs <- dsTopLHsBinds binds_cvr
+                          { core_prs <- withTotalityIncompleteRef mb_tot_inc_ref $
+                                          dsTopLHsBinds binds_cvr
                           ; core_prs <- patchMagicDefns core_prs
                           ; (spec_prs, spec_rules) <- dsImpSpecs imp_specs
                           ; (ds_fords, foreign_prs) <- dsForeigns fords
@@ -269,12 +273,14 @@ deSugar hsc_env
         ; logical_bodies <- scs_logical_bodies <$> readIORef (tcg_source_check tcg_env)
         ; endPassHscEnvIOWithBodies logical_bodies hsc_env name_ppr_ctx CoreDesugar ds_binds ds_rules_for_imps
 
+        ; skip_pmc_inc <- maybe (pure False) readIORef mb_tot_inc_ref
         ; (totality_msgs, raw_verdicts) <-
             if want_totality
               then let shared
                          | want_binding_totality = Just SharedDesugar
                              { sd_binds = mapFst (restoreSourceTableId type_env) (fromOL core_prs)
                              , sd_msgs  = raw_msgs
+                             , sd_skip_pmc_incomplete = skip_pmc_inc
                              }
                          | otherwise = Nothing
                    in checkModuleTotality hsc_env tcg_env shared

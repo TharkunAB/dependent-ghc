@@ -252,3 +252,44 @@ IndexedFloatedConstant:
 	  '$(TEST_HC)' $(TEST_HC_OPTS) -v0 -fforce-recomp $$o -dcore-lint -c IndexedFloatedConstant.hs && \
 	  '$(TEST_HC)' $(TEST_HC_OPTS) --show-iface IndexedFloatedConstant.hi | grep -Fq 'type family T:size' || exit 1; \
 	done
+
+# Check that an unrelated RULES pragma does not withdraw FinalCoreSourceTable
+# equations under -O0 -fno-code -fwrite-interface, while a rule targeting the
+# source-table binding itself still withdraws its table.
+UnrelatedRulesFinalCoreSourceTableNoCode:
+	mkdir -p ok bad
+	'$(TEST_HC)' $(TEST_HC_OPTS) -v0 -O0 -fno-code -fwrite-interface -outputdir ok -c UnrelatedRulesFinalCoreSourceTableProv.hs
+	'$(TEST_HC)' $(TEST_HC_OPTS) --show-iface ok/UnrelatedRulesFinalCoreSourceTableProv.hi | grep -Fq 'FinalCoreSourceTable T:appendVec'
+	'$(TEST_HC)' $(TEST_HC_OPTS) -v0 -O0 -fno-code -i -iok -c UnrelatedRulesFinalCoreSourceTable.hs
+	sed 's/negate (helper x) = negate x - 1/appendVec VNil x = x/' UnrelatedRulesFinalCoreSourceTableProv.hs > bad/UnrelatedRulesFinalCoreSourceTableProv.hs
+	'$(TEST_HC)' $(TEST_HC_OPTS) -v0 -Wno-inline-rule-shadowing -O0 -fno-code -fwrite-interface -outputdir bad -c bad/UnrelatedRulesFinalCoreSourceTableProv.hs
+	! '$(TEST_HC)' $(TEST_HC_OPTS) --show-iface bad/UnrelatedRulesFinalCoreSourceTableProv.hi | grep -Fq 'T:appendVec'
+
+# Check that computational method and superclass slots of a dependent class
+# inline and specialise across modules via synthesised ClassOp auto-rules
+# while dependent law slots stay unexposed.
+DependentClassOpInline:
+	mkdir -p prov client
+	'$(TEST_HC)' $(TEST_HC_OPTS) -v0 -O2 -dcore-lint -dstg-lint -dcmm-lint -outputdir prov -c DependentClassOpInlineProv.hs
+	'$(TEST_HC)' $(TEST_HC_OPTS) --show-iface prov/DependentClassOpInlineProv.hi > prov.iface
+	grep -Fq '"ClassOp stepAdd' prov.iface
+	grep -Fq '"ClassOp baseTag' prov.iface
+	grep -Fq '"ClassOp $$p1LawfulStep' prov.iface
+	! grep -Fq '"ClassOp stepLaw' prov.iface
+	! grep -Fq '"ClassOp baseLaw' prov.iface
+	'$(TEST_HC)' $(TEST_HC_OPTS) -v0 -O2 -dcore-lint -dstg-lint -dcmm-lint -ddump-simpl -dsuppress-uniques -i -iprov -c DependentClassOpInline.hs > client.simpl
+	! grep -Eq '\b(stepAdd|baseTag|\$fLawfulStep|\$fBaseStep)\b' client.simpl
+
+# Check that -ferase-total-proofs erases proven-total proof calls and
+# cascading combinators in Core (not only in CoreToStg), while retaining
+# calls with unknown proof variables and respecting -fno-erase-total-proofs.
+TotalityEraseProofCore:
+	mkdir -p prov
+	'$(TEST_HC)' $(TEST_HC_OPTS) -v0 -O1 -fwrite-totality -dcore-lint -dstg-lint -dcmm-lint -outputdir prov -c TotalityEraseProofCoreProv.hs
+	'$(TEST_HC)' $(TEST_HC_OPTS) -v0 -O1 -ferase-total-proofs -dcore-lint -dstg-lint -dcmm-lint -ddump-simpl -dsuppress-uniques -fforce-recomp -i -iprov -c TotalityEraseProofCore.hs > erased.simpl
+	! grep -Fq 'plusZeroR' erased.simpl
+	! grep -Fq 'symZeroR' erased.simpl
+	grep -Fq 'symEq' erased.simpl
+	'$(TEST_HC)' $(TEST_HC_OPTS) -v0 -O1 -fno-erase-total-proofs -dcore-lint -dstg-lint -dcmm-lint -ddump-simpl -dsuppress-uniques -fforce-recomp -i -iprov -c TotalityEraseProofCore.hs > kept.simpl
+	grep -Fq 'plusZeroR' kept.simpl
+	grep -Fq 'symZeroR' kept.simpl

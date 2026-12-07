@@ -7588,7 +7588,7 @@ sourceTableTyCons local final_exports raw_binds = do
         no_code_final = not generates_code && final_exports && produces_iface &&
                         gopt Opt_WriteSourceEquations dflags &&
                         not (gopt Opt_WriteIfSimplifiedCore dflags) &&
-                        not (gopt Opt_Hpc dflags) && null (tcg_rules env)
+                        not (gopt Opt_Hpc dflags)
         checks_final_core = generates_code || no_code_final
         prepare = safeSimpleOptExpr (initSimpleOpts dflags)
     units <- hsc_units <$> getTopEnv
@@ -8575,8 +8575,7 @@ sourceCaseTables nominal_owners binds = do
   let generates_code = backendGeneratesCode (backend dflags)
       produces_iface = gopt Opt_WriteInterface dflags || not (isOneShot (ghcMode dflags))
       no_code_structural = not generates_code &&
-                           not (gopt Opt_WriteIfSimplifiedCore dflags) &&
-                           null (tcg_rules env)
+                           not (gopt Opt_WriteIfSimplifiedCore dflags)
       scope = CaseTableScope
         { cts_public     = publicCaseType env (ordinaryImport rdr_env)
         , cts_characters = char_tables

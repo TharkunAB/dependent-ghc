@@ -38,8 +38,8 @@ import GHC.Core
   , bindersOfBinds, collectArgs, flattenBinds, isNativeIndexDataAlt, isValArg
   , maybeUnfoldingTemplate, mkApps, mkLams, notOrphan, splitNativeIndexedDataAlt )
 import GHC.Core.Class (Class, classAllSelIds, classKey, classSCTheta, classTyCon)
-import GHC.Core.Coercion (coercionLKind, coercionRKind)
-import GHC.Core.Coercion.Axiom (ClosedTyFam (..))
+import GHC.Core.Coercion (coercionKind)
+import GHC.Core.Coercion.Axiom (ClosedTyFam (..), CoAxBranch, coAxBranchRHS, coAxiomBranches, fromBranches)
 import GHC.Core.ConLike (ConLike (..))
 import GHC.Core.DataCon
   ( DataCon, dataConEqSpecPreds, dataConExTyCoVars, dataConFullSig, dataConHasLateEvidence
@@ -77,8 +77,9 @@ import GHC.Core.Subst (extendSubstList, mkEmptySubst, substCo, substExprSC)
 import GHC.Core.Utils (exprType)
 import GHC.Core.Dependent (hasExistentialExpr, hasNativeDependentExpr)
 import GHC.Core.TyCo.Compare (eqType)
-import GHC.Core.TyCo.FVs (tyCoVarsOfType, tyConsOfType, tyConsOfTypes)
-import GHC.Core.TyCo.Rep (Coercion, Type (..))
+import GHC.Core.TyCo.FVs (tyCoVarsOfType, tyCoVarsOfTypes, tyConsOfType, tyConsOfTypes)
+import GHC.Core.TyCo.Rep (Coercion (GRefl, Refl), Kind, MCoercion (MRefl), Type (..))
+import GHC.Core.TyCo.Subst (extendSubstInScopeSetFromSource)
 import GHC.Core.TyCon
   ( TyCon
   , closedTypeFamily_maybe
@@ -88,6 +89,8 @@ import GHC.Core.TyCon
   , isOpenFamilyTyCon
   , isSizedTyCon
   , isTypeSynonymTyCon
+  , synTyConRhs_maybe
+  , tyConArity
   , tyConDataCons
   , tyConName
   , tyConSingleDataCon_maybe
@@ -101,6 +104,7 @@ import GHC.Core.Type
   , tcIsLiftedTypeKind
   , tyConAppTyCon_maybe
   )
+import GHC.Data.Pair (Pair (..))
 import GHC.Data.Bag (bagToList, filterBag)
 import GHC.Data.FastString (fsLit)
 import GHC.Data.Graph.Directed
@@ -126,6 +130,7 @@ import GHC.Driver.DynFlags
   , targetPlatform
   , wopt
   , wopt_set
+  , wopt_unset
   )
 import GHC.Driver.Env
   ( HscEnv (..), hscEPS, hscUpdateFlags, hsc_HUG, hsc_all_home_unit_ids
@@ -240,7 +245,7 @@ import GHC.Types.TypeEnv (TypeEnv, extendTypeEnv, lookupTypeEnv)
 import GHC.Types.Unique (hasKey)
 import GHC.Types.Unique.DSet (uniqDSetToList)
 import GHC.Types.Unique.FM (lookupUFM, nonDetEltsUFM)
-import GHC.Types.Unique.Set (nonDetEltsUniqSet)
+import GHC.Types.Unique.Set (UniqSet, addOneToUniqSet, emptyUniqSet, minusUniqSet, mkUniqSet, nonDetEltsUniqSet, unionManyUniqSets, unionUniqSets)
 import GHC.Types.Var (TyVar, Var, binderType, binderVar, isCoVar, isId, isInvisibleFunArg, isNonCoVarId, isTyVar, tyVarKind, varType)
 import GHC.Types.Var.Env (VarEnv, delVarEnv, delVarEnvList, emptyVarEnv, extendVarEnv, extendVarEnvList, lookupVarEnv, mkInScopeSet, mkVarEnv)
 import GHC.Types.Var.Set
@@ -283,6 +288,7 @@ import Control.Monad (foldM, mfilter, unless, when)
 import qualified Data.ByteString.Char8 as BS8
 import Data.Char (isSpace)
 import Data.Data (Data, cast, gmapQ, gmapT)
+import Data.Foldable (toList)
 import qualified Data.IntMap.Strict as IntMap
 import Data.IORef (IORef, modifyIORef', newIORef, readIORef, writeIORef)
 import Data.List (sortBy)
@@ -772,28 +778,32 @@ in 'SharedDesugar'.
 For each top-level binding @tb@, 'checkModuleTotality' reuses the shared Core
 pair directly without calling 'initDs' when all six conditions hold:
   1. The shared desugar pass had no intrinsic desugaring errors and no
-     incomplete-pattern diagnostic outside all binding spans.
+     incomplete-pattern diagnostic (including inside generated @SkipPmc@
+     matches, checked in-place by 'pmcMatchesTotalityOnly' or discharged
+     syntactically by 'isSyntacticallyExhaustiveMatches').
   2. @-fhpc@ is off.
   3. Either @-fenable-rewrite-rules@ is off, or @tb@ contains no list literal
-     or list comprehension ('hasListDesugarRewrite').
+     or list comprehension ('bs_list_rewrite' in 'scanBindForTotality').
   4. No incomplete-pattern diagnostic overlaps @tb@'s source span.
   5. @tb@'s patterns match no pattern synonym and no constructor/TyCon covered
-     by any local or imported @COMPLETE@ pragma ('usesCompletePragma').
+     by any local or imported @COMPLETE@ pragma ('bs_uses_complete' in
+     'scanBindForTotality').
   6. @tb@'s shared Core RHS does not reference any non-top-level helper binder
      emitted by the shared desugar pass (such as a @PatBind@ tuple scrutinee
      or shared monomorphic worker).
 
 Any binding that fails one of these conditions falls back to private
-'desugarBinding' (which clears 'ds_complete_matches' and disables rewrite
-rules), preserving exact verdicts and diagnostics while skipping duplicate
-desugaring and PMC for the common case.
+'desugarBinding' (which clears 'ds_complete_matches', disables rewrite rules,
+and unsets overlap and redundant-bang warnings), preserving exact verdicts and
+diagnostics while skipping duplicate desugaring and PMC for the common case.
 -}
 
 -- | Pre-desugared Core and desugarer diagnostics from the module's main
 -- desugaring pass. See Note [Sharing desugaring with totality checking].
 data SharedDesugar = SharedDesugar
-  { sd_binds :: ![(Id, CoreExpr)]
-  , sd_msgs  :: !(Messages DsMessage)
+  { sd_binds               :: ![(Id, CoreExpr)]
+  , sd_msgs                :: !(Messages DsMessage)
+  , sd_skip_pmc_incomplete :: !Bool
   }
 
 -- | Enable the four exhaustiveness warning flags for a shared desugar pass
@@ -934,7 +944,9 @@ checkModuleTotality hsc_env tcg_env mb_shared = do
             rule_heads   = untrustedRuleHeads hsc_env tcg_env
             is_rewritten = mkUntrustedRulePredicate units this_mod rule_heads rule_env raw_entries
             is_rule_head v = idName v `elemNameSet` rule_heads || is_rewritten v
-            raw_universe = concatMap (\(_, bc) -> concatMap (coreTyCons . snd) (bc_pairs bc)) raw_entries
+            raw_universe = nonDetEltsUniqSet $
+              foldl' (\acc (_, bc) -> foldl' (\a (_, rhs) -> coreTyConsInto a rhs) acc (bc_pairs bc))
+                     emptyUniqSet raw_entries
         pos_env <- mkPosFamEnv hsc_env tcg_env fam_envs is_source_imp (tcg_tcs tcg_env ++ raw_universe)
         let fam_cache    = mkFamReachCache pos_env fam_envs raw_universe
             scc_env      = computeDatatypeSccs fam_cache fam_envs raw_universe
@@ -1922,12 +1934,11 @@ buildLocalDFunSummary ctx status_env dfun_summaries ldf status
       , not (idName dfun `elemNameSet` cc_declared_partial ctx)
       = (TotalAssuming (mergeTotalityAssumptions (trustedAssumptions [idName dfun]) (wo_assumed out)), Nothing)
       | not (null (wo_defs out)) = (status, statusReason status)
-      | rs@(_ : _) <- wo_bad out = case status of
+      | Just r <- resolveBestReason ctx (wo_bad out) = case status of
           Total _      -> (status, Nothing)
           Productive _ -> (status, Nothing)
           _ ->
-            let r = List.minimumBy (comparing reasonRank) rs
-                st | isUnconditionalBottomExpr False expr = NotTotal r
+            let st | isUnconditionalBottomExpr False expr = NotTotal r
                    | otherwise                            = UnknownTotality r
             in (st, Just r)
       | otherwise = case nubSortNames (wo_boot out) of
@@ -2263,10 +2274,14 @@ bindingCallees top_set bc =
 
 -- | Enable pattern-match exhaustiveness checks in a local 'DynFlags' copy.
 -- Disable rewrite rules so list literals desugar to constructors rather than
--- @build@ at @-O1@/@-O2@. See Note [Advisory totality report].
+-- @build@ at @-O1@/@-O2@, and unset overlap and redundant-bang warnings that
+-- totality checking ignores. See Note [Advisory totality report].
 enablePmcFlags :: DynFlags -> DynFlags
 enablePmcFlags dflags =
-  foldl' wopt_set (gopt_unset (gopt_unset dflags Opt_Hpc) Opt_EnableRewriteRules)
+  foldl' wopt_set
+    (foldl' wopt_unset (gopt_unset (gopt_unset dflags Opt_Hpc) Opt_EnableRewriteRules)
+       [ Opt_WarnOverlappingPatterns
+       , Opt_WarnRedundantBangPatterns ])
     [ Opt_WarnIncompletePatterns
     , Opt_WarnIncompleteUniPatterns
     , Opt_WarnIncompleteRecordSelectors
@@ -2290,18 +2305,17 @@ prepareSharedDesugar dflags pmc_dflags opts top_set has_local_complete complete_
   \tb -> case tbOuterBind tb of
     Nothing -> Nothing
     Just outer
-      | not shared_usable
-        || hasSkipPmcMatch outer
-        || (rewrite_rules && hasListDesugarRewrite outer)
-        || usesCompletePragma complete_names outer
-      -> Nothing
+      | not shared_usable -> Nothing
       | otherwise -> case lookupNameEnv sd_pair_env (tbName tb) of
           Just (b, rhs)
             | all (\v -> not (idName v `elemNameSet` sd_extra_set))
-                  (exprSomeFreeVarsList isId rhs) ->
+                  (exprSomeFreeVarsList isId rhs)
+            , let scan = scanBindForTotality True pmc_dflags complete_names outer
+            , not (rewrite_rules && bs_list_rewrite scan)
+            , not (bs_uses_complete scan) ->
                 Just BindingCore
                   { bc_coverage = Nothing
-                  , bc_checked  = allMatchesChecked pmc_dflags outer
+                  , bc_checked  = not (bs_has_pat_error scan) && bs_all_checked scan
                   , bc_pairs    = [(b, totalitySimpleOpt opts rhs)]
                   }
           _ -> Nothing
@@ -2309,7 +2323,8 @@ prepareSharedDesugar dflags pmc_dflags opts top_set has_local_complete complete_
     rewrite_rules = gopt Opt_EnableRewriteRules dflags
     all_ms        = bagToList (getMessages (sd_msgs sd))
     has_err       = any isIntrinsicErrorMessage all_ms
-    has_inc       = any (isJust . incompleteReason . errMsgDiagnostic) all_ms
+    has_inc       = sd_skip_pmc_incomplete sd
+                    || any (isJust . incompleteReason . errMsgDiagnostic) all_ms
     -- Disable shared desugar whenever any incomplete-pattern diagnostic exists
     -- in the module (avoiding LINE-pragma span redirection) or whenever the
     -- module defines a local COMPLETE pragma.
@@ -2325,20 +2340,6 @@ prepareSharedDesugar dflags pmc_dflags opts top_set has_local_complete complete_
       , not (idName b `elemNameSet` top_set)
       ]
 
--- | Does the binding contain a generated match group marked @SkipPmc@ that
--- must be rewritten by 'enableDepMatchPmc' during private totality desugaring?
-hasSkipPmcMatch :: LHsBind GhcTc -> Bool
-hasSkipPmcMatch = go
-  where
-    go :: Data a => a -> Bool
-    go node
-      | Just mg <- cast node :: Maybe MatchGroupTc =
-          case mg_origin mg of
-            Generated _ SkipPmc -> True
-            _                   -> False
-      | hasNoExpr node = False
-      | otherwise = or (gmapQ go node)
-
 -- | Collect all constructor and result TyCon names referenced by @COMPLETE@
 -- pragmas in scope.
 completeMatchNames :: CompleteMatches -> NameSet
@@ -2347,18 +2348,249 @@ completeMatchNames cms = mkNameSet $ concat
   | cm <- cms
   ]
 
--- | Does the binding match any pattern synonym, constructor, list, tuple, sum,
--- literal, view, or splice pattern that could interact with an in-scope
--- @COMPLETE@ pragma?
-usesCompletePragma :: NameSet -> LHsBind GhcTc -> Bool
-usesCompletePragma complete_names = go
+-- | Summary of a single direct traversal over a typechecked binding, replacing
+-- separate generic SYB walks for list-literal rewrite detection, @COMPLETE@
+-- pragma sensitivity, explicit @patError@ calls, and match coverage status.
+-- See Note [Sharing desugaring with totality checking].
+data BindScan = BindScan
+  { bs_list_rewrite  :: !Bool
+  , bs_uses_complete :: !Bool
+  , bs_has_pat_error :: !Bool
+  , bs_all_checked   :: !Bool
+  }
+
+-- | Scan a typechecked binding in one direct structural pass without entering
+-- types, wrappers, annotations, or evidence bindings.
+scanBindForTotality :: Bool -> DynFlags -> NameSet -> LHsBind GhcTc -> BindScan
+scanBindForTotality skip_pmc_checked dflags complete_names =
+  goLBind (BindScan False False False True)
   where
-    go :: Data a => a -> Bool
-    go node
-      | Just pat <- cast node :: Maybe (Pat GhcTc) =
-          patUsesComplete pat || or (gmapQ go node)
-      | hasNoExpr node = False
-      | otherwise = or (gmapQ go node)
+    goLBind :: BindScan -> LHsBind GhcTc -> BindScan
+    goLBind !acc (L _ bind) = goBind acc bind
+
+    goBind :: BindScan -> HsBind GhcTc -> BindScan
+    goBind !acc bind = case bind of
+      FunBind { fun_matches = mg } -> goMG goLExpr acc mg
+      PatBind { pat_lhs = lhs, pat_rhs = grhss } ->
+        goGRHSs goLExpr (goLPat acc lhs) grhss
+      VarBind { var_rhs = rhs } -> goLExpr acc rhs
+      PatSynBind {} -> acc
+      XHsBindsLR (AbsBinds { abs_binds = bs }) -> foldl' goLBind acc bs
+
+    goLocalBinds :: BindScan -> LHsLocalBinds GhcTc -> BindScan
+    goLocalBinds !acc (L _ lb) = case lb of
+      EmptyLocalBinds {} -> acc
+      HsValBinds _ vb -> case vb of
+        XValBindsLR (HsVBG grps _) ->
+          foldl' (\a (_, bs) -> foldl' goLBind a bs) acc grps
+        ValBinds _ vbs ->
+          foldl' (\a v -> case v of VbBind b -> goLBind a b; VbSig {} -> a) acc vbs
+      HsIPBinds _ (IPBinds _ ip_binds) ->
+        foldl' (\a (L _ (IPBind _ _ rhs)) -> goLExpr a rhs) acc ip_binds
+
+    goMG :: (BindScan -> body -> BindScan) -> BindScan -> MatchGroup GhcTc body -> BindScan
+    goMG goBody !acc (MG { mg_ext = MatchGroupTc { mg_origin = origin }, mg_alts = L _ alts }) =
+      let ok = bs_all_checked acc && originChecked origin && all (exhaustive dflags . m_ctxt . unLoc) alts
+          acc1 = acc { bs_all_checked = ok }
+      in foldl' (goMatch goBody) acc1 alts
+
+    originChecked (Generated _ SkipPmc) = skip_pmc_checked
+    originChecked origin                = requiresPMC origin
+
+    goMatch :: (BindScan -> body -> BindScan) -> BindScan -> LMatch GhcTc body -> BindScan
+    goMatch goBody !acc (L _ (Match { m_pats = L _ pats, m_grhss = grhss })) =
+      goGRHSs goBody (foldl' goLPat acc pats) grhss
+
+    goGRHSs :: (BindScan -> body -> BindScan) -> BindScan -> GRHSs GhcTc body -> BindScan
+    goGRHSs goBody !acc (GRHSs _ grhss local_binds) =
+      let acc1 = foldl' (goGRHS goBody) acc grhss
+      in goLocalBinds acc1 local_binds
+
+    goGRHS :: (BindScan -> body -> BindScan) -> BindScan -> LGRHS GhcTc body -> BindScan
+    goGRHS goBody !acc (L _ (GRHS _ guards body)) =
+      goBody (foldl' (goLStmt goLExpr) acc guards) body
+
+    goLStmt :: (BindScan -> body -> BindScan) -> BindScan -> LStmt GhcTc body -> BindScan
+    goLStmt goBody !acc (L _ stmt) = case stmt of
+      LastStmt _ body _ ret ->
+        goSyntaxExpr (goBody acc body) ret
+      BindStmt (XBindStmtTc { xbstc_bindOp = bind_op, xbstc_failOp = fail_op }) pat body ->
+        let acc1 = acc { bs_all_checked = bs_all_checked acc && isSimpleIrrefutablePat (unLoc pat) }
+            acc2 = goBody (goLPat acc1 pat) body
+            acc3 = goSyntaxExpr acc2 bind_op
+        in maybe acc3 (goSyntaxExpr acc3) fail_op
+      BodyStmt _ body seq_op guard_op ->
+        goSyntaxExpr (goSyntaxExpr (goBody acc body) seq_op) guard_op
+      LetStmt _ binds -> goLocalBinds acc binds
+      ParStmt _ blocks mzip_op bind_op ->
+        let acc1 = foldl' (\a (ParStmtBlock _ stmts _ ret_op) ->
+                             goSyntaxExpr (foldl' (goLStmt goLExpr) a stmts) ret_op)
+                          acc (toList blocks)
+        in goSyntaxExpr (goExpr acc1 mzip_op) bind_op
+      TransStmt { trS_stmts = stmts, trS_using = using, trS_by = mb_by
+                , trS_ret = ret, trS_bind = bind, trS_fmap = fmap_e } ->
+        let acc1 = foldl' (goLStmt goLExpr) acc stmts
+            acc2 = goLExpr acc1 using
+            acc3 = maybe acc2 (goLExpr acc2) mb_by
+        in goExpr (goSyntaxExpr (goSyntaxExpr acc3 ret) bind) fmap_e
+      RecStmt { recS_stmts = L _ stmts
+              , recS_ret_fn = ret, recS_mfix_fn = mfix, recS_bind_fn = bind
+              , recS_ext = RecStmtTc { recS_later_rets = lrs, recS_rec_rets = rrs } } ->
+        let acc1 = foldl' (goLStmt goBody) acc stmts
+            acc2 = foldl' goExpr (foldl' goExpr acc1 lrs) rrs
+        in goSyntaxExpr (goSyntaxExpr (goSyntaxExpr acc2 ret) mfix) bind
+      XStmtLR (ApplicativeStmt _ args mb_join) ->
+        let acc1 = foldl' goAppArg acc args
+        in maybe acc1 (goSyntaxExpr acc1) mb_join
+      where
+        goAppArg !a (op, arg) =
+          let a1 = goSyntaxExpr a op
+          in case arg of
+               ApplicativeArgOne { xarg_app_arg_one = mb_fail, app_arg_pattern = pat, arg_expr = rhs } ->
+                 let a2 = a1 { bs_all_checked = bs_all_checked a1 && isSimpleIrrefutablePat (unLoc pat) }
+                     a3 = goLExpr (goLPat a2 pat) rhs
+                 in maybe a3 (goSyntaxExpr a3) mb_fail
+               ApplicativeArgMany { app_stmts = stmts, final_expr = fe, bv_pattern = pat } ->
+                 goLPat (goExpr (foldl' (goLStmt goLExpr) a1 stmts) fe) pat
+
+    goSyntaxExpr :: BindScan -> SyntaxExpr GhcTc -> BindScan
+    goSyntaxExpr !acc (SyntaxExprTc { syn_expr = e }) = goExpr acc e
+    goSyntaxExpr !acc NoSyntaxExprTc                  = acc
+
+    goOverLit :: BindScan -> HsOverLit GhcTc -> BindScan
+    goOverLit !acc (OverLit { ol_ext = OverLitTc { ol_witness = e } }) = goExpr acc e
+
+    goLExpr :: BindScan -> LHsExpr GhcTc -> BindScan
+    goLExpr !acc (L _ e) = goExpr acc e
+
+    goExpr :: BindScan -> HsExpr GhcTc -> BindScan
+    goExpr !acc expr = case expr of
+      HsVar _ (L _ v)
+        | v `hasKey` patErrorIdKey -> acc { bs_has_pat_error = True }
+        | otherwise                -> acc
+      HsOverLit _ ol               -> goOverLit acc ol
+      HsLit {}                     -> acc
+      HsQualLit {}                 -> acc
+      HsLam _ _ mg                 -> goMG goLExpr acc mg
+      HsApp _ e1 e2                -> goLExpr (goLExpr acc e1) e2
+      HsAppType _ e _              -> goLExpr acc e
+      NegApp _ e neg_op            -> goSyntaxExpr (goLExpr acc e) neg_op
+      HsPar _ e                    -> goLExpr acc e
+      ExplicitTuple _ args _       ->
+        foldl' (\a arg -> case arg of Present _ e -> goLExpr a e; Missing {} -> a) acc args
+      ExplicitSum _ _ _ e          -> goLExpr acc e
+      HsCase _ scrut mg            -> goMG goLExpr (goLExpr acc scrut) mg
+      HsIf _ p t e                 -> goLExpr (goLExpr (goLExpr acc p) t) e
+      HsMultiIf _ grhss            -> foldl' (goGRHS goLExpr) acc (toList grhss)
+      HsLet _ binds body           -> goLExpr (goLocalBinds acc binds) body
+      HsDo _ flavour (L _ stmts) ->
+        let acc1 = case flavour of
+              ListComp -> acc { bs_list_rewrite = True }
+              _        -> acc
+        in foldl' (goLStmt goLExpr) acc1 stmts
+      ExplicitList _ es ->
+        foldl' goLExpr (acc { bs_list_rewrite = True }) es
+      RecordCon { rcon_ext = con_e, rcon_flds = flds } ->
+        foldl' (\a (L _ fld) -> goLExpr a (hfbRHS fld)) (goExpr acc con_e) (rec_flds flds)
+      ExprWithTySig _ e _          -> goLExpr acc e
+      ArithSeq _ mb_from info ->
+        let acc1 = maybe acc (goSyntaxExpr acc) mb_from
+        in case info of
+             From e1             -> goLExpr acc1 e1
+             FromThen e1 e2      -> goLExpr (goLExpr acc1 e1) e2
+             FromTo e1 e2        -> goLExpr (goLExpr acc1 e1) e2
+             FromThenTo e1 e2 e3 -> goLExpr (goLExpr (goLExpr acc1 e1) e2) e3
+      HsTypedBracket _ e           -> goLExpr acc e
+      HsUntypedBracket {}          -> acc
+      HsTypedSplice {}             -> acc
+      HsProc _ pat cmd_top         -> goLCmdTop (goLPat acc pat) cmd_top
+      HsStatic _ e                 -> goLExpr acc e
+      HsPragE _ _ e                -> goLExpr acc e
+      HsHole {}                    -> acc
+      XExpr xe -> case xe of
+        WrapExpr _ e                           -> goExpr acc e
+        ExpandedThingTc (HSE _ e)              -> goLExpr acc e
+        RetainedAppTc _ _ f a                  -> goLExpr (goLExpr acc f) a
+        NativeExistsPack _ _ p                 -> goLExpr acc p
+        NativeExistsUnpack _ _ _ p b           -> goLExpr (goLExpr acc p) b
+        NativeExistsQualUnpack _ _ _ _ p b     -> goLExpr (goLExpr acc p) b
+        NativeCaseAlias s _ _ _ b              -> goLExpr (goLExpr acc s) b
+        NativeLetAlias r _ _ _ _ b             -> goLExpr (goLExpr acc r) b
+        ConLikeTc {}                           -> acc
+        HsTick _ e                             -> goLExpr acc e
+        HsBinTick _ _ e                        -> goLExpr acc e
+        HsRecSelTc {}                          -> acc
+      HsOverLabel x _              -> dataConCantHappen x
+      HsIPVar x _                  -> dataConCantHappen x
+      OpApp x _ _ _                -> dataConCantHappen x
+      SectionL x _ _               -> dataConCantHappen x
+      SectionR x _ _               -> dataConCantHappen x
+      RecordUpd x _ _              -> dataConCantHappen x
+      HsGetField x _ _             -> dataConCantHappen x
+      HsProjection x _             -> dataConCantHappen x
+      HsUntypedSplice x _          -> dataConCantHappen x
+      HsEmbTy x _                  -> dataConCantHappen x
+      HsStar x                     -> dataConCantHappen x
+      HsForAll x _ _               -> dataConCantHappen x
+      HsQual x _ _                 -> dataConCantHappen x
+      HsFunArr x _ _ _             -> dataConCantHappen x
+
+    goLCmdTop :: BindScan -> LHsCmdTop GhcTc -> BindScan
+    goLCmdTop !acc (L _ (HsCmdTop _ cmd)) = goLCmd acc cmd
+
+    goLCmd :: BindScan -> LHsCmd GhcTc -> BindScan
+    goLCmd !acc (L _ cmd) = goCmd acc cmd
+
+    goCmd :: BindScan -> HsCmd GhcTc -> BindScan
+    goCmd !acc cmd = case cmd of
+      HsCmdArrApp _ e1 e2 _ _  -> goLExpr (goLExpr acc e1) e2
+      HsCmdArrForm _ op _ cmds -> foldl' goLCmdTop (goLExpr acc op) cmds
+      HsCmdApp _ c e           -> goLExpr (goLCmd acc c) e
+      HsCmdLam _ _ mg          -> goMG goLCmd acc mg
+      HsCmdPar _ c             -> goLCmd acc c
+      HsCmdCase _ scrut mg     -> goMG goLCmd (goLExpr acc scrut) mg
+      HsCmdIf _ cond_op p t e  -> goLCmd (goLCmd (goLExpr (goSyntaxExpr acc cond_op) p) t) e
+      HsCmdLet _ binds c       -> goLCmd (goLocalBinds acc binds) c
+      HsCmdDo _ (L _ stmts)    -> foldl' (goLStmt goLCmd) acc stmts
+      XCmd (HsWrap _ c)        -> goCmd acc c
+
+    goLPat :: BindScan -> LPat GhcTc -> BindScan
+    goLPat !acc (L _ p) = goPat acc p
+
+    goPat :: BindScan -> Pat GhcTc -> BindScan
+    goPat !acc pat =
+      let acc1 = if bs_uses_complete acc
+                   then acc
+                   else acc { bs_uses_complete = patUsesComplete pat }
+      in case pat of
+        WildPat {}                  -> acc1
+        VarPat {}                   -> acc1
+        LitPat {}                   -> acc1
+        QualLitPat {}               -> acc1
+        SplicePat {}                -> acc1
+        InvisPat {}                 -> acc1
+        EmbTyPat {}                 -> acc1
+        LazyPat _ p                 -> goLPat acc1 p
+        AsPat _ _ p                 -> goLPat acc1 p
+        ParPat _ p                  -> goLPat acc1 p
+        BangPat _ p                 -> goLPat acc1 p
+        SumPat _ p _ _              -> goLPat acc1 p
+        SigPat _ p _                -> goLPat acc1 p
+        ModifiedPat _ _ p           -> goLPat acc1 p
+        ListPat _ ps                -> foldl' goLPat acc1 ps
+        TuplePat _ ps _             -> foldl' goLPat acc1 ps
+        OrPat _ ps                  -> foldl' goLPat acc1 (toList ps)
+        ConPat { pat_args = args }  -> foldl' goLPat acc1 (hsConPatArgs args)
+        ViewPat _ e p               -> goLPat (goLExpr acc1 e) p
+        NPat _ (L _ ol) mb_neg eq_op ->
+          let a1 = goOverLit acc1 ol
+              a2 = maybe a1 (goSyntaxExpr a1) mb_neg
+          in goSyntaxExpr a2 eq_op
+        NPlusKPat _ _ (L _ ol1) ol2 ge_op minus_op ->
+          goSyntaxExpr (goSyntaxExpr (goOverLit (goOverLit acc1 ol1) ol2) ge_op) minus_op
+        XPat (CoPat _ p _)          -> goPat acc1 p
+        XPat (ExpansionPat _ p)     -> goPat acc1 p
+        XPat (NativeExistsPat _ _ _ _ p) -> goPat acc1 p
 
     patUsesComplete :: Pat GhcTc -> Bool
     patUsesComplete pat = case pat of
@@ -2384,19 +2616,28 @@ usesCompletePragma complete_names = go
       dataConName dc `elemNameSet` complete_names
         || tyConName (dataConTyCon dc) `elemNameSet` complete_names
 
--- | Does the binding contain a list literal or list comprehension whose
--- desugaring changes when @-fenable-rewrite-rules@ is active?
-hasListDesugarRewrite :: LHsBind GhcTc -> Bool
-hasListDesugarRewrite = go
-  where
-    go :: Data a => a -> Bool
-    go node
-      | Just expr <- cast node :: Maybe (HsExpr GhcTc) = case expr of
-          ExplicitList {} -> True
-          HsDo _ ListComp _ -> True
-          _ -> or (gmapQ go node)
-      | hasNoExpr node = False
-      | otherwise = or (gmapQ go node)
+    -- Reject refutable patterns in do/ApplicativeDo bind statements so that
+    -- monadic pattern failure (patError) is never suppressed by we_checked.
+    -- Single-constructor algebraic data constructors and tuples whose
+    -- subpatterns are irrefutable cannot fail.
+    isSimpleIrrefutablePat :: Pat GhcTc -> Bool
+    isSimpleIrrefutablePat pat = case pat of
+      WildPat {}                       -> True
+      VarPat {}                        -> True
+      LazyPat {}                       -> True
+      ParPat _ p                       -> isSimpleIrrefutablePat (unLoc p)
+      BangPat _ p                      -> isSimpleIrrefutablePat (unLoc p)
+      AsPat _ _ p                      -> isSimpleIrrefutablePat (unLoc p)
+      SigPat _ p _                     -> isSimpleIrrefutablePat (unLoc p)
+      ModifiedPat _ _ p                -> isSimpleIrrefutablePat (unLoc p)
+      TuplePat _ ps _                  -> all (isSimpleIrrefutablePat . unLoc) ps
+      ConPat { pat_con = L _ (RealDataCon dc), pat_args = details }
+        | Just dc' <- tyConSingleDataCon_maybe (dataConTyCon dc)
+        , dc' == dc -> all (isSimpleIrrefutablePat . unLoc) (hsConPatArgs details)
+      XPat (CoPat _ p _)               -> isSimpleIrrefutablePat p
+      XPat (ExpansionPat _ p)          -> isSimpleIrrefutablePat p
+      XPat (NativeExistsPat _ _ _ _ p) -> isSimpleIrrefutablePat p
+      _                                -> False
 
 -- | Simplify non-dependent Core with the simple optimiser while preserving
 -- native dependent and existential expressions unchanged.
@@ -2425,9 +2666,10 @@ desugarBinding pmc_hsc_env tcg_env tb = case tbOuterBind tb of
         coverage = listToMaybe (mapMaybe (incompleteReason . errMsgDiagnostic) all_ms)
     pure $ case mb_res of
       Just core | not has_err ->
-        BindingCore
+        let scan = scanBindForTotality False dflags emptyNameSet outer
+        in BindingCore
           { bc_coverage = coverage
-          , bc_checked  = isNothing coverage && allMatchesChecked dflags outer
+          , bc_checked  = isNothing coverage && not (bs_has_pat_error scan) && bs_all_checked scan
           , bc_pairs    = [ (b, totalitySimpleOpt opts e) | (b, e) <- fromOL core ]
           }
       _ -> BindingCore { bc_coverage = Just UnsupportedBinding, bc_checked = False, bc_pairs = [] }
@@ -2767,7 +3009,7 @@ resolveLocalDictOps is_bad_co is_rule_head ev_env local_dfuns local_dms = go 16 
               | otherwise           = delVarEnv denv b
             body' = go fuel denv' body
         in if isDictTy (idType b)
-             then if not (b `elemVarSet` exprFreeIds body')
+             then if not (varOccursFreeIn b body')
                     then body'
                     else floatDictLet b rhs' body'
              else Let (NonRec b rhs') body'
@@ -2865,76 +3107,16 @@ enableDepMatchPmc = go
       | hasNoExpr node = node
       | otherwise = gmapT go node
 
--- | Does the typechecked binding already contain an explicit call to
--- @patError@ (for example from an open runtime @Type@ case without a
--- catch-all)?
--- See Note [Coverage checking of generated dependent matches].
-hasExplicitPatError :: LHsBind GhcTc -> Bool
-hasExplicitPatError = go
-  where
-    go :: Data a => a -> Bool
-    go node
-      | Just (HsVar _ (L _ v)) <- cast node :: Maybe (HsExpr GhcTc)
-      , v `hasKey` patErrorIdKey = True
-      | hasNoExpr node = False
-      | otherwise = or (gmapQ go node)
-
--- | Did the coverage check verify exhaustiveness on every match of the
--- binding, with no explicit @patError@ call already in the AST?
--- See Note [Advisory totality report] and
--- Note [Coverage checking of generated dependent matches].
-allMatchesChecked :: DynFlags -> LHsBind GhcTc -> Bool
-allMatchesChecked dflags bind = not (hasExplicitPatError bind) && go bind
-  where
-    go :: Data a => a -> Bool
-    go node
-      | Just mg <- cast node :: Maybe (MatchGroup GhcTc (LHsExpr GhcTc)) =
-          groupChecked mg && and (gmapQ go node)
-      | Just mg <- cast node :: Maybe (MatchGroup GhcTc (LHsCmd GhcTc)) =
-          groupChecked mg && and (gmapQ go node)
-      | Just (BindStmt _ pat _) <- cast node :: Maybe (StmtLR GhcTc GhcTc (LHsExpr GhcTc)) =
-          isSimpleIrrefutablePat (unLoc pat) && and (gmapQ go node)
-      | Just (BindStmt _ pat _) <- cast node :: Maybe (StmtLR GhcTc GhcTc (LHsCmd GhcTc)) =
-          isSimpleIrrefutablePat (unLoc pat) && and (gmapQ go node)
-      | Just (ApplicativeArgOne _ pat _ _) <- cast node :: Maybe (ApplicativeArg GhcTc) =
-          isSimpleIrrefutablePat (unLoc pat) && and (gmapQ go node)
-      | hasNoExpr node = True
-      | otherwise = and (gmapQ go node)
-
-    groupChecked :: MatchGroup GhcTc body -> Bool
-    groupChecked (MG { mg_ext = MatchGroupTc { mg_origin = origin }, mg_alts = L _ alts }) =
-      requiresPMC origin && all (exhaustive dflags . m_ctxt . unLoc) alts
-
-    -- Reject refutable patterns in do/ApplicativeDo bind statements so that
-    -- monadic pattern failure (patError) is never suppressed by we_checked.
-    -- Single-constructor algebraic data constructors and tuples whose
-    -- subpatterns are irrefutable cannot fail.
-    isSimpleIrrefutablePat :: Pat GhcTc -> Bool
-    isSimpleIrrefutablePat pat = case pat of
-      WildPat {}                       -> True
-      VarPat {}                        -> True
-      LazyPat {}                       -> True
-      ParPat _ p                       -> isSimpleIrrefutablePat (unLoc p)
-      BangPat _ p                      -> isSimpleIrrefutablePat (unLoc p)
-      AsPat _ _ p                      -> isSimpleIrrefutablePat (unLoc p)
-      SigPat _ p _                     -> isSimpleIrrefutablePat (unLoc p)
-      ModifiedPat _ _ p                -> isSimpleIrrefutablePat (unLoc p)
-      TuplePat _ ps _                  -> all (isSimpleIrrefutablePat . unLoc) ps
-      ConPat { pat_con = L _ (RealDataCon dc), pat_args = details }
-        | Just dc' <- tyConSingleDataCon_maybe (dataConTyCon dc)
-        , dc' == dc -> all (isSimpleIrrefutablePat . unLoc) (hsConPatArgs details)
-      XPat (CoPat _ p _)               -> isSimpleIrrefutablePat p
-      XPat (ExpansionPat _ p)          -> isSimpleIrrefutablePat p
-      XPat (NativeExistsPat _ _ _ _ p) -> isSimpleIrrefutablePat p
-      _                                -> False
-
 -- | Parts of a typechecked binding that contain no source expression. The
--- generic walks stop there, because types and evidence are large.
+-- generic walks stop there, because types, renamed subtrees, and evidence are large.
 hasNoExpr :: Data a => a -> Bool
 hasNoExpr node =
   isJust (cast node :: Maybe Type) || isJust (cast node :: Maybe Coercion)
     || isJust (cast node :: Maybe HsWrapper) || isJust (cast node :: Maybe TcEvBinds)
     || isJust (cast node :: Maybe Var) || isJust (cast node :: Maybe SrcSpan)
+    || isJust (cast node :: Maybe (HsExpr GhcRn)) || isJust (cast node :: Maybe (Pat GhcRn))
+    || isJust (cast node :: Maybe (LHsWcType GhcRn)) || isJust (cast node :: Maybe (LHsSigWcType GhcRn))
+    || isJust (cast node :: Maybe (HsPatSigType GhcRn))
 
 -- | The first source occurrence of a name in a binding.
 occurrenceSpan :: Name -> LHsBind GhcTc -> Maybe SrcSpan
@@ -3703,7 +3885,7 @@ data NodeDef = NodeDef
   { nd_var         :: !Id
   , nd_body        :: !CoreExpr
   , nd_env         :: !WalkEnv
-  , nd_extra       :: ![TotalityReason]
+  , nd_extra       :: ![BadItem]
     -- ^ Reasons that do not come from the walk, such as missing cases
   , nd_extra_assumed :: !TotalityAssumptions
     -- ^ Pragma assumptions from outer casts on the node RHS
@@ -3764,9 +3946,57 @@ data CallSite = CallSite
   , cs_size_edges :: ![((Int, Int), SctRel)]
   }
 
+-- | A lazy obligation recorded during 'walkNode'. Deferred cast checks are
+-- skipped in 'resolveBestReason' as soon as an earlier obligation of rank
+-- @<= 3@ is found, because 'castReason' can only return 'NonPositiveType'
+-- (rank 3).
+data BadItem
+  = BadReason !TotalityReason
+  | BadCast !Coercion
+
+-- | Select the earliest obligation with minimal 'reasonRank', matching
+-- @minimumBy (comparing reasonRank)@ while avoiding redundant coercion checks
+-- once a reason of rank @<= 3@ is already present.
+resolveBestReason :: ClassifyCtx -> [BadItem] -> Maybe TotalityReason
+resolveBestReason ctx = go Nothing
+  where
+    go best [] = best
+    go best (BadReason r : rest) = case best of
+      Just b | reasonRank r >= reasonRank b -> go best rest
+      _                                     -> go (Just r) rest
+    go best (BadCast co : rest) = case best of
+      Just b | reasonRank b <= 3 -> go best rest
+      _ -> case castReason ctx co of
+        Just r  -> go (Just r) rest
+        Nothing -> go best rest
+
+-- | Short-circuiting test for whether @target@ occurs free as a value variable
+-- in @expr@, avoiding building a full 'VarSet' for large nested @let@ bodies.
+varOccursFreeIn :: Id -> CoreExpr -> Bool
+varOccursFreeIn target = go
+  where
+    go (Var v)           = v == target
+    go (Lit _)           = False
+    go (Type _)          = False
+    go (Coercion _)      = False
+    go (App f a)         = go f || go a
+    go (Lam b body)      = b /= target && go body
+    go (Let (NonRec b r) body) = go r || (b /= target && go body)
+    go (Let (Rec prs) body)
+      | any ((== target) . fst) prs = False
+      | otherwise                   = any (go . snd) prs || go body
+    go (Case scrut b _ alts) =
+      go scrut || (b /= target && any goAlt alts)
+    go (Cast e _)        = go e
+    go (Tick _ e)        = go e
+    go (Pack _ _ e)      = go e
+    go (Unpack _ x p b)  = go p || (x /= target && go b)
+
+    goAlt (Alt _ bs rhs) = notElem target bs && go rhs
+
 -- | What the walk of a node finds.
 data WalkOut = WalkOut
-  { wo_bad        :: [TotalityReason]
+  { wo_bad        :: [BadItem]
   , wo_assumed    :: !TotalityAssumptions
   , wo_boot       :: [Name]
   , wo_prov       :: !TotalityProvenance
@@ -3790,7 +4020,10 @@ instance Monoid WalkOut where
   mempty = WalkOut [] emptyTotalityAssumptions [] CoreTotalityProv False [] [] [] []
 
 bad :: TotalityReason -> WalkOut
-bad r = mempty { wo_bad = [r] }
+bad r = mempty { wo_bad = [BadReason r] }
+
+badCast :: Coercion -> WalkOut
+badCast co = mempty { wo_bad = [BadCast co] }
 
 assumed :: TotalityAssumptions -> WalkOut
 assumed ta = mempty { wo_assumed = ta }
@@ -4014,10 +4247,10 @@ analyseUnit ctx status_env dfun_summaries members =
               , we_size_params = ownSizeParams bndrs
               , we_size_givens = sizeGivensOfIds own
               }
-          , nd_extra = [ r | (tb, bc') <- members, tbName tb == idName b, Just r <- [bc_coverage bc'] ]
-                       ++ [ UncheckedLargeElim | isLargeElim (idType b), not (cc_certified ctx (idName b)) ]
-                       ++ [ RuleHead | idName b `elemNameSet` cc_rule_heads ctx || cc_rewritten ctx b ]
-                       ++ mapMaybe (castReason ctx) rhs_cos
+          , nd_extra = [ BadReason r | (tb, bc') <- members, tbName tb == idName b, Just r <- [bc_coverage bc'] ]
+                       ++ [ BadReason UncheckedLargeElim | isLargeElim (idType b), not (cc_certified ctx (idName b)) ]
+                       ++ [ BadReason RuleHead | idName b `elemNameSet` cc_rule_heads ctx || cc_rewritten ctx b ]
+                       ++ map BadCast rhs_cos
           , nd_extra_assumed = case concatMap (cc_cast_assumed_trusted ctx) rhs_cos of
               [] -> emptyTotalityAssumptions
               ns -> trustedAssumptions ns
@@ -4062,11 +4295,9 @@ analyseUnit ctx status_env dfun_summaries members =
             , Just r  <- [statusReason st] ]
           own (d, out)
             | any isLargeElimReason (nd_extra d) = Just UncheckedLargeElim
-            | otherwise = firstReason (nd_extra d ++ wo_bad out ++ callee_bad out)
-          firstReason [] = Nothing
-          firstReason rs = Just (List.minimumBy (comparing reasonRank) rs)
-          isLargeElimReason UncheckedLargeElim = True
-          isLargeElimReason _                  = False
+            | otherwise = resolveBestReason ctx (nd_extra d ++ wo_bad out ++ map BadReason (callee_bad out))
+          isLargeElimReason (BadReason UncheckedLargeElim) = True
+          isLargeElimReason _                              = False
           owns = [ (d, r) | m@(d, _) <- ms, isNothing (nd_trusted_by d), Just r <- [own m] ]
           all_asserted = all (\m -> isJust (nd_asserted_by (fst m)) || isJust (nd_trusted_by (fst m))) ms
           scc_assumed =
@@ -4560,8 +4791,7 @@ walkNodeWithUsage ctx status_env dfun_summaries top_shapes mb_usage def = case m
         walkExpr env pkg `andOut` walkExpr (aliasTo env x pkg (forget [x] env)) body
 
     castOut co =
-      maybe mempty bad (castReason ctx co)
-        `andOut` assumedTrusted (cc_cast_assumed_trusted ctx co)
+      badCast co `andOut` assumedTrusted (cc_cast_assumed_trusted ctx co)
 
     hasUntrustedRule v =
       idName v `elemNameSet` cc_rule_heads ctx || cc_rewritten ctx v
@@ -5197,8 +5427,8 @@ walkNodeWithUsage ctx status_env dfun_summaries top_shapes mb_usage def = case m
               env' = env { we_nodes = extendVarEnv (we_nodes env) b shape }
           in mempty { wo_defs = [d] } `andOut` walkExpr (withNode (forget [b] env') (b, shape)) body
       | isDictTy (idType b)
-      , b `elemVarSet` exprFreeIds body
-      , resolveTrackedDict 16 env rhs =
+      , resolveTrackedDict 16 env rhs
+      , varOccursFreeIn b body =
           let env' = (aliasTo env b rhs (forget [b] env))
                        { we_dict_exprs = extendVarEnv (we_dict_exprs env) b rhs }
           in walkExpr env' body
@@ -5244,7 +5474,7 @@ walkNodeWithUsage ctx status_env dfun_summaries top_shapes mb_usage def = case m
                       , we_size_params = we_size_params outer ++ own_szs
                       , we_size_givens = sizeGivensOfIdsLocal own ++ we_size_givens outer }
       in (shape, NodeDef { nd_var = b, nd_body = inner, nd_env = env
-                         , nd_extra = mapMaybe (castReason ctx) rhs_cos
+                         , nd_extra = map BadCast rhs_cos
                          , nd_extra_assumed = case concatMap (cc_cast_assumed_trusted ctx) rhs_cos of
                              [] -> emptyTotalityAssumptions
                              ns -> trustedAssumptions ns
@@ -6276,19 +6506,28 @@ mkCastReason fam_cache fam_envs non_pos universe = checkCo
 
     computeRisky tc
       | isAlgDataTyCon tc = non_pos tc
-      | isOpenFamilyTyCon tc || isTypeSynonymTyCon tc = True
+      | isOpenFamilyTyCon tc = True
+      | isTypeSynonymTyCon tc = case synTyConRhs_maybe tc of
+          Just rhs ->
+            let rhs' = expandTypeSynonyms rhs
+            in any computeRisky (nonDetEltsUniqSet (tyConsOfType rhs'))
+          Nothing  -> True
       | isFamilyTyCon tc =
           any (\t -> non_pos t || isOpenFamilyTyCon t)
               (nonDetEltsUniqSet (fam_cache tc))
       | otherwise = False
 
     badInType ty =
-      let ty' = expandTypeSynonyms ty
-          raw = nonDetEltsUniqSet (tyConsOfType ty')
-      in if not (any isRisky raw)
+      let raw0 = nonDetEltsUniqSet (tyConsOfType ty)
+      in if not (any isRisky raw0)
            then Nothing
-           else listToMaybe [ NonPositiveType (tyConName tc)
-                            | tc <- reachableTyConsWith fam_cache fam_envs ty', non_pos tc ]
+           else
+             let ty' = expandTypeSynonyms ty
+                 raw = nonDetEltsUniqSet (tyConsOfType ty')
+             in if not (any isRisky raw)
+                  then Nothing
+                  else listToMaybe [ NonPositiveType (tyConName tc)
+                                   | tc <- reachableTyConsWith fam_cache fam_envs ty', non_pos tc ]
 
     badInCo co =
       let raw = nonDetEltsUniqSet (tyConsOfType (CoercionTy co))
@@ -6297,9 +6536,10 @@ mkCastReason fam_cache fam_envs non_pos universe = checkCo
            else listToMaybe [ NonPositiveType (tyConName tc)
                             | tc <- reachableFromTyConsWith fam_cache fam_envs raw, non_pos tc ]
 
+    checkCo (Refl ty)          = badInType ty
+    checkCo (GRefl _ ty MRefl) = badInType ty
     checkCo co =
-      let l = coercionLKind co
-          r = coercionRKind co
+      let Pair l r = coercionKind co
       in case badInType l of
            Just rsn -> Just rsn
            Nothing
@@ -6336,9 +6576,10 @@ mkCastAssumedTrusted fam_cache fam_envs assumed_deps universe
            then []
            else concatMap assumed_deps (reachableFromTyConsWith fam_cache fam_envs raw)
 
+    checkCo (Refl ty)          = inType ty
+    checkCo (GRefl _ ty MRefl) = inType ty
     checkCo co =
-      let l = coercionLKind co
-          r = coercionRKind co
+      let Pair l r = coercionKind co
           ns = inType l ++ (if l `eqType` r then [] else inType r) ++ inCo co
       in if null ns then [] else nubSortNames ns
 
@@ -6365,29 +6606,34 @@ isEqualityEvidence ty = case classifyPredType ty of
   ClassPred cls _ -> isEqualityClass cls
   _               -> False
 
--- | The TyCons whose positivity a binding's Core can need.
-coreTyCons :: CoreExpr -> [TyCon]
-coreTyCons expr = case expr of
-  Var v | Just dc <- isDataConWorkId_maybe v -> [dataConTyCon dc]
-        | Just dc <- isDataConWrapId_maybe v -> [dataConTyCon dc]
-        | otherwise -> []
-  Lit _ -> []
-  App f a -> coreTyCons f ++ coreTyCons a
-  Lam _ b -> coreTyCons b
-  Let (NonRec _ r) b -> coreTyCons r ++ coreTyCons b
-  Let (Rec ps) b -> concatMap (coreTyCons . snd) ps ++ coreTyCons b
-  Case s _ _ alts -> coreTyCons s ++ concat [ altTcs con ++ coreTyCons r | Alt con _ r <- alts ]
-  Cast e co -> coreTyCons e ++ rawCoTyCons co
-  Tick _ e -> coreTyCons e
-  Type _ -> []
-  Coercion co -> rawCoTyCons co
-  Pack _ _ e -> coreTyCons e
-  Unpack _ _ p b -> coreTyCons p ++ coreTyCons b
+-- | Accumulate the 'TyCon's whose positivity a binding's Core can need into a
+-- deduplicated set.
+coreTyConsInto :: UniqSet TyCon -> CoreExpr -> UniqSet TyCon
+coreTyConsInto !acc expr = case expr of
+  Var v | Just dc <- isDataConWorkId_maybe v -> addOneToUniqSet acc (dataConTyCon dc)
+        | Just dc <- isDataConWrapId_maybe v -> addOneToUniqSet acc (dataConTyCon dc)
+        | otherwise -> acc
+  Lit _ -> acc
+  App f a -> coreTyConsInto (coreTyConsInto acc f) a
+  Lam _ b -> coreTyConsInto acc b
+  Let (NonRec _ r) b -> coreTyConsInto (coreTyConsInto acc r) b
+  Let (Rec ps) b -> coreTyConsInto (foldl' (\a (_, r) -> coreTyConsInto a r) acc ps) b
+  Case s _ _ alts ->
+    foldl' (\a (Alt con _ r) -> coreTyConsInto (addAltTc a con) r) (coreTyConsInto acc s) alts
+  Cast e co -> addCoTyCons (coreTyConsInto acc e) co
+  Tick _ e -> coreTyConsInto acc e
+  Type _ -> acc
+  Coercion co -> addCoTyCons acc co
+  Pack _ _ e -> coreTyConsInto acc e
+  Unpack _ _ p b -> coreTyConsInto (coreTyConsInto acc p) b
   where
-    altTcs (DataAlt dc) = [dataConTyCon dc]
-    altTcs _            = []
-    rawCoTyCons co =
-      nonDetEltsUniqSet (tyConsOfTypes [coercionLKind co, coercionRKind co, CoercionTy co])
+    addAltTc !a (DataAlt dc) = addOneToUniqSet a (dataConTyCon dc)
+    addAltTc !a _            = a
+    addCoTyCons !a (Refl ty)          = a `unionUniqSets` tyConsOfType ty
+    addCoTyCons !a (GRefl _ ty MRefl) = a `unionUniqSets` tyConsOfType ty
+    addCoTyCons !a co =
+      let Pair l r = coercionKind co
+      in a `unionUniqSets` tyConsOfTypes [l, r, CoercionTy co]
 
 {- Note [Positivity through type families and indices]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~

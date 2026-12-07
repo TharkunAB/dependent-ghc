@@ -11,7 +11,13 @@
 -- And, as we have the info in hand, we may convert some lets to
 -- let-no-escapes.
 
-module GHC.CoreToStg ( CoreToStgOpts (..), coreToStg ) where
+module GHC.CoreToStg
+  ( CoreToStgOpts (..)
+  , coreToStg
+  , erasedTotalProofCon_maybe
+  , isSaturatedZeroPayloadProofExpr
+  , zeroPayloadProofConOfType
+  ) where
 
 import GHC.Prelude
 
@@ -728,7 +734,7 @@ coreToStgApp fun core_args app_ticks res_ty
                                    rest_binds) }
 
              | otherwise -> do { erase_proofs <- getEraseTotalProofs
-                               ; case (if erase_proofs then erasedTotalProofCon_maybe f core_args res_ty else Nothing) of
+                               ; case (if erase_proofs then erasedTotalProofCon_maybe emptyVarSet f core_args res_ty else Nothing) of
                                    Just dc ->
                                      -- See Note [Erasing proven-total zero-payload proofs]
                                      let con_args = replicate (dataConRepArity dc) (StgVarArg coercionTokenId)
@@ -1367,12 +1373,16 @@ finite values: a partial spine such as @S (throw e)@ is already in WHNF, so
 erasing a recursive proof call on it skips forcing the tail exception. Pass
 -fno-erase-total-proofs when exact partial-spine strictness must match -O0.
 
-Why erasure happens in CoreToStg:
-Core Lint runs before CoreToStg and checks every coercion witness bound by a
-proof match such as @case plusZeroR n of { Refl co -> v `cast` ... }@.
-CoreToStg drops coercions from 'Cast' nodes and replaces coercion arguments
-with 'coercionTokenId'. Erasing the call here keeps Core Lint intact and
-removes the runtime proof recursion before STG Lint, Unarise, and Cmm.
+Why erasure runs in both Core and CoreToStg:
+Under -ferase-total-proofs, 'CoreDoEraseTotalProofs' in GHC.Core.Opt.Pipeline
+erases non-self proven-total zero-payload proof calls early in Core (using
+'UnivCo (PluginProv "erase-total-proof")' witnesses that preserve Core Lint
+and allow the Simplifier, Demand Analysis, and Worker/Wrapper to drop dead
+proof scaffolding and dead index computations). Self-recursive calls inside a
+proof function's own 'Rec' SCC stay intact in Core so '-fno-erase-total-proofs'
+importers still observe exact partial-spine strictness. CoreToStg keeps the
+same erasure logic as a late backstop for proof calls exposed after Core
+optimisation and for self-calls inside proof definitions.
 
 Soundness invariants:
 1. Machine-verified or plugin-certified totality only:
@@ -1430,7 +1440,7 @@ isErasedTotalProofCase scrut bndr [Alt con bndrs rhs]
   | isDeadBinder bndr
   , alt_ok
   , Just (f, args) <- peelScrut scrut
-  , Just dc <- erasedTotalProofCon_maybe f args (idType bndr)
+  , Just dc <- erasedTotalProofCon_maybe emptyVarSet f args (idType bndr)
   , case con of
       DataAlt alt_dc -> dc == alt_dc
       DEFAULT        -> True
@@ -1456,9 +1466,11 @@ isErasedTotalProofCase _ _ _ = Nothing
 
 -- | Return the unique zero-payload constructor @dc@ when @f core_args@ is a
 -- saturated, erasable call to a proven-total proof function.
+-- @known_proofs@ lists local binders already bound to saturated zero-payload
+-- proof constructors.
 -- See Note [Erasing proven-total zero-payload proofs].
-erasedTotalProofCon_maybe :: Id -> [CoreArg] -> Type -> Maybe DataCon
-erasedTotalProofCon_maybe f core_args res_ty
+erasedTotalProofCon_maybe :: VarSet -> Id -> [CoreArg] -> Type -> Maybe DataCon
+erasedTotalProofCon_maybe known_proofs f core_args res_ty
   | TotalityFun (VerdictTotal _) <- totalityInfo (idInfo f)
   , not (isDeadEndId f)
   , Just (poly_tvs, arg_tys, fun_res_ty) <- splitTotalFunSig (idType f)
@@ -1466,11 +1478,61 @@ erasedTotalProofCon_maybe f core_args res_ty
   , val_args `equalLength` arg_tys
   , Just dc <- zeroPayloadProofConOfType fun_res_ty
   , zeroPayloadProofConOfType res_ty == Just dc
-  , all (isHereditarilyInhabitedArgTy poly_tvs) arg_tys
+  , and (zipWith (erasableTotalArg poly_tvs) arg_tys val_args)
   , not (any argIsBottom val_args)
   = Just dc
   | otherwise
   = Nothing
+  where
+    -- An argument is erasable if its type is hereditarily inhabited, or if it
+    -- is a zero-payload proof type whose actual call-site argument is already
+    -- a saturated WHNF constructor application carrying real coercion witnesses
+    -- (for example @Refl \@... \@co@), or a local binder in @known_proofs@
+    -- bound to such a constructor. This lets total proof combinators such as
+    -- @sym@, @trans@, @cong@, and @compareNatTrans@ erase once their proof
+    -- inputs are concrete witnesses, while still rejecting @undefined@ or
+    -- arbitrary proof variables.
+    erasableTotalArg poly_tvs arg_ty val_arg
+      = isHereditarilyInhabitedArgTy poly_tvs arg_ty
+        || isSaturatedZeroPayloadProofArg arg_ty val_arg
+
+    isSaturatedZeroPayloadProofArg arg_ty val_arg
+      | Just arg_dc <- zeroPayloadProofConOfType arg_ty
+      , Just (Var v, con_args) <- peelNonCodeProof val_arg
+      = (null con_args && v `elemVarSet` known_proofs)
+        || isSaturatedProofWorkApp arg_dc v con_args
+      | otherwise = False
+
+-- | Return True if @expr@ is a saturated WHNF constructor application of a
+-- non-family zero-payload proof constructor carrying coercion witnesses and no
+-- code ticks.
+isSaturatedZeroPayloadProofExpr :: CoreExpr -> Bool
+isSaturatedZeroPayloadProofExpr expr
+  | Just (Var con_id, con_args) <- peelNonCodeProof expr
+  , Just arg_dc <- isDataConWorkId_maybe con_id
+  , not (isFamilyTyCon (dataConTyCon arg_dc))
+  , isZeroPayloadProofDataCon arg_dc
+  = isSaturatedProofWorkApp arg_dc con_id con_args
+  | otherwise = False
+
+isSaturatedProofWorkApp :: DataCon -> Id -> [CoreArg] -> Bool
+isSaturatedProofWorkApp arg_dc con_id con_args
+  = isDataConWorkId_maybe con_id == Just arg_dc
+    && null (dataConExTyCoVars arg_dc)
+    && filter isTypeArg con_args `equalLength` dataConUnivTyVars arg_dc
+    && let rep_args = filter (not . isTypeArg) con_args
+       in rep_args `equalLength` dataConRepArgTys arg_dc
+          && all isCoercionArg rep_args
+  where
+    isCoercionArg (Coercion _) = True
+    isCoercionArg _            = False
+
+peelNonCodeProof :: CoreExpr -> Maybe (CoreExpr, [CoreArg])
+peelNonCodeProof (Tick t e)
+  | not (tickishIsCode t) = peelNonCodeProof e
+  | otherwise             = Nothing
+peelNonCodeProof (Pack _ _ e) = peelNonCodeProof e
+peelNonCodeProof e            = Just (collectArgs e)
 
 -- | Split a function type into its universally quantified lifted type
 -- variables, its visible value argument types, and its result type.
