@@ -1088,3 +1088,6 @@ test('DependentUnsafeClosedWarn',
 test('TotalityKindHoldsTypesParam',
      [only_ways(['normal'])],
      compile, ['-O0 -Wnon-positive-datatypes -Werror=non-positive-datatypes -dcore-lint'])
+test('DepFunClosedFamilyCapture',
+     normal,
+     compile, ['-O0 -dcore-lint -dstg-lint -dcmm-lint'])
