@@ -842,20 +842,23 @@ implemented in the `seqId` case of `ds_app_var`:
 
 (SEQ3) (as described in #2409)
 
-(SEQ4) A native index must keep its outer identity when the second operand
-    contains native syntax. For example, suppose ys :: Vec Int ('S k).
-    Reusing k as the case binder for k `seq` vecList @('S k) ys introduces
+(SEQ4) A retained binder must keep its outer identity when the second operand
+    contains native syntax or a surrounding type mentions that binder. For
+    example, suppose ys :: Vec Int ('S k) or f :: foreach (x :: Word) -> cmp x x :~: EQ.
+    Reusing the forced variable as the case binder for `x \`seq\` rhs` introduces
     a shadowing binder. Capture-avoiding substitution then clones this binder
-    and changes the explicit type argument. The captured ys still has its
-    original type, which mentions the outer k. These types no longer match.
+    and rewrites the type inside the alternative, while the outer case result
+    type or captured value still mentions the original binder. These types no
+    longer match.
 
-    Use an unused case binder on this path. Keep references to the outer k
-    in both the explicit type argument and the captured value's type.
-    Apply the same restriction to an opaque call head f in a type f n.
-    This changes neither evaluation of the first operand nor its order.
+    Use an unused case binder on this path when the variable is in
+    'dsl_runtime_indices', appears free in the result type, or is an eligible
+    native opaque value or call head and the second operand contains native
+    syntax. This changes neither evaluation of the first operand nor its order.
     The scanner checks the expression. It does not inspect unfolding or
     rule metadata.
-    See Note [Source opaque call refinement] in GHC.Tc.Gen.Match.
+    See Note [Forcing a runtime index] in GHC.HsToCore.Utils and
+    Note [Source opaque call refinement] in GHC.Tc.Gen.Match.
 
     The isInternalName ensures that we don't turn
             True `seq` e
@@ -994,16 +997,21 @@ ds_app_var (L loc fun_id) hs_args core_args
   -- Deal with `seq`
   -- See Note [Desugaring seq]
   | fun_id `hasKey` seqIdKey
-  , Type _r : Type ty1 : Type _ty2 : arg1 : arg2 : rest_args <- core_args
-  , let case_bndr = case arg1 of
-          Var v1  -- Special case for Var: (SEQ2)
-            | isInternalName (idName v1) -- Extra test for isInternalName: (SEQ3)
-            , not ((isNativeIndexId v1 || isNativeIndexFunctionId v1)
-                   && hasNativeDependentExprRhs arg2) -- (SEQ4)
-            -> mkCaseBndrFromLetBndr v1
-               -- mkCaseBndrFromLetBndr: see Note [Core binder IdInfo invariants]
-          _ -> mkWildValBinder ManyTy ty1
-  = return (mkDefaultCase arg1 case_bndr arg2 `mkCoreApps` rest_args)
+  , Type _r : Type ty1 : Type ty2 : arg1 : arg2 : rest_args <- core_args
+  = do { indices <- getRuntimeIndices
+       ; let case_bndr = case arg1 of
+               Var v1  -- Special case for Var: (SEQ2)
+                 | isInternalName (idName v1) -- Extra test for isInternalName: (SEQ3)
+                 , not (v1 `elemVarSet` indices
+                        || v1 `elemVarSet` tyCoVarsOfType ty2
+                        || ((isNativeIndexId v1
+                             || isNativeIndexFunctionId v1
+                             || isNativeOpaqueValueId v1)
+                            && hasNativeDependentExprRhs arg2)) -- (SEQ4)
+                 -> mkCaseBndrFromLetBndr v1
+                    -- mkCaseBndrFromLetBndr: see Note [Core binder IdInfo invariants]
+               _ -> mkWildValBinder ManyTy ty1
+       ; return (mkDefaultCase arg1 case_bndr arg2 `mkCoreApps` rest_args) }
 
   -----------------------
   -- Desugar away the magic 'box'/'unbox' Ids.

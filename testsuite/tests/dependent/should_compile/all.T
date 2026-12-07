@@ -1091,3 +1091,6 @@ test('TotalityKindHoldsTypesParam',
 test('DepFunClosedFamilyCapture',
      normal,
      compile, ['-O0 -dcore-lint -dstg-lint -dcmm-lint'])
+test('SeqOpaqueRetainedBinder',
+     normal,
+     compile, ['-O0 -dcore-lint -dstg-lint -dcmm-lint'])
