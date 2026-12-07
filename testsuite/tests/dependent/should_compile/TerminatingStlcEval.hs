@@ -85,3 +85,7 @@ appStep _ e1' e2 Refl = Stepped (App e1' e2) Refl
 betaStep :: forall arg res. foreach (body :: Expr [arg] res) -> foreach (e2 :: Expr [] arg)
          -> eval (App (Lam body) e2) :~: eval (substE LZ e2 body)
 betaStep _ _ = Refl
+
+betaStepResult :: forall arg res. foreach (body :: Expr [arg] res) -> foreach (e2 :: Expr [] arg)
+               -> StepResult (App (Lam body) e2)
+betaStepResult body e2 = Stepped (substE LZ e2 body) Refl

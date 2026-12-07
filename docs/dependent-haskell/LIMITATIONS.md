@@ -394,11 +394,6 @@ decisions. Entry E3 there (syntactic unification) also has status Partial.
 ## L13. Pattern matching on retained values
 
 - **Limit:**
-  - A `case` on a `foreach` value does not give the branch the equality
-    `t ~ 'C fields`. So a law over
-    `Con :: foreach (k :: Nat) -> Args (arity k) n -> Tm n`, such as
-    `sizeTm (shiftTm t) :~: sizeTm t`, does not type-check
-    (`RetainedConstructorCoverage`).
   - A literal or constructor pattern on an opaque retained field, such as a
     retained `Int`, is rejected.
   - Some equation shapes need a variable or a wildcard for a retained
@@ -406,22 +401,6 @@ decisions. Entry E3 there (syntactic unification) also has status Partial.
     when later value patterns follow (`RetainedContextPattern`). A result
     that needs a wrapper after the patterns is rejected
     (`RetainedResultWrapper`; not currently reproduced).
-  - An expression signature inside a dependent case branch does not see the
-    refinement of the scrutinee that it names. The same claim in the
-    signature of a helper works. For example:
-
-    ```haskell
-    isZ :: Nat -> Bool
-    annotated :: foreach (t :: Nat) -> Bool
-    annotated t = case t of
-      Z -> case (Refl :: isZ t :~: True) of Refl -> True   -- GHC-83865
-      S _ -> True
-
-    need :: foreach (t :: Nat) -> isZ t :~: True -> Bool
-    need _ Refl = True
-    helper :: foreach (t :: Nat) -> Bool
-    helper t = case t of { Z -> need t Refl; S _ -> True }  -- accepted
-    ```
   - Nested patterns on a retained field together with a later linear
     argument are rejected (test `NativeNestedRetainedLinearFail`).
   - A type-level `case` cannot match a nested pattern on a constructor with
@@ -437,15 +416,22 @@ decisions. Entry E3 there (syntactic unification) also has status Partial.
   (type `case`) and `GHC.Tc.Gen.Expr` (record update).
 - **Workaround:** bind a retained field with a variable, and match the
   remaining arguments inside the constructor branch.
-- **Resolved shapes:** Multi-equation retained matches over indexed GADTs,
-  matches split across interior constraints (`RetainedInteriorConstraintMatch`),
-  leading required `forall` binders before `foreach` matches
-  (`RetainedLeadingReqForAllMatch`), retained constructor domains refined
-  under Givens and type families (`RetainedGadtCastConArg`), nested retained
-  constructor arguments (`NestedConRetainedArg`), and rule-checked
-  `GHC.Internal.Base.build` list literals inside indexed-GADT functions at
-  `-O1`/`-O2` (`GadtListLitO1Cert`) are implemented.
+- **Resolved shapes:** Dependent `case` and equation refinement on promotable
+  retained constructors giving `t ~ 'C fields` (`RetainedCaseRefine`,
+  `RetainedRefineTotal`, `RetainedSortedRefine`), inline expression and `let`
+  type annotations naming a dependent `case` scrutinee (`CaseBranchTypeAnn`,
+  `CaseBranchTypeAnnO2`, `CaseBranchTypeAnnFail`), multi-equation retained
+  matches over indexed GADTs, matches split across interior constraints
+  (`RetainedInteriorConstraintMatch`), leading required `forall` binders
+  before `foreach` matches (`RetainedLeadingReqForAllMatch`), retained
+  constructor domains refined under Givens and type families
+  (`RetainedGadtCastConArg`), nested retained constructor arguments
+  (`NestedConRetainedArg`), and rule-checked `GHC.Internal.Base.build` list
+  literals inside indexed-GADT functions at `-O1`/`-O2` (`GadtListLitO1Cert`)
+  are implemented.
 - **Status:** Open (remaining shapes above).
+
+## L14. Calls in types that do not reduce
 
 - **Limit:** these functions compile, but their calls stay opaque in types:
   - a match on a field whose index is computed, for example
@@ -534,39 +520,21 @@ decisions. Entry E3 there (syntactic unification) also has status Partial.
   argument. Under `Strict`, an immediate lambda application cannot be a
   retained argument. A function-valued retained argument must be an
   unrestricted local function or a named unary function with checked
-  equations.
-  A constructor application is rejected as a retained argument when the
-  result type mentions the argument (GHC-83605, "GHC cannot use this
-  expression as a retained index"). The constructor can have a retained
-  field or be an ordinary constructor of an unindexed type. For example:
-
-  ```haskell
-  data R where
-    Leaf :: R
-    Node :: foreach (k :: Nat) -> R -> R
-
-  law :: foreach (t :: R) -> isLeaf t :~: isLeaf t
-  law _ = Refl
-
-  bad  :: isLeaf (Node Z Leaf) :~: isLeaf (Node Z Leaf)
-  bad  = law (Node Z Leaf)      -- rejected
-  bad2 :: isLeaf Leaf :~: isLeaf Leaf
-  bad2 = law (Leaf :: R)        -- rejected
-  ```
-
-  The call `ignore (Node Z Leaf)` is accepted when the result type does not
-  mention the argument. An ordinary constructor of a type with an index,
-  such as `law2 Leaf2` with `Leaf2 :: R2 n`, is accepted.
-
-  A call of an ordinary function is rejected as a retained argument in the
-  step function of a typed lambda calculus. The beta clause `Stepped (substE LZ e2 body) Refl` fails
-  (GHC-83605, "GHC cannot use this expression as a retained index"). With
-  `let e' = substE LZ e2 body`, the solver does not refine `eval` through
-  the dependent case (GHC-05617). The test `TerminatingStlcEval` covers
-  only the three clauses without the beta step.
-- **Workaround:** in a module, bind the index with `let m = S Z in f m ...`.
-  This also fails in GHCi (GHC-83865). Write the index inline in GHCi.
-- **Status:** Open.
+  equations. Binding an intermediate ordinary call with
+  `let e' = substE LZ e2 body` does not carry the `let`-equality into a
+  dependent `case` refinement (`GHC-83865`).
+- **Resolved shapes:** Saturated applications of promotable retained
+  constructors and ordinary constructors of unindexed types (such as
+  `law (Node Z Leaf)` and `law (Leaf :: R)`), indexed retained constructors
+  with post-field equality telescopes or computed result indices
+  (`RetainedConArg`, `RetainedSortedConArg`, `RetainedSortedConArgRun`), and
+  direct checked-function calls such as the beta clause
+  `Stepped (substE LZ e2 body) Refl` (`TerminatingStlcEval`) are accepted as
+  retained arguments.
+- **Workaround:** write the retained call directly instead of binding it
+  through an intermediate `let`, or bind the index in a module when GHCi
+  rejects a prior-command binding.
+- **Status:** Open (remaining shapes above).
 
 ## L17. Compiler options and backends
 
@@ -657,11 +625,12 @@ decisions. Entry E3 there (syntactic unification) also has status Partial.
   where a bullet says otherwise). The limits C1, C10 and C11 are design
   items. The others are open for a fix.
 - **C1. An open type family in a field (design item).** An application of
-  an open family, or of a closed family without equations, counts as an
-  occurrence of every type constructor. The reason is sound: another module
-  can add a `type instance` that gives a negative occurrence. It also holds
-  behind a container at an existential variable. The users guide documents
-  the rule under `-Wnon-positive-datatypes`.
+  an open family, an abstract `.hs-boot` closed family, or a withheld
+  imported source or uninterpreted table counts as an occurrence of every
+  type constructor. The reason is sound: another module can add a
+  `type instance` or hold hidden equations that give a negative occurrence.
+  It also holds behind a container at an existential variable. The users
+  guide documents the rule under `-Wnon-positive-datatypes`.
 
   ```haskell
   type family MorEq (a :: Type) (f :: a) (g :: a) :: Type
@@ -674,48 +643,38 @@ decisions. Entry E3 there (syntactic unification) also has status Partial.
   `datatype InitialMor: non-positive`. The same container at universal
   parameters is accepted.
 - **C2. An existential of a kind that can hold types, in an index-only
-  position.** A field is rejected when it applies a kind-polymorphic
-  existential variable to an argument that carries another such variable,
-  or when it uses a promoted constructor of such variables. This holds also
-  when the position cannot hold a value.
-
-  ```haskell
-  data Assoc a where
-    MkAssoc :: forall a (op :: a -> a -> a). (foreach (x :: a) -> op (op x x) x :~: x) -> Assoc a
-  data PairView (u :: Type) (v :: Type) (p :: (u, v)) where
-    MkPairView :: forall {u :: Type} {v :: Type} {p :: (u, v)} (x :: u) (y :: v).
-                  (p :~: '(x, y)) -> PairView u v p
-  ```
-
-  Verdict: `datatype Assoc: non-positive` and `datatype PairView:
-  non-positive`. The same types with a single application `op x x`, or
-  with elements of a data kind such as `Bool`, are accepted.
+  position (resolved).** Promoted data constructors in strictly positive
+  index positions (such as `PairView` and `Sorted`) are traversed
+  structurally (`TotalityPromotedConPos`), and sealed equational-law
+  existentials that never appear in `eq_spec`, `theta`, value-holding
+  fields, or equalities naming universal parameters or concrete type
+  constructors (such as `Assoc`, `SemigroupBundle`, `MonoidBundle`, and
+  `SemiringBundle`) are accepted (`TotalitySealedLawPos`,
+  `TotalitySealedLawPosO2`). Higher-kinded existential self-application
+  encodings exposed through `eq_spec`, universal parameters, transitive
+  existential chains, value-holding containers, or negative recursive
+  container instantiations stay rejected (`TotalityPositivityIndexFail`,
+  `TotalitySealedLawPosFail`).
 - **C3. An indexed type with an existential index in the recursive
-  occurrence and a parameter left of an arrow.**
-
-  ```haskell
-  data HC a b where
-    HCFn       :: (a -> b) -> HC a b
-    HCMapMaybe :: HC a b -> HC (Maybe a) (Maybe b)
-  ```
-
-  Verdict: `datatype HC: non-positive`. The type is strictly positive,
-  because `HC` never occurs left of an arrow. Without `HCFn` it is
-  accepted.
-- **C4. The type-level form of `absurd` in a closed family.** A family
-  without equations counts as opaque, also when its argument kind is empty.
-
-  ```haskell
-  type family Ev (s :: Sel) (x :: Type) (v :: Void) :: Type where
-    Ev 'SelVoid x v = absurd v
-    Ev 'SelId   x v = x
-  data UsesEv s (v :: Void) where
-    MkUsesEv :: (Ev s Int v :~: Ev s Bool v) -> UsesEv s v
-  ```
-
-  Verdict: `datatype UsesEv: non-positive`. The same family without the
-  `absurd` equation is accepted. So is a variant whose equation calls a
-  total function `constV :: a -> Void -> a`.
+  occurrence and a parameter left of an arrow (resolved).** A recursive
+  constructor field may pass a family-free, first-order generative strict
+  subterm of the constructor's GADT `eq_spec` right-hand side into a
+  parameter that occurs negatively in another constructor (such as `HC`
+  with `HCFn` and `HCMapMaybe`), because nominal equality decomposes
+  generative constructors injectively and strictly bounds the type depth
+  (`TotalityIndexedRecPos`, `TotalityIndexedRecPosO2`). Direct negative
+  recursion, equality-linked existentials, higher-kinded existential growth,
+  type-family erasure, unbounded existentials, and negative recursive
+  container instantiations stay rejected (`TotalityIndexedRecPosFail`).
+- **C4. The type-level form of `absurd` in a closed family (resolved).**
+  Equationless user closed type families, non-withheld uninterpreted term
+  families (such as `Data.Void.absurd`), and local empty-equation certified
+  source tables (such as a local `myAbsurd :: Empty -> a`) are no longer
+  treated as opaque (`TotalityEmptyFamilyPos`). Open families, abstract
+  `.hs-boot` closed families, withheld imported tables, and recursive or
+  risky arguments inside empty families stay rejected
+  (`TotalityEmptyFamilyPosFail`, `TotalityEmptyFamilyPosAttackB`,
+  `TotalityAbstractClosedFail`).
 - **C5. Derived `Eq` instances are not total (resolved).** Derived `Eq`
   instances with multiple constructors and recursive fields now verify as
   total (`TotalityDerivedEq`). Derived `Show` instances remain `unknown`.
@@ -780,23 +739,17 @@ decisions. Entry E3 there (syntactic unification) also has status Partial.
   non-zero/non-`-1` literal `quotInt#`/`remInt#`, `isTrue#`) are classified
   as total (`TotalityPrimOps`); genuinely partial/unchecked primops
   (`chr#`, `uncheckedShiftL#`, `uncheckedIShiftRA#`) remain `unknown`.
-- **C13. A field that calls a function whose argument type is indexed.**
-  With `constI :: forall {n :: N} {a}. a -> F n -> a` (total) and
-  `F` an indexed type,
-
-  ```haskell
-  data C5 n a (spec :: F n -> a) (x :: a) where
-    MkC5 :: (foreach (i :: F n) -> constI x i :~: spec i) -> C5 n a spec x
-  ```
-
-  Verdict: `datatype C5: non-positive`. The same field with
-  `constL :: a -> N -> a` (an unindexed argument), or without the call, is
-  accepted. The cause in the checker is not located.
+- **C13. A field that calls a function whose argument type is indexed
+  (resolved).** Non-withheld uninterpreted term families for total functions
+  over indexed arguments (such as `constI :: forall {n :: N} {a}. a -> F n -> a`,
+  both local and imported) are no longer treated as opaque in positivity
+  checking (`TotalityEmptyFamilyPos`), while withheld bodies stay opaque
+  (`TotalityEmptyFamilyPosAttackB`).
 - **C14. Smaller findings (resolved / clarified).**
   - Instances with an `Unsatisfiable` context are handled cleanly
     (`TotalityUnsatisfiable`, `TotalityUnsatisfiableO1`).
   - `-Wterminating-pragmas` and `-Wtrusted-pragmas` report only verified
     assumption-carrying verdicts (`TotalityPragmasGroupFail`).
 - **Where:** `GHC.Tc.Gen.Totality`.
-- **Status:** Open (design items C1 and C10, plus remaining positivity edge
-  cases C2, C3, C4, and C13).
+- **Status:** Open (design items C1 and C10, plus remaining partial/IO/Show
+  bindings in C9 and unchecked primops in C12).
