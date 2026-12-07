@@ -1965,7 +1965,7 @@ simplArg env mb_arg_info fun_ty (ContEx arg_se arg mco)
         -- an imported INLINE named opaque value is not inlined out from under
         -- a retained application.
         | isNativeIndexFunctionId binder
-        , (Var fun, _) <- collectArgs subst_arg
+        , (Var fun, _, _) <- collectArgsTicks isTransparentNativeTick subst_arg
         , isExternalName (idName fun)
         , isJust (nativeIndexFunctionArgIndex subst_arg)
         , not (isVacuousRetainedBinder binder body)
