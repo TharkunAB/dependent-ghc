@@ -29,7 +29,7 @@
 --     'ldiMatch'. See Section 4.1 of the paper.
 module GHC.HsToCore.Pmc (
         -- Checking and printing
-        pmcPatBind, pmcMatches, pmcGRHSs, pmcRecSel,
+        pmcPatBind, pmcMatches, pmcMatchesTotalityOnly, pmcGRHSs, pmcRecSel,
         initNablasMatches, initNablasMatchesWithPatEvs,
         isMatchContextPmChecked, isMatchContextPmChecked_SinglePat,
 
@@ -53,6 +53,8 @@ import GHC.Core.ConLike (ConLike(..))
 import GHC.Core.TyCon
   ( closedFamilyScope_maybe, isAbstractTyCon, isAlgTyCon, isClassTyCon
   , isFamilyTyCon, isTypeDataTyCon, isTypeSynonymTyCon, tyConArity )
+import Data.IORef (IORef, writeIORef)
+import Control.Monad.IO.Class (liftIO)
 import GHC.Core.TyCo.Compare (eqType)
 import GHC.Core.Type (Type, expandTypeSynonyms, splitTyConApp_maybe, splitTyConAppNoView_maybe)
 import GHC.Driver.DynFlags
@@ -234,6 +236,47 @@ pmcMatches origin ctxt arg_tys vars matches = {-# SCC "pmcMatches" #-}
             forced -> do
               uncov <- addPhiCtsNablas (cr_uncov res) (listToBag (map PhiNotBotCt forced))
               pure res { cr_uncov = uncov }
+
+-- | Exhaustiveness-only coverage check for generated @SkipPmc@ matches during
+-- the shared totality desugaring pass. Skips redundancy and inaccessibility
+-- checks and never emits user diagnostics; sets @tot_ref@ if any uncovered
+-- case exists or the solver hits its model limit.
+-- See Note [Sharing desugaring with totality checking] in GHC.Tc.Gen.Totality.
+pmcMatchesTotalityOnly
+  :: IORef Bool
+  -> Origin
+  -> DsMatchContext
+  -> [Id]
+  -> [LMatch GhcTc (LHsExpr GhcTc)]
+  -> DsM [(LdiNablas, NonEmpty LdiNablas)]
+pmcMatchesTotalityOnly tot_ref origin ctxt vars matches = {-# SCC "pmcMatchesTotalityOnly" #-}
+  whenDoingPmc (initNablasMatches NoPmc matches) $ \ !missing -> do
+  tracePm "pmcMatchesTotalityOnly {" $
+          hang (vcat [ppr origin, ppr ctxt, ppr vars, text "Matches:"])
+               2
+               (ppr matches $$ text "missing:" <+> ppr missing)
+  case NE.nonEmpty matches of
+    Nothing -> do
+      let var = only vars
+      empty_case <- dontDoPmc $ desugarEmptyCase var
+      result <- unCA (checkEmptyCase empty_case) missing
+      unc <- getNFirstUncovered CaseSplitTopLevel vars 1 (cr_uncov result)
+      when (cr_approx result == Approximate || notNull unc) $
+        liftIO (writeIORef tot_ref True)
+      pure []
+    Just matches_ne -> do
+      ds_matches <- dontDoPmc $ desugarMatches vars matches_ne
+      result0 <- unCA (checkMatchGroup ds_matches) missing
+      let retained_forced = retainedAbsurdForcedVars vars (NE.toList matches_ne)
+      result <- case retained_forced of
+        []     -> pure result0
+        forced -> do
+          uncov <- addPhiCtsNablas (cr_uncov result0) (listToBag (map PhiNotBotCt forced))
+          pure result0 { cr_uncov = uncov }
+      unc <- getNFirstUncovered MinimalCover vars 1 (cr_uncov result)
+      when (cr_approx result == Approximate || notNull unc) $
+        liftIO (writeIORef tot_ref True)
+      pure (NE.toList (ldiMatchGroup (cr_ret result)))
 
 {- Note [Coverage checking under total arguments]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
