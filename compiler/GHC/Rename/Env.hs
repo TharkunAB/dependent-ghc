@@ -1338,19 +1338,21 @@ lookupTypeOcc position rdr_name
                             ; return gre }
                     else case level of
                       Comp | allow_local_closed || isQual term_rdr || open_operands
-                           , isLocalGRE gre, not explicit_levels
-                           , isVarOcc (greOccName gre)
+                           , isLocalGRE gre, isVarOcc (greOccName gre)
                            , nameModule_maybe name == Just this_mod ->
-                        case demands of
-                          Just ref -> do
-                            loc <- getSrcSpanM
-                            updTcRef ref ((name, loc) :)
-                            return gre
-                          Nothing -> do
-                            local_defs <- tcg_local_open_defs <$> getGblEnv
-                            if name `elemNameEnv` local_defs
-                              then return gre
-                              else failWithTc (TcRnNoSourceTable name)
+                        if explicit_levels
+                          then failWithTc (TcRnClosedTypeEval name
+                                 "Closed calls in types do not yet support ExplicitLevelImports.")
+                          else case demands of
+                            Just ref -> do
+                              loc <- getSrcSpanM
+                              updTcRef ref ((name, loc) :)
+                              return gre
+                            Nothing -> do
+                              local_defs <- tcg_local_open_defs <$> getGblEnv
+                              if name `elemNameEnv` local_defs
+                                then return gre
+                                else failWithTc (TcRnNoSourceTable name)
                       _ -> failWithTc (TcRnNoSourceTable name) }
         (gre, _) : rest
           | any (isJust . snd) candidates -> do

@@ -87,7 +87,7 @@ module GHC.Hs.Type (
         splitHsFunType, hsTyGetAppHead_maybe,
         mkHsOpTy, mkHsAppTy, mkHsAppTys, mkHsAppKindTy,
         ignoreParens, isOpenTypeOperandWith, hsHasForEachTy, hsForEachVisibility, hsSigWcType, hsPatSigType,
-        mkHsForEachBndr,
+        mkHsForEachBndr, isInferredForEachAnn, isInferredForEachBndr, splitForEachBndrModifiers,
         hsTypeHasNoAnonWildcards, hsTyVarBndrHasNoAnonWildcards,
         hsTyKindSig,
         setHsTyVarBndrFlag, hsTyVarBndrFlag, updateHsTyVarBndrFlag,
@@ -1153,6 +1153,31 @@ mkHsForEachBndr sep loc ann spec var mods kind =
 forEachBndrTag :: Int -> EpToken "'"
 forEachBndrTag tag = EpTok (EpaDelta noSrcSpan (SameLine tag) [])
 
+-- | Test whether an invisible @foreach@ binder annotation represents braces @{...}@.
+isInferredForEachAnn :: AnnTyVarBndr -> Bool
+isInferredForEachAnn xb = case atv_tv xb of
+  EpTok (EpaDelta _ (SameLine n) _) -> n == 1 || n == 3 || n == 5
+  _                                 -> False
+
+-- | Test whether an invisible @foreach@ binder was written in braces @{...}@.
+isInferredForEachBndr :: HsTyVarBndr () (GhcPass p) -> Bool
+isInferredForEachBndr = isInferredForEachAnn . tvb_ext
+
+-- | Extract optional multiplicity modifiers and the domain kind from a @foreach@ binder.
+-- See Note [Multiplicity annotations on retained foreach binders] in GHC.Rename.HsType.
+splitForEachBndrModifiers
+  :: HsTyVarBndr () (GhcPass p)
+  -> ([LHsModifier (GhcPass p)], HsBndrKind (GhcPass p))
+splitForEachBndrModifiers b = case atv_tv (tvb_ext b) of
+  EpTok (EpaDelta _ (SameLine n) _)
+    | n == 2 || n == 3
+    , HsBndrKind _ (L _ (HsFunTy _ (HsModifiedFunArr _ mods _) dom _)) <- tvb_kind b
+    -> (mods, HsBndrKind noExtField dom)
+    | n == 4 || n == 5
+    , HsBndrKind _ (L _ (HsFunTy _ (HsModifiedFunArr _ mods _) _ _)) <- tvb_kind b
+    -> (mods, HsBndrNoKind noExtField)
+  _ -> ([], tvb_kind b)
+
 -- | Check anonymous-wildcard absence throughout a renamed type.
 -- See Note [Anonymous wildcards in complete types].
 hsTypeHasNoAnonWildcards :: LHsType GhcRn -> Bool
@@ -2109,7 +2134,16 @@ ppr_mono_ty (HsForAllTy { hst_tele = tele, hst_body = ty })
 ppr_mono_ty (HsForEachTy { hst_xforeach = ann, hst_bndrs = bndrs, hst_body = ty })
   = sep [prefix, ppr_mono_lty ty]
   where
-    binders = text "foreach" <+> interppSP bndrs
+    binders = text "foreach" <+> sep (map (ppr_foreach_bndr . unLoc) bndrs)
+    ppr_foreach_bndr bndr = case splitForEachBndrModifiers bndr of
+      ([], _) -> ppr bndr
+      (mods, HsBndrKind _ kind) ->
+        wrap (ppr (tvb_var bndr) <+> pprLHsModifiers mods <+> dcolon <+> ppr kind)
+      (mods, HsBndrNoKind _) ->
+        wrap (ppr (tvb_var bndr) <+> pprLHsModifiers mods)
+      where
+        wrap | isInferredForEachBndr bndr = braces
+             | otherwise                  = parens
     prefix = case hsForEachVisibility ann of
       DepFunVisible   -> binders <+> arrow
       DepFunInvisible -> binders <> dot

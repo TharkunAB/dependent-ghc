@@ -103,7 +103,8 @@ import GHC.Unit.State (isUnitIdTrusted, isUnitTrusted)
 import GHC.Unit.Types (moduleUnitId)
 import GHC.Data.Maybe (MaybeErr(..))
 
-import GHC.Types.Error (errorsOrFatalWarningsFound, emptyMessages)
+import GHC.Types.Error (errorsOrFatalWarningsFound, singleMessage)
+import GHC.Utils.Error (mkPlainMsgEnvelope)
 import GHC.Types.Id
 import GHC.Types.Name
 import GHC.Types.Name.Env
@@ -1910,8 +1911,12 @@ checkClosedTypeEvalStage hsc_env name = do
           , not (isTrustedSafeImport hsc_env dflags m iface) ->
               reject "Safe import disallows executing code from an untrusted module in types."
         _ -> pure ()
-  when (safeInferOn dflags) $
-    recordUnsafeInfer emptyMessages
+  when (safeInferOn dflags) $ do
+    loc <- getSrcSpanM
+    let !diag_opts = initDiagOpts dflags
+    recordUnsafeInfer $ singleMessage $
+      mkPlainMsgEnvelope diag_opts loc
+        (TcRnClosedTypeEval name "Safe Haskell disallows executing functions in types.")
   case hsc_interp hsc_env of
     Just interp -> return interp
     Nothing -> reject "Compile-time evaluation requires a GHC interpreter for the target."
@@ -1969,8 +1974,11 @@ tcCheckClosedCallContext name = do
   let reject = failWithTc . TcRnClosedTypeEval name
   unlessXOptM LangExt.DependentTypes $
     reject "Compile-time evaluation in types requires DependentTypes."
-  when (safeLanguageOn dflags) $
-    reject "Safe Haskell disallows executing imported functions in types."
+  when (safeLanguageOn dflags) $ do
+    gbl_env <- getGblEnv
+    if nameIsLocalOrFrom (tcg_semantic_mod gbl_env) name
+      then reject "Safe Haskell disallows executing functions in types."
+      else reject "Safe Haskell disallows executing imported functions in types."
   level <- getThLevel
   case level of
     Comp -> return ()

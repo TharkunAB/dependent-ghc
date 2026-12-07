@@ -10977,15 +10977,18 @@ sound, but the refusal tells the user why the call is unsafe.
 'tryClosedEvaluation' lets that error escape the fallback.
 -}
 
--- | Run a closed evaluation, and run the fallback if it fails. A refusal
--- because of a rewrite rule stays an error.
+-- | Run a closed evaluation, and run the fallback if it fails. Refusals from
+-- rewrite-rule safety checks, Safe Haskell, or ExplicitLevelImports stay errors.
 -- See Note [Uninterpreted term applications for TcPlugins].
 tryClosedEvaluation :: TcM a -> TcM a -> TcM a
-tryClosedEvaluation = tryTcDiscardingErrsUnless rule_refusal
+tryClosedEvaluation = tryTcDiscardingErrsUnless policy_refusal
   where
-    rule_refusal (TcRnMessageWithInfo _ (TcRnMessageDetailed _ msg)) = rule_refusal msg
-    rule_refusal (TcRnRetainedQuantificationError RetainedSourceRule{}) = True
-    rule_refusal _ = False
+    policy_refusal (TcRnMessageWithInfo _ (TcRnMessageDetailed _ msg)) = policy_refusal msg
+    policy_refusal (TcRnRetainedQuantificationError RetainedSourceRule{}) = True
+    policy_refusal (TcRnClosedTypeEval _ reason) =
+      "Safe Haskell disallows" `isPrefixOf` reason
+      || reason == "Closed calls in types do not yet support ExplicitLevelImports."
+    policy_refusal _ = False
 
 hasActiveTcPlugins :: TcM Bool
 hasActiveTcPlugins = do
