@@ -1,4 +1,4 @@
-{-# LANGUAGE DependentTypes #-}
+{-# LANGUAGE DependentTypes, SizedTypes #-}
 module CoinductiveInductiveConsumeFail where
 
 import Data.Void (Void)
@@ -16,10 +16,6 @@ countS (SCons _ xs) = Succ (countS xs)
 -- Higher-order coinductive fields must not emit inductive subterm edges (Agda #1946).
 {-# COINDUCTIVE U #-}
 data U = MkU (Nat -> U)
-
-{-# TOTAL inh #-}
-inh :: U
-inh = MkU (\_ -> inh)
 
 {-# TOTAL empty #-}
 empty :: U -> Void

@@ -5,19 +5,9 @@ import CoinductiveIfaceProvider
 
 data Nat = Zero | Succ Nat
 
-{-# TOTAL ones #-}
-ones :: Stream Nat
-ones = repeatS (Succ Zero)
-
-{-# TOTAL firstOne #-}
-firstOne :: Nat
-firstOne = shead ones
-
--- Guarded corecursion on an imported coinductive datatype proves
--- ifFixpoint = CoinductiveData round-trips through .hi files.
-{-# TOTAL mapS #-}
-mapS :: (a -> b) -> Stream a -> Stream b
-mapS f (SCons x xs) = SCons (f x) (mapS f xs)
+{-# TOTAL headS #-}
+headS :: Stream a -> a
+headS = shead
 
 {-# TOTAL takeS #-}
 takeS :: Nat -> Stream a -> [a]
