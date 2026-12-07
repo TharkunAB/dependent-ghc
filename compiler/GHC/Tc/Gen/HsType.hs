@@ -4484,8 +4484,7 @@ tcCheckLogicalDomainType mk_err ty = do
   gbl_env <- getGblEnv
   trusted_tcs <- readTcRef (tcg_trusted_tcs gbl_env)
   fam_envs <- tcGetFamInstEnvs
-  let expand_fam tc args = reductionReducedType <$> reduceTyFamApp_maybe fam_envs Nominal tc args
-  case checkLogicalDomainType expand_fam trusted_tcs ty of
+  case checkLogicalDomainType fam_envs trusted_tcs ty of
     Right ()     -> pure ()
     Left failure -> failWithTc (mk_err failure)
 
@@ -4499,10 +4498,9 @@ tcCheckLogicalResultType mk_err ty = do
   gbl_env <- getGblEnv
   trusted_tcs <- readTcRef (tcg_trusted_tcs gbl_env)
   fam_envs <- tcGetFamInstEnvs
-  let expand_fam tc args = reductionReducedType <$> reduceTyFamApp_maybe fam_envs Nominal tc args
   if isTYPEorCONSTRAINT (coreFullView ty)
     then failWithTc (mk_err (LogicalUniverseViolation ty))
-    else case checkLogicalTypePredicative expand_fam trusted_tcs ty of
+    else case checkLogicalTypePredicative fam_envs trusted_tcs ty of
            Right _      -> pure ()
            Left failure -> failWithTc (mk_err failure)
 

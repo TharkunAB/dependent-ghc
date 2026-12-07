@@ -15,8 +15,6 @@ import Control.Monad.IO.Class (liftIO)
 import Data.IORef (IORef, newIORef, readIORef, writeIORef)
 import qualified Data.List.NonEmpty as NE
 import Data.Maybe (isJust, mapMaybe)
-import GHC.Core.FamInstEnv (reduceTyFamApp_maybe)
-import GHC.Core.Reduction (reductionReducedType)
 import GHC.Core.Termination (LogicalSoundnessFailure(..), checkLogicalTypePredicative)
 import GHC.Core.TyCo.Rep (Type)
 import GHC.Data.Bag (emptyBag)
@@ -128,8 +126,7 @@ checkNativeDefinition env summary = do
         reject "checked native logical proof cannot rely on TERMINATING or TRUSTED pragmas"
       eps <- hscEPS source_env
       let fam_envs = (eps_fam_inst_env eps, tcg_fam_inst_env tc)
-          expand_fam fam args = reductionReducedType <$> reduceTyFamApp_maybe fam_envs Nominal fam args
-      case checkLogicalTypePredicative expand_fam trusted_tcs (idType transport) of
+      case checkLogicalTypePredicative fam_envs trusted_tcs (idType transport) of
         Right _ -> pure ()
         Left (LogicalNonPositiveDatatype _) ->
           reject "checked native logical transport cannot use a non-strictly-positive datatype"

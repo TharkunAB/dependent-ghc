@@ -610,11 +610,10 @@ tcReflectEq original args result_ty = do
       trusted_ids <- readTcRef (tcg_trusted gbl_env)
       partial_ids <- readTcRef (tcg_partial gbl_env)
       fam_envs <- tcGetFamInstEnvs
-      let expand_fam tc fs = reductionReducedType <$> reduceTyFamApp_maybe fam_envs Nominal tc fs
-          this_mod = tcg_semantic_mod gbl_env
+      let this_mod = tcg_semantic_mod gbl_env
           mod_trusted = isJust (tcg_module_trusted gbl_env)
       forM_ [lhs, rhs] $ \ep ->
-        case checkLogicalDomainType expand_fam trusted_tcs ep of
+        case checkLogicalDomainType fam_envs trusted_tcs ep of
           Right ()     -> pure ()
           Left failure -> reject (ReflectEqSoundness failure)
       let tcs = nonDetEltsUniqSet (tyConsOfTypes [lhs, rhs, mkCoercionTy co])
@@ -6418,7 +6417,6 @@ checkLogicalSourceArgument ordinary_arrow dom arg = setSrcSpanA (getLoc arg) $ d
   fam_envs <- tcGetFamInstEnvs
   used_ref <- newTcRef ([] :: [(SrcSpan, Id)])
   let this_mod = tcg_semantic_mod gbl_env
-      expand_fam tc fs = reductionReducedType <$> reduceTyFamApp_maybe fam_envs Nominal tc fs
       lexical locals name =
         lookupNameEnv locals name <|> case lookupNameEnv lcl name of
           Just ATcId { tct_id = v } -> Just v
@@ -6445,7 +6443,7 @@ checkLogicalSourceArgument ordinary_arrow dom arg = setSrcSpanA (getLoc arg) $ d
                 TcRnLogicalArrowRestriction (LogicalArrowSoundness (LogicalAssumedTotalBinding (idName fun)))
             (domains, res_ty) <- MaybeT (pure (logicalConstructorFnSig_maybe (idType fun)))
             forM_ (res_ty : domains) $ \d ->
-              case checkLogicalDomainType expand_fam trusted_tcs d of
+              case checkLogicalDomainType fam_envs trusted_tcs d of
                 Right ()     -> pure ()
                 Left failure -> liftMaybeT $ failWithTc $
                   TcRnLogicalArrowRestriction (LogicalArrowSoundness failure)
