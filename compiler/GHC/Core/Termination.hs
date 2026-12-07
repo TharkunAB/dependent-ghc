@@ -104,13 +104,13 @@ import GHC.Core.TyCo.Rep (Coercion(FunCo, SubCo, TransCo, UnivCo, fco_afl, fco_a
                           Kind, Type(..), UnivCoDeps(NoUnivCoDeps),
                           UnivCoProvenance(SubMultProv), scaledThing)
 import GHC.Core.TyCon (TyCon, closedTypeFamily_maybe,
-                       isAbstractTyCon, isAlgTyCon, isAssumedTrustedTyCon,
+                       isAbstractTyCon, isAssumedTrustedTyCon,
                        isDataFamilyTyCon, isFamilyTyCon, isLogicalResultTyCon,
                        isNamedTyConBinder, isNewTyCon, isPrimTyCon,
                        isPromotedDataCon, isPromotedDataCon_maybe, isTcTyCon,
                        isTypeFamilyTyCon, isTypeSynonymTyCon, newTyConRhs, tyConArity,
                        tyConBinders, tyConDataCons, tyConName, tyConResKind, tyConTyVars)
-import GHC.Core.Type (coreFullView, coreView, expandTypeSynonyms,
+import GHC.Core.Type (coreFullView, coreView,
                       isManyTy, isNativeClosedIndexType, isOneTy, mkAppTys,
                       mkVisFunTyManyU, splitAppTys,
                       splitFunTy_maybe, splitTyConApp_maybe, substTy, substTyWith)
@@ -135,7 +135,7 @@ import GHC.Types.Var (Var, VarBndr(..), binderType, isCoVar, isFUNArg,
 import GHC.Types.Var.Env (VarEnv, emptyVarEnv, extendInScopeSet, extendVarEnv,
                           extendVarEnvList, lookupVarEnv, mkInScopeSet, uniqAway)
 import GHC.Types.Var.Set (VarSet, elemVarSet, emptyVarSet,
-                          extendVarSet, extendVarSetList,
+                          extendVarSetList,
                           mkVarSet, unionVarSet, unitVarSet)
 import GHC.Utils.Misc (equalLength, splitAtList)
 

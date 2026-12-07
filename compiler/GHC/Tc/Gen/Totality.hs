@@ -186,6 +186,7 @@ import GHC.Types.Name
   , nameSrcSpan
   , nameUnique
   , occNameFS
+  , sourceTableTermOcc
   , stableNameCmp
   , uninterpretedTermOcc
   , wiredInNameTyThing_maybe
