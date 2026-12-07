@@ -45,21 +45,25 @@ import GHC.Tc.Utils.Env
 
 import GHC.Core
 import GHC.Core.Utils ( exprType, applyTypeToArgs, exprWeightExceeds, isVacuousRetainedBinder )
-import GHC.Core.DataCon ( dataConWorkId, dataConExTyCoVars, dataConRepArgTys, isZeroPayloadProofDataCon )
+import GHC.Core.Class ( classAllSelIds )
+import GHC.Core.DataCon ( dataConTyCon, dataConUnivTyVars, dataConWorkId, dataConExTyCoVars, dataConRepArgTys, isZeroPayloadProofDataCon )
 import GHC.Core.Unfold
 import GHC.Core.FVs
-import GHC.Core.Rules (canShareRetainedSpecRule)
+import GHC.Core.Rules ( canShareRetainedSpecRule, mkRule )
 import GHC.Core.Dependent
     ( hasExistentialExpr, hasNativeDepFunType, hasNativeDependentExprRhs
-    , hasNativeDependentProgram, hasRetainedRuleHead, supportsLocalUserRule
-    , hasNativeDependentUnfolding, isRetainedVanillaDefaultMethod
+    , hasNativeDependentProgram, hasRetainedRuleHead, hasScopedDictionaryExpr
+    , supportsLocalUserRule, hasNativeDependentUnfolding
+    , isRetainedVanillaDefaultMethod
     , supportsNativeDepFunUnfolding, supportsNativeUserUnfolding )
 import qualified GHC.Core.Subst as CoreSubst
 import GHC.Core.Tidy
 import GHC.Core.Seq         ( seqBinds )
 import GHC.Core.Opt.Arity   ( exprArity, typeArity, exprBotStrictness_maybe )
 import GHC.Core.InstEnv
+import GHC.Core.Predicate ( isCoVarType )
 import GHC.Core.Type
+import GHC.Core.TyCo.Compare ( eqType )
 import GHC.Core.TyCo.Rep ( Type(DepDictTy, DepFunTy, ForAllTy, FunTy, TyConApp), coercionSize )
 import GHC.Core.TyCon
 import GHC.Core.TyCo.Tidy
@@ -69,7 +73,7 @@ import GHC.Iface.Tidy.StaticPtrTable
 import GHC.Iface.Env
 
 import GHC.Utils.Outputable
-import GHC.Utils.Misc( filterOut, lengthIs )
+import GHC.Utils.Misc( equalLength, filterOut, lengthIs )
 import GHC.Utils.Panic
 import GHC.Utils.Logger as Logger
 import qualified GHC.Utils.Error as Err
@@ -80,7 +84,7 @@ import GHC.Types.Var.Set
 import GHC.Types.Var
 import GHC.Types.Id
 import GHC.Types.Id.Info
-import GHC.Types.InlinePragma ( inlinePragmaActivation, isNeverActive )
+import GHC.Types.InlinePragma ( ActivationX (AlwaysActive), inlinePragmaActivation, isNeverActive )
 import GHC.Types.Demand  ( isDeadEndAppSig, isNopSig, nopSig, isDeadEndSig )
 import GHC.Types.Basic
 import GHC.Types.TyThing( implicitTyConThings )
@@ -98,6 +102,7 @@ import GHC.Unit.Module.ModGuts
 import GHC.Unit.Module.ModDetails
 import GHC.Unit.Module.Deps
 
+import GHC.Data.FastString ( mkFastString )
 import GHC.Data.Maybe
 
 import Control.Monad
@@ -452,8 +457,11 @@ tidyProgram opts (ModGuts { mg_module           = mod
         = not . isEmptyVarSet . exprSomeFreeVars marked
         | otherwise
         = const False
-  (unfold_env, tidy_occ_env) <- chooseExternalIds opts mod tcs binds imp_rules mentions_marked
-  let (trimmed_binds, trimmed_rules) = findExternalRules opts mod binds imp_rules unfold_env mentions_marked
+      syn_dfun_rules = synthesizeDependentDFunRules opts mod binds mentions_marked
+      all_imp_rules  = imp_rules ++ syn_dfun_rules
+  (unfold_env, tidy_occ_env) <- chooseExternalIds opts mod tcs binds all_imp_rules mentions_marked
+  let (trimmed_binds, trimmed_rules) =
+        findExternalRules opts mod binds imp_rules syn_dfun_rules unfold_env mentions_marked
 
   when (opt_has_retained_core opts) $ do
     forM_ (bindersOfBinds trimmed_binds) $ \ bndr ->
@@ -901,6 +909,98 @@ addExternal opts mentions_marked is_rec mb_rhs id
         (hasNativeDependentExprRhs (Type (idType id))
          || not (hasNativeDependentUnfolding rhs || mentions_marked rhs))
 
+{- Note [ClassOp rules for dependent dictionary functions]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+When a class mixes ordinary computational methods (or superclasses) with
+dependent law methods (carrying 'DepFunTy'), 'show_unfolding' withholds the
+dictionary function's 'DFunUnfolding' from the interface because the whole
+constructor application contains native dependent Core.
+
+Without the 'DFunUnfolding', GHC's builtin dictionary selector rule cannot
+fire across modules, so computational methods (such as monadic bind/pure or
+state get/put) fail to inline and specialise in importing modules.
+
+To preserve cross-module inlining and specialisation without exposing any
+dependent method slot or changing the interface format,
+'synthesizeDependentDFunRules' emits one ordinary compiler auto-rule
+(@ru_auto = True@, @AlwaysActive@, anchored on the local DFun) for each
+ordinary superclass or method slot of every exported DFun whose
+'DFunUnfolding' is withheld:
+
+    forall bs. sel @cls_tys (dfun bs) = val_arg
+
+Every emitted rule is restricted to ordinary Core (no native dependent Core,
+no marked retained unfoldings, no existentials, no scoped dictionaries, and
+no coercion-typed slots). 'findExternalRules' keeps the RHS free variables of
+these synthesised rules alive during 'trim_binds' so private method workers
+stay exported.
+-}
+
+-- | Synthesise ordinary ClassOp auto-rules for non-dependent superclass and
+-- method slots of exported dictionary functions whose 'DFunUnfolding' is
+-- withheld. See Note [ClassOp rules for dependent dictionary functions].
+synthesizeDependentDFunRules
+  :: TidyOpts
+  -> Module
+  -> [CoreBind]
+  -> (CoreExpr -> Bool)
+  -> [CoreRule]
+synthesizeDependentDFunRules opts mod binds mentions_marked
+  | not (opt_expose_rules opts) = []
+  | ExposeNone <- opt_expose_unfoldings opts = []
+  | not (opt_has_retained_core opts) && not (opt_has_scoped_dict_core opts) = []
+  | otherwise = concatMap rules_for_dfun (bindersOfBinds binds)
+  where
+    rules_for_dfun dfun_id
+      | isExportedId dfun_id
+      , isDFunId dfun_id
+      , DFunUnfolding { df_bndrs = bs, df_con = con, df_args = args } <- realIdUnfolding dfun_id
+      , let body = mkLams bs (mkApps (Var (dataConWorkId con)) args)
+      -- Only synthesise when the DFunUnfolding is actually withheld.
+      , hasNativeDependentUnfolding body || mentions_marked body
+      , not (hasScopedDictionaryExpr body)
+      , not (hasNativeDependentExprRhs (Type (idType dfun_id)))
+      , not (any (hasNativeDependentExprRhs . Type . varType) bs)
+      , let tc = dataConTyCon con
+      , not (isNewTyCon tc)
+      , Just cls <- tyConClass_maybe tc
+      , let (ty_args, val_args) = span isTypeArg args
+            cls_tys  = [ ty | Type ty <- ty_args ]
+            univ_tvs = dataConUnivTyVars con
+            sels     = classAllSelIds cls
+      , univ_tvs `equalLength` cls_tys
+      , sels `equalLength` val_args
+      = let bs'       = map (\b -> if isId b then zapIdOccInfo b else b) bs
+            dfun_app  = mkApps (Var dfun_id) (map varToCoreExpr bs')
+            tv_subst  = zipTvSubst univ_tvs cls_tys
+        in mapMaybe (rule_for_slot dfun_id bs' dfun_app univ_tvs tv_subst)
+                    (zip sels val_args)
+      | otherwise = []
+
+    rule_for_slot dfun_id bs' dfun_app univ_tvs tv_subst (sel_id, val_arg)
+      | not (isCoVarType (exprType val_arg))
+      , not (hasNativeDependentExprRhs (Type (idType sel_id)))
+      , not (hasRetainedRuleHead sel_id)
+      , not (hasNativeDependentUnfolding val_arg)
+      , not (mentions_marked val_arg)
+      , not (hasExistentialExpr val_arg)
+      , not (hasScopedDictionaryExpr val_arg)
+      , let sel_tvs = map snd (fst (splitForAllTyCoVars (idType sel_id)))
+      , sel_tvs `equalLength` univ_tvs
+      , not (any isCoVar sel_tvs)
+      , let sel_cls_tys = map (coreFullView . substTyVar tv_subst) sel_tvs
+            lhs_args    = map Type sel_cls_tys ++ [dfun_app]
+            lhs_expr    = mkApps (Var sel_id) lhs_args
+      , exprType lhs_expr `eqType` exprType val_arg
+      , let rule_name = mkFastString
+              ("ClassOp " ++ occNameString (getOccName sel_id)
+                ++ " " ++ occNameString (getOccName dfun_id))
+            rule = mkRule mod True False rule_name AlwaysActive
+                          (idName sel_id) bs' lhs_args val_arg
+      , not (hasNativeDependentProgram [] [rule])
+      = Just rule
+      | otherwise = Nothing
+
 {- Note [Capping coercion-heavy auto-exposed unfoldings]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 `GHC.Core.Unfold.sizeExpr` charges 0 for `Coercion` and `Type` arguments.
@@ -1312,16 +1412,23 @@ findExternalRules :: TidyOpts
                   -> Module
                   -> [CoreBind]
                   -> [CoreRule] -- Local rules for imported fns
+                  -> [CoreRule] -- Synthesised ClassOp rules for withheld dependent DFuns
                   -> UnfoldEnv  -- Ids that are exported, so we need their rules
                   -> (CoreExpr -> Bool) -- Refers to a retained user unfolding
                   -> ([CoreBind], [CoreRule])
 -- See Note [Finding external rules]
-findExternalRules opts mod binds imp_id_rules unfold_env mentions_marked
+findExternalRules opts mod binds imp_id_rules syn_dfun_rules unfold_env mentions_marked
   = (trimmed_binds, filter keep_rule all_rules)
   where
     imp_rules | opt_expose_rules opts = filter expose_rule imp_id_rules
               | otherwise             = []
+    syn_rules | opt_expose_rules opts = filter expose_rule syn_dfun_rules
+              | otherwise             = []
+    -- Synthesised dependent DFun ClassOp rules must keep their RHS method
+    -- workers alive even though they are compiler auto-rules.
+    -- See Note [ClassOp rules for dependent dictionary functions].
     imp_user_rule_fvs = mapUnionVarSet user_rule_rhs_fvs imp_rules
+                        `unionVarSet` mapUnionVarSet ruleRhsFreeVars syn_rules
 
     user_rule_rhs_fvs rule | isAutoRule rule && not (opt_keep_auto_rules opts)
                                              = emptyVarSet
@@ -1376,7 +1483,7 @@ findExternalRules opts mod binds imp_id_rules unfold_env mentions_marked
     -- This function removes unnecessary bindings, and gathers up rules from
     -- the bindings we keep.  See Note [Trimming auto-rules]
     trim_binds []  -- Base case, start with imp_user_rule_fvs
-       = ([], emptyVarSet, imp_user_rule_fvs, imp_rules)
+       = ([], emptyVarSet, imp_user_rule_fvs, imp_rules ++ syn_rules)
 
     trim_binds (bind:binds)
        | any needed bndrs    -- Keep this binding

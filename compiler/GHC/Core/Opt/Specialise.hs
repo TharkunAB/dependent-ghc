@@ -3259,6 +3259,19 @@ interestingDict env arg  -- Main Plan: use exprIsConApp_maybe
     then any (interestingDict env) args
     else True
 
+  -- A saturated DFunId application whose DFunUnfolding was withheld (for
+  -- example a dependent class with synthesised ClassOp rules) is still an
+  -- interesting dictionary, even when it is a 0-ary CAF DFun.
+  -- See Note [ClassOp rules for dependent dictionary functions] in GHC.Iface.Tidy.
+  | (Var df, df_args) <- collectArgs arg
+  , isDFunId df
+  , Just (cls, _) <- getClassPredTys_maybe arg_ty
+  , definitely_not_ip_like       -- See (ID4)
+  , count isValArg df_args == idArity df
+  = if null (classMethods cls)   -- See (ID6)
+    then any (interestingDict env) (filter isValArg df_args)
+    else True
+
   | otherwise
   = not (exprIsTrivial arg) && definitely_not_ip_like  -- See (ID8)
   where
