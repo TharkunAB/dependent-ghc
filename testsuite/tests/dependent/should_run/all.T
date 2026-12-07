@@ -707,3 +707,6 @@ test('DependentImpredicativeRun',
 test('DependentStrictDataPromoteRun',
      normal,
      compile_and_run, ['-O1 -dcore-lint -dstg-lint'])
+test('DependentRecordExtensionsRun',
+     normal,
+     compile_and_run, ['-O1 -dcore-lint -dstg-lint'])

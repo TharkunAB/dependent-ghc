@@ -2946,48 +2946,62 @@ rnHsConDeclRecFields ctxt fls fields
 
 -- | Rename the record fields under the name of their stored witness.
 -- See Note [Named retained record fields].
-rnRetainedHsRecordFields :: LHsType GhcRn -> HsDocContext -> [FieldLabel] -> [LHsConDeclRecField GhcPs]
+rnRetainedHsRecordFields :: Either RetainedRecordClause (LHsType GhcRn)
+                         -> HsDocContext -> [FieldLabel] -> [LHsConDeclRecField GhcPs]
                          -> RnM (Maybe (LHsType GhcRn, [LHsConDeclRecField GhcRn], FreeNames))
-rnRetainedHsRecordFields result ctxt fls
+rnRetainedHsRecordFields parent_or_err ctxt fls
     (L loc (HsConDeclRecField _ fields@[L _ (FieldOcc _ name)] first_field) : rest@(_ : _))
   | all (payload_field . cdrf_spec . unLoc) rest
-  , plain_field first_field
+  , plain_mult first_field
   , let witness = mkRdrUnqual (setOccNameSpace tvName (rdrNameOcc (unLoc name)))
   , any (uses_witness witness) rest
   = do { enabled <- xoptM LangExt.DependentTypes
-       ; field_selectors <- xoptM LangExt.FieldSelectors
-       ; strict <- xoptM LangExt.StrictData
-       ; duplicate_fields <- xoptM LangExt.DuplicateRecordFields
+       ; strict_ext <- xoptM LangExt.Strict
        ; locals <- getLocalRdrEnv
-       ; if enabled && field_selectors && not (strict || duplicate_fields)
-              && not (elemLocalRdrEnv witness locals)
-           then do { let binder = L loc (HsTvb noAnn () (HsBndrVar noExtField name)
-                                            (HsBndrKind noExtField (cdf_type first_field)))
-                   ; ((binders, payloads), fvs) <- rnRetainedTelescope env
-                       (\e -> mapFvRn (rnField fl_env e)) [binder] rest
-                   ; doc <- traverse rnLHsDoc (cdf_doc first_field)
-                   ; let (local_witness, domain) = case binders of
-                           [L _ (HsTvb{tvb_var = HsBndrVar _ (L _ b_nm), tvb_kind = HsBndrKind _ ty})] -> (b_nm, ty)
-                           _ -> panic "rnRetainedHsRecordFields: expected one witness"
-                         witness_fields = map (fmap (lookupField fl_env)) fields
-                         selector_name = case witness_fields of
-                           [L _ (FieldOcc _ (L _ sel))] -> sel
-                           _ -> panic "rnRetainedHsRecordFields: expected one field"
-                         field = first_field
-                           { cdf_multiplicity = HsModifiedFunArr noExtField []
-                               (HsStandardArr noExtField)
-                           , cdf_type = domain
-                           , cdf_doc = doc }
-                         witness_field = L loc (HsConDeclRecField noExtField witness_fields field)
-                         display_payloads = substWitnessName local_witness selector_name payloads
-                         wrap_payload fld
-                           | cdf_bang fld == NoSrcStrict && cdf_unpack fld == NoSrcUnpack
-                           = cdf_type fld
-                           | otherwise
-                           = L (getLoc (cdf_type fld)) (XHsType (HsGadtFieldRn fld))
-                         body = foldr (nlHsFunTy . wrap_payload . cdrf_spec . unLoc) result payloads
-                         sig = L loc (HsForEachTy (noEpTok, Left noEpUniTok) binders body)
-                   ; pure (Just (sig, witness_field : display_payloads, fvs)) }
+       ; if enabled && not (elemLocalRdrEnv witness locals)
+           then case parent_or_err of
+             Left clause ->
+               setSrcSpanA loc $
+                 failWithTc $ TcRnRetainedQuantificationError (RetainedRecordUnsupportedClause clause)
+             Right result
+               | strict_ext ->
+                   setSrcSpanA loc $
+                     failWithTc $ TcRnRetainedQuantificationError
+                       (RetainedRecordUnsupportedClause RetainedRecordStrictExt)
+               | not (plain_witness_bang first_field) ->
+                   setSrcSpanA loc $
+                     failWithTc $ TcRnRetainedQuantificationError
+                       (RetainedRecordUnsupportedClause RetainedRecordStrictWitness)
+               | otherwise ->
+                   do { let witness_rdr = L (getLoc name)
+                                            (mkRdrUnqual (setOccNameSpace varName (rdrNameOcc (unLoc name))))
+                            binder = L loc (HsTvb noAnn () (HsBndrVar noExtField witness_rdr)
+                                             (HsBndrKind noExtField (cdf_type first_field)))
+                      ; ((binders, payloads), fvs) <- rnRetainedTelescope env
+                          (\e -> mapFvRn (rnField fl_env e)) [binder] rest
+                      ; doc <- traverse rnLHsDoc (cdf_doc first_field)
+                      ; let (local_witness, domain) = case binders of
+                              [L _ (HsTvb{tvb_var = HsBndrVar _ (L _ b_nm), tvb_kind = HsBndrKind _ ty})] -> (b_nm, ty)
+                              _ -> panic "rnRetainedHsRecordFields: expected one witness"
+                            witness_fields = map (fmap (lookupField fl_env)) fields
+                            selector_name = case witness_fields of
+                              [L _ (FieldOcc _ (L _ sel))] -> sel
+                              _ -> panic "rnRetainedHsRecordFields: expected one field"
+                            field = first_field
+                              { cdf_multiplicity = HsModifiedFunArr noExtField []
+                                  (HsStandardArr noExtField)
+                              , cdf_type = domain
+                              , cdf_doc = doc }
+                            witness_field = L loc (HsConDeclRecField noExtField witness_fields field)
+                            display_payloads = substWitnessName local_witness selector_name payloads
+                            wrap_payload fld
+                              | cdf_bang fld == NoSrcStrict && cdf_unpack fld == NoSrcUnpack
+                              = cdf_type fld
+                              | otherwise
+                              = L (getLoc (cdf_type fld)) (XHsType (HsGadtFieldRn fld))
+                            body = foldr (nlHsFunTy . wrap_payload . cdrf_spec . unLoc) result payloads
+                            sig = L loc (HsForEachTy (noEpTok, Left noEpUniTok) binders body)
+                      ; pure (Just (sig, witness_field : display_payloads, fvs)) }
            else pure Nothing }
   where
     substWitnessName :: forall a. Data a => Name -> Name -> a -> a
@@ -3005,9 +3019,12 @@ rnRetainedHsRecordFields result ctxt fls
     env = mkTyKiEnv ctxt TypeLevel RnTypeBody
     fl_env = mkFsEnv [(mkFastStringShortText (field_label (flLabel fl)), fl) | fl <- fls]
 
-    plain_field CDF{cdf_bang = NoSrcStrict, cdf_unpack = NoSrcUnpack,
-                    cdf_multiplicity = HsModifiedFunArr _ [] (HsStandardArr _)} = True
-    plain_field _ = False
+    plain_mult CDF{cdf_multiplicity = HsModifiedFunArr _ [] (HsStandardArr _)} = True
+    plain_mult _ = False
+
+    plain_witness_bang CDF{cdf_bang = bang, cdf_unpack = NoSrcUnpack}
+      = bang == NoSrcStrict || bang == SrcLazy
+    plain_witness_bang _ = False
 
     payload_field CDF{cdf_multiplicity = HsModifiedFunArr _ [] (HsStandardArr _)} = True
     payload_field _ = False
@@ -3026,6 +3043,14 @@ An existing type variable takes precedence. GADT records retain their
 existing implicit quantification rules.
 Check the local type scope directly. The global scope already contains
 the field selector, and implicit quantification also checks term names.
+
+NoFieldSelectors, DuplicateRecordFields, StrictData (keeping the witness
+field lazy), and inline deriving clauses are accepted (stock deriving
+reports its standard existential-constructor error during deriving).
+Unsupported clauses on a dependent record (DatatypeContexts, Strict,
+strict or UNPACK witness annotations, CTYPE pragmas, and inline kind
+signatures) report a dedicated GHC-83605 diagnostic instead of falling
+through to GHC-45510.
 
 Keep the renamed fields for the record syntax. Save a retained arrow
 telescope in the Haskell98 declaration extension for constructor checking.
