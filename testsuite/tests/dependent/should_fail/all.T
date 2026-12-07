@@ -1389,3 +1389,6 @@ test('SizedLogicalResultFail',
      [only_ways(['normal'])],
      compile_fail, [''])
 test('OpenWhnfNewtypeBangFail', normal, compile_fail, [''])
+test('ConstrainedFamBootMismatchFail',
+     [extra_files(['ConstrainedFamBootMismatchFail.hs-boot', 'ConstrainedFamBootMismatchFail_aux.hs'])],
+     multimod_compile_fail, ['ConstrainedFamBootMismatchFail', '-v0'])

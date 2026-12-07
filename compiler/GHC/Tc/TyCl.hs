@@ -4498,19 +4498,12 @@ tcFamDecl1 case_axioms mb_domain parent (FamilyDecl { fdInfo = fam_info
   ; inj' <- tcInjectivity tc_bndrs inj
   ; checkResultSigFlag tc_name sig  -- check after injectivity for better errors
   ; enabled <- xoptM LangExt.DependentTypes
-  ; is_boot <- tcIsHsBootOrSig
   ; let flav
           | enabled, Just _ <- parent = ConstrainedTypeFamilyTyCon
           | otherwise = OpenTypeFamilyTyCon
         effective_kind = fromMaybe kind mb_domain
-        is_constrained = case parent of
-          Just _  -> enabled
-          Nothing -> isJust mb_domain
         tycon = mkFamilyTyCon tc_name effective_kind tc_bndrs 0 res_kind
                                (resultVariableName sig) flav parent inj'
-  ; when (is_boot && is_constrained) $
-      failWithTc $ TcRnConstrainedFamilyUnsupported tycon $
-        text "Constrained associated families in hs-boot files and signatures are unsupported."
   ; return (tycon, []) }
 
   | ClosedTypeFamily (_, scope) mb_eqns <- fam_info
@@ -4526,7 +4519,6 @@ tcFamDecl1 case_axioms mb_domain parent (FamilyDecl { fdInfo = fam_info
 
        ; checkFamFlag tc_name -- make sure we have -XTypeFamilies
        ; checkResultSigFlag tc_name sig
-       ; is_boot <- tcIsHsBootOrSig
        ; let effective_kind = fromMaybe kind mb_domain
 
          -- If Nothing, this is an abstract family in a hs-boot file;
@@ -4538,9 +4530,6 @@ tcFamDecl1 case_axioms mb_domain parent (FamilyDecl { fdInfo = fam_info
                                      (ClosedTypeFamilyTyCon CTF_Abstract)
                                      parent
                                      inj'
-              when (is_boot && isJust mb_domain) $
-                failWithTc $ TcRnConstrainedFamilyUnsupported tc $
-                  text "Constrained type families in hs-boot files and signatures are unsupported."
               return (tc, [])
            Just eqns -> do {
 
@@ -4592,9 +4581,6 @@ tcFamDecl1 case_axioms mb_domain parent (FamilyDecl { fdInfo = fam_info
          -- We check for instance validity later, when doing validity
          -- checking for the tycon. Exception: checking equations
          -- overlap done by dropDominatedAxioms
-       ; when (is_boot && isJust mb_domain) $
-           failWithTc $ TcRnConstrainedFamilyUnsupported fam_tc $
-             text "Constrained type families in hs-boot files and signatures are unsupported."
        ; return (fam_tc, axiom_validity_infos) } }
 
 -- | Maybe return a list of Bools that say whether a type family was declared
