@@ -652,6 +652,11 @@ test('SystemDEPreErasureVerify',
       extra_files(['SystemDEPreErasureVerify.sh'])],
      run_command, ['bash SystemDEPreErasureVerify.sh "{compiler}" "{libdir}"'])
 
+test('SizedAndLogical',
+     [only_ways(['normal']), extra_files(['SizedAndLogicalProvider.hs'])],
+     multimod_compile_and_run,
+     ['SizedAndLogical', '-O1 -fwrite-totality -dcore-lint -dstg-lint -dcmm-lint -package ghc-experimental'])
+
 test('CastCoercionArgLint',
      [req_host_target_ghc, extra_run_opts(f'"{config.libdir}"'), only_ways(['normal'])],
      compile_and_run, ['-package ghc'])
