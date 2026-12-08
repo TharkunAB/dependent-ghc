@@ -1,0 +1,23 @@
+{-# LANGUAGE AllowAmbiguousTypes, DataKinds, DependentTypes, GADTs, NoListTuplePuns #-}
+
+-- Another module reduces the large elimination tables of
+-- IndexedLargeElimLib.
+module IndexedLargeElim where
+
+import Data.Type.Equality ((:~:) (Refl))
+import IndexedLargeElimLib
+
+pKZ :: fixed KZ :~: Int
+pKZ = Refl
+
+pVC :: big (VC True VN) :~: Bool
+pVC = Refl
+
+pRec :: bigV (VC True (VC False VN)) :~: Maybe (Maybe Int)
+pRec = Refl
+
+pUZ :: uniformZ (RUNode RULeaf) :~: Bool
+pUZ = Refl
+
+pG1 :: g KS :~: Bool
+pG1 = Refl

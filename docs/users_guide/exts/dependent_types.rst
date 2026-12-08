@@ -787,9 +787,19 @@ it checks the equations. The bodies of the type declarations can use
 the functions. The equations of one function cannot call another
 function in the same recursive group.
 
+The domain can be an indexed datatype. A constructor can fix an index,
+as ``KZ :: KA Z``, or have an existential, as ``VC :: Bool -> V n -> V (S n)``.
+The domain can also have a closed index, as ``RU Z``. For example, with
+``fixed :: forall (n :: Nat). KA n -> Type``, ``fixed KZ = Int`` and
+``fixed KS = Bool``, the type ``fixed KZ`` reduces to ``Int``. A recursive
+call can be at another index, as ``bigV (VC _ v) = Maybe (bigV v)``.
+
 The equations can end with a catch-all
 row, such as ``g _ = Bool``. The first matching equation applies, so a call on
-a rigid argument stays unreduced until an earlier equation cannot match. A
+a rigid argument stays unreduced until an earlier equation cannot match. Over
+an indexed datatype, a catch-all row applies only to a constructor. For
+example, with ``g KZ = Int`` and ``g _ = Bool``, the type ``g k`` for a rigid
+``k :: KA (S Z)`` stays unreduced, and ``g KS`` reduces to ``Bool``. A
 definition without patterns whose right-hand side is a function or a type
 constructor applied to zero or more arguments is eta-expanded. For example, ``g :: Val -> Type`` with
 ``g = valPred`` behaves like ``g v = valPred v``, and ``f :: Nat -> Type``
