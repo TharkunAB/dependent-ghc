@@ -836,9 +836,22 @@ walkNodeWithUsage ctx status_env dfun_summaries size_summaries top_shapes mb_usa
                                            , cs_val_edges  = valCallEdges env shape arg_infos
                                            , cs_size_edges = sizeCallEdges env shape args } ]
                           , wo_refs = [node] }
-            | not (null (ns_size_positions shape))
-            , allSizeArgsSupplied shape args ->
+            -- A partial application supplies fixed leading arguments and
+            -- captures them in a closure, which is equivalent to eta-expanding
+            -- the missing parameters with unknown ('ArgOther') size bounds.
+            -- Model it as a 'CallSite' whenever at least one value argument
+            -- (or all explicit size arguments under SizedTypes) is supplied:
+            -- if the captured arguments already strictly decrease under SCT,
+            -- every future invocation terminates; otherwise SCT rejects it.
+            -- A bare reference with no supplied arguments still reports
+            -- 'EscapingRecursion'.
+            | let has_all_sizes = not (null (ns_size_positions shape))
+                               && allSizeArgsSupplied shape args
+            , has_all_sizes || not (null val_args) ->
                 let arg_infos = map (evalValSize env) val_args
+                    sz_edges  = if has_all_sizes
+                                then sizeCallEdges env shape args
+                                else []
                 in mempty { wo_calls = [ CallSite
                                            { cs_caller     = we_self env
                                            , cs_callee     = node
@@ -847,7 +860,7 @@ walkNodeWithUsage ctx status_env dfun_summaries size_summaries top_shapes mb_usa
                                                              ++ map (sizeArgOf env) val_args
                                                              ++ replicate (ns_arity shape - length val_args) ArgOther
                                            , cs_val_edges  = valCallEdges env shape arg_infos
-                                           , cs_size_edges = sizeCallEdges env shape args } ]
+                                           , cs_size_edges = sz_edges } ]
                           , wo_refs = [node] }
             | otherwise -> mempty { wo_refs = [node], wo_vals = [node] }
           Nothing -> idOut env v

@@ -185,10 +185,15 @@ dataConNonCoRepArity dc =
 
 -- | Extract the non-coercion representation value binders of a 'DataAlt',
 -- stripping any trailing native-index coercion binder and leading existential
--- binders.
+-- binders. For constructors with late evidence ('dataConHasLateEvidence'),
+-- keep non-coercion value binders directly and check 'dataConNonCoRepArity'.
 dataAltRepValFields :: DataCon -> [Var] -> Maybe [Id]
 dataAltRepValFields dc fields
-  | dataConHasLateEvidence dc = Nothing
+  | dataConHasLateEvidence dc =
+      let non_co_vals = [ v | v <- ordinary_fields, isNonCoVarId v ]
+      in if length non_co_vals == dataConNonCoRepArity dc
+           then Just non_co_vals
+           else Nothing
   | let rep_fields = drop (length (dataConExTyCoVars dc)) ordinary_fields
   , rep_fields `equalLength` dataConRepArgTys dc
   , all isId rep_fields
@@ -387,7 +392,9 @@ extendValGraphDataAlt non_pos b scrut_info dc fields g0 =
                             _ -> acc2
                  g2 = foldl' addField g1 (zip [0 :: Int ..] rep_vals)
                  size_vals = [ f | f <- rep_vals, not (isEqualityEvidence (idType f)) ]
-                 new_cons = [ (u, r, dc, size_vals) | (u, r) <- scrut_targets ]
+                 new_cons
+                   | dataConHasLateEvidence dc = []
+                   | otherwise = [ (u, r, dc, size_vals) | (u, r) <- scrut_targets ]
              in g2 { vsg_cons = new_cons ++ vsg_cons g2 }
          | isNewTyCon tc ->
              let addNewField acc f
