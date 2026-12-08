@@ -1392,3 +1392,6 @@ test('OpenWhnfNewtypeBangFail', normal, compile_fail, [''])
 test('ConstrainedFamBootMismatchFail',
      [extra_files(['ConstrainedFamBootMismatchFail.hs-boot', 'ConstrainedFamBootMismatchFail_aux.hs'])],
      multimod_compile_fail, ['ConstrainedFamBootMismatchFail', '-v0'])
+test('TotalitySizeSummaryFail',
+     [grep_errmsg(r'(Binding .(?:badDivTerm|badDivTrust|badDivPart|badDivBot|badCoindStream|badNewtypeSizeLoop|badSplitFresh|badAbsurdLoop|badRefeed|badSneakyLocal). has a TOTAL pragma, but could not be verified as total)', [1])],
+     compile_fail, ['-O0 -Werror=non-total'])

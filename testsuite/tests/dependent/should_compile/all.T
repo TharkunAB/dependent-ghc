@@ -1175,3 +1175,12 @@ test('ConstrainedFamHsig',
 test('TermDepthPromoteKickOut',
      normal,
      compile, ['-O0 -dcore-lint'])
+test('TotalitySizeSummary',
+     normal,
+     compile, ['-O0 -dcore-lint'])
+test('TotalitySizeSummaryO1',
+     [only_ways(['normal']), extra_files(['TotalitySizeSummary.hs'])],
+     multimod_compile, ['TotalitySizeSummary', '-v0 -O1 -dcore-lint'])
+test('TotalitySizeSummaryO2',
+     [only_ways(['normal']), extra_files(['TotalitySizeSummary.hs'])],
+     multimod_compile, ['TotalitySizeSummary', '-v0 -O2 -dcore-lint'])
