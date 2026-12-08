@@ -38,10 +38,21 @@ grep -Eq '^localCaller: total \(plugin \[test-totality\]\)$' prov.dump
 grep -Eq '^fallbackToSecond: total \(plugin \[second-plugin\]\)$' prov.dump
 grep -Eq '^pluginProof: total \(plugin \[test-totality\]\)$' prov.dump
 
-# Check interface serialization of PluginTotalityProv.
+# Check interface serialization of PluginTotalityProv and that plugin-certified
+# bindings never publish internal SizeSummary records.
 "${ghc_cmd[@]}" --show-iface TotalityPluginProv.hi > prov.iface
 grep -Fq 'Totality: total (plugin [test-totality])' prov.iface
 grep -Fq 'Totality: total (plugin [second-plugin])' prov.iface
+if awk '
+  /^  (branchSafeHead|nonSctGcd|fallbackToSecond)[[:space:]]*(::|$)/ { in_decl = 1; next }
+  in_decl && !/^  / { in_decl = 0 }
+  in_decl && /^  SizeSummary:/ { exit 1 }
+' prov.iface; then
+  :
+else
+  echo "Unexpected SizeSummary on plugin-certified binding in prov.iface" >&2
+  exit 1
+fi
 
 # 3. Cross-module client compiled WITHOUT plugins: transitive provenance + proof erasure.
 "${ghc_cmd[@]}" "${base_flags[@]}" -O1 -ferase-total-proofs -ddump-totality -ddump-stg-final -dsuppress-timestamps -Werror=non-total \

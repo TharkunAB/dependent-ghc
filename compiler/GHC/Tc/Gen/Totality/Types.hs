@@ -96,8 +96,7 @@ import GHC.Types.Name.Env (NameEnv, lookupNameEnv, mkNameEnv)
 import GHC.Types.Name.Set (NameSet)
 import GHC.Types.SrcLoc (SrcSpan)
 import GHC.Types.Totality
-  ( CallbackSubtermSummary
-  , DictParamFootprint
+  ( DictParamFootprint
   , ReasonKind (..)
   , TotalityAssumptions
   , TotalityInfo (..)
@@ -539,8 +538,6 @@ data ClassifyCtx = ClassifyCtx
   { cc_this_mod :: !Module
   , cc_word_bits :: !Int
     -- ^ Target machine word size in bits for unchecked shift range checks.
-  , cc_callback_summary :: Name -> Maybe CallbackSubtermSummary
-    -- ^ Locally checked callback flow, independent of the totality verdict.
   , cc_fam_envs :: !FamInstEnvs
   , cc_non_pos  :: !(TyCon -> Bool)
   , cc_assumed_trusted_deps :: !(TyCon -> [Name])

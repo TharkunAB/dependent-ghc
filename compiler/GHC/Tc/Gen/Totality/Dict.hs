@@ -37,6 +37,7 @@ import GHC.Core.Type (coreFullView)
 import GHC.Core.Utils (exprType)
 import GHC.Data.Graph.Directed (Node (..), SCC (..), flattenSCC, stronglyConnCompFromEdgedVerticesUniq)
 import GHC.Tc.Gen.SizeChange (SizePat (..))
+import GHC.Tc.Gen.Totality.SizeSummary (initValSizeGraph)
 import GHC.Tc.Gen.Totality.Types
 import GHC.Tc.Gen.Totality.Walk
   ( NodeDef (..), WalkEnv (..), WalkOut (..), resolveBestReason, walkNode, walkNodeWithUsage )
@@ -45,10 +46,11 @@ import GHC.Types.Name (Name, getOccName, isDefaultMethodOcc, isExternalName, nam
 import GHC.Types.Name.Env (NameEnv, emptyNameEnv, extendNameEnvList, lookupNameEnv, mkNameEnv)
 import GHC.Types.Name.Set (elemNameSet, emptyNameSet, extendNameSet, mkNameSet)
 import GHC.Types.Totality
-  ( DFunFieldTotality (..), DictParamFootprint, DictUsage (..), TotalityInfo (..)
-  , TotalityProvenance (..), TotalityVerdict (..), emptyTotalityAssumptions
-  , filterTotalityAssumptions, isEmptyTotalityAssumptions, lookupDictUsage
-  , maxDictUsageDepth, mergeDictUsage, mergeTotalityAssumptions, nestPathUsage
+  ( DFunFieldTotality (..), DictParamFootprint, DictUsage (..), SizeSummary
+  , TotalityInfo (..), TotalityProvenance (..), TotalityVerdict (..)
+  , emptyTotalityAssumptions, filterTotalityAssumptions
+  , isEmptyTotalityAssumptions, lookupDictUsage, maxDictUsageDepth
+  , mergeDictUsage, mergeTotalityAssumptions, nestPathUsage
   , terminatingAssumptions, totalityDictFootprint, trustedAssumptions )
 import GHC.Types.Var (isId, isNonCoVarId, isTyVar, tyVarKind, varType)
 import GHC.Types.Var.Env (VarEnv, delVarEnv, delVarEnvList, emptyVarEnv, extendVarEnv, lookupVarEnv, mkVarEnv)
@@ -416,10 +418,11 @@ buildLocalDFunSummary
   :: ClassifyCtx
   -> NameEnv TotalityStatus
   -> NameEnv LocalDFunSummary
+  -> NameEnv SizeSummary
   -> LocalDFun
   -> TotalityStatus
   -> LocalDFunSummary
-buildLocalDFunSummary ctx status_env dfun_summaries ldf status
+buildLocalDFunSummary ctx status_env dfun_summaries size_summaries ldf status
   | Just r <- statusReason status, isDFunOwnFailure r =
       let v = verdictOf status
           n = length (ldf_fields ldf)
@@ -492,7 +495,8 @@ buildLocalDFunSummary ctx status_env dfun_summaries ldf status
           , we_known      = emptyVarEnv
           , we_ho_funs    = emptyVarEnv
           , we_ho_vals    = emptyVarEnv
-          , we_subterms   = emptyVarEnv
+          , we_param_vars = own_ids
+          , we_val_graph  = initValSizeGraph (cc_non_pos ctx) own_ids
           , we_nodes      = emptyVarEnv
           , we_checked    = True
           , we_allow_type_error = False
@@ -529,10 +533,10 @@ buildLocalDFunSummary ctx status_env dfun_summaries ldf status
               else (TotalAssuming (wo_assumed out), Nothing)
 
     evalFieldExpr field =
-      outToStatus field (walkNode ctx status_env dfun_summaries emptyNameEnv (mkFieldNode field))
+      outToStatus field (walkNode ctx status_env dfun_summaries size_summaries emptyNameEnv (mkFieldNode field))
 
     evalFieldExprUsage u expr =
-      fst (outToStatus expr (walkNodeWithUsage ctx status_env dfun_summaries emptyNameEnv (Just u) (mkFieldNode expr)))
+      fst (outToStatus expr (walkNodeWithUsage ctx status_env dfun_summaries size_summaries emptyNameEnv (Just u) (mkFieldNode expr)))
 
     fieldFootprint field
       | null dslots = []

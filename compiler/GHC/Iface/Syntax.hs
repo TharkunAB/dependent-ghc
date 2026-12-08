@@ -69,7 +69,7 @@ import GHC.Types.Cpr
 import GHC.Types.Name
 import GHC.Types.Totality
   ( DFunFieldTotality (..), TotalityInfo (..), TotalityVerdict (..)
-  , assumptionNames, pprDictParamFootprint, totalityCallbackSummary, totalityDictFootprint )
+  , assumptionNames, pprDictParamFootprint, totalityDictFootprint, totalitySizeSummary )
 import GHC.Types.Name.Set
 import GHC.Types.Name.Reader
 import GHC.Types.CostCentre
@@ -1734,8 +1734,8 @@ pprIfaceDecl ss (IfaceId { ifName = var, ifType = ty,
          , ppShowIface ss (ppUnless (null deps) (text "SourceProof" <+> ppr deps))
          , ppShowIface ss (ppUnless (tot == TotalityUnchecked) (text "Totality:" <+> ppr tot))
          , ppShowIface ss (ppUnless (not lr) (text "LogicalResult: certified"))
-         , ppShowIface ss (maybe empty ((text "CallbackSubterm:" <+>) . ppr)
-                                 (totalityCallbackSummary tot))
+         , ppShowIface ss (maybe empty ((text "SizeSummary:" <+>) . ppr)
+                                 (totalitySizeSummary tot))
          , ppShowIface ss (let fp = totalityDictFootprint tot
                            in ppUnless (null fp) (text "DictFootprint:" <+> pprDictParamFootprint fp)) ]
 

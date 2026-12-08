@@ -82,7 +82,7 @@ for opt in 0 2; do
     check_provider "$provider/provider.iface" scanFields scanWrap scanBadWrap scanRefed
     check_provider "$provider/visit.iface" visit scan localStep
     check_provider "$no_record/provider.iface" scanFields
-    if grep -E '^  (Totality|CallbackSubterm):' "$no_record/provider.iface"; then
+    if grep -E '^  (Totality|SizeSummary):' "$no_record/provider.iface"; then
         echo "Unexpected totality record in $no_record/provider.iface"
         exit 1
     fi
@@ -93,23 +93,23 @@ for opt in 0 2; do
             exit 1
         }
     done
-    grep -Fxq '  CallbackSubterm: {arity = 3, callback = 0, root = 2}' "$provider/scanFields.decl" || {
+    grep -Fxq '  SizeSummary: {arity = 3, callbacks [cb0(0) < #2]}' "$provider/scanFields.decl" || {
         cat "$provider/scanFields.decl"
         exit 1
     }
-    grep -Fxq '  CallbackSubterm: {arity = 3, callback = 0, root = 2}' "$provider/scanWrap.decl" || {
+    grep -Fxq '  SizeSummary: {arity = 3, callbacks [cb0(0) < #2]}' "$provider/scanWrap.decl" || {
         cat "$provider/scanWrap.decl"
         exit 1
     }
-    if grep -Fq '  CallbackSubterm:' "$provider/scanBadWrap.decl"; then
+    if grep -Fq '  SizeSummary:' "$provider/scanBadWrap.decl"; then
         cat "$provider/scanBadWrap.decl"
         exit 1
     fi
-    grep -Fxq '  CallbackSubterm: {arity = 2, callback = 0, root = 1}' "$provider/visit.decl" || {
+    grep -Fxq '  SizeSummary: {arity = 2, callbacks [cb0(0) < #1]}' "$provider/visit.decl" || {
         cat "$provider/visit.decl"
         exit 1
     }
-    grep -Fxq '  CallbackSubterm: {arity = 3, callback = 0, root = 2}' "$provider/scan.decl" || {
+    grep -Fxq '  SizeSummary: {arity = 3, callbacks [cb0(0) < #2]}' "$provider/scan.decl" || {
         cat "$provider/scan.decl"
         exit 1
     }
@@ -117,7 +117,7 @@ for opt in 0 2; do
         cat "$provider/localStep.decl"
         exit 1
     }
-    if grep -Fq '  CallbackSubterm:' "$provider/scanRefed.decl"; then
+    if grep -Fq '  SizeSummary:' "$provider/scanRefed.decl"; then
         cat "$provider/scanRefed.decl"
         exit 1
     fi

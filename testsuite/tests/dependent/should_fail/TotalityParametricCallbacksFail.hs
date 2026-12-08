@@ -7,14 +7,13 @@
 -- 3. Newtype wrapper container (newtype Id a = Id a): no strict size drop.
 -- 4. Newly constructed container ([n]): strict subterm of [n] is n (not < n).
 -- 5. GADT container equating a ~ Wrapper: breaks parametricity in a.
--- 6. Constrained combinator (Typeable a => ...): breaks parametricity in a.
+-- 6. Constrained combinator fabricating an element from a dictionary.
 -- 7. Partially applied combinator still expecting another a argument.
 -- 8. Callback returning Maybe a (scanFields-like): output carries a.
 -- 9. Non-total combinator cannot justify subterm bounds.
 -- 10. Under-applied SCC callback still escapes as a value.
 module TotalityParametricCallbacksFail where
 
-import Data.Typeable (Typeable)
 import GHC.List (List)
 
 data Nat = Z | S Nat
@@ -76,9 +75,15 @@ runSneaky f Sneaky = f (W Sneaky)
 badGadtSneaky :: Wrapper -> Nat
 badGadtSneaky (W s) = runSneaky badGadtSneaky s
 
--- 6. Typeable constraint on a.
-typeableComb :: Typeable a => (a -> b) -> List a -> List b
-typeableComb f xs = myMap f xs
+-- 6. Constrained combinator fabricating an element from a dictionary.
+class HasDefault a where
+  defVal :: a
+
+instance HasDefault Rose where
+  defVal = Node []
+
+typeableComb :: HasDefault a => (a -> b) -> List a -> List b
+typeableComb f _ = [f defVal]
 
 {-# TOTAL badTypeable #-}
 badTypeable :: Rose -> Nat
