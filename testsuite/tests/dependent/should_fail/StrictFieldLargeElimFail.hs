@@ -39,6 +39,27 @@ data SI = MkSI !Int
 si :: SI -> Type
 si (MkSI _) = Int
 
+-- The field types reach themselves through strict fields, so the tables
+-- decline.
+data SL = MkSL !SL
+
+sl :: SL -> Type
+sl (MkSL _) = Int
+
+data SN = SZ | SSucc !SN
+
+sn :: SN -> Type
+sn SZ = Int
+sn (SSucc _) = Bool
+
+data MA = MkMA !MB | NoMA
+
+data MB = MkMB !MA
+
+ma :: MA -> Type
+ma (MkMA _) = Int
+ma NoMA = Bool
+
 rKR :: forall (b :: Bool). kr (KRZ b) :~: Int
 rKR = Refl
 
@@ -53,3 +74,12 @@ rSP = Refl
 
 rSI :: forall (i :: Int). si (MkSI i) :~: Int
 rSI = Refl
+
+rSL :: forall (x :: SL). sl (MkSL x) :~: Int
+rSL = Refl
+
+rSN :: forall (x :: SN). sn (SSucc x) :~: Bool
+rSN = Refl
+
+rMA :: forall (x :: MB). ma (MkMA x) :~: Int
+rMA = Refl
