@@ -74,8 +74,8 @@ pFamZ1 = Refl
 pFamZ2 :: famZ KGV :~: Bool
 pFamZ2 = Refl
 
--- A type does not force a strict field. So the table declines, and a call
--- with a rigid field stays stuck.
+-- The term call evaluates the strict field. So a call with a rigid field
+-- stays stuck.
 data KR (n :: Nat) where
   KRZ :: !Bool -> KR Z
   KRS :: Bool -> KR (S Z)
