@@ -16,6 +16,8 @@ module GHC.Core.Positivity
   , assumedTrustedDepsFn
   , mkFamReachCache
   , mkFamReachCacheWith
+  , extendFamReachEnvWith
+  , lookupFamReachEnv
   , mkEqSpecsClean
   , computeDatatypeSccs
   , computeDatatypeSccsWith
@@ -112,8 +114,8 @@ import GHC.Types.Name
   , uninterpretedTermOcc
   )
 import GHC.Types.Name.Env
-  ( NameEnv, emptyNameEnv, extendNameEnvList, isEmptyNameEnv, lookupNameEnv
-  , mkNameEnv, nonDetNameEnvElts )
+  ( NameEnv, elemNameEnv, emptyNameEnv, extendNameEnvList, isEmptyNameEnv
+  , lookupNameEnv, mkNameEnv, nonDetNameEnvElts )
 import GHC.Types.Name.Set
   ( NameSet, elemNameSet, emptyNameSet, extendNameSet, extendNameSetList
   , mkNameSet, unitNameSet )
@@ -541,12 +543,29 @@ type FamReachCache = TyCon -> UniqSet TyCon
 mkFamReachCache :: PosFamEnv -> FamInstEnvs -> [TyCon] -> FamReachCache
 mkFamReachCache = mkFamReachCacheWith isAlgDataTyCon
 
+-- | Wrap a memoised closed-family reachability table as a 'FamReachCache'.
+lookupFamReachEnv :: PosFamEnv -> FamInstEnvs -> NameEnv (UniqSet TyCon) -> FamReachCache
+lookupFamReachEnv pos_env fam_envs fam_env = \tc0 ->
+  let tc = pfe_resolve pos_env tc0
+  in fromMaybe (reachableFromTyConsSet pos_env fam_envs [tc]) (lookupNameEnv fam_env (tyConName tc))
+
 -- | Parameterized variant of 'mkFamReachCache' selecting which 'TyCon's are
 -- traversed for closed-family seeds.
 mkFamReachCacheWith :: (TyCon -> Bool) -> PosFamEnv -> FamInstEnvs -> [TyCon] -> FamReachCache
-mkFamReachCacheWith is_node pos_env fam_envs seeds = \tc0 ->
-  let tc = pfe_resolve pos_env tc0
-  in fromMaybe (reachableFromTyConsSet pos_env fam_envs [tc]) (lookupNameEnv fam_env (tyConName tc))
+mkFamReachCacheWith is_node pos_env fam_envs seeds =
+  lookupFamReachEnv pos_env fam_envs (extendFamReachEnvWith is_node pos_env fam_envs emptyNameEnv seeds)
+
+-- | Incrementally extend a closed-family reachability table with all closed
+-- families reachable from @seeds@ and from same-unit datatype fields, reusing
+-- entries already present in @prev_env@.
+extendFamReachEnvWith
+  :: (TyCon -> Bool)
+  -> PosFamEnv
+  -> FamInstEnvs
+  -> NameEnv (UniqSet TyCon)
+  -> [TyCon]
+  -> NameEnv (UniqSet TyCon)
+extendFamReachEnvWith is_node pos_env fam_envs prev_env seeds = fam_env
   where
     -- Collect initial closed families from @seeds@ and same-unit datatype fields.
     seed_fams = collectFams emptyNameSet emptyNameSet seeds []
@@ -554,7 +573,7 @@ mkFamReachCacheWith is_node pos_env fam_envs seeds = \tc0 ->
     collectFams _ _ [] acc = acc
     collectFams seen_d seen_f (tc0 : rest) acc
       | isFamilyTyCon tc =
-          if tyConName tc `elemNameSet` seen_f
+          if tyConName tc `elemNameSet` seen_f || tyConName tc `elemNameEnv` prev_env
             then collectFams seen_d seen_f rest acc
             else collectFams seen_d (extendNameSet seen_f (tyConName tc)) rest (tc : acc)
       | is_node tc
@@ -576,11 +595,12 @@ mkFamReachCacheWith is_node pos_env fam_envs seeds = \tc0 ->
       where
         tc = pfe_resolve pos_env tc0
 
-    -- Build the closed-family dependency graph once.
+    -- Build the closed-family dependency graph once for newly discovered families.
     fam_graph = buildGraph emptyNameSet seed_fams
     buildGraph _ [] = []
     buildGraph seen (fam0 : fams)
-      | tyConName fam `elemNameSet` seen = buildGraph seen fams
+      | tyConName fam `elemNameSet` seen || tyConName fam `elemNameEnv` prev_env =
+          buildGraph seen fams
       | otherwise =
           let direct = directFamTyCons pos_env fam_envs fam
               next_fams = [ tc | tc <- nonDetEltsUniqSet direct
@@ -597,7 +617,7 @@ mkFamReachCacheWith is_node pos_env fam_envs seeds = \tc0 ->
       ]
 
     -- Fold SCCs in reverse topological order so downstream families are already cached.
-    fam_env = foldl' addScc emptyNameEnv fam_sccs
+    fam_env = foldl' addScc prev_env fam_sccs
       where
         addScc env scc =
           let members = flattenSCC scc
