@@ -4074,6 +4074,17 @@ not reduce such a call: it stays stuck until the scrutinee is a
 constructor. So, in a column where a row matches a constructor with an
 equality specification, 'checkExhaustiveEmbMatrix' refuses a variable in a
 later row. The certifier then declines the table.
+
+A recursive call can be at other family arguments than its row:
+
+  bigV VN       = Int
+  bigV (VC _ v) = Maybe (bigV v)
+
+gives T:bigV (S m) ('VC @m b v) = Maybe (T:bigV m v). The recursive call
+is structural: its scrutinee is a field variable of the row, and the kind
+of that variable is the domain at the arguments of the call
+('check_self_args'). The same rule admits polymorphic recursion over a
+nested datatype, such as Nest a with a field of type Nest (Maybe a).
 -}
 
 -- | The source fields of each constructor of a datatype that has a
@@ -7275,10 +7286,10 @@ certifyEmbSpec strict final_exports env lookup_callee emb_callees (EmbSpec fun a
                   zonked_rhs <- zonk_emb_rhs emb_rhs
                   pure $ do
                     guard (all isTyFamFree patterns && clean_emb_rhs zonked_rhs)
-                    _ <- rewriteEmb placeholder_fam row_subst binders inst (inst dom) fam_args fields_scope carried_scope zonked_rhs
+                    _ <- rewriteEmb placeholder_fam row_subst binders inst fam_args fields_scope carried_scope zonked_rhs
                     pure $ Just $ \fam ->
                       let rhs_t = fromMaybe (panic "certifyEmbSpec") $
-                                    rewriteEmb fam row_subst binders inst (inst dom) fam_args fields_scope carried_scope zonked_rhs
+                                    rewriteEmb fam row_subst binders inst fam_args fields_scope carried_scope zonked_rhs
                       in mkCoAxBranch binders [] [] patterns rhs_t (map (const Nominal) binders) loc
       where
         -- The kind of a source variable, with each field Id that the pattern
@@ -7335,7 +7346,7 @@ certifyEmbSpec strict final_exports env lookup_callee emb_callees (EmbSpec fun a
           Just (FTF_T_T, _, _, dom_k, cod_k) -> typeKind a `eqType` dom_k && check_app_kinds cod_k as
           _ -> False
 
-        rewriteEmb fam row_subst binders inst inst_dom fam_args fields_scope carried_scope root_rhs = do
+        rewriteEmb fam row_subst binders inst fam_args fields_scope carried_scope root_rhs = do
           let all_scope = fields_scope ++ carried_scope
               field_set = mkUniqSet (map snd fields_scope); bndr_set = mkVarSet binders
               is_self t = nameModule_maybe (tyConName t) == nameModule_maybe owner_name &&
@@ -7358,11 +7369,15 @@ certifyEmbSpec strict final_exports env lookup_callee emb_callees (EmbSpec fun a
                 (c_before, rec_arg, c_after) <- splitCaseOperand col_idx v_args
                 let rec_cs = c_before ++ c_after
                 ftv <- getTyVar_maybe rec_arg
-                guard (eqTypes t_args fam_args &&
-                       ftv `elementOfUniqSet` field_set && tyVarKind ftv `eqType` inst_dom &&
+                -- The recursive call can be at other family arguments than
+                -- the row, as bigV (VC _ v) = Maybe (bigV v) calls T:bigV at
+                -- the index of v. The scrutinee must be a field of the row,
+                -- with the domain type at the arguments of the call.
+                -- See Note [Large eliminations over indexed constructors].
+                guard (ftv `elementOfUniqSet` field_set && tyVarKind ftv `eqType` substTyWith body_tvs t_args dom &&
                        and (zipWith (\rc (_, ctv) -> typeKind rc `eqType` tyVarKind ctv) rec_cs carried_scope) &&
                        (not strict || eqTypes rec_cs (mkTyVarTys (map snd carried_scope))))
-                let base_app = mkTyConApp fam (fam_args ++ v_args)
+                let base_app = mkTyConApp fam (t_args ++ v_args)
                 guard (check_app_kinds (typeKind base_app) extra_args)
                 pure (mkAppTys base_app extra_args)
               -- The row substitution maps each skolem to its type in the row
