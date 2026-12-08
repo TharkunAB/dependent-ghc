@@ -428,6 +428,8 @@ data TidyOpts = TidyOpts
   , opt_has_retained_core :: !Bool
   , opt_has_scoped_dict_core :: !Bool
   , opt_certify_logical_results :: !Bool
+  , opt_trusted_tcs :: !NameSet
+  , opt_plugin_mutated :: !NameSet
   , opt_check_imported_rule :: CoreRule -> IO (Maybe (Id, Bool))
   , opt_keep_auto_rules :: !Bool
   }
@@ -504,7 +506,7 @@ tidyProgram opts (ModGuts { mg_module           = mod
                          else pure trimmed_binds
   let certified_lr
         | opt_certify_logical_results opts
-        = certifyLogicalResultBinds trimmed_rules emptyNameSet local_index_binds
+        = certifyLogicalResultBinds trimmed_rules (opt_trusted_tcs opts) (opt_plugin_mutated opts) local_index_binds
         | otherwise
         = emptyVarSet
       certified_binds

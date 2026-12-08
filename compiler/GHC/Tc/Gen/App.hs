@@ -6444,7 +6444,7 @@ checkLogicalSourceArgument ordinary_arrow dom arg = setSrcSpanA (getLoc arg) $ d
           Just ATcId { tct_id = v } -> Just v
           _ -> Nothing
 
-      publishedLogicalFn name
+      publishedLogicalId name
         | ordinary_arrow
         , not (isDataConName name)
         , isExternalName name
@@ -6463,14 +6463,28 @@ checkLogicalSourceArgument ordinary_arrow dom arg = setSrcSpanA (getLoc arg) $ d
             when (totalityInfoAssumesPragmas (totalityInfo (idInfo fun))) $
               liftMaybeT $ failWithTc $
                 TcRnLogicalArrowRestriction (LogicalArrowSoundness (LogicalAssumedTotalBinding (idName fun)))
-            (domains, res_ty) <- MaybeT (pure (logicalConstructorFnSig_maybe (idType fun)))
-            forM_ (res_ty : domains) $ \d ->
-              case checkLogicalDomainType fam_envs trusted_tcs d of
-                Right ()     -> pure ()
-                Left failure -> liftMaybeT $ failWithTc $
-                  TcRnLogicalArrowRestriction (LogicalArrowSoundness failure)
-            pure (fun, domains, res_ty)
+            pure fun
         | otherwise = mzero
+
+      publishedLogicalFn name = do
+        fun <- publishedLogicalId name
+        (domains, res_ty) <- MaybeT (pure (logicalConstructorFnSig_maybe (idType fun)))
+        forM_ (res_ty : domains) $ \d ->
+          case checkLogicalDomainType fam_envs trusted_tcs d of
+            Right ()     -> pure ()
+            Left failure -> liftMaybeT $ failWithTc $
+              TcRnLogicalArrowRestriction (LogicalArrowSoundness failure)
+        pure (fun, domains, res_ty)
+
+      publishedLogicalCaf name = do
+        fun <- publishedLogicalId name
+        let res_ty = idType fun
+        guard (isNativeClosedIndexType res_ty)
+        case checkLogicalDomainType fam_envs trusted_tcs res_ty of
+          Right ()     -> pure ()
+          Left failure -> liftMaybeT $ failWithTc $
+            TcRnLogicalArrowRestriction (LogicalArrowSoundness failure)
+        pure (fun, res_ty)
 
       witness locals expected args (L loc e) = case e of
         HsPar _ inner -> witness locals expected args inner
@@ -6503,6 +6517,13 @@ checkLogicalSourceArgument ordinary_arrow dom arg = setSrcSpanA (getLoc arg) $ d
           | null args
           , Just v <- lexical locals name
           , idType v `tcEqType` expected -> return (Core.Var v)
+          | null args
+          , isNothing (lexical locals name) -> do
+              (fun, res_ty) <- publishedLogicalCaf name
+              guard (res_ty `tcEqType` expected)
+              guard (logicalResultInfo (idInfo fun))
+              liftMaybeT (updTcRef used_ref ((locA loc, fun) :))
+              return (Core.Var fun)
           | not (null args)
           , isNothing (lexical locals name) -> do
               (fun, domains, res_ty) <- publishedLogicalFn name
@@ -6537,7 +6558,9 @@ checkLogicalSourceArgument ordinary_arrow dom arg = setSrcSpanA (getLoc arg) $ d
           | isDataConName name -> do
               RealDataCon con <- liftMaybeT (tcLookupConLike ident)
               return (dataConOrigResTy con)
-          | null args -> MaybeT (pure (idType <$> lexical locals name))
+          | null args ->
+              MaybeT (pure (idType <$> lexical locals name))
+              <|> (snd <$> publishedLogicalCaf name)
           | isNothing (lexical locals name) -> do
               (_, domains, res_ty) <- publishedLogicalFn name
               guard (equalLength domains args)
@@ -6560,10 +6583,11 @@ checkLogicalSourceArgument ordinary_arrow dom arg = setSrcSpanA (getLoc arg) $ d
                 return (Subst.substTy subst result)
               guard (isNativeClosedIndexType domain)
               return domain
-          | null args -> do
-              v <- MaybeT (pure (lexical locals name))
-              guard (isNativeClosedIndexType (idType v))
-              return (idType v)
+          | null args ->
+              (do v <- MaybeT (pure (lexical locals name))
+                  guard (isNativeClosedIndexType (idType v))
+                  return (idType v))
+              <|> (snd <$> publishedLogicalCaf name)
           | not (null args), isNothing (lexical locals name) -> do
               (_, domains, res_ty) <- publishedLogicalFn name
               guard (equalLength domains args)
@@ -9630,14 +9654,15 @@ tcLogicalErasedTypeApp fun source arg@(HsWC { hswc_ext = wildcards, hswc_body = 
         _ -> pure ()
       checked <- tcHsTypeAppWithSource source False arg domain
       env <- getLclEnvTypeEnv <$> getLclEnv
-      let mb_aligned = align env (emptyVarSet, []) tree checked
+      let mb_aligned = align env (emptyVarSet, [], []) tree checked
           finite = case mb_aligned of
-            Just (bound, _) -> isFiniteLogicalIndex (`elemVarSet` bound) domain checked
+            Just (bound, _, _) -> isFiniteLogicalIndex (`elemVarSet` bound) domain checked
             Nothing -> False
       unless finite $ reject ErasedLogicalOperand
       case mb_aligned of
-        Just (_, fams@(_:_)) -> do
+        Just (_, fams, cafs) | not (null fams) || not (null cafs) -> do
           gbl_env <- getGblEnv
+          let this_mod = tcg_semantic_mod gbl_env
           rewriting <- goptM Opt_EnableRewriteRules
           visible <- if rewriting then visibleSourceMethodRules gbl_env else pure emptyRuleEnv
           unloaded <- if rewriting then unloadedSourceRuleHeads gbl_env else pure emptyNameSet
@@ -9647,19 +9672,43 @@ tcLogicalErasedTypeApp fun source arg@(HsWC { hswc_ext = wildcards, hswc_body = 
                 idName owner `elemNameSet` unloaded
                 || any blocks_rule (getRules visible (globaliseId owner))
               call_loc = locA (getLoc written)
-          owner_names <- forM fams $ \tc -> do
-            mb_owner <- sourceTableOwner tc
-            case mb_owner of
-              Just owner
+              verify_owner owner
                 | not (isWithheldBodyId owner)
                 , not (isOpaquePragma (idInlinePragma owner))
                 , not (totalityInfoAssumesPragmas (totalityInfo (idInfo owner)))
-                , logicalResultInfo (idInfo owner) -> do
+                , logicalResultInfo (idInfo owner) = do
                     when (rewriting && bad_rule owner) $
                       setSrcSpan call_loc $
                         failWithTc (TcRnRetainedQuantificationError (RetainedSourceRule (idName owner)))
                     pure (idName owner)
-              _ -> reject ErasedLogicalOperand
+                | otherwise = reject ErasedLogicalOperand
+          fam_owner_names <- forM fams $ \tc -> do
+            mb_owner <- do
+              mo <- sourceTableOwner tc
+              case mo of
+                Just _  -> pure mo
+                Nothing
+                  | Just occ <- uninterpretedTermOcc (nameOccName (tyConName tc))
+                  , Just mod <- nameModule_maybe (tyConName tc) -> do
+                      nm <- lookupOrig mod occ
+                      mb_id <- tcLookupIdMaybe nm
+                      pure $ case mb_id of
+                        Just fun | UninterpTableId _ tc' False <- idDetails fun
+                                 , tyConName tc' == tyConName tc -> Just fun
+                        _ -> Nothing
+                  | otherwise -> pure Nothing
+            case mb_owner of
+              Just owner -> verify_owner owner
+              Nothing    -> reject ErasedLogicalOperand
+          caf_owner_names <- forM cafs $ \nm -> do
+            if nameIsLocalOrFrom this_mod nm
+              then reject ErasedLogicalOperand
+              else do
+                thing <- tcLookupGlobal nm
+                case thing of
+                  AnId owner | isGlobalId owner -> verify_owner owner
+                  _ -> reject ErasedLogicalOperand
+          let owner_names = fam_owner_names ++ caf_owner_names
           when rewriting $ recordCommittedHomeRules gbl_env
           updTcRef (tcg_source_check gbl_env) $ \s -> s
             { scs_evaluated_uses = extendNameSetList (scs_evaluated_uses s) owner_names
@@ -9683,22 +9732,29 @@ tcLogicalErasedTypeApp fun source arg@(HsWC { hswc_ext = wildcards, hswc_body = 
         , isDataConName name
           || ((isTyVarName name || isValName name) && null fields)
           || isJust (sourceTableTermOcc (nameOccName name))
+          || isJust (uninterpretedTermOcc (nameOccName name))
         -> Node name <$> traverse (\field -> writtenTree field []) fields
       HsExplicitListTy _ _ elements | null fields ->
         foldr (\element rest -> Node (dataConName consDataCon) [element, rest])
               (Node (dataConName nilDataCon) []) <$> traverse (\element -> writtenTree element []) elements
       _ -> Nothing
 
-    align env (bound, fams) (Node name []) (TyVarTy v)
+    align env (bound, fams, cafs) (Node name []) (TyVarTy v)
       | Just (ATyVar _ actual) <- lookupNameEnv env name
       , isTcTyVar actual, isSkolemTyVar actual
       , varTermMode actual == LogicalMode, actual == v
-      = Just (extendVarSet bound actual, fams)
-    align env (bound, fams) (Node name []) (TermVarTy v)
+      = Just (extendVarSet bound actual, fams, cafs)
+    align env (bound, fams, cafs) (Node name []) (TermVarTy v)
       | Just ATcId { tct_id = actual } <- lookupNameEnv env name
       , isLocalId actual
       , varTermMode actual == LogicalMode, actual == v
-      = Just (extendVarSet bound actual, fams)
+      = Just (extendVarSet bound actual, fams, cafs)
+      | isValName name
+      , isExternalName name
+      , isNothing (lookupNameEnv env name)
+      , isGlobalId v
+      , idName v == name
+      = Just (bound, fams, name : cafs)
     align env st (Node name written) (TyConApp tc args)
       | Just con <- isPromotedDataCon_maybe tc
       , dataConName con == name
@@ -9709,8 +9765,15 @@ tcLogicalErasedTypeApp fun source arg@(HsWC { hswc_ext = wildcards, hswc_body = 
       , tyConName tc == name
       , tyConArity tc == length args
       , equalLength written args
-      = do (bound', fams') <- foldM (\acc (w, c) -> align env acc w c) st (zip written args)
-           Just (bound', tc : fams')
+      = do (bound', fams', cafs') <- foldM (\acc (w, c) -> align env acc w c) st (zip written args)
+           Just (bound', tc : fams', cafs')
+    -- A certified 0-ary CAF written at the type level (e.g. @two) may already
+    -- have reduced to a promoted constructor tree during type evaluation.
+    align env (bound, fams, cafs) (Node name []) _
+      | isValName name
+      , isExternalName name
+      , isNothing (lookupNameEnv env name)
+      = Just (bound, fams, name : cafs)
     align _ _ _ _ = Nothing
 
 {- Note [Explicit erased logical arguments]

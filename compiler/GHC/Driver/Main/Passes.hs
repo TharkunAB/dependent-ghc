@@ -1013,8 +1013,9 @@ hscDesugarAndSimplifyInternal opaque summary (FrontendTypecheck tc_result) tc_wa
                                               publishListFoldMethods (mg_module checked) (mg_binds checked) }
                 | otherwise = checked
 
+          trusted_tcs <- liftIO $ readIORef (tcg_trusted_tcs tc_result)
           (cg_guts, original_details) <-
-              liftIO $ hscTidy hsc_env simplified_guts
+              liftIO $ hscTidyWithLogicalMeta trusted_tcs mutated_names hsc_env simplified_guts
 
           let exported_names = availsToNameSet (tcg_exports tc_result)
               want_closures = gopt Opt_WriteSourceEquations dflags
@@ -1046,7 +1047,6 @@ hscDesugarAndSimplifyInternal opaque summary (FrontendTypecheck tc_result) tc_wa
               when (isJust (lookupTypeEnv (md_types details) (idName i))) $
                 liftIO $ throwGhcExceptionIO (ProgramError "duplicate checked native binding after Tidy")
               pure details { md_types = extendTypeEnv (md_types details) (AnId i) }
-          trusted_tcs <- liftIO $ readIORef (tcg_trusted_tcs tc_result)
           !partial_iface <- liftIO $
                 {-# SCC "GHC.Driver.Main.mkPartialIface" #-}
                 -- This `force` saves 2M residency in test T10370
@@ -1071,8 +1071,9 @@ hscDesugarAndSimplifyInternal opaque summary (FrontendTypecheck tc_result) tc_wa
           plugins <- liftIO $ readIORef (tcg_th_coreplugins tc_result)
           simplified_guts <- hscSimplifyWithPluginMutations mb_mut_ref plugins desugared_guts
           mutated_names <- read_plugin_mutations
+          trusted_tcs <- liftIO $ readIORef (tcg_trusted_tcs tc_result)
           (cg_guts, tidy_details) <-
-              liftIO $ hscTidy hsc_env simplified_guts
+              liftIO $ hscTidyWithLogicalMeta trusted_tcs mutated_names hsc_env simplified_guts
 
           let exported_names = availsToNameSet (tcg_exports tc_result)
           checkSimplifiedSourceInvariants hsc_env hsc_src logger print_config diag_opts tc_result
@@ -2527,7 +2528,13 @@ hscTidyScopedDictionary :: HscEnv -> ModGuts -> IO (CgGuts, ModDetails)
 hscTidyScopedDictionary = hscTidy
 
 hscTidy :: HscEnv -> ModGuts -> IO (CgGuts, ModDetails)
-hscTidy hsc_env guts = do
+hscTidy = hscTidyWithLogicalMeta emptyNameSet emptyNameSet
+
+-- | Tidy Core while passing local @TRUSTED@ datatypes and Core-plugin-mutated
+-- bindings to logical-result certification.
+-- See Note [Totality-certified logical return values] in GHC.Core.Termination.
+hscTidyWithLogicalMeta :: NameSet -> NameSet -> HscEnv -> ModGuts -> IO (CgGuts, ModDetails)
+hscTidyWithLogicalMeta trusted_tcs plugin_mutated hsc_env guts = do
   -- See Note [Timing the native dependent passes]
   native <- if mg_has_dep_constructs guts || hasActiveCorePlugins hsc_env
             then withTiming (hsc_logger hsc_env)
@@ -2553,7 +2560,7 @@ hscTidy hsc_env guts = do
 
   -- See Note [Private dictionary programs] and
   -- Note [Serializing native DepFunTy unfoldings] in GHC.Iface.Tidy.
-  opts <- initTidyOpts native scoped hsc_env guts
+  opts <- initTidyOpts native scoped trusted_tcs plugin_mutated hsc_env guts
   (cgguts, details) <- withTiming logger
     (text "CoreTidy"<+>brackets (ppr this_mod))
     (const ())

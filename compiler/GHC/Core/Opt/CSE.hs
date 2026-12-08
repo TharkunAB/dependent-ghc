@@ -11,7 +11,7 @@ import GHC.Prelude
 import GHC.Core.Dependent ( hasScopedDictionaryExpr, hasScopedDictionaryProgram
                           , mayHaveNativeDepFunType )
 import GHC.Core.Subst
-import GHC.Core.Termination ( isPublishedLogicalConstructorFn )
+import GHC.Core.Termination ( isCoreTotalLogicalFn, isPublishedLogicalConstructorFn )
 import GHC.Core.Opt.OccurAnal ( SimplCoreMode(..) )
 import GHC.Core.TyCo.Rep ( Type(DepDictTy, DepFunTy, FunTy, TermVarTy) )
 import GHC.Types.Var.Env ( mkInScopeSet, mkInScopeSetList )
@@ -410,7 +410,7 @@ cseBind toplevel env (NonRec b e)
     (env2, (b2, e2)) = cse_bind toplevel env env1 (b,e) b1
 
 cseBind toplevel env (Rec [(in_id, rhs)])
-  | noCSE in_id
+  | noCSE in_id || (isTopLevel toplevel && isCoreTotalLogicalFn in_id)
   = (env1, Rec [(out_id, rhs')])
 
   -- See Note [CSE for recursive bindings]
@@ -460,9 +460,10 @@ cse_bind toplevel env_rhs env_body (in_id, in_rhs) out_id
     in (env_body , (out_id, mkLams params' out_body))
 
   | isTopLevel toplevel
-  , cs_mode env_rhs == RetainedCore
-  , isPublishedLogicalConstructorFn out_id
-      -- See Note [CSE for published logical constructor functions]
+  , (cs_mode env_rhs == RetainedCore && isPublishedLogicalConstructorFn out_id)
+    || isCoreTotalLogicalFn out_id
+      -- See Note [CSE for published logical constructor functions] and
+      -- Note [Totality-certified logical return values] in GHC.Core.Termination.
   = let out_rhs = cseExpr env_rhs in_rhs
         (env_body', out_id') = extendCSEnvWithBinding env_body in_id out_id out_rhs False
     in (env_body', (out_id', out_rhs))
