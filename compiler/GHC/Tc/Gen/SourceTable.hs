@@ -6877,13 +6877,24 @@ expandEmbRows dom = go []
       where bangs = dataConImplBangs dc
 
     -- A strict field can be expanded when its type is a datatype whose
-    -- constructors have only lifted fields. So a type variable, a function
-    -- type, Type and Int make the table decline.
-    strictExpandable ty = case caseDatatype ty of
+    -- constructors have only lifted fields, and that does not reach itself
+    -- through strict fields. So a type variable, a function type, Type, Int
+    -- and data SN = SZ | SS !SN make the table decline.
+    strictExpandable ty = not (strictCycle emptyNameSet ty) && case caseDatatype ty of
       Just (tc, args) ->
         and [ maybe False (all (tcIsLiftedTypeKind . typeKind . scaledThing))
                     (dataConInstOrigArgTys_maybe dc args)
             | dc <- tyConDataCons tc, not (dataConCannotMatch args dc) ]
+      Nothing -> False
+
+    strictCycle seen ty = case splitTyConApp_maybe ty of
+      Just (tc, args)
+        | tyConName tc `elemNameSet` seen -> True
+        | otherwise ->
+            or [ strictCycle (extendNameSet seen (tyConName tc)) (scaledThing f)
+               | dc <- tyConDataCons tc
+               , Just fs <- [dataConInstOrigArgTys_maybe dc args]
+               , (bang, f) <- zip (dataConImplBangs dc) fs, isBanged bang ]
       Nothing -> False
 
     -- The position, as field indices from the root, where the later pattern
@@ -7072,9 +7083,12 @@ strict field of the new constructor is forced too.
 
 The table declines when it cannot list the values of the field type: a
 type variable, a function type or Type. It also declines when a constructor
-of the field type has an unlifted field, as I# in Int. An unpacked field
-changes the representation of the constructor, so the tables refuse it
-('indexedSourceDataCon'), as closed evaluation does. The term tables build
+of the field type has an unlifted field, as I# in Int, and when the field
+type reaches itself through strict fields, as in data SN = SZ | SS !SN.
+The term match then evaluates the whole spine of the field, so the rows
+would not end. An unpacked field changes the representation of the
+constructor, so the tables refuse it ('indexedSourceDataCon'), as closed
+evaluation does. The term tables build
 an application only of a constructor without strict fields
 ('conAppFields').
 -}
