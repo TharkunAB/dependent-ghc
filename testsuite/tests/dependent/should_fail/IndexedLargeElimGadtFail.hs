@@ -1,0 +1,53 @@
+{-# LANGUAGE AllowAmbiguousTypes, DataKinds, DependentTypes, GADTs, NoListTuplePuns, TypeFamilies #-}
+
+-- Calls of large eliminations over constructors with a fixed index that
+-- must not reduce.
+module IndexedLargeElimGadtFail where
+
+import Data.Kind (Type)
+import Data.Type.Equality ((:~:) (Refl))
+
+data Nat = Z | S Nat
+
+data KA (n :: Nat) where
+  KZ :: KA Z
+  KS :: KA (S Z)
+
+fixed :: forall (n :: Nat). KA n -> Type
+fixed KZ = Int
+fixed KS = Bool
+
+-- A rigid scrutinee stays stuck, also at a fixed index.
+rigid :: forall (k :: KA (S Z)). fixed k :~: Bool
+rigid = Refl
+
+open :: forall (n :: Nat) (k :: KA n). fixed k :~: Int
+open = Refl
+
+-- The equations do not cover KS, so there is no table.
+partial :: forall (n :: Nat). KA n -> Type
+partial KZ = Int
+
+pPartial :: partial KZ :~: Int
+pPartial = Refl
+
+-- A catch-all row after a row with a fixed index.
+catchAll :: forall (n :: Nat). KA n -> Type
+catchAll KZ = Int
+catchAll _ = Bool
+
+pCatch :: catchAll KS :~: Bool
+pCatch = Refl
+
+-- An index that is a type family application.
+type family F (n :: Nat) :: Nat where
+  F Z = Z
+
+data KF (n :: Nat) where
+  KFZ :: KF (F Z)
+
+fam :: forall (n :: Nat). KF n -> Type
+fam KFZ = Int
+
+pFam :: fam KFZ :~: Int
+pFam = Refl

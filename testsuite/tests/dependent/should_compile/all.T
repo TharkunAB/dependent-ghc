@@ -657,6 +657,7 @@ test('RetainedLargeElimO1',
 test('RetainedLargeElimO2',
      [only_ways(['normal']), extra_files(['RetainedLargeElimLib.hs', 'RetainedLargeElim.hs'])],
      multimod_compile, ['RetainedLargeElim', '-v0 -O2 -dcore-lint'])
+test('IndexedLargeElimGadt', normal, compile, ['-dcore-lint'])
 test('RetainedConResult',
      [extra_files(['RetainedConResultLib.hs'])],
      multimod_compile, ['RetainedConResult', '-v0 -O0 -dcore-lint'])
