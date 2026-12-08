@@ -1580,6 +1580,8 @@ tryMillerPatternUnify ev ty1 ty2 = do
                    else do
                      { let flags = unifyingLHSMetaTyVarWithDepths_TEFTask id_depths ev m_tv
                      ; check_res <- wrapTcS (checkTyEqRhs flags h_ty1)
+                     -- See Note [Kick out after meta-tyvar promotion] in GHC.Tc.Solver.Monad
+                     ; _ <- kickOutPromotedMetaTyVars (tyCoVarsOfType h_ty1)
                      ; case check_res of
                          PuOK cts h_redn | isReflRedn h_redn -> do
                            { emitWork cts
@@ -1637,10 +1639,11 @@ tryMillerPatternUnify ev ty1 ty2 = do
                                            tyCoVarsOfTypes (rhs_z : rhs_kind' : map varType s_vars')
                              m_lvl     = tcTyVarLevel m_tv
                              m_depth   = metaTyVarTermDepth m_tv
-                       ; (prom_unifs, prom_res) <- reportFineGrainUnifications $ wrapTcS $
+                       ; prom_res <- wrapTcS $
                            checkPromoteFreeVarsWithDepths cteInsolubleOccurs
                              (tyVarName m_tv) m_lvl m_depth id_depths outer_fvs
-                       ; kickOutAfterUnification prom_unifs
+                       -- See Note [Kick out after meta-tyvar promotion] in GHC.Tc.Solver.Monad
+                       ; _ <- kickOutPromotedMetaTyVars outer_fvs
                        ; if not (cterHasNoProblem prom_res)
                          then return Nothing
                          else do
@@ -3611,6 +3614,8 @@ tryUnifyStuckSourceFamWanted ev eq_rel mco fun_tc1 args1 fun_tc2 args2
         SUC_NotSure     -> do
           let flags = unifyingLHSMetaTyVarWithDepths_TEFTask id_depths ev tv
           res <- wrapTcS (checkTyEqRhs flags rhs)
+          -- See Note [Kick out after meta-tyvar promotion] in GHC.Tc.Solver.Monad
+          _ <- kickOutPromotedMetaTyVars (tyCoVarsOfType rhs)
           case res of
             PuOK cts rhs_redn | isReflRedn rhs_redn ->
               check_all given_eq_lvl (work `unionBags` cts) rest
@@ -3744,12 +3749,17 @@ canEqCanLHSFinish_try_unification ev eq_rel swapped lhs rhs
               -- See Note [checkTyEqRhs] in GHC.Tc.Utils.Unify
               do  { let flags = unifyingLHSMetaTyVarWithDepths_TEFTask id_depths ev lhs_tv
                   ; check_result <- wrapTcS (checkTyEqRhs flags rhs)
+                  -- See Note [Kick out after meta-tyvar promotion] in GHC.Tc.Solver.Monad
+                  ; promoted <- kickOutPromotedMetaTyVars (tyCoVarsOfType rhs)
                   ; traceTcS "canEqCanLHSFinish_try_unification" $
                     vcat [ text "lhs" <+> ppr lhs
                          , text "rhs" <+> ppr rhs
                          , text "check_result" <+> ppr check_result ]
                   ; case check_result of
-                      PuFail {}         -> finish_no_unify
+                      PuFail {}
+                        | promoted  -> do { rhs' <- zonkTcType rhs
+                                          ; finish_no_unify_with rhs' }
+                        | otherwise -> finish_no_unify
                       PuOK cts rhs_redn -> do { emitWork cts
                                               ; do_unification lhs_tv rhs_redn } }
          }
@@ -3763,12 +3773,14 @@ canEqCanLHSFinish_try_unification ev eq_rel swapped lhs rhs
     -- First, though, if we have (tv ~ F tys)
     --        swap it over so we get (F tys ~ tv), with `F tys` on the LHS
     -- See Note [Orienting TyVarLHS/TyFamLHS]
-    finish_no_unify
+    finish_no_unify = finish_no_unify_with rhs
+
+    finish_no_unify_with rhs_ty
       | TyVarLHS lhs_tv <- lhs
-      , Just can_rhs <- canTyFamEqLHS_maybe rhs
+      , Just can_rhs <- canTyFamEqLHS_maybe rhs_ty
       = canEqCanLHSFinish_no_unification ev eq_rel (flipSwap swapped) can_rhs (mkTyVarTy lhs_tv)
       | otherwise
-      = canEqCanLHSFinish_no_unification ev eq_rel swapped lhs rhs
+      = canEqCanLHSFinish_no_unification ev eq_rel swapped lhs rhs_ty
 
     -- do_unification: Phew! Finally!  We can unify; go ahead and do so.
     do_unification tv rhs_redn =
