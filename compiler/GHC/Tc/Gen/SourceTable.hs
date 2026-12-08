@@ -7100,6 +7100,32 @@ shape that the expansion cannot handle. See Note [Large eliminations over
 indexed constructors].
 -}
 
+{- Note [Case expressions in large eliminations]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+A large elimination can match a parameter with a case expression:
+
+  pc :: B -> Type
+  pc x = case x of
+    B1 -> Int
+    B2 -> Bool
+
+'readEmbSpec' reads equations. So 'peelLeadingLams' turns the case into one
+equation for each alternative: pc x@B1 = Int and pc x@B2 = Bool. The
+as-pattern keeps x in scope in the right-hand side, as the case does. The
+case must be the whole right-hand side of a single equation without guards
+or local bindings. Its scrutinee must be a variable parameter of that
+equation, and each alternative must have one pattern, no guards and no
+local bindings. Otherwise the equation stays as it is, and the table can
+decline. A case expression matches its alternatives from top to bottom
+and its pattern from left to right, as equations do, so the equations
+agree with the term.
+
+'readEmbPat' reads an as-pattern as 'EmbPatAs'. 'elabEmbPat' binds the
+variable to a type variable for the right-hand side, and 'rewriteEmb'
+replaces it by the type of the pattern. See Note [Catch-all rows of large
+eliminations].
+-}
+
 readEmbSpec :: HsBind GhcTc -> Maybe EmbSpec
 readEmbSpec binding = do
     (fun, mono, body_tvs, evidence, raw_matches) <- sourceMatches binding
@@ -7150,7 +7176,21 @@ readEmbSpec binding = do
                     , m_grhss = GRHSs ext' (L gloc' (GRHS gext' [] rhs') :| []) (L lb (EmptyLocalBinds lbe)) }]
         HsLam _ LamCase MG{ mg_alts = L _ lam_alts } | null pats -> lam_alts
         HsLam _ LamCases MG{ mg_alts = L _ lam_alts } | null pats -> lam_alts
+        -- f x = case x of { p1 -> e1; ... } gives the clauses f x@p1 = e1, ...
+        -- See Note [Case expressions in large eliminations].
+        HsCase _ (L _ scrut) MG{ mg_alts = L _ alts }
+          | HsVar _ (L _ v) <- stripLamWrap scrut
+          , [(i, lv)] <- [ (i, lv) | (i, p) <- zip [0 :: Int ..] pats
+                                   , VarPat _ lv@(L _ pv) <- [unParen p], pv == v ]
+          , Just new_ms <- traverse (caseClause i lv) alts
+          -> concatMap (peelLeadingLams . pure) new_ms
         _ -> [L loc m]
+      where
+        caseClause i lv (L _ alt@Match{ m_pats = L _ [ap]
+                                      , m_grhss = GRHSs _ (_ :| []) (L _ (EmptyLocalBinds _)) }) =
+          Just (L loc m{ m_pats = L ploc (take i pats ++ L (getLoc ap) (AsPat noExtField lv ap) : drop (i + 1) pats)
+                       , m_grhss = m_grhss alt })
+        caseClause _ _ _ = Nothing
     peelLeadingLams ms = ms
 
     has_type_codomain seen ty = case splitForAllTyCoVar_maybe ty of
@@ -7181,6 +7221,7 @@ readEmbSpec binding = do
       VarPat _ (L _ v) -> Just ([], EmbPatVar (Just v))
       WildPat _        -> Just ([], EmbPatVar Nothing)
       SigPat _ inner _ -> readEmbPat inner
+      AsPat _ (L _ v) inner -> fmap (EmbPatAs v) <$> readEmbPat inner
       -- See Note [Redundant bang patterns on constructor patterns].
       BangPat _ inner | isStrictConPat inner -> readEmbPat inner
       XPat (ExpansionPat _ inner) -> readEmbPat (noLocA inner)

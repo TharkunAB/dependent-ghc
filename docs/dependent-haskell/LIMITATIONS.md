@@ -559,8 +559,7 @@ decisions. Entry E3 there (syntactic unification) also has status Partial.
     the expansion (`IndexedLargeElimExpandLimit`);
   - a function or a large elimination whose domain is a data family
     instance;
-  - a large elimination in a `where` clause or written as
-    `f x = case x of ...`. Write the equations as clauses;
+  - a large elimination in a `where` clause;
   - a class method that returns `Type`;
   - a large elimination over a constructor that has both a retained
     (`foreach`) field and a fixed index.
@@ -574,7 +573,9 @@ decisions. Entry E3 there (syntactic unification) also has status Partial.
   `IndexedLargeElimCatchAllStuck`). A large elimination matches its rows
   from left to right, as the term does: a call reduces only when the term
   call does not look at a rigid variable first (`LargeElimLeftToRight`,
-  `LargeElimLeftToRightFail`). Another module reduces the calls
+  `LargeElimLeftToRightFail`). A large elimination can match a parameter
+  with a case expression, and it can use an as-pattern (`LargeElimCaseOf`,
+  `LargeElimCaseOfFail`). Another module reduces the calls
   (`IndexedLargeElim`, `IndexedLargeElimO1`, `IndexedLargeElimO2`).
   Polymorphic instantiation at a closed existential
   package whose payload mentions a stuck type family (for example
