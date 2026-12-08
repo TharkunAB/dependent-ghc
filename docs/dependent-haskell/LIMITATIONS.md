@@ -552,8 +552,7 @@ decisions. Entry E3 there (syntactic unification) also has status Partial.
     field, so a call with a rigid field must stay stuck
     (`IndexedLargeElimGadtFail`);
   - a large elimination over a constructor whose field type has a fixed
-    index, as `Add :: E TI -> E TI -> E TI`, or whose fields share an index
-    that one field fixes;
+    index, as `Add :: E TI -> E TI -> E TI`;
   - a large elimination whose catch-all rows need more than 256 rows after
     the expansion (`IndexedLargeElimExpandLimit`);
   - a function or a large elimination whose domain is a data family
@@ -569,9 +568,12 @@ decisions. Entry E3 there (syntactic unification) also has status Partial.
   recursive call at another index (`IndexedLargeElimRec`), and a catch-all
   row after a row with a fixed index (`IndexedLargeElimCatchAll`). A
   constructor can fix the kind of an index, as `TI :: T Int` with
-  `type T :: forall k. k -> Type` (`IndexedLargeElimKind`). A call
+  `type T :: forall k. k -> Type` (`IndexedLargeElimKind`), and the fields
+  of a constructor can share an index that one field fixes
+  (`IndexedLargeElimSibling`). A call
   on a rigid scrutinee stays stuck (`IndexedLargeElimGadtFail`,
-  `IndexedLargeElimCatchAllStuck`, `IndexedLargeElimKindFail`). A large elimination matches its rows
+  `IndexedLargeElimCatchAllStuck`, `IndexedLargeElimKindFail`,
+  `IndexedLargeElimSiblingFail`). A large elimination matches its rows
   from left to right, as the term does: a call reduces only when the term
   call does not look at a rigid variable first (`LargeElimLeftToRight`,
   `LargeElimLeftToRightFail`). A large elimination can match a parameter
