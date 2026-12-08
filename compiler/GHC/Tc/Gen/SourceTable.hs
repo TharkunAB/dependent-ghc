@@ -4078,7 +4078,9 @@ mention only type variables of the function. So a closed domain such as
 KA Z, and a domain such as Box (Maybe a), are accepted. Each field must be
 lifted, a tau type, free of type families, and strictly positive. Its kind
 must be a case kind over the arguments and the existentials of the
-constructor.
+constructor. A field can also fix an index to a promoted data constructor,
+as E TI in Add :: E TI -> E TI -> E TI. A promoted data constructor is
+rigid, so the unifier can match it.
 
 At a closed domain, a row can be inaccessible: monoBoth KS at KA Z gives
 the given Z ~# S Z, which is SurelyApart. A given with a type family, as
@@ -7555,9 +7557,17 @@ certifyEmbSpec strict final_exports env lookup_callee emb_callees (EmbSpec fun a
               let (exs, _, fields) = dataConInstSig con args
               pure (exs, fields)
         guard (all (\f -> tcIsLiftedTypeKind (typeKind f) && isTauTy f && isTyFamFree f &&
-                          caseKind (args ++ mkTyVarTys exs) f &&
+                          fieldKind (args ++ mkTyVarTys exs) f &&
                           strictlyPositiveRetainedField (unitNameSet (tyConName tc)) emptyVarSet f)
                    fields)
+
+    -- 'caseKind', which also accepts a promoted data constructor.
+    -- See Note [Large eliminations over indexed constructors].
+    fieldKind params ty
+      | ty `eqType` liftedTypeKind || any (eqType ty) params = True
+      | Just (_, args) <- caseDatatype ty = all (fieldKind params) args
+      | Just (tc, args) <- splitTyConApp_maybe ty, isPromotedDataCon tc = all (fieldKind params) args
+      | otherwise = False
 
     buildEmbClause placeholder_fam res_kind body_tvs _ _ dom carried_tys owner_name resolved_callees
                    row_subst row_tvs (EmbClause loc _ c_pat carried emb_rhs) = do
