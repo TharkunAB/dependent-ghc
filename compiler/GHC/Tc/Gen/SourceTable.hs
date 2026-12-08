@@ -464,7 +464,7 @@ indexedSourceDataCon dc
   , (_, exs, _, theta, _, _) <- dataConFullSig dc
   = null theta && null (dataConStupidTheta dc) &&
     null (dataConRepArgBinders dc) && null (dataConTeleBndrs dc) &&
-    not (any isBanged (dataConImplBangs dc)) &&
+    not (any isUnpacked (dataConImplBangs dc)) &&
     all isTyVar exs && not (isTypeDataCon dc) &&
     isNothing (tyConDataFamInst_maybe (dataConTyCon dc))
   | otherwise = False
@@ -485,7 +485,7 @@ conAppFields fun dc expected arguments
   | otherwise = do
       let (_, exs, specs, _, _, _) = dataConFullSig dc
           variables = universals ++ exs
-      guard (not (null specs) && indexedSourceDataCon dc)
+      guard (not (null specs) && indexedSourceDataCon dc && not (any isBanged (dataConImplBangs dc)))
       (user_args, fields) <- if is_worker
         then do
           let (type_args, rest) = splitAt (length variables) arguments
@@ -4061,11 +4061,9 @@ it derives from its givens. The certifier drops such a row, so it does not
 check its evidence. For each other row, the evidence must be empty
 ('emptyEvidence').
 
-A constructor with a strict field is not 'indexedSourceDataCon'. A type
-does not force the field: the call kr (KRZ b) for a rigid b would reduce,
-but the term-level constructor application KRZ b evaluates b first. The
-vanilla domain path refuses a strict field for the same reason
-('openDataConFieldTypes').
+A constructor with a strict field is 'indexedSourceDataCon' when the field
+is not unpacked. 'expandEmbRows' then forces the field. See Note [Strict
+fields in source tables].
 
 A row is an instance of its source equation, and the closed family keeps
 the source order. So the first-match rule of the source equations still
@@ -6843,17 +6841,50 @@ expandEmbRows :: Type -> [EmbClause] -> TcM (Maybe [EmbClause])
 expandEmbRows dom = go []
   where
     go done [] = pure (Just (reverse done))
-    go done (clause@(EmbClause loc evs pat carried rhs) : rest) =
+    go done (clause@(EmbClause loc evs pat carried rhs) : rest)
+      -- See Note [Strict fields in source tables].
+      | Just mb_path <- strictVarPath [] pat
+      = case mb_path >>= \path -> expandAt dom path pat of
+          Just (col_ty, rebuild) | strictExpandable col_ty -> expand col_ty rebuild
+          _ -> pure Nothing
+      | otherwise =
       case asum [ expansionPath earlier e_rhs pat rhs >>= \path -> expandAt dom path pat
                 | EmbClause _ _ earlier _ e_rhs <- reverse done ] of
         Nothing -> go (clause : done) rest
-        Just (col_ty, rebuild) -> do
+        Just (col_ty, rebuild) -> expand col_ty rebuild
+      where
+        expand col_ty rebuild = do
           mb_pats <- conPatterns col_ty
           case mb_pats of
             Just pats
               | length done + length pats + length rest <= maxEmbRows
               -> go done ([EmbClause loc evs (rebuild p) carried rhs | p <- pats] ++ rest)
             _ -> pure Nothing
+
+    -- The first position, from left to right, of a variable under a strict
+    -- field of a constructor pattern. Just Nothing when the fields of a
+    -- constructor with a strict field do not line up with its bangs.
+    strictVarPath :: [Int] -> EmbPat -> Maybe (Maybe [Int])
+    strictVarPath path (EmbPatAs _ q) = strictVarPath path q
+    strictVarPath _ (EmbPatVar _) = Nothing
+    strictVarPath path (EmbPatCon dc _ _ _ subs)
+      | any isBanged bangs, not (equalLength bangs subs) = Just Nothing
+      | otherwise =
+          asum [ case stripEmbAs sub of
+                   EmbPatVar _ | isBanged bang -> Just (Just (reverse (i : path)))
+                   _ -> strictVarPath (i : path) sub
+               | (i, bang, sub) <- zip3 [0 ..] bangs subs ]
+      where bangs = dataConImplBangs dc
+
+    -- A strict field can be expanded when its type is a datatype whose
+    -- constructors have only lifted fields. So a type variable, a function
+    -- type, Type and Int make the table decline.
+    strictExpandable ty = case caseDatatype ty of
+      Just (tc, args) ->
+        and [ maybe False (all (tcIsLiftedTypeKind . typeKind . scaledThing))
+                    (dataConInstOrigArgTys_maybe dc args)
+            | dc <- tyConDataCons tc, not (dataConCannotMatch args dc) ]
+      Nothing -> False
 
     -- The position, as field indices from the root, where the later pattern
     -- p must get a constructor. Walk the constructor positions of the
@@ -7013,6 +7044,40 @@ refineEmbRow skolems0 givens = do
         pure $ if all given_ok pairs
           then EmbRow row_subst (map snd prs)
           else EmbRowStuck
+
+{- Note [Strict fields in source tables]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+A constructor application evaluates each strict field:
+
+  data KR (n :: Nat) where
+    KRZ :: !Bool -> KR Z
+    KRS :: Bool -> KR (S Z)
+
+  kr :: forall (n :: Nat). KR n -> Type
+  kr (KRZ _) = Int
+  kr (KRS _) = Bool
+
+To match the pattern KRZ _, the term call kr (KRZ b) evaluates KRZ b, and
+the wrapper of KRZ evaluates b. So the term call is stuck for a rigid b.
+A type does not evaluate the field. The row T:kr ('KRZ _) = Int fires for
+every b.
+
+So 'expandEmbRows' replaces a variable under a strict field of a
+constructor pattern by one pattern for each constructor of the field type.
+kr gets the rows T:kr ('KRZ 'True) = Int and T:kr ('KRZ 'False) = Int. A
+call reduces only when the field is a constructor, as the term call does.
+A variable at the root, or under a lazy field, does not force a value, so
+it stays a variable. The new rows go through the expansion again, so a
+strict field of the new constructor is forced too.
+
+The table declines when it cannot list the values of the field type: a
+type variable, a function type or Type. It also declines when a constructor
+of the field type has an unlifted field, as I# in Int. An unpacked field
+changes the representation of the constructor, so the tables refuse it
+('indexedSourceDataCon'), as closed evaluation does. The term tables build
+an application only of a constructor without strict fields
+('conAppFields').
+-}
 
 {- Note [Catch-all rows of large eliminations]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -7551,7 +7616,7 @@ certifyEmbSpec strict final_exports env lookup_callee emb_callees (EmbSpec fun a
       forM_ (tyConDataCons tc) $ \con -> do
         (exs, fields) <-
           if isVanillaDataCon con && dataConUserTyVars con == dataConUnivTyVars con
-            then ([],) <$> openDataConFieldTypes con args
+            then ([],) <$> strictDataConFieldTypes con args
             else do
               guard (indexedSourceDataCon con)
               let (exs, _, fields) = dataConInstSig con args
@@ -7560,6 +7625,16 @@ certifyEmbSpec strict final_exports env lookup_callee emb_callees (EmbSpec fun a
                           fieldKind (args ++ mkTyVarTys exs) f &&
                           strictlyPositiveRetainedField (unitNameSet (tyConName tc)) emptyVarSet f)
                    fields)
+
+    -- 'openDataConFieldTypes', which also accepts strict fields that are
+    -- not unpacked. See Note [Strict fields in source tables].
+    strictDataConFieldTypes con args
+      | any isBanged bangs = do
+          guard (not (any isUnpacked bangs) && null (dataConRepArgBinders con) &&
+                 null (dataConStupidTheta con) && not (isTypeDataCon con))
+          map scaledThing <$> dataConInstOrigArgTys_maybe con args
+      | otherwise = openDataConFieldTypes con args
+      where bangs = dataConImplBangs con
 
     -- 'caseKind', which also accepts a promoted data constructor.
     -- See Note [Large eliminations over indexed constructors].

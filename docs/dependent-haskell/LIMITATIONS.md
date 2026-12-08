@@ -545,8 +545,8 @@ decisions. Entry E3 there (syntactic unification) also has status Partial.
     (`Unmatchable` against `Matchable`). A group with only data
     declarations works. Kind inference for synonyms covers only a singleton
     group (`GHC.Tc.TyCl`). Give the synonym a complete kind signature.
-  - a function or a large elimination that matches a constructor with a
-    strict field, for example `f :: KR n -> Nat` with `KRZ :: !Bool -> KR Z`.
+  - a function that matches a constructor with a strict field, for example
+    `f :: KR n -> Nat` with `KRZ :: !Bool -> KR Z`.
     A closed call of a function over a vanilla constructor with a strict
     field reduces through closed evaluation. A type does not force the
     field, so a call with a rigid field must stay stuck
@@ -572,7 +572,10 @@ decisions. Entry E3 there (syntactic unification) also has status Partial.
   `Add :: E TI -> E TI -> E TI` (`IndexedLargeElimFixedField`). A call
   on a rigid scrutinee stays stuck (`IndexedLargeElimGadtFail`,
   `IndexedLargeElimCatchAllStuck`, `IndexedLargeElimKindFail`,
-  `IndexedLargeElimSiblingFail`, `IndexedLargeElimFixedFieldFail`). A large elimination matches its rows
+  `IndexedLargeElimSiblingFail`, `IndexedLargeElimFixedFieldFail`). A
+  large elimination can match a constructor with a strict field. The table
+  forces the field, so a call reduces only when the field is a constructor
+  (`StrictFieldLargeElim`, `StrictFieldLargeElimFail`). A large elimination matches its rows
   from left to right, as the term does: a call reduces only when the term
   call does not look at a rigid variable first (`LargeElimLeftToRight`,
   `LargeElimLeftToRightFail`). A large elimination can match a parameter
