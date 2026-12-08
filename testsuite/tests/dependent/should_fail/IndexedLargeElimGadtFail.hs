@@ -73,3 +73,16 @@ pFamZ1 = Refl
 
 pFamZ2 :: famZ KGV :~: Bool
 pFamZ2 = Refl
+
+-- A type does not force a strict field. So the table declines, and a call
+-- with a rigid field stays stuck.
+data KR (n :: Nat) where
+  KRZ :: !Bool -> KR Z
+  KRS :: Bool -> KR (S Z)
+
+kr :: forall (n :: Nat). KR n -> Type
+kr (KRZ _) = Int
+kr (KRS _) = Bool
+
+rigidStrict :: forall (b :: Bool). kr (KRZ b) :~: Int
+rigidStrict = Refl

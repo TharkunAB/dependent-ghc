@@ -453,8 +453,8 @@ isReflexiveNominalProof specialize (Core.Coercion co) =
 isReflexiveNominalProof _ _ = False
 
 -- | A constructor that a table can use through its source signature. It has
--- no class context, no retained field, and only type variables as
--- existentials. It is not a type-data constructor, and its type is not a
+-- no class context, no retained field, no strict field, and only type
+-- variables as existentials. It is not a type-data constructor, and its type is not a
 -- data family instance. It can have an equality specification.
 -- See Note [Constructors with an equality specification in tables] and
 -- Note [Large eliminations over indexed constructors].
@@ -464,6 +464,7 @@ indexedSourceDataCon dc
   , (_, exs, _, theta, _, _) <- dataConFullSig dc
   = null theta && null (dataConStupidTheta dc) &&
     null (dataConRepArgBinders dc) && null (dataConTeleBndrs dc) &&
+    not (any isBanged (dataConImplBangs dc)) &&
     all isTyVar exs && not (isTypeDataCon dc) &&
     isNothing (tyConDataFamInst_maybe (dataConTyCon dc))
   | otherwise = False
@@ -484,7 +485,7 @@ conAppFields fun dc expected arguments
   | otherwise = do
       let (_, exs, specs, _, _, _) = dataConFullSig dc
           variables = universals ++ exs
-      guard (not (null specs) && indexedSourceDataCon dc && not (any isBanged (dataConImplBangs dc)))
+      guard (not (null specs) && indexedSourceDataCon dc)
       (user_args, fields) <- if is_worker
         then do
           let (type_args, rest) = splitAt (length variables) arguments
@@ -4045,6 +4046,12 @@ inaccessible, and a later catch-all row answers fs KZ. For the same reason,
 'refineEmbRow' declines when a given mentions a type family, or a variable
 that is not a skolem of the row: the unifier finds a type family
 application apart from a constructor too.
+
+A constructor with a strict field is not 'indexedSourceDataCon'. A type
+does not force the field: the call kr (KRZ b) for a rigid b would reduce,
+but the term-level constructor application KRZ b evaluates b first. The
+vanilla domain path refuses a strict field for the same reason
+('openDataConFieldTypes').
 
 A row is an instance of its source equation, and the closed family keeps
 the source order. So the first-match rule of the source equations still

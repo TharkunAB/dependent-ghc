@@ -68,15 +68,3 @@ ev EB = Maybe Bool
 
 pEI :: ev EI :~: Maybe Int
 pEI = Refl
-
--- A strict field.
-data KR (n :: Nat) where
-  KRZ :: !Bool -> KR Z
-  KRS :: Bool -> KR (S Z)
-
-kr :: forall (n :: Nat). KR n -> Type
-kr (KRZ _) = Int
-kr (KRS _) = Bool
-
-pKR :: kr (KRZ True) :~: Int
-pKR = Refl

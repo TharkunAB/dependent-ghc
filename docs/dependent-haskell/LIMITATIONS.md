@@ -545,10 +545,12 @@ decisions. Entry E3 there (syntactic unification) also has status Partial.
     (`Unmatchable` against `Matchable`). A group with only data
     declarations works. Kind inference for synonyms covers only a singleton
     group (`GHC.Tc.TyCl`). Give the synonym a complete kind signature.
-  - a function over a GADT constructor with a strict field, for example
-    `f :: KR n -> Nat` with `KRZ :: !Bool -> KR Z`. A strict field on a
-    vanilla constructor works, and so does a large elimination over the
-    GADT constructor;
+  - a function or a large elimination that matches a constructor with a
+    strict field, for example `f :: KR n -> Nat` with `KRZ :: !Bool -> KR Z`.
+    A closed call of a function over a vanilla constructor with a strict
+    field reduces through closed evaluation. A type does not force the
+    field, so a call with a rigid field must stay stuck
+    (`IndexedLargeElimGadtFail`);
   - a function or a large elimination whose domain is a data family
     instance;
   - a large elimination in a `where` clause or written as
