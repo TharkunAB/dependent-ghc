@@ -947,8 +947,8 @@ sanitizeIfaceDeclTotality write_totality semantic_mod local_occs trusted_tcs rul
                                 && not (intersectsNameSet trusted_tcs (freeNamesIfDecl decl))
        }
   where
-    sanitize_info TotalityUnchecked            = TotalityUnchecked
-    sanitize_info (TotalityFunInfo v cb fp)    = TotalityFunInfo (sanitize_verdict v) cb fp
+    sanitize_info TotalityUnchecked         = TotalityUnchecked
+    sanitize_info (TotalityFunInfo v ss fp) = TotalityFunInfo (sanitize_verdict v) ss fp
     sanitize_info (TotalityDFunInfo own fs)    =
       TotalityDFunInfo (sanitize_verdict own) (map sanitize_field fs)
     sanitize_info (TotalityDefault v sel)      = TotalityDefault (sanitize_verdict v) sel

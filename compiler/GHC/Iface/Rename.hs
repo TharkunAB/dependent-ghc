@@ -1068,7 +1068,7 @@ rnIfaceIdDetails details
 rnTotalityInfo :: Rename TotalityInfo
 rnTotalityInfo = \case
   TotalityUnchecked         -> pure TotalityUnchecked
-  TotalityFunInfo v cb fp   -> (\v' -> TotalityFunInfo v' cb fp) <$> rnVerdict v
+  TotalityFunInfo v ss fp   -> (\v' -> TotalityFunInfo v' ss fp) <$> rnVerdict v
   TotalityDFunInfo own fs   -> TotalityDFunInfo <$> rnVerdict own <*> traverse rnField fs
   TotalityDefault v sel     -> (\v' -> TotalityDefault v' sel) <$> rnVerdict v
   where

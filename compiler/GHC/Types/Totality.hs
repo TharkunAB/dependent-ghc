@@ -12,7 +12,12 @@ module GHC.Types.Totality
       , TotalityDFunInfo
       , TotalityDefault
       )
-  , CallbackSubtermSummary (..)
+  , SizeBoundRel (..)
+  , ProjBound (..)
+  , CallbackArgBound (..)
+  , SizeSummary (..)
+  , maxSizeSummaryEntries
+  , validSizeSummary
   , DictUsage (..)
   , DictParamFootprint
   , DFunFieldTotality (..)
@@ -21,10 +26,9 @@ module GHC.Types.Totality
   , nestPathUsage
   , lookupDictUsage
   , mergeDictFootprints
-  , totalityCallbackSummary
+  , totalitySizeSummary
   , totalityDictFootprint
   , totalityInfoHasPendingBoot
-  , totalityFunWithCallbackSummary
   , totalityFunWithSummaries
   , dfunFieldWholeVerdict
   , pprDictParamFootprint
@@ -61,7 +65,7 @@ import qualified Data.Semigroup as Semi
 data TotalityInfo
   = TotalityUnchecked
     -- ^ The module did not record a verdict
-  | TotalityFunInfo !TotalityVerdict !(Maybe CallbackSubtermSummary) !DictParamFootprint
+  | TotalityFunInfo !TotalityVerdict !(Maybe SizeSummary) !DictParamFootprint
   | TotalityDFunInfo !TotalityVerdict ![DFunFieldTotality]
     -- ^ A dictionary function: its own verdict (checking own obligations such
     -- as recursion, positivity, or rewrite rules) and one summary per field of
@@ -73,22 +77,60 @@ data TotalityInfo
 
 -- | The verdict of a function, a value or a record selector.
 -- Construction records the verdict alone. Matching also accepts entries with
--- a callback summary or dictionary parameter footprints.
+-- a size summary or dictionary parameter footprints.
 pattern TotalityFun :: TotalityVerdict -> TotalityInfo
 pattern TotalityFun verdict <- TotalityFunInfo verdict _ _ where
   TotalityFun verdict = TotalityFunInfo verdict Nothing []
 
 {-# COMPLETE TotalityUnchecked, TotalityFun, TotalityDFunInfo, TotalityDefault :: TotalityInfo #-}
 
--- | The provider only calls the callback on proper subterms of the root
--- argument. The slots are zero-based Core argument positions that include
+-- | Whether a value-size bound is non-increasing (@<=@) or strictly
+-- decreasing (@<@).
+data SizeBoundRel = SizeLe | SizeLt
+  deriving (Eq, Ord, Enum, Bounded)
+
+-- | Size bound on one field of a single-constructor product result relative
+-- to one Core value-argument slot.
+data ProjBound = ProjBound
+  { pbFieldIdx :: !Int
+    -- ^ Zero-based non-coercion representation field index.
+  , pbArgSlot  :: !Int
+    -- ^ Zero-based Core value-argument slot.
+  , pbRel      :: !SizeBoundRel
+  }
+  deriving (Eq, Ord)
+
+-- | Size bound on one argument passed to a callback parameter relative to
+-- one Core value-argument slot.
+data CallbackArgBound = CallbackArgBound
+  { cabCallbackSlot :: !Int
+    -- ^ Zero-based Core value-argument slot of the callback.
+  , cabParamIdx     :: !Int
+    -- ^ Zero-based value-argument index passed to the callback.
+  , cabRootSlot     :: !Int
+    -- ^ Zero-based Core value-argument slot bounding that argument.
+  , cabRel          :: !SizeBoundRel
+  }
+  deriving (Eq, Ord)
+
+-- | Internal value-size summary for a binding verified total by the built-in
+-- checker. Slots are zero-based Core value-argument positions that include
 -- dictionaries and coercions and omit type arguments.
-data CallbackSubtermSummary = CallbackSubtermSummary
-  { callbackProviderArity :: !Int
-  , callbackValueSlot     :: !Int
-  , callbackRootSlot      :: !Int
+-- See Note [Internal size summaries] in GHC.Tc.Gen.Totality.SizeSummary.
+data SizeSummary = SizeSummary
+  { ssArity     :: !Int
+  , ssResult    :: ![(Int, SizeBoundRel)]
+    -- ^ Bounds @|res| rel |arg_i|@, sorted by slot with distinct keys.
+  , ssProjs     :: ![ProjBound]
+    -- ^ Bounds @|proj_k(res)| rel |arg_i|@, sorted with distinct @(k, i)@ keys.
+  , ssCallbacks :: ![CallbackArgBound]
+    -- ^ Bounds @|cb_arg_k| rel |arg_i|@, sorted and deduplicated.
   }
   deriving Eq
+
+-- | Maximum total number of bound entries permitted in one 'SizeSummary'.
+maxSizeSummaryEntries :: Int
+maxSizeSummaryEntries = 64
 
 -- | How a binding or dictionary-function field uses one class dictionary
 -- parameter. 'DictWhole' requires every field of the dictionary.
@@ -185,10 +227,10 @@ mergeDictFootprints a@((i, u) : as) b@((j, v) : bs) = case compare i j of
     DictWhole -> mergeDictFootprints as bs
     u'        -> (i, u') : mergeDictFootprints as bs
 
--- | Get the callback summary of a binding, if present.
-totalityCallbackSummary :: TotalityInfo -> Maybe CallbackSubtermSummary
-totalityCallbackSummary (TotalityFunInfo _ summary _) = summary
-totalityCallbackSummary _                             = Nothing
+-- | Get the internal value-size summary of a binding, if present.
+totalitySizeSummary :: TotalityInfo -> Maybe SizeSummary
+totalitySizeSummary (TotalityFunInfo _ summary _) = summary
+totalitySizeSummary _                             = Nothing
 
 -- | Get the dictionary parameter footprint of a binding, if present.
 totalityDictFootprint :: TotalityInfo -> DictParamFootprint
@@ -209,21 +251,14 @@ totalityInfoHasPendingBoot = \case
     fieldHasPending (DFunSuperField v fs _) = verdictHasPending v || any fieldHasPending fs
     fieldHasPending (DFunParamField _ _)    = False
 
--- | Record a callback summary for a verdict established by the built-in
--- checker. Other verdicts and invalid slots leave only the verdict. The
--- caller must establish the subterm property separately.
-totalityFunWithCallbackSummary :: TotalityVerdict -> CallbackSubtermSummary -> TotalityInfo
-totalityFunWithCallbackSummary verdict summary =
-  totalityFunWithSummaries verdict (Just summary) []
-
--- | Record optional callback and dictionary-parameter summaries alongside a
--- function verdict. Invalid summaries are dropped conservatively.
+-- | Record optional value-size and dictionary-parameter summaries alongside a
+-- function verdict. Invalid or empty summaries are dropped conservatively.
 totalityFunWithSummaries
-  :: TotalityVerdict -> Maybe CallbackSubtermSummary -> DictParamFootprint -> TotalityInfo
+  :: TotalityVerdict -> Maybe SizeSummary -> DictParamFootprint -> TotalityInfo
 totalityFunWithSummaries verdict mb_summary fp =
   let summary' = case mb_summary of
-        Just s | validCallbackSubtermSummary verdict s -> Just s
-        _                                              -> Nothing
+        Just s | validSizeSummary verdict s -> Just s
+        _                                   -> Nothing
       fp' = case verdict of
         VerdictTotal _               | validDictParamFootprint fp -> fp
         VerdictProductive _          | validDictParamFootprint fp -> fp
@@ -238,12 +273,36 @@ dfunFieldWholeVerdict (DFunField v _)        = v
 dfunFieldWholeVerdict (DFunSuperField v _ _) = v
 dfunFieldWholeVerdict (DFunParamField _ _)   = VerdictTotal CoreTotalityProv
 
-validCallbackSubtermSummary :: TotalityVerdict -> CallbackSubtermSummary -> Bool
-validCallbackSubtermSummary (VerdictTotal CoreTotalityProv) (CallbackSubtermSummary arity callback root) =
-  arity > 0 && callback /= root && inBounds callback && inBounds root
+-- | Check that a 'SizeSummary' satisfies its structural invariants and belongs
+-- to an unconditional built-in total verdict.
+validSizeSummary :: TotalityVerdict -> SizeSummary -> Bool
+validSizeSummary (VerdictTotal CoreTotalityProv) (SizeSummary arity res projs cbs) =
+  arity > 0
+  && total_entries > 0
+  && total_entries <= maxSizeSummaryEntries
+  && validRes (-1) res
+  && validProjs Nothing projs
+  && validCbs Nothing cbs
   where
+    total_entries = length res + length projs + length cbs
     inBounds slot = slot >= 0 && slot < arity
-validCallbackSubtermSummary _ _ = False
+
+    validRes _ [] = True
+    validRes prev ((slot, _) : rest) =
+      slot > prev && inBounds slot && validRes slot rest
+
+    validProjs _ [] = True
+    validProjs mb_prev (ProjBound k slot _ : rest) =
+      k >= 0 && inBounds slot
+      && maybe True (< (k, slot)) mb_prev
+      && validProjs (Just (k, slot)) rest
+
+    validCbs _ [] = True
+    validCbs mb_prev (CallbackArgBound cb k root _ : rest) =
+      inBounds cb && inBounds root && cb /= root && k >= 0
+      && maybe True (< (cb, k, root)) mb_prev
+      && validCbs (Just (cb, k, root)) rest
+validSizeSummary _ _ = False
 
 validDictUsage :: Int -> DictUsage -> Bool
 validDictUsage _ DictWhole = True
@@ -465,10 +524,27 @@ instance Outputable DFunFieldTotality where
   ppr (DFunParamField slot [])   = text "param" <+> int slot
   ppr (DFunParamField slot path) = text "param" <+> int slot <> ppr path
 
-instance Outputable CallbackSubtermSummary where
-  ppr (CallbackSubtermSummary arity callback root) =
-    braces (pprWithCommas (\(field, value) -> text field <+> equals <+> ppr value)
-                         [("arity", arity), ("callback", callback), ("root", root)])
+instance Outputable SizeBoundRel where
+  ppr SizeLe = text "<="
+  ppr SizeLt = text "<"
+
+instance Outputable ProjBound where
+  ppr (ProjBound k slot rel) =
+    text "proj" <> int k <+> ppr rel <+> char '#' <> int slot
+
+instance Outputable CallbackArgBound where
+  ppr (CallbackArgBound cb k root rel) =
+    text "cb" <> int cb <> parens (int k) <+> ppr rel <+> char '#' <> int root
+
+instance Outputable SizeSummary where
+  ppr (SizeSummary arity res projs cbs) =
+    braces (pprWithCommas id $
+      (text "arity" <+> equals <+> int arity)
+      : [ text "res" <+> brackets (pprWithCommas ppr_res res) | not (null res) ]
+      ++ [ text "projs" <+> brackets (pprWithCommas ppr projs) | not (null projs) ]
+      ++ [ text "callbacks" <+> brackets (pprWithCommas ppr cbs) | not (null cbs) ])
+    where
+      ppr_res (slot, rel) = ppr rel <+> char '#' <> int slot
 
 instance Outputable TotalityProvenance where
   ppr CoreTotalityProv        = text "core"
@@ -522,8 +598,18 @@ instance NFData TotalityInfo where
   rnf (TotalityDFunInfo own fs)      = rnf own `seq` rnf fs
   rnf (TotalityDefault v sel)        = rnf v `seq` rnf sel
 
-instance NFData CallbackSubtermSummary where
-  rnf summary = summary `seq` ()
+instance NFData SizeBoundRel where
+  rnf r = r `seq` ()
+
+instance NFData ProjBound where
+  rnf pb = pb `seq` ()
+
+instance NFData CallbackArgBound where
+  rnf cab = cab `seq` ()
+
+instance NFData SizeSummary where
+  rnf (SizeSummary arity res projs cbs) =
+    arity `seq` rnf res `seq` rnf projs `seq` rnf cbs
 
 instance NFData DictUsage where
   rnf DictWhole       = ()
@@ -567,28 +653,46 @@ instance Binary DFunFieldTotality where
     2 -> DFunParamField <$> get bh <*> get bh
     _ -> fail "Invalid DFun field totality tag"
 
+instance Binary SizeBoundRel where
+  put_ bh SizeLe = putByte bh 0
+  put_ bh SizeLt = putByte bh 1
+  get bh = getByte bh >>= \case
+    0 -> pure SizeLe
+    1 -> pure SizeLt
+    _ -> fail "Invalid size bound relation tag"
+
+instance Binary ProjBound where
+  put_ bh (ProjBound k slot rel) = put_ bh k >> put_ bh slot >> put_ bh rel
+  get bh = ProjBound <$> get bh <*> get bh <*> get bh
+
+instance Binary CallbackArgBound where
+  put_ bh (CallbackArgBound cb k root rel) =
+    put_ bh cb >> put_ bh k >> put_ bh root >> put_ bh rel
+  get bh = CallbackArgBound <$> get bh <*> get bh <*> get bh <*> get bh
+
+instance Binary SizeSummary where
+  put_ bh (SizeSummary arity res projs cbs) =
+    put_ bh arity >> put_ bh res >> put_ bh projs >> put_ bh cbs
+  get bh = SizeSummary <$> get bh <*> get bh <*> get bh <*> get bh
+
 instance Binary TotalityInfo where
   -- Keep compact tags when optional summaries are absent.
-  put_ bh TotalityUnchecked          = putByte bh 0
+  put_ bh TotalityUnchecked              = putByte bh 0
   put_ bh (TotalityFunInfo v Nothing []) = putByte bh 1 >> put_ bh v
-  put_ bh (TotalityDFunInfo own fs)  = putByte bh 2 >> put_ bh own >> put_ bh fs
-  put_ bh (TotalityDefault v sel)    = putByte bh 3 >> put_ bh v >> put_ bh sel
-  put_ bh (TotalityFunInfo v (Just (CallbackSubtermSummary arity callback root)) []) = do
+  put_ bh (TotalityDFunInfo own fs)      = putByte bh 2 >> put_ bh own >> put_ bh fs
+  put_ bh (TotalityDefault v sel)        = putByte bh 3 >> put_ bh v >> put_ bh sel
+  put_ bh (TotalityFunInfo v (Just summary) []) = do
     putByte bh 4
     put_ bh v
-    put_ bh arity
-    put_ bh callback
-    put_ bh root
+    put_ bh summary
   put_ bh (TotalityFunInfo v Nothing fp) = do
     putByte bh 5
     put_ bh v
     put_ bh fp
-  put_ bh (TotalityFunInfo v (Just (CallbackSubtermSummary arity callback root)) fp) = do
+  put_ bh (TotalityFunInfo v (Just summary) fp) = do
     putByte bh 6
     put_ bh v
-    put_ bh arity
-    put_ bh callback
-    put_ bh root
+    put_ bh summary
     put_ bh fp
   get bh = getByte bh >>= \case
     0 -> pure TotalityUnchecked
@@ -602,10 +706,10 @@ instance Binary TotalityInfo where
     3 -> TotalityDefault <$> get bh <*> get bh
     4 -> do
       verdict <- get bh
-      summary <- CallbackSubtermSummary <$> get bh <*> get bh <*> get bh
-      if validCallbackSubtermSummary verdict summary
+      summary <- get bh
+      if validSizeSummary verdict summary
         then pure (TotalityFunInfo verdict (Just summary) [])
-        else fail "Invalid totality callback subterm summary"
+        else fail "Invalid totality size summary"
     5 -> do
       verdict <- get bh
       fp      <- get bh
@@ -614,11 +718,11 @@ instance Binary TotalityInfo where
         else fail "Invalid totality dictionary footprint"
     6 -> do
       verdict <- get bh
-      summary <- CallbackSubtermSummary <$> get bh <*> get bh <*> get bh
+      summary <- get bh
       fp      <- get bh
-      if validCallbackSubtermSummary verdict summary && not (null fp) && validDictParamFootprint fp
+      if validSizeSummary verdict summary && not (null fp) && validDictParamFootprint fp
         then pure (TotalityFunInfo verdict (Just summary) fp)
-        else fail "Invalid totality callback and dictionary summaries"
+        else fail "Invalid totality size and dictionary summaries"
     _ -> fail "Invalid totality information tag"
 
 instance Binary TotalityAssumptions where

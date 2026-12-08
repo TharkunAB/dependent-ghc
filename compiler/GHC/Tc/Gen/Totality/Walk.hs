@@ -31,7 +31,7 @@ import GHC.Builtin.KnownKeys
 import GHC.Builtin.Modules (gHC_TYPES)
 import GHC.Builtin.PrimOps (PrimOp (TagToEnumOp), isComparisonPrimOp)
 import GHC.Builtin.WiredIn.Size
-  ( SizeOrdRel (..), isAnySizeKind, isSizeEvidenceId, isSizeEvidencePredTy
+  ( SizeOrdRel, isAnySizeKind, isSizeEvidenceId, isSizeEvidencePredTy
   , isSizeLoweredPrimId, splitSizeOrdPred_maybe )
 import GHC.Builtin.WiredIn.Types (boolTyCon)
 import GHC.Core
@@ -45,7 +45,7 @@ import GHC.Core.Size
   ( entailsSizeStrictDecrease, entailsSizeWeakDecrease, mkSizeGraphPure, sizeGraphHasContradiction )
 import GHC.Core.TyCo.FVs (tyCoVarsOfType)
 import GHC.Core.TyCo.Rep (Coercion, Type (..))
-import GHC.Core.TyCon (isCoinductiveTyCon, isNewTyCon, tyConName)
+import GHC.Core.TyCon (isCoinductiveTyCon, tyConName)
 import GHC.Core.Type (coreFullView, mkTyVarTy, tyConAppTyCon_maybe)
 import GHC.Core.Utils (exprType)
 import GHC.Data.FastString (fsLit)
@@ -54,9 +54,11 @@ import GHC.Tc.Gen.SizeChange
   ( SctRel (..), SctVerdict (..), SizeArg (..), SizePat (..), callGraphWithSizeEdges
   , extendedNoContextSct, extendedSct, sizeChange )
 import GHC.Tc.Gen.Totality.PrimOps (isSafeLiteralPrimOpApp, isTotalPrimOp)
-import GHC.Tc.Gen.Totality.Subterm
-  ( CallbackPlan, ParamSource (..), firstOrderRecFields, hoRecFields, isFunLikeType
-  , parametricCallbackPlan, refineCallbackPlan )
+import GHC.Tc.Gen.Totality.SizeSummary
+  ( ExprSizeInfo (..), ValSizeGraph, addValGraphParams, applySizeBoundRel
+  , bindVarSizeInfo, evalExprSize, extendValGraphDataAlt, forgetValGraph
+  , infoRelToVar, initValSizeGraph )
+import GHC.Tc.Gen.Totality.Subterm (firstOrderRecFields, hoRecFields, isFunLikeType)
 import GHC.Tc.Gen.Totality.Types
 import GHC.Types.Id
   ( Id, idName, idType, isClassOpId_maybe, isDFunId
@@ -66,13 +68,13 @@ import GHC.Types.Name (Name, getOccName, isDefaultMethodOcc, isExternalName, nam
 import GHC.Types.Name.Env (NameEnv, lookupNameEnv, mkNameEnv)
 import GHC.Types.Name.Set (elemNameSet, emptyNameSet, extendNameSet)
 import GHC.Types.Totality
-  ( CallbackSubtermSummary (..), DFunFieldTotality (..), DictParamFootprint
-  , DictUsage (..), ReasonKind (ReasonRuleHead), TotalityAssumptions (..)
-  , TotalityInfo (..), TotalityProvenance (..), TotalityVerdict (..)
-  , dfunFieldWholeVerdict, emptyTotalityAssumptions, fillStrippedAssumptions
-  , isEmptyTotalityAssumptions, lookupDictUsage, mergeDictUsage
-  , mergeTotalityAssumptions, mergeTotalityProv, nestPathUsage
-  , terminatingAssumptions, totalityCallbackSummary, totalityDictFootprint
+  ( CallbackArgBound (..), DFunFieldTotality (..), DictParamFootprint
+  , DictUsage (..), ReasonKind (ReasonRuleHead), SizeBoundRel (..), SizeSummary (..)
+  , TotalityAssumptions (..), TotalityInfo (..), TotalityProvenance (..)
+  , TotalityVerdict (..), dfunFieldWholeVerdict, emptyTotalityAssumptions
+  , fillStrippedAssumptions, isEmptyTotalityAssumptions, lookupDictUsage
+  , mergeDictUsage, mergeTotalityAssumptions, mergeTotalityProv, nestPathUsage
+  , terminatingAssumptions, totalityDictFootprint, totalitySizeSummary
   , trustedAssumptions )
 import GHC.Types.Unique (hasKey)
 import GHC.Types.Var (TyVar, Var, isCoVar, isId, isTyVar, tyVarKind)
@@ -88,6 +90,7 @@ import qualified Data.ByteString.Char8 as BS8
 import qualified Data.IntMap.Strict as IntMap
 import Data.List (sortBy)
 import qualified Data.List as List
+import qualified Data.Map.Strict as Map
 import Data.Maybe (fromMaybe, isJust, isNothing, listToMaybe)
 import Data.Ord (comparing)
 import qualified Data.Semigroup as Semi
@@ -230,10 +233,12 @@ data WalkEnv = WalkEnv
     -- inductive field from a 'we_ho_vals' value. Never consulted as a
     -- function head.
     -- See Note [Higher-order structural subterms and Acc] in GHC.Tc.Gen.Totality.Subterm.
-  , we_subterms   :: !(VarEnv SizeArg)
-    -- ^ Non-function callback parameters and fields projected from them,
-    -- mapped to their structural size bound (such as 'ArgElemOf').
-    -- See Note [Parametric higher-order callback subterms] in GHC.Tc.Gen.Totality.Subterm.
+  , we_param_vars :: ![Id]
+    -- ^ Original value-parameter binders parallel to 'we_pats' (enclosing then
+    -- own), used as target roots when querying 'we_val_graph'.
+  , we_val_graph  :: !ValSizeGraph
+    -- ^ Value-size difference graph in scope at the current expression.
+    -- See Note [Internal size summaries] in GHC.Tc.Gen.Totality.SizeSummary.
   , we_nodes            :: !(VarEnv NodeShape)
   , we_checked          :: Bool
   , we_allow_type_error :: !Bool
@@ -255,6 +260,7 @@ data CallSite = CallSite
   , cs_callee     :: !Id
   , cs_pats       :: ![SizePat]
   , cs_args       :: ![SizeArg]
+  , cs_val_edges  :: ![((Int, Int), SctRel)]
   , cs_size_edges :: ![((Int, Int), SctRel)]
   }
 
@@ -333,9 +339,10 @@ analyseUnit
   :: ClassifyCtx
   -> NameEnv TotalityStatus
   -> NameEnv LocalDFunSummary
+  -> NameEnv SizeSummary
   -> [(TopBinding, BindingCore)]
   -> [(Name, TotalityStatus)]
-analyseUnit ctx status_env dfun_summaries members =
+analyseUnit ctx status_env dfun_summaries size_summaries members =
   [ (tbName tb, status)
   | (tb, bc) <- members
   , let status = case bc_coverage bc of
@@ -420,7 +427,8 @@ analyseUnit ctx status_env dfun_summaries members =
               , we_known      = emptyVarEnv
               , we_ho_funs    = emptyVarEnv
               , we_ho_vals    = emptyVarEnv
-              , we_subterms   = emptyVarEnv
+              , we_param_vars = own
+              , we_val_graph  = initValSizeGraph (cc_non_pos ctx) own
               , we_nodes      = emptyVarEnv
               , we_checked    = bc_checked bc
               , we_allow_type_error = isLargeElim (idType b) && cc_certified ctx (idName b)
@@ -451,7 +459,7 @@ analyseUnit ctx status_env dfun_summaries members =
     walked = go top_defs
       where
         go [] = []
-        go (d : ds) = let out = walkNode ctx status_env dfun_summaries top_shapes d
+        go (d : ds) = let out = walkNode ctx status_env dfun_summaries size_summaries top_shapes d
                       in (d, out) : go (wo_defs out ++ ds)
 
     order :: VarEnv Int
@@ -591,7 +599,7 @@ analyseUnit ctx status_env dfun_summaries members =
           ix v = fromMaybe 0 (lookupVarEnv idx v)
           mkGraphs opts =
             [ callGraphWithSizeEdges opts (ix (cs_caller c)) (cs_pats c)
-                (ix (cs_callee c)) (cs_args c) (cs_size_edges c)
+                (ix (cs_callee c)) (cs_args c) (cs_val_edges c) (cs_size_edges c)
             | c <- calls ]
           -- Try without call contexts first (a sound over-approximation) to
           -- avoid C x C shape blowup on large ADTs before refining with contexts.
@@ -618,11 +626,12 @@ walkNode
   :: ClassifyCtx
   -> NameEnv TotalityStatus
   -> NameEnv LocalDFunSummary
+  -> NameEnv SizeSummary
   -> NameEnv (Id, NodeShape)
   -> NodeDef
   -> WalkOut
-walkNode ctx status_env dfun_summaries top_shapes def =
-  walkNodeWithUsage ctx status_env dfun_summaries top_shapes Nothing def
+walkNode ctx status_env dfun_summaries size_summaries top_shapes def =
+  walkNodeWithUsage ctx status_env dfun_summaries size_summaries top_shapes Nothing def
 
 -- | Walk the body of one node, optionally checking the top expression as a
 -- dictionary argument against a specific 'DictUsage'.
@@ -630,16 +639,18 @@ walkNodeWithUsage
   :: ClassifyCtx
   -> NameEnv TotalityStatus
   -> NameEnv LocalDFunSummary
+  -> NameEnv SizeSummary
   -> NameEnv (Id, NodeShape)
   -> Maybe DictUsage
   -> NodeDef
   -> WalkOut
-walkNodeWithUsage ctx status_env dfun_summaries top_shapes mb_usage def = case mb_usage of
+walkNodeWithUsage ctx status_env dfun_summaries size_summaries top_shapes mb_usage def = case mb_usage of
   Just usage -> walkDictArg (nd_env def) usage (nd_body def)
   Nothing    -> walkExpr (nd_env def) (nd_body def)
   where
-    this_mod = cc_this_mod ctx
-    non_pos  = cc_non_pos ctx
+    this_mod   = cc_this_mod ctx
+    non_pos    = cc_non_pos ctx
+    is_safe_co = isNothing . castReason ctx
 
     walkExpr :: WalkEnv -> CoreExpr -> WalkOut
     walkExpr env expr = case expr of
@@ -793,15 +804,15 @@ walkNodeWithUsage ctx status_env dfun_summaries top_shapes mb_usage def = case m
           `andOut` foldMap (walkExpr env) fields
           `andOut` foldMap (walkExpr env) rest
 
-      -- See Note [Parametric higher-order callback subterms] in GHC.Tc.Gen.Totality.Subterm and
-      -- Note [Callback subterms in interfaces] in GHC.Tc.Gen.Totality.Subterm.
+      -- See Note [Internal size summaries] in GHC.Tc.Gen.Totality.SizeSummary.
       | isNothing (nodeShape env v)
+      , not has_head_cast
       , Just comb_out <- verifiedTotalCombinatorOut env v
-      , let arity = length val_args
-      , Just plan <- refineCallbackPlan (parametricCallbackPlan non_pos (idType v) arity)
-                                       (recordedCallbackPlan v arity)
+      , Just ss <- lookupSizeSummary v
+      , length val_args == ssArity ss
+      , not (null (ssCallbacks ss))
       = let fp = callDictFootprint env has_head_cast v
-        in comb_out `andOut` walkCallbackPlan env fp plan val_args
+        in comb_out `andOut` walkSizeSummaryCallbacks env fp ss val_args
 
       | otherwise =
           let fp = callDictFootprint env has_head_cast v
@@ -814,27 +825,46 @@ walkNodeWithUsage ctx status_env dfun_summaries top_shapes mb_usage def = case m
         headOut = case nodeShape env v of
           Just (node, shape)
             | length val_args >= ns_arity shape ->
-                mempty { wo_calls = [ CallSite
-                                        { cs_caller     = we_self env
-                                        , cs_callee     = node
-                                        , cs_pats       = we_pats env
-                                        , cs_args       = map patArg (take (ns_prefix shape) (we_pats env))
-                                                          ++ map (sizeArgOf env) (take (ns_arity shape) val_args)
-                                        , cs_size_edges = sizeCallEdges env shape args } ]
-                       , wo_refs = [node] }
+                let actual_args = take (ns_arity shape) val_args
+                    arg_infos   = map (evalValSize env) actual_args
+                in mempty { wo_calls = [ CallSite
+                                           { cs_caller     = we_self env
+                                           , cs_callee     = node
+                                           , cs_pats       = we_pats env
+                                           , cs_args       = map patArg (take (ns_prefix shape) (we_pats env))
+                                                             ++ map (sizeArgOf env) actual_args
+                                           , cs_val_edges  = valCallEdges env shape arg_infos
+                                           , cs_size_edges = sizeCallEdges env shape args } ]
+                          , wo_refs = [node] }
             | not (null (ns_size_positions shape))
             , allSizeArgsSupplied shape args ->
-                mempty { wo_calls = [ CallSite
-                                        { cs_caller     = we_self env
-                                        , cs_callee     = node
-                                        , cs_pats       = we_pats env
-                                        , cs_args       = map patArg (take (ns_prefix shape) (we_pats env))
-                                                          ++ map (sizeArgOf env) val_args
-                                                          ++ replicate (ns_arity shape - length val_args) ArgOther
-                                        , cs_size_edges = sizeCallEdges env shape args } ]
-                       , wo_refs = [node] }
+                let arg_infos = map (evalValSize env) val_args
+                in mempty { wo_calls = [ CallSite
+                                           { cs_caller     = we_self env
+                                           , cs_callee     = node
+                                           , cs_pats       = we_pats env
+                                           , cs_args       = map patArg (take (ns_prefix shape) (we_pats env))
+                                                             ++ map (sizeArgOf env) val_args
+                                                             ++ replicate (ns_arity shape - length val_args) ArgOther
+                                           , cs_val_edges  = valCallEdges env shape arg_infos
+                                           , cs_size_edges = sizeCallEdges env shape args } ]
+                          , wo_refs = [node] }
             | otherwise -> mempty { wo_refs = [node], wo_vals = [node] }
           Nothing -> idOut env v
+
+    evalValSize :: WalkEnv -> CoreExpr -> ExprSizeInfo
+    evalValSize env = evalExprSize non_pos is_safe_co lookupSizeSummary (we_val_graph env)
+
+    valCallEdges :: WalkEnv -> NodeShape -> [ExprSizeInfo] -> [((Int, Int), SctRel)]
+    valCallEdges env shape arg_infos =
+      [ ((i, ns_prefix shape + own_j), toSctRel rel)
+      | (i, param_i) <- zip [0 :: Int ..] (we_param_vars env)
+      , (own_j, arg_info) <- zip [0 :: Int ..] arg_infos
+      , Just rel <- [infoRelToVar non_pos (we_val_graph env) arg_info param_i]
+      ]
+      where
+        toSctRel SizeLt = SctStrict
+        toSctRel SizeLe = SctEq
 
     allSizeArgsSupplied :: NodeShape -> [CoreExpr] -> Bool
     allSizeArgsSupplied shape args =
@@ -1065,35 +1095,50 @@ walkNodeWithUsage ctx status_env dfun_summaries top_shapes mb_usage def = case m
           _                       -> Nothing
       | otherwise = Nothing
 
-    recordedCallbackPlan :: Id -> Int -> Maybe (Int, Int)
-    recordedCallbackPlan v arity = do
-      let name = idName v
-      summary <- case lookupNameEnv status_env name of
-        Just (Total CoreTotalityProv) -> cc_callback_summary ctx name
-        Nothing | isExternalName name, nameModule_maybe name /= Just this_mod
-                , not (cc_source_import ctx name)
-                , let info = cc_imported_totality ctx v
-                , TotalityFun (VerdictTotal CoreTotalityProv) <- info
-                -> totalityCallbackSummary info
-        _ -> Nothing
-      if callbackProviderArity summary == arity
-        then Just (callbackValueSlot summary, callbackRootSlot summary)
-        else Nothing
+    -- Consult verified 'SizeSummary' entries ONLY for strictly earlier local
+    -- SCCs and verified, rule-free, non-boot imports.
+    -- See Note [Internal size summaries] in GHC.Tc.Gen.Totality.SizeSummary.
+    lookupSizeSummary :: Id -> Maybe SizeSummary
+    lookupSizeSummary v
+      | hasUntrustedRule v = Nothing
+      | Just (Total CoreTotalityProv) <- lookupNameEnv status_env name =
+          lookupNameEnv size_summaries name
+      | Nothing <- lookupNameEnv status_env name
+      , isExternalName name
+      , nameModule_maybe name /= Just this_mod
+      , not (cc_source_import ctx name)
+      , let info = cc_imported_totality ctx v
+      , TotalityFun (VerdictTotal CoreTotalityProv) <- info =
+          totalitySizeSummary info
+      | otherwise = Nothing
+      where
+        name = idName v
 
-    walkCallbackPlan :: WalkEnv -> DictParamFootprint -> CallbackPlan -> [CoreExpr] -> WalkOut
-    walkCallbackPlan env fp plan val_args =
+    walkSizeSummaryCallbacks :: WalkEnv -> DictParamFootprint -> SizeSummary -> [CoreExpr] -> WalkOut
+    walkSizeSummaryCallbacks env fp ss val_args =
       foldMap walkOne (zip [0 :: Int ..] val_args)
       where
-        evalSource (CbSrcStrict i) = ArgElemOf (sizeArgOf env (val_args !! i))
-        evalSource (CbSrcWeak i)   = sizeArgOf env (val_args !! i)
+        by_cb :: IntMap.IntMap (Map.Map Int [(Int, SizeBoundRel)])
+        by_cb = foldl' addCab IntMap.empty (ssCallbacks ss)
+          where
+            addCab m (CallbackArgBound cb k root rel) =
+              IntMap.insertWith (Map.unionWith (++)) cb (Map.singleton k [(root, rel)]) m
 
-        walkOne (i, arg) = case lookup i plan of
-          Just raw_specs ->
-            let slot_specs = map (fmap (map evalSource)) raw_specs
+        evalSlotSpec :: [(Int, SizeBoundRel)] -> [ExprSizeInfo]
+        evalSlotSpec root_rels =
+          [ applySizeBoundRel rel (evalValSize env (val_args !! root))
+          | (root, rel) <- root_rels ]
+
+        walkOne (i, arg) = case IntMap.lookup i by_cb of
+          Just param_map | not (Map.null param_map) ->
+            let max_k = foldl' max 0 (Map.keys param_map)
+                slot_specs =
+                  [ fmap evalSlotSpec (Map.lookup k param_map)
+                  | k <- [0 .. max_k] ]
             in walkCallbackArg env slot_specs arg
-          Nothing -> walkDictArg env (lookupDictUsage fp i) arg
+          _ -> walkDictArg env (lookupDictUsage fp i) arg
 
-    walkCallbackArg :: WalkEnv -> [Maybe [SizeArg]] -> CoreExpr -> WalkOut
+    walkCallbackArg :: WalkEnv -> [Maybe [ExprSizeInfo]] -> CoreExpr -> WalkOut
     walkCallbackArg env slot_specs cb_expr =
       let (cb_cos, cb_tvs, core_cb) = peelCb cb_expr
           env0    = forget cb_tvs env
@@ -1102,7 +1147,7 @@ walkNodeWithUsage ctx status_env dfun_summaries top_shapes mb_usage def = case m
            (val_bndrs@(_ : _), lam_body)
              | let (bound_specs, rem_specs) = splitAt (length val_bndrs) slot_specs
              , Just bound_combos <- combosOf bound_specs ->
-                 cos_out `andOut` foldMap (walkLamCombo env0 val_bndrs bound_specs rem_specs lam_body) bound_combos
+                 cos_out `andOut` foldMap (walkLamCombo env0 val_bndrs rem_specs lam_body) bound_combos
            ([], _)
              | (head_e, cb_args) <- collectArgs core_cb
              , (head_cos, Var f) <- peelHead head_e
@@ -1110,35 +1155,45 @@ walkNodeWithUsage ctx status_env dfun_summaries top_shapes mb_usage def = case m
              , let val_prefix = filter isValArg cb_args
              , length val_prefix + length slot_specs >= ns_arity shape
              , Just cb_combos <- combosOf slot_specs ->
-                 cos_out
-                   `andOut` foldMap castOut head_cos
-                   `andOut` foldMap (walkExpr env0) cb_args
-                   `andOut` mempty
-                     { wo_calls =
-                         [ CallSite
-                             { cs_caller     = we_self env0
-                             , cs_callee     = node
-                             , cs_pats       = we_pats env0
-                             , cs_args       = map patArg (take (ns_prefix shape) (we_pats env0))
-                                               ++ take (ns_arity shape)
-                                                    (map (sizeArgOf env0) val_prefix ++ assigned)
-                             , cs_size_edges = sizeCallEdges env0 shape cb_args
-                             }
-                         | assigned <- cb_combos
-                         ]
-                     , wo_refs = [node]
-                     }
+                 let prefix_infos = map (evalValSize env0) val_prefix
+                 in cos_out
+                      `andOut` foldMap castOut head_cos
+                      `andOut` foldMap (walkExpr env0) cb_args
+                      `andOut` mempty
+                        { wo_calls =
+                            [ let arg_infos = take (ns_arity shape)
+                                                (prefix_infos ++ map (fromMaybe topSizeInfo) assigned)
+                              in CallSite
+                                   { cs_caller     = we_self env0
+                                   , cs_callee     = node
+                                   , cs_pats       = we_pats env0
+                                   , cs_args       = map patArg (take (ns_prefix shape) (we_pats env0))
+                                                     ++ take (ns_arity shape)
+                                                          (map (sizeArgOf env0) val_prefix
+                                                           ++ replicate (length assigned) ArgOther)
+                                   , cs_val_edges  = valCallEdges env0 shape arg_infos
+                                   , cs_size_edges = sizeCallEdges env0 shape cb_args
+                                   }
+                            | assigned <- cb_combos
+                            ]
+                        , wo_refs = [node]
+                        }
            _ -> walkExpr env cb_expr
       where
         maxCallbackCombos :: Int
         maxCallbackCombos = 16
 
-        combosOf :: [Maybe [SizeArg]] -> Maybe [[SizeArg]]
+        topSizeInfo :: ExprSizeInfo
+        topSizeInfo = ExprSizeInfo emptyVarEnv False IntMap.empty True
+
+        combosOf :: [Maybe [ExprSizeInfo]] -> Maybe [[Maybe ExprSizeInfo]]
         combosOf = go 1
           where
             go _ [] = Just [[]]
             go !n (ms : rest) =
-              let choices = fromMaybe [ArgOther] ms
+              let choices = case ms of
+                    Just xs -> map Just xs
+                    Nothing -> [Nothing]
                   k       = length choices
                   n'      = n * k
               in if k == 0 || n' > maxCallbackCombos
@@ -1159,15 +1214,14 @@ walkNodeWithUsage ctx status_env dfun_summaries top_shapes mb_usage def = case m
           | isId b = let (bs, bdy) = peelValLams (n - 1) inner in (b : bs, bdy)
         peelValLams _ e = ([], e)
 
-        walkLamCombo env0 val_bndrs bound_specs rem_specs lam_body assigned =
+        walkLamCombo env0 val_bndrs rem_specs lam_body assigned =
           let env_f = forget val_bndrs env0
-              sub_pairs =
-                [ (b, sa)
-                | (b, spec, sa) <- zip3 val_bndrs bound_specs assigned
-                , isJust spec
-                , not (isFunLikeType (cc_fam_envs ctx) (idType b))
-                ]
-              env1 = env_f { we_subterms = extendVarEnvList (we_subterms env_f) sub_pairs }
+              vg1 = foldl' (\vg (b, mb_info) -> case mb_info of
+                              Just info | not (isFunLikeType (cc_fam_envs ctx) (idType b)) ->
+                                bindVarSizeInfo non_pos b info vg
+                              _ -> vg)
+                           (we_val_graph env_f) (zip val_bndrs assigned)
+              env1 = env_f { we_val_graph = vg1 }
           in if null rem_specs
                then walkExpr env1 lam_body
                else walkCallbackArg env1 rem_specs lam_body
@@ -1355,6 +1409,9 @@ walkNodeWithUsage ctx status_env dfun_summaries top_shapes mb_usage def = case m
           env     = (forget (own ++ own_szs) scope)
                       { we_self        = b
                       , we_pats        = we_pats outer ++ map SizeVar own
+                      , we_param_vars  = we_param_vars outer ++ own
+                      , we_val_graph   = addValGraphParams non_pos own
+                                           (forgetValGraph (own ++ own_szs) (we_val_graph outer))
                       , we_size_params = we_size_params outer ++ own_szs
                       , we_size_givens = sizeGivensOfIdsLocal own ++ we_size_givens outer }
       in (shape, NodeDef { nd_var = b, nd_body = inner, nd_env = env
@@ -1391,8 +1448,11 @@ walkNodeWithUsage ctx status_env dfun_summaries top_shapes mb_usage def = case m
                  then bad (NonPositiveType (tyConName tc))
                  else assumedTrusted (cc_assumed_trusted_deps ctx tc)
           _ -> mempty
-        env1 = aliasTo env b scrut (forget (b : fields) env)
-        -- See Note [Higher-order structural subterms and Acc] in GHC.Tc.Gen.Totality.Subterm.
+        scrut_info = evalValSize env scrut
+        env_clean = forget (b : fields) env
+        env1 = aliasTo env b scrut env_clean
+        -- See Note [Higher-order structural subterms and Acc] in GHC.Tc.Gen.Totality.Subterm and
+        -- Note [Internal size summaries] in GHC.Tc.Gen.Totality.SizeSummary.
         env2 = case con of
           DataAlt dc ->
             let mb_root  = hoValRoot env scrut
@@ -1404,19 +1464,11 @@ walkNodeWithUsage ctx status_env dfun_summaries top_shapes mb_usage def = case m
                     | x <- firstOrderRecFields (cc_fam_envs ctx) non_pos (cc_same_scc ctx) dc ordinary_fields
                     ]
                   Nothing -> []
-                sub_pairs = case scrutVar env scrut >>= lookupVarEnv (we_subterms env) of
-                  Just sa | not (non_pos (dataConTyCon dc))
-                          , not (isCoinductiveTyCon (dataConTyCon dc)) ->
-                    let fld_sa = if isNewTyCon (dataConTyCon dc) then sa else ArgElemOf sa
-                    in [ (x, fld_sa)
-                       | x <- size_fields
-                       , not (isFunLikeType (cc_fam_envs ctx) (idType x))
-                       ]
-                  _ -> []
+                vg_alt = extendValGraphDataAlt non_pos b scrut_info dc fields (we_val_graph env_clean)
                 env_ho = env1
                   { we_ho_funs     = extendVarEnvList (we_ho_funs env1) ho_pairs
                   , we_ho_vals     = extendVarEnvList (we_ho_vals env1) fo_pairs
-                  , we_subterms    = extendVarEnvList (we_subterms env1) sub_pairs
+                  , we_val_graph   = vg_alt
                   , we_size_givens = sizeGivensOfIdsLocal val_fields ++ we_size_givens env1
                   }
             in case scrutVar env scrut of
@@ -1441,14 +1493,17 @@ walkNodeWithUsage ctx status_env dfun_summaries top_shapes mb_usage def = case m
                 | otherwise -> pat
       SizeCon dc ts ps      -> SizeCon dc ts (map (replacePat v new) ps)
 
-    aliasTo env_before b e env_after = case stripCasts e of
-      Var v | v /= b -> env_after { we_aliases = extendVarEnv (we_aliases env_after) b (resolve env_before v) }
-      _ | Just root <- hoPartialFunRoot env_before e b
-        -> env_after { we_ho_funs = extendVarEnv (we_ho_funs env_after) b root }
-      _ | Just root <- hoValRoot env_before e
-        , not (isFunLikeType (cc_fam_envs ctx) (idType b))
-        -> env_after { we_ho_vals = extendVarEnv (we_ho_vals env_after) b root }
-      _ -> env_after
+    aliasTo env_before b e env_after =
+      let e_info   = evalValSize env_before e
+          env_vg   = env_after { we_val_graph = bindVarSizeInfo non_pos b e_info (we_val_graph env_after) }
+      in case stripCasts e of
+        Var v | v /= b -> env_vg { we_aliases = extendVarEnv (we_aliases env_vg) b (resolve env_before v) }
+        _ | Just root <- hoPartialFunRoot env_before e b
+          -> env_vg { we_ho_funs = extendVarEnv (we_ho_funs env_vg) b root }
+        _ | Just root <- hoValRoot env_before e
+          , not (isFunLikeType (cc_fam_envs ctx) (idType b))
+          -> env_vg { we_ho_vals = extendVarEnv (we_ho_vals env_vg) b root }
+        _ -> env_vg
 
     forget vs env =
       let tvs = filter isTyVar vs
@@ -1466,7 +1521,7 @@ walkNodeWithUsage ctx status_env dfun_summaries top_shapes mb_usage def = case m
         , we_known       = delVarEnvList (we_known env) vs
         , we_ho_funs     = delVarEnvList (we_ho_funs env) vs
         , we_ho_vals     = delVarEnvList (we_ho_vals env) vs
-        , we_subterms    = delVarEnvList (we_subterms env) vs
+        , we_val_graph   = forgetValGraph vs (we_val_graph env)
         , we_nodes       = delVarEnvList (we_nodes env) vs
         , we_size_givens = givens' }
 
@@ -1512,13 +1567,11 @@ walkNodeWithUsage ctx status_env dfun_summaries top_shapes mb_usage def = case m
         -> ArgCon dc [] (map (sizeArgOf env) (filter isSizeValArg args))
       (Var x, []) ->
         let x' = resolve env x
-        in case lookupVarEnv (we_subterms env) x' of
-             Just sa -> sa
-             Nothing -> case lookupVarEnv (we_ho_vals env) x' of
-               Just root -> ArgApp root
-               Nothing   -> case lookupVarEnv (we_known env) x' of
-                 Just (dc, fs) -> ArgCon dc [] (map (sizeArgOf env . Var) fs)
-                 Nothing       -> ArgVar x'
+        in case lookupVarEnv (we_ho_vals env) x' of
+             Just root -> ArgApp root
+             Nothing   -> case lookupVarEnv (we_known env) x' of
+               Just (dc, fs) -> ArgCon dc [] (map (sizeArgOf env . Var) fs)
+               Nothing       -> ArgVar x'
       (Var f, args)
         | any isValArg args
         , Just root <- hoFunRoot env f

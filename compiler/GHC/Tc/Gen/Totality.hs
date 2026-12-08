@@ -43,7 +43,6 @@ import GHC.Iface.Env (lookupNameCache)
 import GHC.Iface.Load (findAndReadIface, importDecl)
 import GHC.Iface.Syntax (IfaceDecl (IfaceId, ifIdTotality, ifName))
 import GHC.Platform (platformWordSizeInBits)
-import GHC.Tc.Gen.CallbackSubterms (callbackSubtermSummary)
 import GHC.Tc.Gen.SourceTable (sourceRuleOwners)
 import GHC.Tc.Gen.Totality.Dict
   ( acyclicDictEnv, buildLocalDFunSummary, computeModuleDictFootprints
@@ -53,6 +52,7 @@ import GHC.Tc.Gen.Totality.Scan
   ( SharedDesugar (..), bindingCallees, collectTopBindings, compareTopBinding
   , completeMatchNames, desugarBinding, desugarEvBinds, enablePmcFlags
   , enableSharedPmcFlags, filterUserDsMessages, occurrenceSpan, prepareSharedDesugar )
+import GHC.Tc.Gen.Totality.SizeSummary (inferSccSizeSummaries)
 import GHC.Tc.Gen.Totality.Subterm (sameInductiveScc)
 import GHC.Tc.Gen.Totality.Types
 import GHC.Tc.Gen.Totality.Walk (analyseUnit)
@@ -83,12 +83,13 @@ import GHC.Types.Name.Set
 import GHC.Types.SourceFile (isHsBootOrSig)
 import GHC.Types.SrcLoc (GenLocated (..), SrcSpan (..), isGeneratedSrcSpan, srcSpanStartCol, srcSpanStartLine)
 import GHC.Types.Totality
-  ( DFunFieldTotality (..), ReasonKind (..), TotalityAssumptions (..)
-  , TotalityInfo (..), TotalityProvenance (..), TotalityVerdict (..)
-  , dfunFieldWholeVerdict, emptyTotalityAssumptions, fillStrippedAssumptions
-  , isEmptyTotalityAssumptions, mergeTotalityAssumptions, mergeTotalityProv
-  , mkPluginTotalityProv, pprTotalityAssumptions, totalityCallbackSummary
-  , totalityFunWithSummaries, totalityInfoHasPendingBoot, trustedAssumptions )
+  ( DFunFieldTotality (..), ReasonKind (..), SizeSummary
+  , TotalityAssumptions (..), TotalityInfo (..), TotalityProvenance (..)
+  , TotalityVerdict (..), dfunFieldWholeVerdict, emptyTotalityAssumptions
+  , fillStrippedAssumptions, isEmptyTotalityAssumptions
+  , mergeTotalityAssumptions, mergeTotalityProv, mkPluginTotalityProv
+  , pprTotalityAssumptions, totalityFunWithSummaries
+  , totalityInfoHasPendingBoot, trustedAssumptions )
 import GHC.Types.TyThing (TyThing (..))
 import GHC.Types.TypeEnv (TypeEnv, extendTypeEnv, lookupTypeEnv)
 import GHC.Types.Unique.FM (lookupUFM, nonDetEltsUFM)
@@ -425,12 +426,6 @@ checkModuleTotality hsc_env tcg_env mb_shared = do
                              trusted_tcs (mkNameSet (map tyConName local_non_pos)) scc_env raw_universe
             assumed_trusted_fn = assumedTrustedDepsFn fam_cache fam_envs trusted_tcs raw_universe
             same_scc_fn  = sameInductiveScc fam_cache fam_envs non_pos_fn scc_env
-            raw_rhss = mkNameEnv
-              [ (idName b, (b, rhs))
-              | (tb, bc) <- raw_entries, tbUser tb
-              , (b, rhs) <- bc_pairs bc, idName b == tbName tb
-              , not (is_rule_head b)
-              ]
             cast_reason   = mkCastReason fam_cache fam_envs non_pos_fn raw_universe
             cast_assumed_trusted = mkCastAssumedTrusted fam_cache fam_envs assumed_trusted_fn raw_universe
             is_bad_co     = isJust . cast_reason
@@ -491,29 +486,6 @@ checkModuleTotality hsc_env tcg_env mb_shared = do
         let imported_totality v =
               fromMaybe (totalityInfo (idInfo v)) (lookupNameEnv resolved_boot_infos (idName v))
             dict_footprints = computeModuleDictFootprints this_mod is_rule_head is_source_imp imported_totality sccs
-            -- Compute callback summaries in topological SCC order (before
-            -- dictionary/method substitutions) so wrappers can forward a
-            -- callback to an imported or strictly earlier local provider.
-            -- See Note [Callback subterms in interfaces] in GHC.Tc.Gen.Totality.Subterm.
-            callback_summaries = foldl' addSccSummaries emptyNameEnv sccs
-              where
-                addSccSummaries acc scc =
-                  let lookup_helper v
-                        | is_rule_head v = Nothing
-                        | Just m_sum <- lookupNameEnv acc (idName v) = m_sum
-                        | isExternalName (idName v)
-                        , nameModule_maybe (idName v) /= Just this_mod
-                        , not (is_source_imp (idName v))
-                        , let info = imported_totality v
-                        , TotalityFun (VerdictTotal CoreTotalityProv) <- info
-                        = totalityCallbackSummary info
-                        | otherwise = Nothing
-                      new_entries =
-                        [ (tbName tb, callbackSubtermSummary non_pos_fn lookup_helper b rhs)
-                        | (tb, _) <- flattenSCC scc
-                        , Just (b, rhs) <- [lookupNameEnv raw_rhss (tbName tb)]
-                        ]
-                  in extendNameEnvList acc new_entries
             effective_trusted
               | mod_trusted =
                   trusted `unionNameSet`
@@ -546,8 +518,6 @@ checkModuleTotality hsc_env tcg_env mb_shared = do
               , cc_local_dfuns = local_dfuns
               , cc_local_sc_wrappers = local_sc_wrappers
               , cc_dict_footprints = dict_footprints
-              , cc_callback_summary = \name -> fromMaybe Nothing
-                  (lookupNameEnv callback_summaries name)
               }
             raw_plugins = catMaybes (mapPlugins (hsc_plugins hsc_env) totalityCheckPlugin)
             trusted_fords =
@@ -566,14 +536,14 @@ checkModuleTotality hsc_env tcg_env mb_shared = do
               , mod_trusted || idName f_id `elemNameSet` trusted
               ]
             init_status_env = mkNameEnv [ (tbName tb, st) | (tb, st) <- trusted_fords ]
-        (status_env, dfun_summaries) <-
+        (status_env, dfun_summaries, size_summaries) <-
           if null raw_plugins
-            then pure (foldl' (classifyUnit ctx) (init_status_env, emptyNameEnv) sccs)
+            then pure (foldl' (classifyUnit ctx) (init_status_env, emptyNameEnv, emptyNameEnv) sccs)
             else
               let imported_verdicts = collectImportedVerdicts imported_totality entries
               in withTotalityPlugins hsc_env raw_plugins $ \started ->
                    foldM (classifyUnitWithPlugins hsc_env tcg_env eps imported_verdicts ctx started)
-                         (init_status_env, emptyNameEnv) sccs
+                         (init_status_env, emptyNameEnv, emptyNameEnv) sccs
         let results  =
               sortBy (\(a, _) (b, _) -> compareTopBinding a b) $
                 trusted_fords ++
@@ -603,7 +573,7 @@ checkModuleTotality hsc_env tcg_env mb_shared = do
         verdicts' <-
           if attach_verdicts && not (null results)
             then evaluate (forceVerdicts (mkNameEnv
-                   [ (tbName tb, totalityInfoForBind ctx dfun_summaries dm_rhss (tbPolyId tb) status)
+                   [ (tbName tb, totalityInfoForBind ctx dfun_summaries size_summaries dm_rhss (tbPolyId tb) status)
                    | (tb, status) <- results, should_attach tb ]))
                  `catch` \e -> case e of
                    Signal {} -> throwIO e
@@ -838,11 +808,12 @@ ask for the check: the module then records no verdicts.
 totalityInfoForBind
   :: ClassifyCtx
   -> NameEnv LocalDFunSummary
+  -> NameEnv SizeSummary
   -> NameEnv CoreExpr
   -> Id
   -> TotalityStatus
   -> TotalityInfo
-totalityInfoForBind ctx dfun_summaries dm_rhss v status
+totalityInfoForBind ctx dfun_summaries size_summaries dm_rhss v status
   | isDFunId v = case lookupNameEnv dfun_summaries (idName v) of
       Just lds -> lds_info lds
       Nothing  -> TotalityFun (verdictOf status)
@@ -850,11 +821,11 @@ totalityInfoForBind ctx dfun_summaries dm_rhss v status
       let sels = lookupNameEnv dm_rhss (idName v) >>= defaultMethodSelections
       in TotalityDefault (verdictOf status) sels
   | otherwise =
-      let cb_summary = case status of
-            Total CoreTotalityProv -> cc_callback_summary ctx (idName v)
+      let size_summary = case status of
+            Total CoreTotalityProv -> lookupNameEnv size_summaries (idName v)
             _                      -> Nothing
           dict_fp = fromMaybe [] (lookupNameEnv (cc_dict_footprints ctx) (idName v))
-      in totalityFunWithSummaries (verdictOf status) cb_summary dict_fp
+      in totalityFunWithSummaries (verdictOf status) size_summary dict_fp
 
 -- | Does a binding record a verdict in the module interface?
 recordsVerdict :: Id -> Bool
@@ -1350,20 +1321,40 @@ resolveBootVerdicts hsc_env tcg_env eps units local_rule_heads rule_env is_sourc
       ]
 
 -- | Classify one SCC of top-level bindings (a unit), after the units it
--- depends on, and update local dictionary-function summaries.
--- See Note [Totality of desugared Core] in GHC.Tc.Gen.Totality.Walk and
+-- depends on, and update local dictionary-function and size summaries.
+-- See Note [Totality of desugared Core] in GHC.Tc.Gen.Totality.Walk,
+-- Note [Internal size summaries] in GHC.Tc.Gen.Totality.SizeSummary, and
 -- Note [Per-method dictionary totality footprints] in GHC.Tc.Gen.Totality.Dict.
 classifyUnit
   :: ClassifyCtx
-  -> (NameEnv TotalityStatus, NameEnv LocalDFunSummary)
+  -> (NameEnv TotalityStatus, NameEnv LocalDFunSummary, NameEnv SizeSummary)
   -> SCC (TopBinding, BindingCore)
-  -> (NameEnv TotalityStatus, NameEnv LocalDFunSummary)
-classifyUnit ctx (status_env, dfun_summaries) scc =
-  let status_env'     = extendNameEnvList status_env (analyseUnit ctx status_env dfun_summaries members)
-      dfun_summaries' = extendDFunSummaries ctx status_env' dfun_summaries members
-  in (status_env', dfun_summaries')
+  -> (NameEnv TotalityStatus, NameEnv LocalDFunSummary, NameEnv SizeSummary)
+classifyUnit ctx (status_env, dfun_summaries, size_summaries) scc =
+  let unit_pairs      = analyseUnit ctx status_env dfun_summaries size_summaries members
+      status_env'     = extendNameEnvList status_env unit_pairs
+      dfun_summaries' = extendDFunSummaries ctx status_env' dfun_summaries size_summaries members
+      size_summaries' = extendSizeSummaries ctx size_summaries unit_pairs members
+  in (status_env', dfun_summaries', size_summaries')
   where
     members = sortBy (\(a, _) (b, _) -> compareTopBinding a b) (flattenSCC scc)
+
+-- | Phase 2: infer 'SizeSummary' entries for an SCC ONLY when every member of
+-- the SCC achieved @Total CoreTotalityProv@ in Phase 1.
+extendSizeSummaries
+  :: ClassifyCtx
+  -> NameEnv SizeSummary
+  -> [(Name, TotalityStatus)]
+  -> [(TopBinding, BindingCore)]
+  -> NameEnv SizeSummary
+extendSizeSummaries ctx size_summaries unit_pairs members
+  | not (null unit_pairs)
+  , all isCoreTotal unit_pairs =
+      extendNameEnvList size_summaries (inferSccSizeSummaries ctx size_summaries members)
+  | otherwise = size_summaries
+  where
+    isCoreTotal (_, Total CoreTotalityProv) = True
+    isCoreTotal _                           = False
 
 -- | Compute and store 'LocalDFunSummary' entries for any local dictionary
 -- functions in a just-classified SCC.
@@ -1371,11 +1362,12 @@ extendDFunSummaries
   :: ClassifyCtx
   -> NameEnv TotalityStatus
   -> NameEnv LocalDFunSummary
+  -> NameEnv SizeSummary
   -> [(TopBinding, BindingCore)]
   -> NameEnv LocalDFunSummary
-extendDFunSummaries ctx status_env dfun_summaries members =
+extendDFunSummaries ctx status_env dfun_summaries size_summaries members =
   extendNameEnvList dfun_summaries
-    [ (nm, buildLocalDFunSummary ctx status_env dfun_summaries ldf st)
+    [ (nm, buildLocalDFunSummary ctx status_env dfun_summaries size_summaries ldf st)
     | (tb, _) <- members
     , let nm = tbName tb
     , Just ldf <- [lookupNameEnv (cc_local_dfuns ctx) nm]
@@ -1468,19 +1460,20 @@ classifyUnitWithPlugins
   -> NameEnv TotalityVerdict
   -> ClassifyCtx
   -> [TotalityCheckCtx -> [TcTypes.TotalityBinding] -> IO TotalityPluginResult]
-  -> (NameEnv TotalityStatus, NameEnv LocalDFunSummary)
+  -> (NameEnv TotalityStatus, NameEnv LocalDFunSummary, NameEnv SizeSummary)
   -> SCC (TopBinding, BindingCore)
-  -> IO (NameEnv TotalityStatus, NameEnv LocalDFunSummary)
-classifyUnitWithPlugins hsc_env tcg_env eps imported_verdicts ctx plugins (status_env, dfun_summaries) scc = do
+  -> IO (NameEnv TotalityStatus, NameEnv LocalDFunSummary, NameEnv SizeSummary)
+classifyUnitWithPlugins hsc_env tcg_env eps imported_verdicts ctx plugins (status_env, dfun_summaries, size_summaries) scc = do
   let members       = sortBy (\(a, _) (b, _) -> compareTopBinding a b) (flattenSCC scc)
-      builtin_pairs = analyseUnit ctx status_env dfun_summaries members
+      builtin_pairs = analyseUnit ctx status_env dfun_summaries size_summaries members
       unknowns      = [ (nm, r) | (nm, UnknownTotality r) <- builtin_pairs ]
       has_not_total = any (\(_, st) -> case st of { NotTotal _ -> True; _ -> False }) builtin_pairs
   if null unknowns || has_not_total
     then do
       let status_env'     = extendNameEnvList status_env builtin_pairs
-          dfun_summaries' = extendDFunSummaries ctx status_env' dfun_summaries members
-      pure (status_env', dfun_summaries')
+          dfun_summaries' = extendDFunSummaries ctx status_env' dfun_summaries size_summaries members
+          size_summaries' = extendSizeSummaries ctx size_summaries builtin_pairs members
+      pure (status_env', dfun_summaries', size_summaries')
     else do
       let (_, primary_r) = List.minimumBy (comparing (reasonRank . snd)) unknowns
           lookup_verdict nm
@@ -1499,8 +1492,9 @@ classifyUnitWithPlugins hsc_env tcg_env eps imported_verdicts ctx plugins (statu
       res <- runPlugins plugins plugin_ctx bindings
       let final_pairs     = applyPluginResult members lookup_verdict builtin_pairs res
           status_env'     = extendNameEnvList status_env final_pairs
-          dfun_summaries' = extendDFunSummaries ctx status_env' dfun_summaries members
-      pure (status_env', dfun_summaries')
+          dfun_summaries' = extendDFunSummaries ctx status_env' dfun_summaries size_summaries members
+      -- Plugin-certified SCCs never publish internal SizeSummary records.
+      pure (status_env', dfun_summaries', size_summaries)
   where
     runPlugins [] _ _ = pure TotalityPluginUnknown
     runPlugins (check_fn : rest) pctx bs = do
@@ -1582,8 +1576,8 @@ Three invariants govern every @CoinductiveData@ declaration:
   2. Recursive fields of a @CoinductiveData@ type must be lazy. Strict
      fields (@!@) force corecursion at construction time and break
      productivity.
-  3. 'GHC.Tc.Gen.SizeChange' never emits inductive structural subterm edges
-     ('SizePat', 'ArgApp', or 'ArgElemOf') through fields of a
+  3. 'GHC.Tc.Gen.SizeChange' and 'GHC.Tc.Gen.Totality.SizeSummary' never emit
+     inductive structural subterm or value-size edges through fields of a
      @CoinductiveData@ type. Mixing inductive elimination with coinductive
      introduction is unsound (Agda issue #1946).
 

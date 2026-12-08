@@ -861,7 +861,6 @@ Library
         GHC.Tc.Gen.App
         GHC.Tc.Gen.Arrow
         GHC.Tc.Gen.Bind
-        GHC.Tc.Gen.CallbackSubterms
         GHC.Tc.Gen.ClosedEval
         GHC.Tc.Gen.Default
         GHC.Tc.Gen.Do
@@ -884,6 +883,7 @@ Library
         GHC.Tc.Gen.Totality.Dict
         GHC.Tc.Gen.Totality.PrimOps
         GHC.Tc.Gen.Totality.Scan
+        GHC.Tc.Gen.Totality.SizeSummary
         GHC.Tc.Gen.Totality.Subterm
         GHC.Tc.Gen.Totality.Types
         GHC.Tc.Gen.Totality.Walk

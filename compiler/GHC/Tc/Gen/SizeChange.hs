@@ -81,10 +81,9 @@ Two options make the test stronger (`extendedSct`). The source tables use
   takes the size of a value, not its height (Agda, `compareConArgs` in
   Agda.Termination.TermCheck). An application `f a` of a variable `f` has
   the relation of `f` itself (Abel and Altenkirch, JFP 2002, axiom (2) and
-  rule (Rapp)). A container element `ArgElemOf a` is strictly smaller than
-  any pattern that is greater than or equal to `a`. Parametric higher-order
-  combinators emit `ArgElemOf` for elements of strictly positive algebraic
-  data containers.
+  rule (Rapp)). Value-size bounds inferred by `GHC.Tc.Gen.Totality.SizeSummary`
+  enter `callGraphWithSizeEdges` as non-negative `(i, j)` edges alongside
+  `sizeRel`.
 
 * Call contexts. A graph also records the constructor shape of each
   parameter in the calling row, and the shape of each argument when it is
@@ -178,7 +177,6 @@ data SizeArg
   = ArgVar !Id
   | ArgCon !DataCon ![Type] ![SizeArg]
   | ArgApp !Id         -- ^ A variable applied to arguments
-  | ArgElemOf !SizeArg -- ^ A strict structural subterm of a container argument
   | ArgOther
 
 -- | How to compare arguments with patterns, and whether to record call
@@ -231,9 +229,6 @@ sizeRel opts pat arg
   where
     extended = case (arg, pat) of
       (ArgApp f, _) -> sizeRel opts pat (ArgVar f)
-      (ArgElemOf inner, _) -> case sizeRel opts pat inner of
-        Just _  -> Just SctStrict
-        Nothing -> Nothing
       (ArgCon dc ts as, SizeCon dc' ts' ps)
         | dc == dc', equalLength ts ts', eqTypes ts ts', equalLength as ps
         , not (isCoinductiveTyCon (dataConTyCon dc))
@@ -257,11 +252,12 @@ argShape pats arg
 -- patterns @pats@, to function @dst@ with the arguments @args@.
 callGraph :: SctOptions -> Int -> [SizePat] -> Int -> [SizeArg] -> SctGraph
 callGraph opts src pats dst args =
-  callGraphWithSizeEdges opts src pats dst args []
+  callGraphWithSizeEdges opts src pats dst args [] []
 
--- | Like 'callGraph', also inserting proven @Size@ parameter edges in a
--- strictly negative index domain @(-(si + 1), -(sj + 1))@ disjoint from
--- non-negative inductive value parameter indices @0, 1, ...@.
+-- | Like 'callGraph', also inserting proven value-parameter size edges
+-- @val_edges@ in the non-negative domain @(i, j)@ alongside 'sizeRel', and
+-- proven @Size@ parameter edges @size_edges@ in the disjoint negative domain
+-- @(-(si + 1), -(sj + 1))@.
 callGraphWithSizeEdges
   :: SctOptions
   -> Int
@@ -269,13 +265,15 @@ callGraphWithSizeEdges
   -> Int
   -> [SizeArg]
   -> [((Int, Int), SctRel)]
+  -> [((Int, Int), SctRel)]
   -> SctGraph
-callGraphWithSizeEdges opts src pats dst args size_edges =
+callGraphWithSizeEdges opts src pats dst args val_edges size_edges =
   mkSctGraph src src_shapes dst dst_shapes $
     [ ((i, j), rel)
     | (i, pat_i) <- zip [0 ..] pats
     , (j, arg_j) <- zip [0 ..] args
     , Just rel <- [sizeRel opts pat_i arg_j] ]
+    ++ val_edges
     ++ [ ((-(si + 1), -(sj + 1)), rel)
        | ((si, sj), rel) <- size_edges ]
   where
