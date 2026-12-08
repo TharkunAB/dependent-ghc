@@ -4055,6 +4055,12 @@ before the check, 'refineEmbRow' replaces each given in the other givens by
 a reflexive coercion of its right-hand side. Then the cast goes away, and
 the row gives T:f Type Int 'TI.
 
+The type checker can also give a row evidence bindings. An inaccessible
+row, as v (WP KZ KS) with WP :: KA n -> KA n -> W n, binds a coercion that
+it derives from its givens. The certifier drops such a row, so it does not
+check its evidence. For each other row, the evidence must be empty
+('emptyEvidence').
+
 A constructor with a strict field is not 'indexedSourceDataCon'. A type
 does not force the field: the call kr (KRZ b) for a rigid b would reduce,
 but the term-level constructor application KRZ b evaluates b first. The
@@ -4085,7 +4091,11 @@ earlier binder, as a :: k in kp :: forall k (a :: k). P a -> Type.
 'checkExhaustiveEmbMatrix' skips a constructor that cannot match the column
 type ('dataConCannotMatch'). For a constructor with an equality
 specification, it takes the field types from the most general unifier of
-the equalities, with all variables flexible.
+the equalities, with all variables flexible. The equalities also hold in
+the later columns. So it applies the unifier to them too: after KZ in
+WP KZ x, the column of x has type KA Z, and KZ alone covers it. A column
+without rows is covered when no constructor can match its type, as for
+KB (S Z) with KBZ :: KB Z.
 
 A catch-all row after a row with a fixed index must not reduce for a rigid
 scrutinee (Note [Catch-all rows of large eliminations]). For example:
@@ -6775,7 +6785,9 @@ data EmbRhs
   | EmbCallRhs Id [Type] [EmbRhs]
   | EmbApplyRhs Id [EmbRhs]
 
-data EmbClause = EmbClause SrcSpan EmbPat [Maybe Id] EmbRhs
+-- | A row: the location, the evidence bindings of its patterns, the matched
+-- pattern, the carried columns and the right-hand side.
+data EmbClause = EmbClause SrcSpan [TcEvBinds] EmbPat [Maybe Id] EmbRhs
 data EmbSpec = EmbSpec Id Int Int [TyVar] [TcEvBinds] [EmbClause] [Type] [Id]
 
 -- | The existential type variables of a pattern, outer first.
@@ -6829,16 +6841,16 @@ expandEmbRows :: Type -> [EmbClause] -> TcM (Maybe [EmbClause])
 expandEmbRows dom = go []
   where
     go done [] = pure (Just (reverse done))
-    go done (clause@(EmbClause loc pat carried rhs) : rest) =
+    go done (clause@(EmbClause loc evs pat carried rhs) : rest) =
       case asum [ expansionPath earlier e_rhs pat rhs >>= \path -> expandAt dom path pat
-                | EmbClause _ earlier _ e_rhs <- reverse done ] of
+                | EmbClause _ _ earlier _ e_rhs <- reverse done ] of
         Nothing -> go (clause : done) rest
         Just (col_ty, rebuild) -> do
           mb_pats <- conPatterns col_ty
           case mb_pats of
             Just pats
               | length done + length pats + length rest <= maxEmbRows
-              -> go done ([EmbClause loc (rebuild p) carried rhs | p <- pats] ++ rest)
+              -> go done ([EmbClause loc evs (rebuild p) carried rhs | p <- pats] ++ rest)
             _ -> pure Nothing
 
     -- The position, as field indices from the root, where the later pattern
@@ -7153,10 +7165,10 @@ readEmbSpec binding = do
         -> Just (length ps)
       _ -> Nothing
     let tryCol col_idx = do
-          (evs, clauses) <- unzip <$> traverse (readClause mono fun body_tvs arity col_idx) matches
+          clauses <- traverse (readClause mono fun body_tvs arity col_idx) matches
           let emb_tys  = concatMap (rhs_tys . clause_rhs) clauses
               call_ids = concatMap (rhs_callees . clause_rhs) clauses
-          EmbSpec fun arity col_idx body_tvs (evidence ++ concat evs) clauses emb_tys call_ids
+          EmbSpec fun arity col_idx body_tvs evidence clauses emb_tys call_ids
             <$ guard (any (not . is_absurd . clause_rhs) clauses)
         tryVarOnly = case matches of
           [L loc (Match { m_pats = L _ (p0 : ps)
@@ -7166,7 +7178,7 @@ readEmbSpec binding = do
                 carried <- traverse plainBinder ps
                 let local_scope = mkUniqSet (catMaybes (b0 : carried))
                 emb_rhs <- parseEmbRhs mono fun body_tvs local_scope rhs
-                let clause = EmbClause (locA loc) (EmbPatVar b0) carried emb_rhs
+                let clause = EmbClause (locA loc) [] (EmbPatVar b0) carried emb_rhs
                 EmbSpec fun arity 0 body_tvs evidence [clause] (rhs_tys emb_rhs) (rhs_callees emb_rhs)
                   <$ guard (not (is_absurd emb_rhs))
           _ -> Nothing
@@ -7213,7 +7225,7 @@ readEmbSpec binding = do
         Just (_, rest) -> has_type_codomain True rest
         Nothing        -> seen && isLargeElimResultKind ty
 
-    clause_rhs (EmbClause _ _ _ r) = r
+    clause_rhs (EmbClause _ _ _ _ r) = r
     is_absurd EmbAbsurdRhs{} = True; is_absurd _ = False
     rhs_tys (EmbTypeRhs t)         = [t]
     rhs_tys EmbAbsurdRhs{}         = []
@@ -7277,7 +7289,7 @@ readEmbSpec binding = do
           carried_r <- traverse plainBinder after
           let carried = carried_l ++ carried_r
               local_scope = mkUniqSet (catMaybes (patBinders c_pat ++ carried))
-          (evs,) . EmbClause (locA loc) c_pat carried <$> parseEmbRhs mono fun body_tvs local_scope rhs
+          EmbClause (locA loc) evs c_pat carried <$> parseEmbRhs mono fun body_tvs local_scope rhs
     readClause _ _ _ _ _ _ = Nothing
 
     parseEmbRhs mono fun body_tvs scope = go_top
@@ -7352,11 +7364,11 @@ certifyEmbSpec strict final_exports env lookup_callee emb_callees (EmbSpec fun a
           -- See Note [Catch-all rows of large eliminations].
           mb_rows <- if strict then pure (Just clauses) else expandEmbRows inst_dom clauses
           let rows = fromMaybe [] mb_rows
-              nested (EmbClause _ p _ _) = case stripEmbAs p of
+              nested (EmbClause _ _ p _ _) = case stripEmbAs p of
                 EmbPatCon _ _ _ _ subs -> any (\sub -> case stripEmbAs sub of { EmbPatCon{} -> True; _ -> False }) subs
                 _ -> False
               rows_ok = isJust mb_rows && not (strict && any nested rows) &&
-                        checkExhaustiveEmbMatrix [inst_dom] [[p] | EmbClause _ p _ _ <- rows]
+                        checkExhaustiveEmbMatrix [inst_dom] [[p] | EmbClause _ _ p _ _ <- rows]
               (tvs, vis_flags) = unzip tv_flags
           -- A later binder kind can mention an earlier binder, as a :: k in
           -- forall k (a :: k). So substitute the earlier binders into it.
@@ -7374,13 +7386,17 @@ certifyEmbSpec strict final_exports env lookup_callee emb_callees (EmbSpec fun a
                   (mkTyConKindWithMatchability unmatchableDataConTy fam_binders res_kind)
                   fam_binders 0 res_kind Nothing
                   (ClosedTypeFamilyTyCon CTF_Abstract) Nothing NotInjective
-          let build clause@(EmbClause _ c_pat _ _) =
+          -- See Note [Large eliminations over indexed constructors] for the
+          -- evidence of a row.
+          let build clause@(EmbClause _ c_evs c_pat _ _) =
                 refineEmbRow (body_tvs ++ embPatExs c_pat) (embPatGivens c_pat) >>= \case
                   EmbRowApart -> pure (Just Nothing)
                   EmbRowStuck -> pure Nothing
-                  EmbRow row_subst row_tvs ->
-                    buildEmbClause placeholder_fam res_kind body_tvs tvs inst_args inst_dom inst_carried
-                                   (varName fun) resolved_callees row_subst row_tvs clause
+                  EmbRow row_subst row_tvs -> do
+                    clean_row <- allM emptyEvidence c_evs
+                    if not clean_row then pure Nothing else
+                      buildEmbClause placeholder_fam res_kind body_tvs tvs inst_args inst_dom inst_carried
+                                     (varName fun) resolved_callees row_subst row_tvs clause
           mb_builders <- traverse build rows
           case sequence mb_builders of
             Just builders | rows_ok, let real_brs = catMaybes builders, not (null real_brs) -> do
@@ -7423,7 +7439,7 @@ certifyEmbSpec strict final_exports env lookup_callee emb_callees (EmbSpec fun a
     checkExhaustiveEmbMatrix :: [Type] -> [[EmbPat]] -> Bool
     checkExhaustiveEmbMatrix [] rows = not (null rows)
     checkExhaustiveEmbMatrix (ft : fts) rows0
-      | null rows = isJust (emptyCaseDatatype ft)
+      | null rows = isJust (emptyCaseDatatype ft) || noConMatches ft
       | all is_var_pat (map head rows) =
           checkExhaustiveEmbMatrix fts (map tail rows)
       | otherwise = isJust $ do
@@ -7435,7 +7451,7 @@ certifyEmbSpec strict final_exports env lookup_callee emb_callees (EmbSpec fun a
           forM_ (tyConDataCons tc) $ \dc -> unless (dataConCannotMatch tc_args dc) $ do
             -- A later field type can mention a retained field.
             -- See Note [Large eliminations over retained constructors].
-            d_fts <- embConFieldTypes dc tc_args
+            (refine, d_fts) <- embConFieldTypes dc tc_args
             let spec_row (EmbPatCon dc' _ _ _ sub_ps : rest_ps)
                   | dc' == dc = [sub_ps ++ rest_ps | length sub_ps == length d_fts]
                   | otherwise = []
@@ -7444,26 +7460,31 @@ certifyEmbSpec strict final_exports env lookup_callee emb_callees (EmbSpec fun a
                   [replicate (length d_fts) (EmbPatVar Nothing) ++ rest_ps]
                 spec_row [] = []
                 sub_rows = concatMap spec_row rows
-            guard (checkExhaustiveEmbMatrix (d_fts ++ fts) sub_rows)
+            -- See Note [Large eliminations over indexed constructors].
+            guard (checkExhaustiveEmbMatrix (d_fts ++ substTys refine fts) sub_rows)
       where
         is_var_pat EmbPatVar{} = True; is_var_pat _ = False
         is_con_pat EmbPatCon{} = True; is_con_pat _ = False
+        noConMatches ty = case caseDatatype ty of
+          Just (tc, tc_args) -> null (tyConStupidTheta tc) && all (dataConCannotMatch tc_args) (tyConDataCons tc)
+          Nothing -> False
         is_indexed_pat (EmbPatCon dc _ _ _ _) | (_, _, specs, _, _, _) <- dataConFullSig dc = not (null specs)
         is_indexed_pat _ = False
         rows = [stripEmbAs p : ps | p : ps <- rows0]
 
-    -- The field types of a constructor in a column of type T tc_args. For a
-    -- constructor with an equality specification, unify the equalities with
-    -- all variables flexible.
+    -- The field types of a constructor in a column of type T tc_args, and
+    -- the substitution that its equalities give. For a constructor with an
+    -- equality specification, unify the equalities with all variables
+    -- flexible.
     -- See Note [Large eliminations over indexed constructors].
-    embConFieldTypes :: DataCon -> [Type] -> Maybe [Type]
+    embConFieldTypes :: DataCon -> [Type] -> Maybe (Subst, [Type])
     embConFieldTypes dc tc_args
       | isVanillaDataCon dc && dataConUserTyVars dc == dataConUnivTyVars dc
-      = map snd <$> dataConSourceTelescope dc tc_args
+      = (emptySubst,) . map snd <$> dataConSourceTelescope dc tc_args
       | indexedSourceDataCon dc
       , (_, theta, arg_tys) <- dataConInstSig dc tc_args
       = do subst <- uncurry (tcUnifyTys alwaysBindTv) (unzip (map getEqPredTys theta))
-           pure (substTys subst arg_tys)
+           pure (subst, substTys subst arg_tys)
       | otherwise = Nothing
 
     checkDom ty resolved = do
@@ -7475,7 +7496,7 @@ certifyEmbSpec strict final_exports env lookup_callee emb_callees (EmbSpec fun a
       (before, arg_ty, after) <- splitCaseOperand col_idx doms
       let carried = before ++ after
           res_kind = toKindMatchableArrows raw_res_ty
-          is_var_only = case clauses of { [EmbClause _ EmbPatVar{} _ _] -> True; _ -> False }
+          is_var_only = case clauses of { [EmbClause _ _ EmbPatVar{} _ _] -> True; _ -> False }
       guard (all (embCarried tvs) carried)
       guard (isLargeElimResultKind raw_res_ty && (null carried || not strict))
       let lhs_fvs = concatMap tyCoVarsOfTypeList (arg_ty : carried); inst_body = substTyWith tvs (mkTyVarTys body_tvs)
@@ -7539,7 +7560,7 @@ certifyEmbSpec strict final_exports env lookup_callee emb_callees (EmbSpec fun a
                    fields)
 
     buildEmbClause placeholder_fam res_kind body_tvs _ _ dom carried_tys owner_name resolved_callees
-                   row_subst row_tvs (EmbClause loc c_pat carried emb_rhs) = do
+                   row_subst row_tvs (EmbClause loc _ c_pat carried emb_rhs) = do
       c_tys <- liftZonkM (traverse (traverse (zonkTcType . varType)) carried)
       let inst = substTy row_subst
           fam_args = map inst (mkTyVarTys body_tvs)

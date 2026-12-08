@@ -24,3 +24,6 @@ pG1 = Refl
 
 pKind :: kindFixed TKT :~: Bool
 pKind = Refl
+
+pSibling :: sibling (WP KS KS) :~: Bool
+pSibling = Refl

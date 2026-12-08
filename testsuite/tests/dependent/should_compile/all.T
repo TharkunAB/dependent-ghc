@@ -663,6 +663,7 @@ test('IndexedLargeElimDomain', normal, compile, ['-dcore-lint -Wno-inaccessible-
 test('IndexedLargeElimRec', normal, compile, ['-dcore-lint -Werror=non-total'])
 test('IndexedLargeElimCatchAll', normal, compile, ['-dcore-lint'])
 test('IndexedLargeElimKind', normal, compile, ['-dcore-lint'])
+test('IndexedLargeElimSibling', normal, compile, ['-dcore-lint -Wno-inaccessible-code -Wno-overlapping-patterns'])
 test('IndexedLargeElim',
      [extra_files(['IndexedLargeElimLib.hs'])],
      multimod_compile, ['IndexedLargeElim', '-v0 -O0 -dcore-lint'])

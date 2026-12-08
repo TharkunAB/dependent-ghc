@@ -5,7 +5,7 @@
 module IndexedLargeElimLib
   ( Nat (..), KA (..), V (..), RU (..)
   , fixed (..), big (..), bigV (..), uniformZ (..), g (..)
-  , TK (..), kindFixed (..)
+  , TK (..), kindFixed (..), W (..), sibling (..)
   ) where
 
 import Data.Kind (Type)
@@ -58,3 +58,11 @@ data TK a where
 kindFixed :: forall k (a :: k). TK a -> Type
 kindFixed TKI = Int
 kindFixed TKT = Bool
+
+-- Two fields that share an index.
+data W (n :: Nat) where
+  WP :: KA n -> KA n -> W n
+
+sibling :: forall (n :: Nat). W n -> Type
+sibling (WP KZ KZ) = Int
+sibling (WP KS KS) = Bool
