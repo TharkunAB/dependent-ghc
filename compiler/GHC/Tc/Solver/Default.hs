@@ -561,6 +561,8 @@ defaultEquality encl_eqs ct
                  flags = defaulting_TEFTask lhs_tv
 
            ; res :: PuResult () Reduction <- wrapTcS (checkTyEqRhs flags rhs_ty)
+           -- See Note [Kick out after meta-tyvar promotion] in GHC.Tc.Solver.Monad
+           ; _ <- kickOutPromotedMetaTyVars (tyCoVarsOfType rhs_ty)
 
            ; case res of
                PuFail {}   -> cant_default_tv "checkTyEqRhs"

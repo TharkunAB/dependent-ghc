@@ -1172,3 +1172,6 @@ test('ConstrainedFamBoot',
 test('ConstrainedFamHsig',
      normal,
      backpack_compile, ['-v0 -XDependentTypes -XTypeFamilies -XListTuplePuns -XUndecidableInstances'])
+test('TermDepthPromoteKickOut',
+     normal,
+     compile, ['-O0 -dcore-lint'])

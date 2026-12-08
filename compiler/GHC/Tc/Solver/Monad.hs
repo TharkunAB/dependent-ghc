@@ -84,6 +84,7 @@ module GHC.Tc.Solver.Monad (
 
     -- The Model
     recordUnification, kickOutRewritable, kickOutAfterUnification,
+    kickOutPromotedMetaTyVars,
 
     -- Inert Safe Haskell safe-overlap failures
     insertSafeOverlapFailureTcS,
@@ -229,8 +230,8 @@ import qualified Data.Set as Set
 import Data.Maybe( catMaybes )
 import Data.List ( find, mapAccumL )
 
-#if defined(DEBUG)
 import GHC.Types.Unique.Set (nonDetEltsUniqSet)
+#if defined(DEBUG)
 import GHC.Data.Graph.Directed
 #endif
 
@@ -545,6 +546,49 @@ kickOutAfterUnification tv_set
                      -- only nominal equalities are solved by unification
        ; traceTcS "kickOutAfterUnification" (ppr tv_set $$ text "n_kicked =" <+> ppr n_kicked)
        ; return n_kicked }
+
+{- Note [Kick out after meta-tyvar promotion]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+'GHC.Tc.Utils.Unify.promote_meta_tyvar' runs in 'TcM' and fills an unfilled
+meta-tyvar @p_old := p_new@ directly via 'writeMetaTyVar' without notifying
+'TcS'. Promotion happens across distinct 'TcLevel's, for concreteness, and at
+the same 'TcLevel' when @mtv_term_depth@ narrows (for example when a meta-tyvar
+created inside a @let@ or @do@ binding unifies with an outer meta-tyvar).
+
+At the same 'TcLevel', an inert constraint can already mention @p_old@ (for
+example @[W] XIEType p_old ~ EpToken tok@). If 'TcS' does not kick out @p_old@
+after promotion, a later unification @p_new := GhcPs@ kicks out only @p_new@
+and leaves the constraint on @p_old@ stuck in the inert set.
+
+Both 'checkTyEqRhs' and 'checkPromoteFreeVarsWithDepths' promote variables in
+place as they traverse a type, so promotions can occur even when the call
+returns 'PuFail' or a non-empty 'CheckTyEqResult'. Every 'TcS' caller must
+therefore run 'kickOutPromotedMetaTyVars' unconditionally after the call. On
+'PuFail' in 'canEqCanLHSFinish_try_unification', if any variable in @rhs@ was
+promoted, we also zonk @rhs@ before handing it to
+'canEqCanLHSFinish_no_unification' so the inert equality does not retain a
+filled @p_old@.
+
+We intentionally do not call 'recordUnification' for promotions: promotion only
+clones a meta-tyvar to an equal or shallower level and depth, and any later
+unification of @p_new@ records @dest_lvl <= lvl_occ@.
+-}
+
+-- | Kick out inert constraints mentioning any meta-tyvar in @tvs@ that was
+-- filled during 'checkTyEqRhs' or 'checkPromoteFreeVarsWithDepths'. Returns
+-- 'True' when at least one meta-tyvar in @tvs@ is now filled.
+-- See Note [Kick out after meta-tyvar promotion].
+kickOutPromotedMetaTyVars :: TyCoVarSet -> TcS Bool
+kickOutPromotedMetaTyVars tvs = do
+  -- Order does not matter: we only read IORefs and rebuild a VarSet.
+  filled <- filterM (\tv -> if isMetaTyVar tv
+                              then isFilledMetaTyVar tv
+                              else return False)
+                    (nonDetEltsUniqSet tvs)
+  if null filled
+    then return False
+    else do { kickOutAfterUnification (mkVarSet filled)
+            ; return True }
 
 kickOutAfterFillingCoercionHole :: CoercionHole -> CoercionPlusHoles -> TcS ()
 -- See Note [Kick out after filling a coercion hole]
