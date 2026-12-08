@@ -65,3 +65,19 @@ nest (VC _ (VC _ _)) = Char
 
 rigidV :: forall (w :: V (S Z)). nest w :~: Bool
 rigidV = Refl
+
+-- At a closed index, the givens of KGF mention a type family. The
+-- certifier cannot decide them, so the whole table declines.
+data KG (n :: Nat) where
+  KGF :: KG (F Z)
+  KGV :: KG n
+
+famZ :: KG Z -> Type
+famZ KGF = Int
+famZ KGV = Bool
+
+pFamZ1 :: famZ KGF :~: Int
+pFamZ1 = Refl
+
+pFamZ2 :: famZ KGV :~: Bool
+pFamZ2 = Refl
