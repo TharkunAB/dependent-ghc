@@ -95,3 +95,44 @@ f3 _ = Bool
 
 pF3s :: f3 (VC True VN) :~: Int
 pF3s = Refl
+
+-- Rows that differ at an earlier field are not expanded at a later field.
+-- The term call w (WP KS k) does not look at k: the first two rows fail
+-- at the first field.
+data KG (n :: Nat) where
+  KGZ :: KG Z
+  KGV :: KG n
+
+data W (n :: Nat) where
+  WP :: KA n -> KG n -> W n
+
+w :: forall (n :: Nat). W n -> Type
+w (WP KZ KGZ) = Int
+w (WP KZ KGV) = Bool
+w (WP KS _) = Char
+
+pWS :: forall (k :: KG (S Z)). w (WP KS k) :~: Char
+pWS = Refl
+
+pWZ :: w (WP KZ KGV) :~: Bool
+pWZ = Refl
+
+-- The catch-all row is expanded only along the constructors of the first
+-- row, so the number of rows grows with the size of the first row.
+data T (n :: Nat) where
+  L :: T Z
+  N :: T n -> T n -> T (S n)
+  M :: T n -> T (S n)
+
+ft :: forall (n :: Nat). T n -> Type
+ft (N (N (N L L) (N L L)) (N (N L L) (N L L))) = Int
+ft _ = Bool
+
+pFtM :: ft (M L) :~: Bool
+pFtM = Refl
+
+pFtN :: ft (N (N (N L L) (N L L)) (N (N L L) (N L L))) :~: Int
+pFtN = Refl
+
+pFtL :: ft (N (N (N L L) (N L L)) (N (N L L) (M L))) :~: Bool
+pFtL = Refl

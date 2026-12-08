@@ -1,22 +1,24 @@
-{-# LANGUAGE AllowAmbiguousTypes, DataKinds, DependentTypes, GADTs, NoListTuplePuns #-}
+{-# LANGUAGE AllowAmbiguousTypes, DataKinds, DependentTypes, NoListTuplePuns #-}
 
--- The expansion of a catch-all row can make exponentially many rows. Above
--- a limit, the table declines, so the call stays stuck.
+-- The expansion of a catch-all row can make exponentially many rows: each
+-- earlier row looks at two other fields, so each earlier row splits each
+-- expanded row in three. Above a limit, the table declines, so the call
+-- stays stuck.
 module IndexedLargeElimExpandLimit where
 
 import Data.Kind (Type)
 import Data.Type.Equality ((:~:) (Refl))
 
-data Nat = Z | S Nat
+data W = MkW Bool Bool Bool Bool Bool Bool Bool Bool Bool Bool Bool Bool
 
-data T (n :: Nat) where
-  L :: T Z
-  N :: T n -> T n -> T (S n)
-  M :: T n -> T (S n)
-
-f :: forall (n :: Nat). T n -> Type
-f (N (N (N L L) (N L L)) (N (N L L) (N L L))) = Int
+f :: W -> Type
+f (MkW True True _ _ _ _ _ _ _ _ _ _) = Int
+f (MkW _ _ True True _ _ _ _ _ _ _ _) = Int
+f (MkW _ _ _ _ True True _ _ _ _ _ _) = Int
+f (MkW _ _ _ _ _ _ True True _ _ _ _) = Int
+f (MkW _ _ _ _ _ _ _ _ True True _ _) = Int
+f (MkW _ _ _ _ _ _ _ _ _ _ True True) = Int
 f _ = Bool
 
-pM :: f (M L) :~: Bool
+pM :: f (MkW False False False False False False False False False False False False) :~: Bool
 pM = Refl

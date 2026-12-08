@@ -1404,3 +1404,4 @@ test('TotalitySizeSummaryFail',
 test('TotalityPartialAppRecFail',
      [grep_errmsg(r'(Binding .(?:badPartialSame|badPartialGrow). has a TOTAL pragma, but could not be verified as total)', [1])],
      compile_fail, ['-O0 -Werror=non-total'])
+test('LargeElimLeftToRightFail', normal, compile_fail, ['-dcore-lint'])
