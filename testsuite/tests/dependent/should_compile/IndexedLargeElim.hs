@@ -21,3 +21,6 @@ pUZ = Refl
 
 pG1 :: g KS :~: Bool
 pG1 = Refl
+
+pKind :: kindFixed TKT :~: Bool
+pKind = Refl

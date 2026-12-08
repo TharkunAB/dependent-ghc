@@ -4047,6 +4047,14 @@ inaccessible, and a later catch-all row answers fs KZ. For the same reason,
 that is not a skolem of the row: the unifier finds a type family
 application apart from a constructor too.
 
+A given can mention an earlier given in a cast. A constructor that fixes
+the kind of an index, as TI :: T Int with T :: forall k. k -> Type, gives
+the givens ck :: k ~# Type and co :: a ~# (Int |> Sym ck). The coercion
+variable ck is not a skolem of the row. Each given holds in the row, so
+before the check, 'refineEmbRow' replaces each given in the other givens by
+a reflexive coercion of its right-hand side. Then the cast goes away, and
+the row gives T:f Type Int 'TI.
+
 A constructor with a strict field is not 'indexedSourceDataCon'. A type
 does not force the field: the call kr (KRZ b) for a rigid b would reduce,
 but the term-level constructor application KRZ b evaluates b first. The
@@ -6946,9 +6954,15 @@ refineEmbRow skolems0 givens = do
   -- A pattern signature can leave a metavariable in a given or in the kind
   -- of a skolem. Zonk them before the unifier reads them.
   skolems <- liftZonkM (mapM zonkTyCoVarKind skolems0)
-  pairs <- liftZonkM $ forM givens $ \cv ->
+  raw <- liftZonkM $ forM givens $ \cv ->
     let (l, r, _) = coVarTypesRole cv in (,) <$> zonkTcType l <*> zonkTcType r
-  let (lhss, rhss) = unzip pairs
+  -- A given can mention an earlier given in a cast.
+  -- See Note [Large eliminations over indexed constructors].
+  let raw_in_scope = mkInScopeSet (tyCoVarsOfTypes (concat [[l, r] | (l, r) <- raw]))
+      cv_refl = foldl' (\sub (cv, (_, r)) -> extendCvSubst sub cv (mkNomReflCo (substTy sub r)))
+                       (mkEmptySubst raw_in_scope) (zip givens raw)
+      pairs = [ (substTy cv_refl l, substTy cv_refl r) | (l, r) <- raw ]
+      (lhss, rhss) = unzip pairs
       sk_set = mkVarSet skolems
       bind_skolem tv _ | tv `elemVarSet` sk_set = BindMe
                        | otherwise              = DontBindMe

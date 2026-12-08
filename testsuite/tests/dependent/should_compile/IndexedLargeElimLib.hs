@@ -1,10 +1,11 @@
-{-# LANGUAGE AllowAmbiguousTypes, DataKinds, DependentTypes, GADTs, NoListTuplePuns #-}
+{-# LANGUAGE AllowAmbiguousTypes, DataKinds, DependentTypes, GADTs, NoListTuplePuns, PolyKinds, StandaloneKindSignatures #-}
 
 -- Large eliminations over indexed datatypes. Their uses in types reduce in
 -- IndexedLargeElim.
 module IndexedLargeElimLib
   ( Nat (..), KA (..), V (..), RU (..)
   , fixed (..), big (..), bigV (..), uniformZ (..), g (..)
+  , TK (..), kindFixed (..)
   ) where
 
 import Data.Kind (Type)
@@ -47,3 +48,13 @@ uniformZ (RUNode _) = Bool
 g :: forall (n :: Nat). KA n -> Type
 g KZ = Int
 g _ = Bool
+
+-- A constructor that fixes the kind of an index.
+type TK :: forall k. k -> Type
+data TK a where
+  TKI :: TK Int
+  TKT :: TK True
+
+kindFixed :: forall k (a :: k). TK a -> Type
+kindFixed TKI = Int
+kindFixed TKT = Bool
