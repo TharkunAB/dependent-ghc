@@ -1,0 +1,49 @@
+{-# LANGUAGE AllowAmbiguousTypes, DataKinds, DependentTypes, GADTs, NoListTuplePuns #-}
+
+-- Large eliminations over indexed datatypes. Their uses in types reduce in
+-- IndexedLargeElim.
+module IndexedLargeElimLib
+  ( Nat (..), KA (..), V (..), RU (..)
+  , fixed (..), big (..), bigV (..), uniformZ (..), g (..)
+  ) where
+
+import Data.Kind (Type)
+
+data Nat = Z | S Nat
+
+-- A constructor that fixes an index.
+data KA (n :: Nat) where
+  KZ :: KA Z
+  KS :: KA (S Z)
+
+fixed :: forall (n :: Nat). KA n -> Type
+fixed KZ = Int
+fixed KS = Bool
+
+-- A constructor with an existential.
+data V (n :: Nat) where
+  VN :: V Z
+  VC :: Bool -> V n -> V (S n)
+
+big :: forall (n :: Nat). V n -> Type
+big VN = Int
+big (VC _ _) = Bool
+
+-- A recursive call at another index.
+bigV :: forall (n :: Nat). V n -> Type
+bigV VN = Int
+bigV (VC _ v) = Maybe (bigV v)
+
+-- A closed index.
+data RU (m :: Nat) where
+  RULeaf :: RU m
+  RUNode :: RU m -> RU m
+
+uniformZ :: RU Z -> Type
+uniformZ RULeaf = Int
+uniformZ (RUNode _) = Bool
+
+-- An expanded catch-all row.
+g :: forall (n :: Nat). KA n -> Type
+g KZ = Int
+g _ = Bool

@@ -507,6 +507,38 @@ Proposal #378 does not discuss this topic.
   argument. See `Note [Opaque evidence for retained constructors]` in
   `GHC.Core.DataCon`.
 
+### C11. A large elimination over an indexed datatype
+
+- **Sources:** Proposal #378 lets a type use a term function. The thesis
+  gives the case rule of Pico in §5.6.5 (rule Alt_Match, Figure 5.6): the
+  match refines the type indexes. Neither source says how GHC builds the
+  equations of a function whose result is `Type` and whose domain is a
+  GADT.
+- **Resolution:** Each row of the table is refined by its pattern. GHC
+  unifies the equalities of the pattern (the equality specification of
+  each constructor) and binds only the type variables of the function and
+  the existentials. A row that cannot match gets no equation. A row whose
+  refinement is not a unifier makes GHC decline the table. The family
+  arguments of a row are the refined type variables, for example
+  `T:fixed Z 'KZ = Int`. The domain can have closed or other non-variable
+  arguments, as in `uniformZ :: RU Z -> Type`. A recursive call can be at
+  another index. A catch-all row after a row with a fixed index is
+  replaced by one row for each constructor, so a call on a rigid
+  scrutinee stays stuck, as in the term-level table.
+- **Reason:** Without the refinement, a row has the type variable of the
+  function where the constructor fixes the index, and the type checker
+  cannot reduce a call. Closed type family first-match semantics would let
+  a catch-all row fire on a rigid scrutinee whose index is apart from an
+  earlier row.
+- **Status:** Implemented. The interface format does not change: the
+  table is an ordinary closed type family and axiom. See
+  `Note [Large eliminations over indexed constructors]` and
+  `Note [Catch-all rows of large eliminations]` in `GHC.Tc.Gen.SourceTable`,
+  and the tests `IndexedLargeElimGadt`, `IndexedLargeElimExist`,
+  `IndexedLargeElimDomain`, `IndexedLargeElimRec`,
+  `IndexedLargeElimCatchAll`, `IndexedLargeElim` and
+  `IndexedLargeElimGadtFail`. LIMITATIONS L14 lists the open shapes.
+
 ## E. Extensions
 
 ### E1. `DependentTypes` and list and tuple puns

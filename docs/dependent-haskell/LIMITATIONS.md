@@ -545,7 +545,28 @@ decisions. Entry E3 there (syntactic unification) also has status Partial.
     (`Unmatchable` against `Matchable`). A group with only data
     declarations works. Kind inference for synonyms covers only a singleton
     group (`GHC.Tc.TyCl`). Give the synonym a complete kind signature.
-- **Resolved shapes:** Polymorphic instantiation at a closed existential
+  - a large elimination over a GADT constructor with a strict field. A
+    strict field on a vanilla constructor works;
+  - a function over a constructor with an existential and no equality
+    specification, when another module calls it. A closed call in the same
+    module reduces;
+  - a function or a large elimination whose domain is a data family
+    instance;
+  - a large elimination in a `where` clause or written as
+    `f x = case x of ...`. Write the equations as clauses;
+  - a class method that returns `Type`;
+  - a large elimination over a constructor that has both a retained
+    (`foreach`) field and a fixed index.
+- **Resolved shapes:** A large elimination over an indexed datatype
+  reduces: a constructor with a fixed index (`IndexedLargeElimGadt`), an
+  existential (`IndexedLargeElimExist`), a closed index or other
+  non-variable arguments of the domain (`IndexedLargeElimDomain`), a
+  recursive call at another index (`IndexedLargeElimRec`), and a catch-all
+  row after a row with a fixed index (`IndexedLargeElimCatchAll`). A call
+  on a rigid scrutinee stays stuck (`IndexedLargeElimGadtFail`,
+  `IndexedLargeElimCatchAllStuck`). Another module reduces the calls
+  (`IndexedLargeElim`, `IndexedLargeElimO1`, `IndexedLargeElimO2`).
+  Polymorphic instantiation at a closed existential
   package whose payload mentions a stuck type family (for example
   `type HiddenH = exists (b :: Nat) | Flag (H b)`) is accepted without
   floating the witness out of scope (`ExistsStuckFamilyPayload`,
