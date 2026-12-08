@@ -1205,3 +1205,4 @@ test('TotalityLogicalCertifyDag',
      normal,
      compile, ['-O0 -dcore-lint'])
 test('LargeElimLeftToRight', normal, compile, ['-dcore-lint'])
+test('LargeElimCaseOf', normal, compile, ['-dcore-lint'])
