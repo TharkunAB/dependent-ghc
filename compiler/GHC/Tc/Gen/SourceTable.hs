@@ -6726,6 +6726,11 @@ data EmbRhs
 data EmbClause = EmbClause SrcSpan EmbPat [Maybe Id] EmbRhs
 data EmbSpec = EmbSpec Id Int Int [TyVar] [TcEvBinds] [EmbClause] [Type] [Id]
 
+-- | The existential type variables of a pattern, outer first.
+embPatExs :: EmbPat -> [TyVar]
+embPatExs EmbPatVar{} = []
+embPatExs (EmbPatCon _ _ exs _ subs) = exs ++ concatMap embPatExs subs
+
 -- | The given equalities of a pattern, outer first.
 embPatGivens :: EmbPat -> [CoVar]
 embPatGivens EmbPatVar{} = []
@@ -6889,14 +6894,14 @@ readEmbSpec binding = do
       -- The givens of a constructor with an equality specification are
       -- nominal coercion variables.
       -- See Note [Large eliminations over indexed constructors].
-      ConPat (ConPatTc ps [] givens cevs WpHole []) (L _ (RealDataCon con)) details
-        | all (\g -> isCoVar g && coVarRole g == Nominal) givens -> do
+      ConPat (ConPatTc ps exs givens cevs WpHole []) (L _ (RealDataCon con)) details
+        | all isTyVar exs, all (\g -> isCoVar g && coVarRole g == Nominal) givens -> do
         fs <- case details of
           PrefixCon _ xs -> Just xs
           InfixCon _ x1 x2 -> Just [x1, x2]
           _ -> Nothing
         (sub_evs, sub_pats) <- unzip <$> traverse readEmbPat fs
-        Just (cevs : concat sub_evs, EmbPatCon con ps [] givens sub_pats)
+        Just (cevs : concat sub_evs, EmbPatCon con ps exs givens sub_pats)
       TuplePat ps fs Boxed | length fs /= 1 -> do
         (sub_evs, sub_pats) <- unzip <$> traverse readEmbPat fs
         Just (concat sub_evs, EmbPatCon (tupleDataCon Boxed (length fs)) ps [] [] sub_pats)
@@ -7006,7 +7011,7 @@ certifyEmbSpec strict final_exports env lookup_callee emb_callees (EmbSpec fun a
                   fam_binders 0 res_kind Nothing
                   (ClosedTypeFamilyTyCon CTF_Abstract) Nothing NotInjective
           let build clause@(EmbClause _ c_pat _ _) =
-                refineEmbRow body_tvs (embPatGivens c_pat) >>= \case
+                refineEmbRow (body_tvs ++ embPatExs c_pat) (embPatGivens c_pat) >>= \case
                   EmbRowApart -> pure (Just Nothing)
                   EmbRowStuck -> pure Nothing
                   EmbRow row_subst row_tvs ->
