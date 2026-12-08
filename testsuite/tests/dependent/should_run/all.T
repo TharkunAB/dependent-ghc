@@ -647,6 +647,11 @@ test('SystemDELogicalReturnIface',
       extra_files(['SystemDELogicalReturnIface.sh'])],
      run_command, ['bash SystemDELogicalReturnIface.sh "{compiler}" "{libdir}"'])
 
+test('SystemDETotalLogicalReturn',
+     [only_ways(['normal']),
+      extra_files(['SystemDETotalLogicalReturn.sh'])],
+     run_command, ['bash SystemDETotalLogicalReturn.sh "{compiler}" "{libdir}"'])
+
 test('SystemDEPreErasureVerify',
      [req_plugins, req_rts_linker, only_ways(['normal']),
       extra_files(['SystemDEPreErasureVerify.sh'])],

@@ -57,6 +57,7 @@ import GHC.Hs.Extension
 import GHC.Types.Literal   ( litIsLifted ) --, mkLitInt ) -- temporarily commented out. See #8326
 import GHC.Types.SourceText
 import GHC.Types.Id
+import GHC.Core.Termination ( isFiniteLogicalUnfolding )
 import GHC.Types.Id.Info
 import GHC.Types.InlinePragma
 import GHC.Types.Name   ( mkSystemVarName, isExternalName, getOccFS )
@@ -3044,6 +3045,7 @@ tryInlining :: SimplEnv -> Logger -> OutId -> SimplCont -> SimplM (Maybe OutExpr
 tryInlining env logger var cont
   | Just expr <- callSiteInline env logger var lone_variable arg_infos interesting_cont
   , not (sm_core_mode (seMode env) == RetainedCore && blocks_retained_inline expr cont)
+  , not (sm_core_mode (seMode env) == RetainedCore && blocks_logical_result_inline var expr)
   = do { dump_inline expr cont
        ; return (Just expr) }
 
@@ -3053,6 +3055,17 @@ tryInlining env logger var cont
   where
     (lone_variable, arg_infos, call_cont) = contArgs env cont
     interesting_cont = interestingCallContext env call_cont
+
+    -- Do not inline a totality-certified logical-result global Id into a
+    -- RetainedCore module unless its unfolding is a pure finite constructor
+    -- body. Keeps recursive, letrec, and helper-calling bodies as Var f for
+    -- Core Lint and prevents client orphan rules from firing on internal callees.
+    -- See Note [Totality-certified logical return values] in GHC.Core.Termination.
+    blocks_logical_result_inline :: OutId -> OutExpr -> Bool
+    blocks_logical_result_inline v unf_expr =
+      isGlobalId v
+      && logicalResultInfo (idInfo v)
+      && not (isFiniteLogicalUnfolding v unf_expr)
 
     -- Do not inline a retained function or join point when a leading retained
     -- argument cannot beta-reduce in simpl_lam; inlining would leave an
@@ -3413,6 +3426,17 @@ tryRules :: SimplEnv -> [CoreRule]
          -> SimplM (Maybe RuleMatch)
 
 tryRules env rules fn args
+  -- Do not fire rewrite rules (such as SpecConstr auto-rules) on a
+  -- logicalResultInfo global Id in RetainedCore mode: the rule RHS may target
+  -- an uncertified specialized helper and fail Core Lint inside %L arguments.
+  -- See Note [Totality-certified logical return values] in GHC.Core.Termination.
+  | sm_core_mode (seMode env) == RetainedCore
+  , isGlobalId fn
+  , logicalResultInfo (idInfo fn)
+  = do { logger <- getLogger
+       ; nodump logger
+       ; return Nothing }
+
   | Just rule_match <- lookupRule ropts in_scope_env
                                   act_fun fn args rules
     -- Fire a rule for the function

@@ -9,6 +9,8 @@ module GHC.Core.Termination
   , isFiniteLogicalFunctionBodyWith
   , isFiniteLogicalIndex
   , isPublishedLogicalConstructorFn
+  , isCoreTotalLogicalFn
+  , isFiniteLogicalUnfolding
   , logicalConstructorFnSig_maybe
   , certifyLogicalResultBinds
   , LogicalLevel(..)
@@ -57,7 +59,7 @@ import GHC.Builtin.KnownKeys (cONSTRAINTTyConKey, extSizeTyConKey, sizeMaxTyConK
 import GHC.Builtin.WiredIn.Size (isSizeKind)
 import GHC.Builtin.WiredIn.Types (manyDataConTy, unboxedUnitDataCon, unboxedUnitTy, unmatchableDataConTy)
 import GHC.Core (Alt(..), AltCon(..), Bind(..), CoreExpr, CoreProgram, CoreRule(..),
-                 Expr(..), collectArgsTicks, collectBinders, flattenBinds, isAutoRule,
+                 Expr(..), collectArgs, collectArgsTicks, collectBinders, flattenBinds, isAutoRule,
                  isTypeArg, ltAlt, mkApps, ruleActivation)
 import GHC.Core.Coercion (Role(Nominal), coercionLKind, coercionRKind, isReflCo)
 import GHC.Core.Coercion.Axiom (ClosedTyFam(..), coAxBranchRHS, coAxBranchTyVars,
@@ -102,7 +104,7 @@ import GHC.Core.Positivity
 import GHC.Core.Reduction (reductionReducedType)
 import GHC.Core.TyCo.Compare (eqType, eqTypes)
 import GHC.Core.TyCo.FVs (tyCoVarsOfType, tyCoVarsOfTypes)
-import GHC.Core.TyCo.Rep (Coercion(FunCo, SubCo, TransCo, UnivCo, fco_afl, fco_afr, fco_arg,
+import GHC.Core.TyCo.Rep (Coercion(FunCo, SubCo, SymCo, TransCo, UnivCo, fco_afl, fco_afr, fco_arg,
                                    fco_ma, fco_mult, fco_res),
                           Kind, Type(..), UnivCoDeps(NoUnivCoDeps),
                           UnivCoProvenance(SubMultProv), scaledThing)
@@ -119,10 +121,11 @@ import GHC.Core.Type (coreFullView, coreView,
                       splitFunTy_maybe, splitTyConApp_maybe, substTy, substTyWith)
 import GHC.Core.Utils (applyTypeToArgs_maybe, exprType)
 import GHC.Data.FastString (fsLit)
+import GHC.Tc.Gen.Totality.PrimOps (isTotalPrimOp)
 import GHC.Types.Basic (isOneShotInfo)
 import GHC.Types.Id (Id, idCoreRules, idInfo, idInlinePragma, idMult, idName, idOneShotInfo,
                      isDataConWorkId, isDataConWorkId_maybe, isDataConWrapId, isExportedId,
-                     isGlobalId, isJoinId, isWithheldBodyId, mkSysLocal)
+                     isGlobalId, isJoinId, isPrimOpId_maybe, isWithheldBodyId, mkSysLocal)
 import GHC.Types.Id.Info (logicalResultInfo, totalityInfo)
 import GHC.Types.InlinePragma (isNeverActive, isOpaquePragma)
 import GHC.Types.Name (Name)
@@ -136,9 +139,9 @@ import GHC.Types.Unique (hasKey, mkUniqueGrimilyWithTag)
 import GHC.Types.Var (Var, VarBndr(..), binderType, isCoVar, isFUNArg,
                       isLocalId, isNonCoVarId, isTyVar, tyVarKind, varType)
 import GHC.Types.Var.Env (VarEnv, emptyVarEnv, extendInScopeSet, extendVarEnv,
-                          extendVarEnvList, lookupVarEnv, mkInScopeSet, uniqAway)
+                          extendVarEnvList, lookupVarEnv, mkInScopeSet, mkVarEnv, uniqAway)
 import GHC.Types.Var.Set (VarSet, elemVarSet, emptyVarSet,
-                          extendVarSetList,
+                          extendVarSet, extendVarSetList,
                           mkVarSet, unionVarSet, unitVarSet)
 import GHC.Utils.Misc (equalLength, splitAtList)
 
@@ -311,6 +314,42 @@ isPublishedLogicalConstructorFn v =
   && not (isOpaquePragma (idInlinePragma v))
   && not (totalityInfoAssumesPragmas (totalityInfo (idInfo v)))
   && isJust (logicalConstructorFnSig_maybe (varType v))
+
+-- | Return 'True' when @v@ carries an unconditional built-in totality verdict
+-- from GHC's own checker (excluding unchecked, partial, productive, plugin,
+-- pending-boot, and pragma-assumed verdicts, as well as DFuns and defaults).
+-- See Note [Totality-certified logical return values].
+isExactCoreTotal :: Id -> Bool
+isExactCoreTotal v = case totalityInfo (idInfo v) of
+  TotalityFun (VerdictTotal CoreTotalityProv) -> True
+  _                                           -> False
+
+-- | Recognize an exported, non-withheld, non-OPAQUE binding proven total by
+-- GHC's built-in totality checker whose type is a closed structural logical
+-- function or 0-ary CAF.
+-- See Note [Totality-certified logical return values].
+isCoreTotalLogicalFn :: Id -> Bool
+isCoreTotalLogicalFn v =
+  isExportedId v
+  && not (isWithheldBodyId v)
+  && not (isOpaquePragma (idInlinePragma v))
+  && isExactCoreTotal v
+  && (isJust (logicalConstructorFnSig_maybe (varType v))
+      || isNativeClosedIndexType (varType v))
+
+-- | Check whether an unfolding of a certified 'logicalResultInfo' binding is
+-- a pure finite constructor body safe to inline into a logical context.
+-- Totality-certified recursive, @letrec@, or helper-calling bodies return
+-- 'False' so the simplifier keeps the call as @Var f@ inside @%L@ modules.
+-- See Note [Totality-certified logical return values].
+isFiniteLogicalUnfolding :: Id -> CoreExpr -> Bool
+isFiniteLogicalUnfolding v unf
+  | Just (doms, res) <- logicalConstructorFnSig_maybe (varType v)
+  = isFiniteLogicalFunctionBody doms res unf
+  | isNativeClosedIndexType (varType v)
+  = exprType unf `eqType` varType v && isFiniteLogicalArgument (const False) unf
+  | otherwise
+  = False
 
 -- | Predicative universe level inferred for a type in the logical fragment (%L).
 -- See Note [Logical sorts and universe stratification].
@@ -800,18 +839,24 @@ isFiniteLogicalFunctionBodyWith is_certified domains res_ty body
                               && finite_in bound' applied
            Nothing -> False
 
--- | Certify the nonrecursive top-level bindings in a module whose bodies
--- construct hereditarily finite values over closed structural domains.
--- Runs a monotone bottom-up fixpoint so acyclic chains of local helpers and
--- floated CAFs certify cleanly while direct or mutual recursion, partial
--- branches, @TERMINATING@/@TRUSTED@ bindings, @OPAQUE@ bindings, and
--- bindings targeted by active user @RULES@ are never certified.
--- See Note [Certified logical return values].
-certifyLogicalResultBinds :: [CoreRule] -> NameSet -> CoreProgram -> VarSet
-certifyLogicalResultBinds extra_rules trusted_tcs binds =
-    extendVarSetList certified_cafs certified_fns
+-- | Certify top-level bindings in a module whose results are guaranteed to be
+-- hereditarily finite values over closed structural domains.
+--
+-- Two paths certify a binding:
+--   1. Direct finite constructor functions and acyclic closed CAFs.
+--   2. Bindings (including recursive SCCs and 0-ary CAFs) proven total by
+--      GHC's built-in totality checker ('VerdictTotal' 'CoreTotalityProv')
+--      whose bodies are predicatively stratified over logical types and free
+--      of untrusted rules, plugin mutations, and uncertified external calls.
+--
+-- See Note [Certified logical return values] and
+-- Note [Totality-certified logical return values].
+certifyLogicalResultBinds :: [CoreRule] -> NameSet -> NameSet -> CoreProgram -> VarSet
+certifyLogicalResultBinds extra_rules trusted_tcs plugin_mutated binds =
+    totality_fixpoint base_certified init_state
   where
     pairs = flattenBinds binds
+    local_bind_env = mkVarEnv pairs
 
     blocks_rule BuiltinRule{} = False
     blocks_rule r = not (isAutoRule r) && not (isNeverActive (ruleActivation r))
@@ -822,19 +867,29 @@ certifyLogicalResultBinds extra_rules trusted_tcs binds =
       idName v `elemNameSet` rule_blocked_names
       || any blocks_rule (idCoreRules v)
 
-    domain_ok :: (NameSet, TypeMap Bool) -> Type -> (Bool, (NameSet, TypeMap Bool))
-    domain_ok st@(checked_tcs, cache) ty =
+    infer_ty_lvl :: (NameSet, TypeMap (Maybe LogicalLevel))
+                 -> Type
+                 -> (Maybe LogicalLevel, (NameSet, TypeMap (Maybe LogicalLevel)))
+    infer_ty_lvl st@(checked_tcs, cache) ty =
       case lookupTypeMap cache ty of
-        Just ok -> (ok, st)
+        Just mb_lvl -> (mb_lvl, st)
         Nothing ->
           case checkLogicalTypeWithState emptyFamInstEnvs trusted_tcs checked_tcs ty of
             Right (lvl, checked_tcs') ->
-              let !ok = lvl <= logicalLevel0
-              in (ok, (checked_tcs', extendTypeMap cache ty ok))
+              (Just lvl, (checked_tcs', extendTypeMap cache ty (Just lvl)))
             Left _ ->
-              (False, (checked_tcs, extendTypeMap cache ty False))
+              (Nothing, (checked_tcs, extendTypeMap cache ty Nothing))
 
-    all_domains_ok :: (NameSet, TypeMap Bool) -> [Type] -> (Bool, (NameSet, TypeMap Bool))
+    check_ty_lvl :: LogicalLevel
+                 -> (NameSet, TypeMap (Maybe LogicalLevel))
+                 -> Type
+                 -> (Bool, (NameSet, TypeMap (Maybe LogicalLevel)))
+    check_ty_lvl req st ty =
+      let (mb_lvl, st') = infer_ty_lvl st ty
+      in (maybe False (<= req) mb_lvl, st')
+
+    domain_ok st ty = check_ty_lvl logicalLevel0 st ty
+
     all_domains_ok st [] = (True, st)
     all_domains_ok st (t : ts) =
       let (ok, st') = domain_ok st t
@@ -849,6 +904,7 @@ certifyLogicalResultBinds extra_rules trusted_tcs binds =
       && not (isOpaquePragma (idInlinePragma v))
       && not (totalityInfoAssumesPragmas (totalityInfo (idInfo v)))
       && not (has_active_rule v)
+      && not (idName v `elemNameSet` plugin_mutated)
 
     -- Classify each binding once while sharing the verified TyCon and Type
     -- domain cache across the module.
@@ -866,7 +922,7 @@ certifyLogicalResultBinds extra_rules trusted_tcs binds =
                else (cafs, fns, st')
       | otherwise = (cafs, fns, st)
 
-    (caf_candidates, fn_candidates, _) =
+    (caf_candidates, fn_candidates, st1) =
       foldl' classify ([], [], (emptyNameSet, emptyTypeMap)) pairs
 
     -- Certify 0-ary closed finite CAFs bottom-up (for example compiler-floated
@@ -893,6 +949,228 @@ certifyLogicalResultBinds extra_rules trusted_tcs binds =
       , isFiniteLogicalFunctionBodyWith is_caf doms res rhs
       ]
 
+    base_certified = extendVarSetList certified_cafs certified_fns
+
+    closed_logical_sig_ok st v
+      | Just (doms, res) <- logicalConstructorFnSig_maybe (varType v) =
+          all_domains_ok st (res : doms)
+      | isNativeClosedIndexType (varType v) =
+          domain_ok st (varType v)
+      | otherwise = (False, st)
+
+    collect_candidates st [] = ([], st)
+    collect_candidates st ((v, rhs) : rest)
+      | eligible v && isExactCoreTotal v =
+          let (ok, st') = closed_logical_sig_ok st v
+              (more, st'') = collect_candidates st' rest
+          in if ok then ((v, rhs) : more, st'') else (more, st'')
+      | otherwise = collect_candidates st rest
+
+    bind_groups =
+      [ prs
+      | bind <- binds
+      , let prs = case bind of
+              NonRec v rhs -> [(v, rhs)]
+              Rec ps       -> ps
+      , not (null prs)
+      ]
+
+    (rev_total_candidates, init_state) =
+      foldl' (\(!acc, !st) prs ->
+                let (cands, st') = collect_candidates st prs
+                in if null cands then (acc, st') else (cands : acc, st'))
+             ([], st1) bind_groups
+    total_candidates = reverse rev_total_candidates
+
+    -- Collect free variables occurring in the kinds of leading ForAllTy
+    -- binders, identifying polymorphic kind parameters (such as @k@ in
+    -- @Proxy :: forall k (a :: k). ...@ or @Refl :: forall {k} (a :: k). ...@).
+    leading_forall_kind_fvs :: Type -> VarSet
+    leading_forall_kind_fvs ty = case coreFullView ty of
+      ForAllTy _ (Bndr tv _) body ->
+        tyCoVarsOfType (tyVarKind tv) `unionVarSet` leading_forall_kind_fvs body
+      _ -> emptyVarSet
+
+    check_co st co =
+      let (ok0, st0) = check_ty_lvl logicalLevel1 st (CoercionTy co)
+      in if not ok0
+           then (False, st0)
+           else case co of
+             TransCo c1 c2 ->
+               let (ok1, st') = check_co st0 c1
+               in if ok1 then check_co st' c2 else (False, st')
+             SymCo c -> check_co st0 c
+             _ -> (True, st0)
+
+    check_bndr st b
+      | isTyVar b = check_ty_lvl logicalLevel1 st (tyVarKind b)
+      | isCoVar b = check_ty_lvl logicalLevel1 st (varType b)
+      | otherwise =
+          let (ok1, st') = check_ty_lvl logicalLevel1 st (varType b)
+          in if ok1 then check_ty_lvl logicalLevel0 st' (idMult b) else (False, st')
+
+    check_bndrs st [] = (True, st)
+    check_bndrs st (b : bs) =
+      let (ok, st') = check_bndr st b
+      in if ok then check_bndrs st' bs else (False, st')
+
+    -- Trap 1: verify every binder type, Type argument, coercion, and free Id
+    -- inside a totality-certified body stays strictly within the predicative
+    -- logical fragment (blocking Type :: Type, impredicative instantiation,
+    -- coinductive/TRUSTED types, open families, and uncertified callees).
+    bodyLogicalPredicative known scc_set visited bound st expr = case expr of
+      Lit _       -> (True, st)
+      Type ty     -> check_ty_lvl logicalLevel0 st ty
+      Coercion co -> check_co st co
+      Var u
+        | u `elemVarSet` bound -> (True, st)
+        | otherwise -> check_free_id known scc_set visited st u
+      Cast e co ->
+        let (ok_co, st') = check_co st co
+        in if ok_co
+             then bodyLogicalPredicative known scc_set visited bound st' e
+             else (False, st')
+      Tick _ e -> bodyLogicalPredicative known scc_set visited bound st e
+      Lam b body ->
+        let (ok_b, st') = check_bndr st b
+        in if ok_b
+             then bodyLogicalPredicative known scc_set visited (extendVarSet bound b) st' body
+             else (False, st')
+      Let (NonRec b rhs) body ->
+        let (ok_b, st_b) = check_bndr st b
+        in if not ok_b
+             then (False, st_b)
+             else let (ok_r, st_r) = bodyLogicalPredicative known scc_set visited bound st_b rhs
+                  in if ok_r
+                       then bodyLogicalPredicative known scc_set visited (extendVarSet bound b) st_r body
+                       else (False, st_r)
+      Let (Rec prs) body ->
+        let bound' = extendVarSetList bound (map fst prs)
+            (ok_bs, st_b) = check_bndrs st (map fst prs)
+        in if not ok_bs
+             then (False, st_b)
+             else let (ok_rs, st_r) = check_exprs known scc_set visited bound' st_b (map snd prs)
+                  in if ok_rs
+                       then bodyLogicalPredicative known scc_set visited bound' st_r body
+                       else (False, st_r)
+      Case scrut b res_ty alts ->
+        let (ok_s, st_s) = bodyLogicalPredicative known scc_set visited bound st scrut
+        in if not ok_s then (False, st_s) else
+           let (ok_b, st_b) = check_bndr st_s b
+           in if not ok_b then (False, st_b) else
+              let (ok_r, st_r) = check_ty_lvl logicalLevel1 st_b res_ty
+              in if ok_r
+                   then check_alts known scc_set visited (extendVarSet bound b) st_r alts
+                   else (False, st_r)
+      Pack schema witness payload ->
+        let (ok1, st_1) = check_ty_lvl logicalLevel1 st schema
+        in if not ok1 then (False, st_1) else
+           let (ok2, st_2) = check_ty_lvl logicalLevel0 st_1 witness
+           in if ok2
+                then bodyLogicalPredicative known scc_set visited bound st_2 payload
+                else (False, st_2)
+      Unpack tv x pkg body ->
+        let (ok_p, st_p) = bodyLogicalPredicative known scc_set visited bound st pkg
+        in if not ok_p then (False, st_p) else
+           let (ok_bs, st_b) = check_bndrs st_p [tv, x]
+           in if ok_bs
+                then bodyLogicalPredicative known scc_set visited (extendVarSetList bound [tv, x]) st_b body
+                else (False, st_b)
+      App {} ->
+        let (f, args) = collectArgs expr
+            (ok_f, st_f) = bodyLogicalPredicative known scc_set visited bound st f
+        in if ok_f
+             then check_app_args known scc_set visited bound st_f (exprType f) args
+             else (False, st_f)
+
+    check_exprs _ _ _ _ st [] = (True, st)
+    check_exprs known scc_set visited bound st (e : es) =
+      let (ok, st') = bodyLogicalPredicative known scc_set visited bound st e
+      in if ok then check_exprs known scc_set visited bound st' es else (False, st')
+
+    check_alts _ _ _ _ st [] = (True, st)
+    check_alts known scc_set visited bound st (Alt _ alt_bs rhs : alts) =
+      let (ok_bs, st_b) = check_bndrs st alt_bs
+      in if not ok_bs then (False, st_b) else
+         let (ok_r, st_r) = bodyLogicalPredicative known scc_set visited (extendVarSetList bound alt_bs) st_b rhs
+         in if ok_r then check_alts known scc_set visited bound st_r alts else (False, st_r)
+
+    check_app_args _ _ _ _ st _ [] = (True, st)
+    check_app_args known scc_set visited bound st cur_ty (arg : rest) = case arg of
+      Type arg_ty -> case coreFullView cur_ty of
+        ForAllTy _ (Bndr tv _) body ->
+          let req = if tv `elemVarSet` leading_forall_kind_fvs body
+                      then logicalLevel1
+                      else logicalLevel0
+              (ok_t, st') = check_ty_lvl req st arg_ty
+          in if ok_t
+               then check_app_args known scc_set visited bound st' (substTyWith [tv] [arg_ty] body) rest
+               else (False, st')
+        _ -> (False, st)
+      Coercion co ->
+        let (ok_co, st') = check_co st co
+        in if not ok_co then (False, st') else
+           case applyTypeToArgs_maybe cur_ty [arg] of
+             Just next_ty -> check_app_args known scc_set visited bound st' next_ty rest
+             Nothing      -> (False, st')
+      _ ->
+        let (ok_a, st') = bodyLogicalPredicative known scc_set visited bound st arg
+        in if not ok_a then (False, st') else
+           case applyTypeToArgs_maybe cur_ty [arg] of
+             Just next_ty -> check_app_args known scc_set visited bound st' next_ty rest
+             Nothing      -> (False, st')
+
+    check_free_id known scc_set visited st u
+      | u `elemVarSet` scc_set || u `elemVarSet` visited = (True, st)
+      | isDataConWorkId u || isDataConWrapId u =
+          check_ty_lvl logicalLevel1 st (varType u)
+      | Just op <- isPrimOpId_maybe u =
+          if isTotalPrimOp op
+            then check_ty_lvl logicalLevel1 st (varType u)
+            else (False, st)
+      | (u `elemVarSet` known || (isGlobalId u && logicalResultInfo (idInfo u)))
+      , not (has_active_rule u)
+      , not (idName u `elemNameSet` plugin_mutated)
+      , not (isWithheldBodyId u)
+      , not (isOpaquePragma (idInlinePragma u))
+      , not (totalityInfoAssumesPragmas (totalityInfo (idInfo u))) =
+          check_ty_lvl logicalLevel1 st (varType u)
+      | Just h_rhs <- lookupVarEnv local_bind_env u
+      , not (isExportedId u)
+      , not (has_active_rule u)
+      , not (idName u `elemNameSet` plugin_mutated)
+      , not (totalityInfoAssumesPragmas (totalityInfo (idInfo u))) =
+          let (ok_ty, st_ty) = check_ty_lvl logicalLevel1 st (varType u)
+          in if ok_ty
+               then bodyLogicalPredicative known scc_set (extendVarSet visited u) emptyVarSet st_ty h_rhs
+               else (False, st_ty)
+      | otherwise = (False, st)
+
+    prune_group known st_acc grp =
+      let scc_set = mkVarSet (map fst grp)
+          keep (!rev_kept, !st0) pr@(_, rhs) =
+            let (ok, st1) = bodyLogicalPredicative known scc_set emptyVarSet emptyVarSet st0 rhs
+            in if ok then (pr : rev_kept, st1) else (rev_kept, st1)
+          (rev_kept, st') = foldl' keep ([], st_acc) grp
+          kept = reverse rev_kept
+      in if equalLength kept grp
+           then (map fst kept, st')
+           else if null kept
+             then ([], st')
+             else prune_group known st' kept
+
+    totality_fixpoint known st =
+      let step (!newly, !st_acc) prs =
+            let remaining = filter (\(v, _) -> not (v `elemVarSet` known)) prs
+            in if null remaining
+                 then (newly, st_acc)
+                 else let (ok_vs, st') = prune_group known st_acc remaining
+                      in (ok_vs ++ newly, st')
+          (added, st_next) = foldl' step ([], st) total_candidates
+      in if null added
+           then known
+           else totality_fixpoint (extendVarSetList known added) st_next
+
 -- | Check a type-level operand at its expected closed structural kind.
 -- The scope predicate identifies variables introduced with logical evidence.
 -- See Note [Finite constructor arguments] and Note [Certified logical return values].
@@ -902,7 +1180,15 @@ isFiniteLogicalIndex in_scope domain index =
   where
     check expected arg | Just expanded <- coreView arg = check expected expanded
     check expected (TyVarTy v) = isTyVar v && variable expected v
-    check expected (TermVarTy v) = isLocalId v && variable expected v
+    check expected (TermVarTy v)
+      | isLocalId v = variable expected v
+      | isGlobalId v
+      , not (isWithheldBodyId v)
+      , not (isOpaquePragma (idInlinePragma v))
+      , not (totalityInfoAssumesPragmas (totalityInfo (idInfo v)))
+      , logicalResultInfo (idInfo v)
+      = varType v `eqType` expected
+      | otherwise = False
     check expected (TyConApp tc args)
       | Just con <- isPromotedDataCon_maybe tc
       , Just (parent, actuals) <- splitTyConApp_maybe expected
@@ -1101,4 +1387,41 @@ on 'IfaceFamily'). Both booleans select distinct 'Binary' tags in
 'GHC.Iface.Syntax' so changing a body from @Just b@ to @Just undefined@
 changes the interface ABI fingerprint and forces client recompilation even
 when the declared type is unchanged.
+-}
+
+{- Note [Totality-certified logical return values]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+GHC's built-in totality checker proves termination for recursive functions,
+mutually recursive SCCs, @letrec@ helpers, and 0-ary CAFs over strictly
+positive inductive types. 'certifyLogicalResultBinds' certifies a binding SCC
+from its built-in verdict when every member carries
+@TotalityFun (VerdictTotal CoreTotalityProv)@ and has a closed structural @L0@
+signature, subject to four soundness invariants:
+
+1. Predicative body stratification: 'bodyLogicalPredicative' walks each RHS
+   (and any referenced local non-exported helper) to check that every binder
+   type and coercion stays within @L1@, every non-kind @Type@ argument stays
+   within @L0@ (preventing impredicative @Type :: Type@ paradoxes inside a
+   total body), and every free identifier is an SCC member, an already
+   certified binding, a strictly positive predicative constructor, a total
+   primitive operation ('isTotalPrimOp'), or a verified non-exported local
+   helper without active rewrite rules.
+2. Optimizer stability across @-O2@: 'GHC.Core.Opt.WorkWrap' and
+   'GHC.Core.Opt.CSE' preserve exported 'isCoreTotalLogicalFn' bindings even
+   in 'OrdinaryCore' modules so worker/wrapper and CSE do not split or alias
+   them before certification, and the fixpoint evaluates eligible candidates in
+   each 'Rec' group independently of compiler-generated 'SpecConstr' helpers.
+   In 'RetainedCore' clients, 'GHC.Core.Opt.Simplify.Iteration.tryInlining'
+   keeps certified global calls un-inlined unless their unfolding passes
+   'isFiniteLogicalUnfolding', and 'GHC.Core.Opt.Simplify.Iteration.tryRules'
+   skips rewrite rules on certified global identifiers, so recursive bodies
+   stay as @Var f@ for Core Lint and cannot rewrite into uncertified helpers
+   or expose internal callees to client orphan rules.
+3. Local @TRUSTED@ datatypes: 'TidyOpts' threads @opt_trusted_tcs@ from
+   'tcg_trusted_tcs' into 'certifyLogicalResultBinds', so local @{-# TRUSTED T #-}@
+   datatypes are rejected during both domain and body checks.
+4. Core plugin mutations: 'TidyOpts' threads @opt_plugin_mutated@ from
+   'hscSimplifyWithPluginMutations' into 'certifyLogicalResultBinds', so any
+   binding or local helper rewritten by a Core plugin after desugaring is
+   never certified.
 -}

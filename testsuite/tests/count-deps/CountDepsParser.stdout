@@ -174,6 +174,7 @@ GHC.SysTools.Terminal
 GHC.Tc.Errors.Hole.FitTypes
 GHC.Tc.Errors.Types
 GHC.Tc.Errors.Types.PromotionErr
+GHC.Tc.Gen.Totality.PrimOps
 GHC.Tc.Solver.InertSet
 GHC.Tc.Solver.Types
 GHC.Tc.Types.BasicTypes

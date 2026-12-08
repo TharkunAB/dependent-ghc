@@ -31,6 +31,7 @@ import GHC.Types.Error (pprDiagnostic)
 import GHC.Types.Id (Id)
 import GHC.Types.Name (nameModule_maybe)
 import GHC.Types.Name.Env (emptyNameEnv)
+import GHC.Types.Name.Set (NameSet)
 import GHC.Types.TyThing
 import GHC.Types.TypeEnv (typeEnvFromEntities)
 import GHC.Unit.Module (Module, moduleName)
@@ -40,8 +41,8 @@ import GHC.Platform.Ways
 
 import qualified GHC.LanguageExtensions as LangExt
 
-initTidyOpts :: Bool -> Bool -> HscEnv -> ModGuts -> IO TidyOpts
-initTidyOpts native scoped hsc_env guts = do
+initTidyOpts :: Bool -> Bool -> NameSet -> NameSet -> HscEnv -> ModGuts -> IO TidyOpts
+initTidyOpts native scoped trusted_tcs plugin_mutated hsc_env guts = do
   let dflags = hsc_dflags hsc_env
   static_ptr_opts <- if not (xopt LangExt.StaticPointers dflags)
     then pure Nothing
@@ -62,6 +63,8 @@ initTidyOpts native scoped hsc_env guts = do
     , opt_has_scoped_dict_core = scoped
     , opt_certify_logical_results = xopt LangExt.LogicalTypes dflags
                                     || xopt LangExt.DependentTypes dflags
+    , opt_trusted_tcs       = trusted_tcs
+    , opt_plugin_mutated    = plugin_mutated
     , opt_check_imported_rule = checkImportedUserRule hsc_env (mg_module guts) (mg_binds guts)
     , opt_keep_auto_rules   = gopt Opt_KeepAutoRules dflags
     }
