@@ -556,10 +556,7 @@ decisions. Entry E3 there (syntactic unification) also has status Partial.
     that one field fixes, or a constructor that fixes a kind, as `TI :: T Int`
     with `type T :: forall k. k -> Type`;
   - a large elimination whose catch-all rows need more than 256 rows after
-    the expansion (`IndexedLargeElimExpandLimit`). The expansion also passes
-    rows that an earlier field already separates. So in
-    `w (WP KZ KGZ) = Int; w (WP KZ KGV) = Bool; w (WP KS _) = Char`, the call
-    `w (WP KS k)` for a rigid `k` stays stuck;
+    the expansion (`IndexedLargeElimExpandLimit`);
   - a function or a large elimination whose domain is a data family
     instance;
   - a large elimination in a `where` clause or written as
@@ -574,7 +571,10 @@ decisions. Entry E3 there (syntactic unification) also has status Partial.
   recursive call at another index (`IndexedLargeElimRec`), and a catch-all
   row after a row with a fixed index (`IndexedLargeElimCatchAll`). A call
   on a rigid scrutinee stays stuck (`IndexedLargeElimGadtFail`,
-  `IndexedLargeElimCatchAllStuck`). Another module reduces the calls
+  `IndexedLargeElimCatchAllStuck`). A large elimination matches its rows
+  from left to right, as the term does: a call reduces only when the term
+  call does not look at a rigid variable first (`LargeElimLeftToRight`,
+  `LargeElimLeftToRightFail`). Another module reduces the calls
   (`IndexedLargeElim`, `IndexedLargeElimO1`, `IndexedLargeElimO2`).
   Polymorphic instantiation at a closed existential
   package whose payload mentions a stuck type family (for example

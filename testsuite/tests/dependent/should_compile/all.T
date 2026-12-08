@@ -1204,3 +1204,4 @@ test('TotalityPartialAppRec',
 test('TotalityLogicalCertifyDag',
      normal,
      compile, ['-O0 -dcore-lint'])
+test('LargeElimLeftToRight', normal, compile, ['-dcore-lint'])

@@ -92,7 +92,7 @@ import GHC.Core.TyCo.Rep (Coercion(..), MCoercion(..), TyLit(IntPrimTyLit), Type
 import GHC.Core.TyCon
 import GHC.Core.Type
 import GHC.Core.TyCo.Subst (lookupCoVar)
-import GHC.Core.Unify (BindFlag(..), UnifyResultM(..), alwaysBindTv, tcMatchTy, tcMatchTys, tcUnifyTys, tcUnifyTysFG)
+import GHC.Core.Unify (BindFlag(..), UnifyResultM(..), alwaysBindTv, tcMatchTy, tcMatchTys, tcUnifyTys, tcUnifyTysFG, typesAreApart)
 import GHC.Core.Utils (exprIsTrivial, exprType, findAlt, mergeAlts, stripTicksE, stripTicksTopE)
 import GHC.Data.Bag (emptyBag, isEmptyBag)
 import GHC.Data.FastString (fsLit)
@@ -202,7 +202,7 @@ import Control.Monad.IO.Class (liftIO)
 import Data.Data (Data, cast, gmapQ)
 import Data.Functor.Identity (Identity(..))
 import Data.Foldable (asum)
-import Data.List (elemIndex, find, findIndex, nubBy, sortBy, stripPrefix, unsnoc, zip4)
+import Data.List (elemIndex, find, findIndex, isPrefixOf, nubBy, sortBy, stripPrefix, unsnoc)
 import Data.List.NonEmpty (NonEmpty(..))
 import Data.Maybe (catMaybes, fromMaybe, isJust, isNothing, listToMaybe, mapMaybe, maybeToList)
 import Data.Semigroup ((<>))
@@ -6810,18 +6810,20 @@ maxEmbRows :: Int
 maxEmbRows = 256
 
 -- | Expand catch-all positions. The first argument is the domain over the
--- type variables of the function. Visit the rows in order. When an earlier
--- row has a constructor at a position, with a constructor with an equality
--- specification at or below it, and this row has a variable there, replace
--- this row by one row for each constructor that can match the column type.
--- Then visit the new rows again. Nothing means that the table declines.
+-- type variables of the function. Visit the rows in order. For each earlier
+-- row, 'expansionPath' finds the position where the term match of the
+-- earlier row looks at a variable of this row. If the family could fire
+-- this row there, replace this row by one row for each constructor that
+-- can match the column type at that position. Then visit the new rows
+-- again. Nothing means that the table declines.
 -- See Note [Catch-all rows of large eliminations].
 expandEmbRows :: Type -> [EmbClause] -> TcM (Maybe [EmbClause])
 expandEmbRows dom = go []
   where
     go done [] = pure (Just (reverse done))
     go done (clause@(EmbClause loc pat carried rhs) : rest) =
-      case asum [ expandAt dom earlier pat | EmbClause _ earlier _ _ <- reverse done ] of
+      case asum [ expansionPath earlier e_rhs pat rhs >>= \path -> expandAt dom path pat
+                | EmbClause _ earlier _ e_rhs <- reverse done ] of
         Nothing -> go (clause : done) rest
         Just (col_ty, rebuild) -> do
           mb_pats <- conPatterns col_ty
@@ -6831,31 +6833,75 @@ expandEmbRows dom = go []
               -> go done ([EmbClause loc (rebuild p) carried rhs | p <- pats] ++ rest)
             _ -> pure Nothing
 
-    -- The first position, from the left, where the earlier pattern q has a
-    -- constructor with a fixed index at or below it and p has a variable.
-    -- Give the column type there, and a function that puts a pattern there.
-    expandAt :: Type -> EmbPat -> EmbPat -> Maybe (Type, EmbPat -> EmbPat)
-    expandAt ty q p = case (q, p) of
-      (EmbPatAs _ q', _) -> expandAt ty q' p
-      (EmbPatVar _, _) -> Nothing
-      (EmbPatCon{}, EmbPatAs x p') -> fmap (EmbPatAs x .) <$> expandAt ty q p'
-      (EmbPatCon{}, EmbPatVar mb_x)
-        | hasIndexedCon q -> Just (ty, \new -> maybe new (\x -> EmbPatAs x new) mb_x)
-        | otherwise -> Nothing
-      (EmbPatCon dq _ _ _ qsubs, EmbPatCon dp ps exs gs psubs)
-        | dq == dp
-        , Just (_, tc_args) <- splitTyConApp_maybe ty
-        , Just (_, fields) <- embConFields dp tc_args (mkTyVarTys exs)
-        , equalLength fields psubs, equalLength qsubs psubs
-        -> asum [ fmap (\rb new -> EmbPatCon dp ps exs gs (take i psubs ++ rb new : drop (i + 1) psubs))
-                    <$> expandAt field_ty qs ps'
-                | (i, (_, field_ty), qs, ps') <- zip4 [0 ..] fields qsubs psubs ]
-        | otherwise -> Nothing
+    -- The position, as field indices from the root, where the later pattern
+    -- p must get a constructor. Walk the constructor positions of the
+    -- earlier pattern q from left to right, in the order of the term match.
+    -- If p has a different constructor first, the term match of q fails
+    -- there for every call that p matches, and p needs no expansion. If p
+    -- has a variable first, at position pos, the term match of q looks at
+    -- that variable. Expand p at pos if the family could fire p for a call
+    -- with a variable at pos: q has a fixed index at an open position, two
+    -- open positions of q are not on one path from the root (the family can
+    -- find the call apart from q at the second one), or the right-hand
+    -- sides can be equal (the family then lets p fire past q).
+    expansionPath :: EmbPat -> EmbRhs -> EmbPat -> EmbRhs -> Maybe [Int]
+    expansionPath q q_rhs p p_rhs =
+      case [ pos | pos@(_, _, status) <- conPositions [] q (Just p), status /= PosSame ] of
+        open@((path, _, PosVar) : _)
+          | or [ indexed | (_, indexed, _) <- open ]
+            || not (onePath [ pth | (pth, _, _) <- open ])
+            || not (rhsApart q_rhs p_rhs)
+          -> Just path
+        _ -> Nothing
 
-    hasIndexedCon (EmbPatVar _) = False
-    hasIndexedCon (EmbPatAs _ p) = hasIndexedCon p
-    hasIndexedCon (EmbPatCon dc _ _ _ subs)
-      | (_, _, specs, _, _, _) <- dataConFullSig dc = not (null specs) || any hasIndexedCon subs
+    onePath paths = and (zipWith isPrefixOf paths (drop 1 paths))
+
+    -- The family compares the right-hand sides after it unifies the left-hand
+    -- sides. That unifier maps pattern variables to constructor patterns. So
+    -- a call (a family or a variable at the head) never becomes equal to a
+    -- type with a generative type constructor at the head.
+    rhsApart (EmbTypeRhs a) (EmbTypeRhs b) = typesAreApart a b
+    rhsApart (EmbTypeRhs a) r | isCallRhs r = generativeHead a
+    rhsApart r (EmbTypeRhs b) | isCallRhs r = generativeHead b
+    rhsApart _ _ = False
+
+    isCallRhs EmbCallRhs{}  = True
+    isCallRhs EmbApplyRhs{} = True
+    isCallRhs _             = False
+
+    generativeHead t = maybe False (`isGenerativeTyCon` Nominal) (tyConAppTyCon_maybe t)
+
+    -- The constructor positions of q in the order of the term match, each
+    -- with whether the constructor has an equality specification and what
+    -- p has there. Nothing for p means a variable above this position.
+    conPositions :: [Int] -> EmbPat -> Maybe EmbPat -> [([Int], Bool, PosStatus)]
+    conPositions path (EmbPatAs _ q) mp = conPositions path q mp
+    conPositions _ (EmbPatVar _) _ = []
+    conPositions path (EmbPatCon dq _ _ _ qsubs) mp =
+      let (status, psubs) = case stripEmbAs <$> mp of
+            Just (EmbPatCon dp _ _ _ ps)
+              | dp == dq  -> (PosSame, map Just ps)
+              | otherwise -> (PosClash, [])
+            _ -> (PosVar, repeat Nothing)
+          (_, _, specs, _, _, _) = dataConFullSig dq
+      in (reverse path, not (null specs), status)
+           : concat [ conPositions (i : path) qs ps | (i, qs, ps) <- zip3 [0 ..] qsubs psubs ]
+
+    -- The column type at the position, and a function that puts a pattern
+    -- there. The pattern has a variable at the position.
+    expandAt :: Type -> [Int] -> EmbPat -> Maybe (Type, EmbPat -> EmbPat)
+    expandAt ty path p = case (path, p) of
+      (_, EmbPatAs x p') -> fmap (EmbPatAs x .) <$> expandAt ty path p'
+      ([], EmbPatVar mb_x) -> Just (ty, \new -> maybe new (\x -> EmbPatAs x new) mb_x)
+      (i : is, EmbPatCon dp ps exs gs psubs)
+        | Just (_, tc_args) <- splitTyConApp_maybe ty
+        , Just (_, fields) <- embConFields dp tc_args (mkTyVarTys exs)
+        , equalLength fields psubs
+        , (_, field_ty) : _ <- drop i fields
+        , p_i : _ <- drop i psubs
+        -> fmap (\rb new -> EmbPatCon dp ps exs gs (take i psubs ++ rb new : drop (i + 1) psubs))
+             <$> expandAt field_ty is p_i
+      _ -> Nothing
 
     -- One pattern for each constructor that can match the column type, with
     -- wildcard fields. Its existentials and givens are fresh, as the type
@@ -6879,6 +6925,10 @@ expandEmbRows dom = go []
       pure $ do
         (_, fields) <- embConFields dc args (mkTyVarTys exs')
         pure (EmbPatCon dc args exs' givens (map (const (EmbPatVar Nothing)) fields))
+
+-- | What a later row has at a constructor position of an earlier row.
+data PosStatus = PosSame | PosClash | PosVar
+  deriving Eq
 
 -- | The result of 'refineEmbRow'.
 data EmbRowResult
@@ -6950,13 +7000,13 @@ constructor, and it lets rows overlap. The closed family keeps the rows in
 source order. A branch of a closed family fires only when the target is
 apart from each earlier branch that is incompatible with it (see
 Note [Branched axioms] in "GHC.Core.Coercion.Axiom"). This is the first-match
-rule of the source equations. So T:g Hidden reduces to Bool, and T:g x stays
-stuck for a rigid x, as the call g x does.
+rule of the source equations at the root. So T:g Hidden reduces to Bool,
+and T:g x stays stuck for a rigid x, as the call g x does.
 
-A large elimination has no runtime value, so no runtime code must agree with
-its family. A recursive call in a catch-all row is not structural, and
-'rewriteEmb' refuses it. Under -XStrict the rows must still match
-constructors.
+A large elimination has no runtime value. But its family must reduce a call
+only where the term call reduces, as for every source table. A recursive
+call in a catch-all row is not structural, and 'rewriteEmb' refuses it.
+Under -XStrict the rows must still match constructors.
 
 A catch-all row after a row with a fixed index needs more care. For
 
@@ -6979,10 +7029,55 @@ second row never fires, because the first row has the same left-hand
 side. Each new row is an instance of the source row, so the rows still
 agree with the source equations on every constructor.
 
-The expansion happens at a position where an earlier row has a
-constructor, with a constructor with an equality specification at or
-below it, and the row has a variable. 'expandEmbRows' walks the two
-patterns together, and visits the new rows again. So fy (MkBox KZ) = Int;
+The same problem occurs below the root, also without a fixed index. The
+term match tries the rows in order. In a row, it looks at the positions
+from left to right, outer positions first. It stops at the first position
+where the call has a different constructor (the row fails) or a variable
+(the call is stuck). The family fires a row when each earlier incompatible
+row is apart from the call at any position. For
+
+  kp (MkP True True)  = Int
+  kp (MkP _ False)    = Bool
+  kp (MkP False True) = Char
+
+the family finds kp (MkP x False) apart from the first row at the second
+field, and fires the second row. The term match of the first row looks at
+x first, and is stuck.
+
+So 'expandEmbRows' compares each row p with each earlier row q. It walks
+the constructor positions of q in the order of the term match:
+
+ * If p has a different constructor first, the term match of q fails
+   there for each call that p matches. p needs no expansion. So w (WP KS k)
+   reduces when an earlier row is w (WP KZ KGZ).
+
+ * If p has a variable first, at a position pos, the term match of q looks
+   at the variable of a call that p matches. 'expandEmbRows' can replace p
+   by one row for each constructor at pos.
+
+This expansion never loses a reduction of the term call, because a call
+with a variable at pos is stuck in the term match of q. But it adds rows,
+so 'expansionPath' skips it when the family cannot fire p for a call with
+a variable at pos. That is the case when all of these hold for the open
+positions of q (the positions where p does not have the same
+constructor):
+
+ * No open position has a constructor with an equality specification.
+   The family also compares the indexes that such a constructor fixes.
+
+ * The open positions are on one path from the root. Then a call with a
+   variable at pos has no other open position where it is apart from q.
+
+ * The right-hand sides of q and p are apart. Then the two rows are not
+   compatible, and the family does not fire p past q (see Note [Branched
+   axioms] in "GHC.Core.Coercion.Axiom").
+
+So g MkT = Int; g _ = Bool keeps its two rows, but cg True = Int;
+cg _ = Int gets the rows for True and False. In kp, the second row becomes
+the rows for MkP True False and MkP False False, and kp (MkP x False) stays
+stuck.
+
+'expandEmbRows' visits the new rows again. So fy (MkBox KZ) = Int;
 fy _ = Bool first expands _ to MkBox _, and then expands that _ to KZ and
 KS. This ends, because each new constructor is at a position where an
 earlier row has a constructor. A new pattern gets fresh existentials and
