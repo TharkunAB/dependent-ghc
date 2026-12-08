@@ -376,6 +376,9 @@ test('RetainedFieldEqPromoteFail', normal, compile_fail, [''])
 test('RetainedLargeElimFail', normal, compile_fail, ['-dcore-lint'])
 test('IndexedLargeElimGadtFail', normal, compile_fail, ['-dcore-lint'])
 test('IndexedLargeElimCatchAllStuck', normal, compile_fail, ['-dcore-lint'])
+test('IndexedLargeElimFam',
+     [extra_files(['IndexedLargeElimFamLib.hs'])],
+     multimod_compile_fail, ['IndexedLargeElimFam', '-v0'])
 test('DependentPromoteRetainedTeleFail', normal, compile_fail, [''])
 test('RetainedFieldEqPrimSigFail', normal, compile_fail, [''])
 test('TerminatingMissing', normal, compile_fail, [''])

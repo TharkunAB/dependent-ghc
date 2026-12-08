@@ -144,7 +144,7 @@ import GHC.Tc.Utils.Monad
   , newTcRef, newUnique, readTcRef, recordHomeRuleDependencies, setSrcSpan, setSrcSpanA, tryTcDiscardingErrs, updTcRef
   , updTopFlags, xoptM )
 import GHC.Tc.Utils.TcType (isMetaTyVar, isTyFamFree, tcEqType)
-import GHC.Tc.Zonk.TcType (zonkTcType, zonkTcTypes)
+import GHC.Tc.Zonk.TcType (zonkTcType, zonkTcTypes, zonkTyCoVarKind)
 import GHC.Tc.Zonk.Type (withReadOnlyFinalZonk, zonkTopDecls)
 import GHC.Types.Literal (Literal(LitNumber), LitNumType(LitNumInt))
 import GHC.Types.Avail (availsToNameSet)
@@ -180,7 +180,7 @@ import GHC.Types.Unique.Set (addOneToUniqSet, elementOfUniqSet, emptyUniqSet, mk
 import GHC.Types.Unique.Supply (UniqSupply)
 import GHC.Types.Var (CoVar, ForAllTyFlag(Invisible), Id, VarBndr(..), forAllTermMode, funTyShape, idDetails, isCoVar, isFUNArg, isGlobalId, isId, mkCoVar, mkTyVar, setIdDetails, setVarType, varName)
 import GHC.Types.Var.Env (InScopeSet, VarEnv, elemVarEnv, emptyVarEnv, extendInScopeSet, extendVarEnv, extendVarEnvList, lookupVarEnv, mkInScopeSet, uniqAway)
-import GHC.Types.Var.Set (TyCoVarSet, VarSet, delVarSet, elemVarSet, emptyVarSet, extendVarSet, extendVarSetList, intersectVarSet, isEmptyVarSet, mkVarSet, unionVarSet, unionVarSets)
+import GHC.Types.Var.Set (TyCoVarSet, VarSet, delVarSet, elemVarSet, emptyVarSet, extendVarSet, extendVarSetList, intersectVarSet, isEmptyVarSet, mkVarSet, subVarSet, unionVarSet, unionVarSets)
 import GHC.Unit.External (eps_PIT, eps_PTE, eps_rule_base)
 import GHC.Unit.Home (homeUnitId)
 import GHC.Unit.Home.Graph (lookupHugByModule)
@@ -4033,8 +4033,18 @@ the row can be bound: the type variables of the function.
     Proxy (KZ :: KA n), becomes Proxy 'KZ.
   * SurelyApart: the givens never hold, so no value matches the row. The
     certifier drops the row.
-  * MaybeApart: the givens mention a type family, or the unifier cannot
-    decide them for another reason. The certifier declines the table.
+  * MaybeApart: the unifier cannot decide the givens. The certifier
+    declines the table.
+
+Before the unifier runs, 'refineEmbRow' zonks the givens and the kinds of
+the skolems. A pattern signature, as in fs (KZ :: KA m), gives the given
+m ~# Z with a metavariable m that the type checker fills with n. The
+unifier must not bind m, and it finds a variable that it must not bind
+apart from a constructor. So without the zonk, the row is dropped as
+inaccessible, and a later catch-all row answers fs KZ. For the same reason,
+'refineEmbRow' declines when a given mentions a type family, or a variable
+that is not a skolem of the row: the unifier finds a type family
+application apart from a constructor too.
 
 A row is an instance of its source equation, and the closed family keeps
 the source order. So the first-match rule of the source equations still
@@ -4051,7 +4061,7 @@ constructor.
 
 At a closed domain, a row can be inaccessible: monoBoth KS at KA Z gives
 the given Z ~# S Z, which is SurelyApart. A given with a type family, as
-in KGF :: KG (F Z) at KG Z, is MaybeApart, so the table declines.
+in KGF :: KG (F Z) at KG Z, makes the table decline.
 
 The family binders and the row binders are allocated in scoped order, with
 the kinds under the substitution so far. A binder kind can mention an
@@ -6867,7 +6877,22 @@ data EmbRowResult
 -- the givens do not fix gets a fresh row type variable.
 -- See Note [Large eliminations over indexed constructors].
 refineEmbRow :: [TyVar] -> [CoVar] -> TcM EmbRowResult
-refineEmbRow skolems givens =
+refineEmbRow skolems0 givens = do
+  -- A pattern signature can leave a metavariable in a given or in the kind
+  -- of a skolem. Zonk them before the unifier reads them.
+  skolems <- liftZonkM (mapM zonkTyCoVarKind skolems0)
+  pairs <- liftZonkM $ forM givens $ \cv ->
+    let (l, r, _) = coVarTypesRole cv in (,) <$> zonkTcType l <*> zonkTcType r
+  let (lhss, rhss) = unzip pairs
+      sk_set = mkVarSet skolems
+      bind_skolem tv _ | tv `elemVarSet` sk_set = BindMe
+                       | otherwise              = DontBindMe
+      -- The unifier finds a type family application, or a variable that it
+      -- must not bind, apart from a constructor. Such a row is not
+      -- inaccessible, so it must not be dropped.
+      decidable = all isTyFamFree (lhss ++ rhss) &&
+                  tyCoVarsOfTypes (lhss ++ rhss) `subVarSet` sk_set
+  if not decidable then pure EmbRowStuck else
     case tcUnifyTysFG (\_ _ _ -> DontBindMe) bind_skolem lhss rhss of
       SurelyApart     -> pure EmbRowApart
       MaybeApart _ _  -> pure EmbRowStuck
@@ -6890,17 +6915,11 @@ refineEmbRow skolems givens =
                      | sk <- skolems ]
             tv_subst = zipTvSubst skolems images
             given_ok (l, r) = substTy tv_subst l `eqType` substTy tv_subst r
-            row_subst = foldl' (\s cv -> extendCvSubst s cv (mkNomReflCo (substTy tv_subst (fst (given_types cv)))))
-                               tv_subst givens
-        pure $ if all (given_ok . given_types) givens
+            row_subst = foldl' (\s (cv, (l, _)) -> extendCvSubst s cv (mkNomReflCo (substTy tv_subst l)))
+                               tv_subst (zip givens pairs)
+        pure $ if all given_ok pairs
           then EmbRow row_subst (map snd prs)
           else EmbRowStuck
-  where
-    given_types cv = let (l, r, _) = coVarTypesRole cv in (l, r)
-    (lhss, rhss) = unzip (map given_types givens)
-    sk_set = mkVarSet skolems
-    bind_skolem tv _ | tv `elemVarSet` sk_set = BindMe
-                     | otherwise              = DontBindMe
 
 {- Note [Catch-all rows of large eliminations]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
