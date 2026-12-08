@@ -27,3 +27,9 @@ pKind = Refl
 
 pSibling :: sibling (WP KS KS) :~: Bool
 pSibling = Refl
+
+pField :: fixedField (Add Lit Lit) :~: Maybe Int
+pField = Refl
+
+pFieldOpen :: forall (x :: E TI) (y :: E TI). fixedField (Add x y) :~: Maybe (fixedField x)
+pFieldOpen = Refl

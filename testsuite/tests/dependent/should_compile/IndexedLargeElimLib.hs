@@ -5,7 +5,7 @@
 module IndexedLargeElimLib
   ( Nat (..), KA (..), V (..), RU (..)
   , fixed (..), big (..), bigV (..), uniformZ (..), g (..)
-  , TK (..), kindFixed (..), W (..), sibling (..)
+  , TK (..), kindFixed (..), W (..), sibling (..), Ty (..), E (..), fixedField (..)
   ) where
 
 import Data.Kind (Type)
@@ -66,3 +66,16 @@ data W (n :: Nat) where
 sibling :: forall (n :: Nat). W n -> Type
 sibling (WP KZ KZ) = Int
 sibling (WP KS KS) = Bool
+
+-- A field type that fixes an index to a promoted constructor.
+data Ty = TI | TB
+
+data E (t :: Ty) where
+  Lit :: E TI
+  Add :: E TI -> E TI -> E TI
+  Tru :: E TB
+
+fixedField :: forall (t :: Ty). E t -> Type
+fixedField Lit = Int
+fixedField (Add a _) = Maybe (fixedField a)
+fixedField Tru = Char
