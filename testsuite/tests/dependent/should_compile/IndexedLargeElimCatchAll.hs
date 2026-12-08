@@ -65,3 +65,33 @@ fy _ = Bool
 
 pFy :: fy (MkBox KS) :~: Bool
 pFy = Refl
+
+-- The first row survives the expansion of a later catch-all row.
+pFy0 :: fy (MkBox KZ) :~: Int
+pFy0 = Refl
+
+-- A pattern signature names the index of a row. The row stays.
+fs :: forall (n :: Nat). KA n -> Type
+fs (KZ :: KA m) = Int
+fs _ = Bool
+
+pFs0 :: fs KZ :~: Int
+pFs0 = Refl
+
+pFs1 :: fs KS :~: Bool
+pFs1 = Refl
+
+fb :: forall (n :: Nat). Box (KA n) -> Type
+fb (MkBox (KZ :: KA m)) = Int
+fb _ = Bool
+
+pFb :: fb (MkBox KZ) :~: Int
+pFb = Refl
+
+-- A pattern signature names an existential.
+f3 :: forall (n :: Nat). V n -> Type
+f3 (VC _ (VN :: V m)) = Int
+f3 _ = Bool
+
+pF3s :: f3 (VC True VN) :~: Int
+pF3s = Refl
