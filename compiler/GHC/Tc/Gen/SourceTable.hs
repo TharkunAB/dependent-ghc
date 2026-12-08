@@ -6803,6 +6803,12 @@ embConFields dc tc_args ex_tys
          , [ (Nothing, substTy sigma (scaledThing t)) | t <- dataConOrigArgTys dc ] )
   | otherwise = Nothing
 
+-- | The most rows that 'expandEmbRows' makes. The expansion of nested
+-- patterns can make exponentially many rows. Above this limit the table
+-- declines. See Note [Catch-all rows of large eliminations].
+maxEmbRows :: Int
+maxEmbRows = 256
+
 -- | Expand catch-all positions. The first argument is the domain over the
 -- type variables of the function. Visit the rows in order. When an earlier
 -- row has a constructor at a position, with a constructor with an equality
@@ -6820,8 +6826,10 @@ expandEmbRows dom = go []
         Just (col_ty, rebuild) -> do
           mb_pats <- conPatterns col_ty
           case mb_pats of
-            Nothing   -> pure Nothing
-            Just pats -> go done ([EmbClause loc (rebuild p) carried rhs | p <- pats] ++ rest)
+            Just pats
+              | length done + length pats + length rest <= maxEmbRows
+              -> go done ([EmbClause loc (rebuild p) carried rhs | p <- pats] ++ rest)
+            _ -> pure Nothing
 
     -- The first position, from the left, where the earlier pattern q has a
     -- constructor with a fixed index at or below it and p has a variable.
@@ -6985,6 +6993,11 @@ A named catch-all variable becomes an as-pattern: h x = Proxy x gives the
 rows for x@KZ and x@KS. 'elabEmbPat' binds x to a type variable for the
 right-hand side, and 'rewriteEmb' then replaces that variable by the type
 of the pattern. The variable is not a binder of the row.
+
+The expansion of nested patterns can make exponentially many rows: each
+constructor of a column gets a row, and the new rows can expand again at
+their fields. 'expandEmbRows' stops at 'maxEmbRows' rows, and the table
+then declines. A declined table is safe: its calls stay stuck.
 
 Under -XStrict, 'expandEmbRows' does not run. The check in
 'checkExhaustiveEmbMatrix' then declines such a table. It also declines a
