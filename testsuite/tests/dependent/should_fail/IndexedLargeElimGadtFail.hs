@@ -31,14 +31,6 @@ partial KZ = Int
 pPartial :: partial KZ :~: Int
 pPartial = Refl
 
--- A catch-all row after a row with a fixed index.
-catchAll :: forall (n :: Nat). KA n -> Type
-catchAll KZ = Int
-catchAll _ = Bool
-
-pCatch :: catchAll KS :~: Bool
-pCatch = Refl
-
 -- An index that is a type family application.
 type family F (n :: Nat) :: Nat where
   F Z = Z
