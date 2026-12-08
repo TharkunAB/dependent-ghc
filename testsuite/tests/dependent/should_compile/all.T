@@ -661,6 +661,7 @@ test('IndexedLargeElimGadt', normal, compile, ['-dcore-lint'])
 test('IndexedLargeElimExist', normal, compile, ['-dcore-lint'])
 test('IndexedLargeElimDomain', normal, compile, ['-dcore-lint -Wno-inaccessible-code -Wno-overlapping-patterns'])
 test('IndexedLargeElimRec', normal, compile, ['-dcore-lint -Werror=non-total'])
+test('IndexedLargeElimCatchAll', normal, compile, ['-dcore-lint'])
 test('RetainedConResult',
      [extra_files(['RetainedConResultLib.hs'])],
      multimod_compile, ['RetainedConResult', '-v0 -O0 -dcore-lint'])
