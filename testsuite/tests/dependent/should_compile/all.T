@@ -1184,3 +1184,6 @@ test('TotalitySizeSummaryO1',
 test('TotalitySizeSummaryO2',
      [only_ways(['normal']), extra_files(['TotalitySizeSummary.hs'])],
      multimod_compile, ['TotalitySizeSummary', '-v0 -O2 -dcore-lint'])
+test('TotalityPartialAppRec',
+     normal,
+     compile, ['-O0 -dcore-lint'])
