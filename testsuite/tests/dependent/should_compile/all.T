@@ -1187,3 +1187,6 @@ test('TotalitySizeSummaryO2',
 test('TotalityPartialAppRec',
      normal,
      compile, ['-O0 -dcore-lint'])
+test('TotalityLogicalCertifyDag',
+     normal,
+     compile, ['-O0 -dcore-lint'])
