@@ -524,7 +524,10 @@ Proposal #378 does not discuss this topic.
   arguments, as in `uniformZ :: RU Z -> Type`. A recursive call can be at
   another index. A catch-all row after a row with a fixed index is
   replaced by one row for each constructor, so a call on a rigid
-  scrutinee stays stuck, as in the term-level table.
+  scrutinee stays stuck, as in the term-level table. GHC declines the table
+  when a given mentions a type family, when a constructor has a strict
+  field (a type does not force the field), and when the expansion needs
+  more than 256 rows.
 - **Reason:** Without the refinement, a row has the type variable of the
   function where the constructor fixes the index, and the type checker
   cannot reduce a call. Closed type family first-match semantics would let
@@ -536,8 +539,9 @@ Proposal #378 does not discuss this topic.
   `Note [Catch-all rows of large eliminations]` in `GHC.Tc.Gen.SourceTable`,
   and the tests `IndexedLargeElimGadt`, `IndexedLargeElimExist`,
   `IndexedLargeElimDomain`, `IndexedLargeElimRec`,
-  `IndexedLargeElimCatchAll`, `IndexedLargeElim` and
-  `IndexedLargeElimGadtFail`. LIMITATIONS L14 lists the open shapes.
+  `IndexedLargeElimCatchAll`, `IndexedLargeElim`,
+  `IndexedLargeElimGadtFail`, `IndexedLargeElimFam` and
+  `IndexedLargeElimExpandLimit`. LIMITATIONS L14 lists the open shapes.
 
 ## E. Extensions
 

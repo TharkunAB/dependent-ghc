@@ -551,6 +551,15 @@ decisions. Entry E3 there (syntactic unification) also has status Partial.
     field reduces through closed evaluation. A type does not force the
     field, so a call with a rigid field must stay stuck
     (`IndexedLargeElimGadtFail`);
+  - a large elimination over a constructor whose field type has a fixed
+    index, as `Add :: E TI -> E TI -> E TI`, or whose fields share an index
+    that one field fixes, or a constructor that fixes a kind, as `TI :: T Int`
+    with `type T :: forall k. k -> Type`;
+  - a large elimination whose catch-all rows need more than 256 rows after
+    the expansion (`IndexedLargeElimExpandLimit`). The expansion also passes
+    rows that an earlier field already separates. So in
+    `w (WP KZ KGZ) = Int; w (WP KZ KGV) = Bool; w (WP KS _) = Char`, the call
+    `w (WP KS k)` for a rigid `k` stays stuck;
   - a function or a large elimination whose domain is a data family
     instance;
   - a large elimination in a `where` clause or written as
