@@ -48,3 +48,17 @@ IndexedLargeElimGadtFail.hs:67:10: error: [GHC-83865]
         rigidV :: nest w :~: Bool
           (bound at IndexedLargeElimGadtFail.hs:67:1)
 
+IndexedLargeElimGadtFail.hs:80:10: error: [GHC-83865]
+    • Couldn't match type ‘famZ KGF’ with ‘Int’
+      Expected: famZ KGF :~: Int
+        Actual: Int :~: Int
+    • In the expression: Refl
+      In an equation for ‘pFamZ1’: pFamZ1 = Refl
+
+IndexedLargeElimGadtFail.hs:83:10: error: [GHC-83865]
+    • Couldn't match type ‘famZ KGV’ with ‘Bool’
+      Expected: famZ KGV :~: Bool
+        Actual: Bool :~: Bool
+    • In the expression: Refl
+      In an equation for ‘pFamZ2’: pFamZ2 = Refl
+

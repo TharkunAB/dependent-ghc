@@ -4039,11 +4039,22 @@ A row is an instance of its source equation, and the closed family keeps
 the source order. So the first-match rule of the source equations still
 holds (Note [Catch-all rows of large eliminations]).
 
-The domain check ('checkDom') accepts a polymorphic domain T a b with
-distinct variables when each constructor is vanilla or
-'indexedSourceDataCon'. Each field must be lifted, a tau type, free of type
-families, and strictly positive. Its kind must be a case kind over the
-parameters and the existentials of the constructor.
+The domain check ('checkDom') tries this case after the other cases. It
+accepts a domain T t1 .. tn when each constructor is vanilla or
+'indexedSourceDataCon'. The arguments ti must be free of type families and
+mention only type variables of the function. So a closed domain such as
+KA Z, and a domain such as Box (Maybe a), are accepted. Each field must be
+lifted, a tau type, free of type families, and strictly positive. Its kind
+must be a case kind over the arguments and the existentials of the
+constructor.
+
+At a closed domain, a row can be inaccessible: monoBoth KS at KA Z gives
+the given Z ~# S Z, which is SurelyApart. A given with a type family, as
+in KGF :: KG (F Z) at KG Z, is MaybeApart, so the table declines.
+
+The family binders and the row binders are allocated in scoped order, with
+the kinds under the substitution so far. A binder kind can mention an
+earlier binder, as a :: k in kp :: forall k (a :: k). P a -> Type.
 
 'checkExhaustiveEmbMatrix' skips a constructor that cannot match the column
 type ('dataConCannotMatch'). For a constructor with an equality
@@ -7000,7 +7011,13 @@ certifyEmbSpec strict final_exports env lookup_callee emb_callees (EmbSpec fun a
         Nothing -> pure Nothing
         Just (tv_flags, inst_args, inst_dom, inst_carried, res_kind, resolved_callees) -> do
           let (tvs, vis_flags) = unzip tv_flags
-          vars <- forM body_tvs $ \sk -> flip mkTyVar (tyVarKind sk) <$> newSysName (nameOccName (varName sk))
+          -- A later binder kind can mention an earlier binder, as a :: k in
+          -- forall k (a :: k). So substitute the earlier binders into it.
+          vars <- foldM (\acc sk -> do
+                           name <- newSysName (nameOccName (varName sk))
+                           let earlier = zipTvSubst (take (length acc) body_tvs) (mkTyVarTys acc)
+                           pure (acc ++ [mkTyVar name (substTy earlier (tyVarKind sk))]))
+                        [] body_tvs
           let inst_hdr = substTyWith body_tvs (mkTyVarTys vars)
               ordered_doms = placeAt (inst_hdr inst_dom) (map inst_hdr inst_carried)
           args <- zipWithM freshSysTyVar ("x" : "y" : map (("arg" ++) . show) [3 :: Int ..]) ordered_doms
@@ -7113,6 +7130,15 @@ certifyEmbSpec strict final_exports env lookup_callee emb_callees (EmbSpec fun a
       guard (all (embCarried tvs) carried)
       guard (isLargeElimResultKind raw_res_ty && (null carried || not strict))
       let lhs_fvs = concatMap tyCoVarsOfTypeList (arg_ty : carried); inst_body = substTyWith tvs (mkTyVarTys body_tvs)
+          -- The arguments of the domain can be any types over the variables
+          -- of the function. See Note [Large eliminations over indexed
+          -- constructors].
+          indexed_dom = do
+            (tc, args) <- caseDatatype arg_ty
+            guard (not strict && null (tyConStupidTheta tc) && isTyFamFree arg_ty &&
+                   all (`elem` tvs) (concatMap tyCoVarsOfTypeList args) && all (`elem` lhs_fvs) tvs)
+            indexedDom tc args
+            pure (tc, map inst_body args)
       (inst_dom, inst_args) <-
         if is_var_only
           then do
@@ -7120,7 +7146,8 @@ certifyEmbSpec strict final_exports env lookup_callee emb_callees (EmbSpec fun a
             pure (inst_body arg_ty, [])
           else do
             -- See Note [Large eliminations over retained constructors].
-            (tc, iargs) <- case tvs of
+            -- Try the indexed domain after the other alternatives.
+            (tc, iargs) <- (<|> indexed_dom) $ case tvs of
               [] | Just (tc, ps) <- ordinaryDataType arg_ty -> pure (tc, ps)
                  | not strict, Just (tc, as) <- caseDatatype arg_ty, polySourceType [] arg_ty -> pure (tc, as)
                  | Just (tc, ps) <- retainedDataType arg_ty -> pure (tc, ps)
@@ -7136,7 +7163,11 @@ certifyEmbSpec strict final_exports env lookup_callee emb_callees (EmbSpec fun a
                          -- A field kind can mention an earlier retained field.
                          Just teles -> forM_ teles $ \tele ->
                            guard (all (caseKind (args ++ [TermVarTy b | (Just b, _) <- tele]) . snd) tele)
-                         Nothing -> vanillaDom tc args <|> indexedDom tc args
+                         Nothing -> do
+                           guard (strictlyPositiveTyCon tc)
+                           forM_ (tyConDataCons tc) $ \con -> do
+                             guard (isVanillaDataCon con && dataConUserTyVars con == dataConUnivTyVars con)
+                             openDataConFieldTypes con args >>= guard . all (caseKind args)
                      pure (tc, map inst_body args)
             pure (mkTyConApp tc iargs, iargs)
       let has_nested = any (\(EmbClause _ p _ _) -> case p of { EmbPatCon _ _ _ _ subs -> any (\case EmbPatCon{} -> True; _ -> False) subs; _ -> False }) clauses
@@ -7144,15 +7175,9 @@ certifyEmbSpec strict final_exports env lookup_callee emb_callees (EmbSpec fun a
       guard (checkExhaustiveEmbMatrix [inst_dom] [[p] | EmbClause _ p _ _ <- clauses])
       pure (tv_flags, inst_args, inst_dom, map inst_body carried, res_kind, resolved)
 
-    -- A polymorphic domain T args with vanilla constructors.
-    vanillaDom tc args = do
-      guard (strictlyPositiveTyCon tc)
-      forM_ (tyConDataCons tc) $ \con -> do
-        guard (isVanillaDataCon con && dataConUserTyVars con == dataConUnivTyVars con)
-        openDataConFieldTypes con args >>= guard . all (caseKind args)
-
-    -- A polymorphic domain T args with a constructor that has an equality
-    -- specification. See Note [Large eliminations over indexed constructors].
+    -- A domain T args whose constructors are vanilla or have an equality
+    -- specification or existentials.
+    -- See Note [Large eliminations over indexed constructors].
     indexedDom tc args =
       forM_ (tyConDataCons tc) $ \con -> do
         (exs, fields) <-
