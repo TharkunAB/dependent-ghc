@@ -853,7 +853,10 @@ isFiniteLogicalFunctionBodyWith is_certified domains res_ty body
 -- Note [Totality-certified logical return values].
 certifyLogicalResultBinds :: [CoreRule] -> NameSet -> NameSet -> CoreProgram -> VarSet
 certifyLogicalResultBinds extra_rules trusted_tcs plugin_mutated binds =
-    totality_fixpoint base_certified init_state
+    let (rev_deps, init_bad, init_bad_wl) = inspect_all
+        final_bad = propagate_bad rev_deps init_bad init_bad_wl
+    in extendVarSetList base_certified
+         [ v | (v, _) <- all_cands, not (v `elemVarSet` final_bad) ]
   where
     pairs = flattenBinds binds
     local_bind_env = mkVarEnv pairs
@@ -960,27 +963,23 @@ certifyLogicalResultBinds extra_rules trusted_tcs plugin_mutated binds =
 
     collect_candidates st [] = ([], st)
     collect_candidates st ((v, rhs) : rest)
-      | eligible v && isExactCoreTotal v =
+      | not (v `elemVarSet` base_certified)
+      , eligible v && isExactCoreTotal v =
           let (ok, st') = closed_logical_sig_ok st v
               (more, st'') = collect_candidates st' rest
           in if ok then ((v, rhs) : more, st'') else (more, st'')
       | otherwise = collect_candidates st rest
 
-    bind_groups =
-      [ prs
-      | bind <- binds
-      , let prs = case bind of
-              NonRec v rhs -> [(v, rhs)]
-              Rec ps       -> ps
-      , not (null prs)
-      ]
+    (all_cands, init_state) = collect_candidates st1 pairs
+    cand_set = mkVarSet (map fst all_cands)
 
-    (rev_total_candidates, init_state) =
-      foldl' (\(!acc, !st) prs ->
-                let (cands, st') = collect_candidates st prs
-                in if null cands then (acc, st') else (cands : acc, st'))
-             ([], st1) bind_groups
-    total_candidates = reverse rev_total_candidates
+    can_follow_local u =
+      u `elemVarSet` cand_set
+        || (isJust (lookupVarEnv local_bind_env u)
+            && not (isExportedId u)
+            && not (has_active_rule u)
+            && not (idName u `elemNameSet` plugin_mutated)
+            && not (totalityInfoAssumesPragmas (totalityInfo (idInfo u))))
 
     -- Collect free variables occurring in the kinds of leading ForAllTy
     -- binders, identifying polymorphic kind parameters (such as @k@ in
@@ -1018,85 +1017,92 @@ certifyLogicalResultBinds extra_rules trusted_tcs plugin_mutated binds =
     -- inside a totality-certified body stays strictly within the predicative
     -- logical fragment (blocking Type :: Type, impredicative instantiation,
     -- coinductive/TRUSTED types, open families, and uncertified callees).
-    bodyLogicalPredicative known scc_set visited bound st expr = case expr of
-      Lit _       -> (True, st)
-      Type ty     -> check_ty_lvl logicalLevel0 st ty
-      Coercion co -> check_co st co
+    -- Collect referenced local candidates and non-exported local helpers as
+    -- graph edges instead of recursing inline so every local binding is
+    -- scanned at most once across the module.
+    bodyLogicalPredicative self bound !deps_seen !deps_rev !st expr = case expr of
+      Lit _ -> (True, deps_seen, deps_rev, st)
+      Type ty ->
+        let (ok, st') = check_ty_lvl logicalLevel0 st ty
+        in (ok, deps_seen, deps_rev, st')
+      Coercion co ->
+        let (ok, st') = check_co st co
+        in (ok, deps_seen, deps_rev, st')
       Var u
-        | u `elemVarSet` bound -> (True, st)
-        | otherwise -> check_free_id known scc_set visited st u
+        | u `elemVarSet` bound -> (True, deps_seen, deps_rev, st)
+        | otherwise -> check_free_id self deps_seen deps_rev st u
       Cast e co ->
         let (ok_co, st') = check_co st co
         in if ok_co
-             then bodyLogicalPredicative known scc_set visited bound st' e
-             else (False, st')
-      Tick _ e -> bodyLogicalPredicative known scc_set visited bound st e
+             then bodyLogicalPredicative self bound deps_seen deps_rev st' e
+             else (False, deps_seen, deps_rev, st')
+      Tick _ e -> bodyLogicalPredicative self bound deps_seen deps_rev st e
       Lam b body ->
         let (ok_b, st') = check_bndr st b
         in if ok_b
-             then bodyLogicalPredicative known scc_set visited (extendVarSet bound b) st' body
-             else (False, st')
+             then bodyLogicalPredicative self (extendVarSet bound b) deps_seen deps_rev st' body
+             else (False, deps_seen, deps_rev, st')
       Let (NonRec b rhs) body ->
         let (ok_b, st_b) = check_bndr st b
         in if not ok_b
-             then (False, st_b)
-             else let (ok_r, st_r) = bodyLogicalPredicative known scc_set visited bound st_b rhs
+             then (False, deps_seen, deps_rev, st_b)
+             else let (ok_r, ds_r, dr_r, st_r) = bodyLogicalPredicative self bound deps_seen deps_rev st_b rhs
                   in if ok_r
-                       then bodyLogicalPredicative known scc_set visited (extendVarSet bound b) st_r body
-                       else (False, st_r)
+                       then bodyLogicalPredicative self (extendVarSet bound b) ds_r dr_r st_r body
+                       else (False, ds_r, dr_r, st_r)
       Let (Rec prs) body ->
         let bound' = extendVarSetList bound (map fst prs)
             (ok_bs, st_b) = check_bndrs st (map fst prs)
         in if not ok_bs
-             then (False, st_b)
-             else let (ok_rs, st_r) = check_exprs known scc_set visited bound' st_b (map snd prs)
+             then (False, deps_seen, deps_rev, st_b)
+             else let (ok_rs, ds_r, dr_r, st_r) = check_exprs self bound' deps_seen deps_rev st_b (map snd prs)
                   in if ok_rs
-                       then bodyLogicalPredicative known scc_set visited bound' st_r body
-                       else (False, st_r)
+                       then bodyLogicalPredicative self bound' ds_r dr_r st_r body
+                       else (False, ds_r, dr_r, st_r)
       Case scrut b res_ty alts ->
-        let (ok_s, st_s) = bodyLogicalPredicative known scc_set visited bound st scrut
-        in if not ok_s then (False, st_s) else
+        let (ok_s, ds_s, dr_s, st_s) = bodyLogicalPredicative self bound deps_seen deps_rev st scrut
+        in if not ok_s then (False, ds_s, dr_s, st_s) else
            let (ok_b, st_b) = check_bndr st_s b
-           in if not ok_b then (False, st_b) else
+           in if not ok_b then (False, ds_s, dr_s, st_b) else
               let (ok_r, st_r) = check_ty_lvl logicalLevel1 st_b res_ty
               in if ok_r
-                   then check_alts known scc_set visited (extendVarSet bound b) st_r alts
-                   else (False, st_r)
+                   then check_alts self (extendVarSet bound b) ds_s dr_s st_r alts
+                   else (False, ds_s, dr_s, st_r)
       Pack schema witness payload ->
         let (ok1, st_1) = check_ty_lvl logicalLevel1 st schema
-        in if not ok1 then (False, st_1) else
+        in if not ok1 then (False, deps_seen, deps_rev, st_1) else
            let (ok2, st_2) = check_ty_lvl logicalLevel0 st_1 witness
            in if ok2
-                then bodyLogicalPredicative known scc_set visited bound st_2 payload
-                else (False, st_2)
+                then bodyLogicalPredicative self bound deps_seen deps_rev st_2 payload
+                else (False, deps_seen, deps_rev, st_2)
       Unpack tv x pkg body ->
-        let (ok_p, st_p) = bodyLogicalPredicative known scc_set visited bound st pkg
-        in if not ok_p then (False, st_p) else
+        let (ok_p, ds_p, dr_p, st_p) = bodyLogicalPredicative self bound deps_seen deps_rev st pkg
+        in if not ok_p then (False, ds_p, dr_p, st_p) else
            let (ok_bs, st_b) = check_bndrs st_p [tv, x]
            in if ok_bs
-                then bodyLogicalPredicative known scc_set visited (extendVarSetList bound [tv, x]) st_b body
-                else (False, st_b)
+                then bodyLogicalPredicative self (extendVarSetList bound [tv, x]) ds_p dr_p st_b body
+                else (False, ds_p, dr_p, st_b)
       App {} ->
         let (f, args) = collectArgs expr
-            (ok_f, st_f) = bodyLogicalPredicative known scc_set visited bound st f
+            (ok_f, ds_f, dr_f, st_f) = bodyLogicalPredicative self bound deps_seen deps_rev st f
         in if ok_f
-             then check_app_args known scc_set visited bound st_f (exprType f) args
-             else (False, st_f)
+             then check_app_args self bound ds_f dr_f st_f (exprType f) args
+             else (False, ds_f, dr_f, st_f)
 
-    check_exprs _ _ _ _ st [] = (True, st)
-    check_exprs known scc_set visited bound st (e : es) =
-      let (ok, st') = bodyLogicalPredicative known scc_set visited bound st e
-      in if ok then check_exprs known scc_set visited bound st' es else (False, st')
+    check_exprs _ _ !ds !dr !st [] = (True, ds, dr, st)
+    check_exprs self bound !ds !dr !st (e : es) =
+      let (ok, ds', dr', st') = bodyLogicalPredicative self bound ds dr st e
+      in if ok then check_exprs self bound ds' dr' st' es else (False, ds', dr', st')
 
-    check_alts _ _ _ _ st [] = (True, st)
-    check_alts known scc_set visited bound st (Alt _ alt_bs rhs : alts) =
+    check_alts _ _ !ds !dr !st [] = (True, ds, dr, st)
+    check_alts self bound !ds !dr !st (Alt _ alt_bs rhs : alts) =
       let (ok_bs, st_b) = check_bndrs st alt_bs
-      in if not ok_bs then (False, st_b) else
-         let (ok_r, st_r) = bodyLogicalPredicative known scc_set visited (extendVarSetList bound alt_bs) st_b rhs
-         in if ok_r then check_alts known scc_set visited bound st_r alts else (False, st_r)
+      in if not ok_bs then (False, ds, dr, st_b) else
+         let (ok_r, ds_r, dr_r, st_r) = bodyLogicalPredicative self (extendVarSetList bound alt_bs) ds dr st_b rhs
+         in if ok_r then check_alts self bound ds_r dr_r st_r alts else (False, ds_r, dr_r, st_r)
 
-    check_app_args _ _ _ _ st _ [] = (True, st)
-    check_app_args known scc_set visited bound st cur_ty (arg : rest) = case arg of
+    check_app_args _ _ !ds !dr !st _ [] = (True, ds, dr, st)
+    check_app_args self bound !ds !dr !st cur_ty (arg : rest) = case arg of
       Type arg_ty -> case coreFullView cur_ty of
         ForAllTy _ (Bndr tv _) body ->
           let req = if tv `elemVarSet` leading_forall_kind_fvs body
@@ -1104,72 +1110,85 @@ certifyLogicalResultBinds extra_rules trusted_tcs plugin_mutated binds =
                       else logicalLevel0
               (ok_t, st') = check_ty_lvl req st arg_ty
           in if ok_t
-               then check_app_args known scc_set visited bound st' (substTyWith [tv] [arg_ty] body) rest
-               else (False, st')
-        _ -> (False, st)
+               then check_app_args self bound ds dr st' (substTyWith [tv] [arg_ty] body) rest
+               else (False, ds, dr, st')
+        _ -> (False, ds, dr, st)
       Coercion co ->
         let (ok_co, st') = check_co st co
-        in if not ok_co then (False, st') else
+        in if not ok_co then (False, ds, dr, st') else
            case applyTypeToArgs_maybe cur_ty [arg] of
-             Just next_ty -> check_app_args known scc_set visited bound st' next_ty rest
-             Nothing      -> (False, st')
+             Just next_ty -> check_app_args self bound ds dr st' next_ty rest
+             Nothing      -> (False, ds, dr, st')
       _ ->
-        let (ok_a, st') = bodyLogicalPredicative known scc_set visited bound st arg
-        in if not ok_a then (False, st') else
+        let (ok_a, ds', dr', st') = bodyLogicalPredicative self bound ds dr st arg
+        in if not ok_a then (False, ds', dr', st') else
            case applyTypeToArgs_maybe cur_ty [arg] of
-             Just next_ty -> check_app_args known scc_set visited bound st' next_ty rest
-             Nothing      -> (False, st')
+             Just next_ty -> check_app_args self bound ds' dr' st' next_ty rest
+             Nothing      -> (False, ds', dr', st')
 
-    check_free_id known scc_set visited st u
-      | u `elemVarSet` scc_set || u `elemVarSet` visited = (True, st)
+    check_free_id self !ds !dr !st u
+      | u == self = (True, ds, dr, st)
       | isDataConWorkId u || isDataConWrapId u =
-          check_ty_lvl logicalLevel1 st (varType u)
+          let (ok, st') = check_ty_lvl logicalLevel1 st (varType u)
+          in (ok, ds, dr, st')
       | Just op <- isPrimOpId_maybe u =
           if isTotalPrimOp op
-            then check_ty_lvl logicalLevel1 st (varType u)
-            else (False, st)
-      | (u `elemVarSet` known || (isGlobalId u && logicalResultInfo (idInfo u)))
+            then let (ok, st') = check_ty_lvl logicalLevel1 st (varType u)
+                 in (ok, ds, dr, st')
+            else (False, ds, dr, st)
+      | (u `elemVarSet` base_certified || (isGlobalId u && logicalResultInfo (idInfo u)))
       , not (has_active_rule u)
       , not (idName u `elemNameSet` plugin_mutated)
       , not (isWithheldBodyId u)
       , not (isOpaquePragma (idInlinePragma u))
       , not (totalityInfoAssumesPragmas (totalityInfo (idInfo u))) =
-          check_ty_lvl logicalLevel1 st (varType u)
-      | Just h_rhs <- lookupVarEnv local_bind_env u
-      , not (isExportedId u)
-      , not (has_active_rule u)
-      , not (idName u `elemNameSet` plugin_mutated)
-      , not (totalityInfoAssumesPragmas (totalityInfo (idInfo u))) =
-          let (ok_ty, st_ty) = check_ty_lvl logicalLevel1 st (varType u)
-          in if ok_ty
-               then bodyLogicalPredicative known scc_set (extendVarSet visited u) emptyVarSet st_ty h_rhs
-               else (False, st_ty)
-      | otherwise = (False, st)
+          let (ok, st') = check_ty_lvl logicalLevel1 st (varType u)
+          in (ok, ds, dr, st')
+      | can_follow_local u =
+          if u `elemVarSet` ds
+            then (True, ds, dr, st)
+            else let (ok_ty, st_ty) = check_ty_lvl logicalLevel1 st (varType u)
+                 in if ok_ty
+                      then (True, extendVarSet ds u, u : dr, st_ty)
+                      else (False, ds, dr, st_ty)
+      | otherwise = (False, ds, dr, st)
 
-    prune_group known st_acc grp =
-      let scc_set = mkVarSet (map fst grp)
-          keep (!rev_kept, !st0) pr@(_, rhs) =
-            let (ok, st1) = bodyLogicalPredicative known scc_set emptyVarSet emptyVarSet st0 rhs
-            in if ok then (pr : rev_kept, st1) else (rev_kept, st1)
-          (rev_kept, st') = foldl' keep ([], st_acc) grp
-          kept = reverse rev_kept
-      in if equalLength kept grp
-           then (map fst kept, st')
-           else if null kept
-             then ([], st')
-             else prune_group known st' kept
+    -- Demand-driven linear scan of reachable candidates and non-exported local
+    -- helpers. Each binding is scanned at most once, recording reverse
+    -- dependency edges for greatest-fixpoint failure propagation.
+    inspect_all = go emptyVarSet emptyVarEnv emptyVarSet [] init_state (map fst all_cands)
+      where
+        go !_ !rev_deps !bad_set !bad_wl !_ [] = (rev_deps, bad_set, bad_wl)
+        go !seen !rev_deps !bad_set !bad_wl !st (v : wl)
+          | v `elemVarSet` seen = go seen rev_deps bad_set bad_wl st wl
+          | otherwise =
+              let seen' = extendVarSet seen v
+              in case lookupVarEnv local_bind_env v of
+                   Nothing ->
+                     go seen' rev_deps (extendVarSet bad_set v) (v : bad_wl) st wl
+                   Just rhs ->
+                     let (ok, _, deps, st') =
+                           bodyLogicalPredicative v emptyVarSet emptyVarSet [] st rhs
+                     in if not ok
+                          then go seen' rev_deps (extendVarSet bad_set v) (v : bad_wl) st' wl
+                          else
+                            let add_rev !m u =
+                                  let old = fromMaybe [] (lookupVarEnv m u)
+                                  in extendVarEnv m u (v : old)
+                                rev_deps' = foldl' add_rev rev_deps deps
+                                wl' = foldl' (\q u -> if u `elemVarSet` seen' then q else u : q) wl deps
+                            in go seen' rev_deps' bad_set bad_wl st' wl'
 
-    totality_fixpoint known st =
-      let step (!newly, !st_acc) prs =
-            let remaining = filter (\(v, _) -> not (v `elemVarSet` known)) prs
-            in if null remaining
-                 then (newly, st_acc)
-                 else let (ok_vs, st') = prune_group known st_acc remaining
-                      in (ok_vs ++ newly, st')
-          (added, st_next) = foldl' step ([], st) total_candidates
-      in if null added
-           then known
-           else totality_fixpoint (extendVarSetList known added) st_next
+    -- Propagate local failures backwards along reverse dependency edges to
+    -- compute the exact greatest fixpoint over mutual cycles in linear time.
+    propagate_bad _ !bad [] = bad
+    propagate_bad rev_deps !bad (b : wl) =
+      let callers = fromMaybe [] (lookupVarEnv rev_deps b)
+          step (!bs, !q) p
+            | p `elemVarSet` bs = (bs, q)
+            | otherwise         = (extendVarSet bs p, p : q)
+          (bad', wl') = foldl' step (bad, wl) callers
+      in propagate_bad rev_deps bad' wl'
 
 -- | Check a type-level operand at its expected closed structural kind.
 -- The scope predicate identifies variables introduced with logical evidence.
@@ -1398,14 +1417,17 @@ from its built-in verdict when every member carries
 @TotalityFun (VerdictTotal CoreTotalityProv)@ and has a closed structural @L0@
 signature, subject to four soundness invariants:
 
-1. Predicative body stratification: 'bodyLogicalPredicative' walks each RHS
-   (and any referenced local non-exported helper) to check that every binder
-   type and coercion stays within @L1@, every non-kind @Type@ argument stays
-   within @L0@ (preventing impredicative @Type :: Type@ paradoxes inside a
-   total body), and every free identifier is an SCC member, an already
-   certified binding, a strictly positive predicative constructor, a total
-   primitive operation ('isTotalPrimOp'), or a verified non-exported local
-   helper without active rewrite rules.
+1. Predicative body stratification: 'bodyLogicalPredicative' scans each
+   reachable candidate and non-exported local helper at most once, checking
+   that every binder type and coercion stays within @L1@, every non-kind @Type@
+   argument stays within @L0@ (preventing impredicative @Type :: Type@
+   paradoxes inside a total body), and every free identifier is self, an
+   already certified binding, a strictly positive predicative constructor, a
+   total primitive operation ('isTotalPrimOp'), or an eligible local candidate
+   or non-exported helper without active rewrite rules. Reverse-BFS failure
+   propagation over the collected local-dependency graph computes the exact
+   greatest fixpoint over mutual cycles in linear time, preventing exponential
+   re-walks on dense local helper DAGs.
 2. Optimizer stability across @-O2@: 'GHC.Core.Opt.WorkWrap' and
    'GHC.Core.Opt.CSE' preserve exported 'isCoreTotalLogicalFn' bindings even
    in 'OrdinaryCore' modules so worker/wrapper and CSE do not split or alias
