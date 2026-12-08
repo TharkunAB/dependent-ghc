@@ -51,3 +51,17 @@ fam KFZ = Int
 
 pFam :: fam KFZ :~: Int
 pFam = Refl
+
+-- A rigid scrutinee with a fixed index stays stuck, also under a nested
+-- pattern.
+data V (n :: Nat) where
+  VN :: V Z
+  VC :: Bool -> V n -> V (S n)
+
+nest :: forall (n :: Nat). V n -> Type
+nest VN = Int
+nest (VC _ VN) = Bool
+nest (VC _ (VC _ _)) = Char
+
+rigidV :: forall (w :: V (S Z)). nest w :~: Bool
+rigidV = Refl
