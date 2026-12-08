@@ -60,7 +60,7 @@ import GHC.Core.CharCase
 import GHC.Core.Class (Class, classAllSelIds, classMethods, className, classSCSelIds, classSCTheta, classTyCon, classTyVars)
 import GHC.Core.Coercion
   ( abstractNativeIndices, coercionLKind, coercionRKind, coercionRole, hasCoercionHole
-  , isReflCo, mkCoVarCo, mkNomReflCo, mkSymCo, mkTyConAppCo )
+  , coVarRole, coVarTypesRole, isReflCo, mkCoVarCo, mkNomReflCo, mkSymCo, mkTyConAppCo )
 import GHC.Core.Coercion.Axiom
   ( ClosedTyFam(..), CoAxBranch, CoAxiomRule(UnbranchedAxiom), coAxiomBranches, coAxiomName, coAxiomRole, coAxiomRuleBranch_maybe
   , coAxBranchCoVars, coAxBranchLHS, coAxBranchRHS, coAxBranchRoles, coAxBranchSpan, coAxBranchTyVars, fromBranches )
@@ -77,7 +77,7 @@ import GHC.Core.Multiplicity (scaledThing)
 import GHC.Core.OpenWhnf (appliedKind, boxedFloatingLiteralType, dataConSourceTelescope, openDataConFieldTypes, openExprEqM)
 import GHC.Core.Predicate
   (classMethodInstTy, classOpPredicateArgs, classOpSelectorArgs, getClassPredTys_maybe,
-   isPredTy, isUnaryClass, mkClassPred)
+   getEqPredTys, isPredTy, isUnaryClass, mkClassPred, scopedSort)
 import GHC.Core.Reduction (reductionCoercion, reductionReducedType)
 import GHC.Core.RoughMap (RoughMatchTc(RM_KnownTc))
 import GHC.Core.Rules (RuleEnv(..), emptyRuleBase, emptyRuleEnv, extendRuleBaseList, getRules)
@@ -91,7 +91,8 @@ import GHC.Core.TyCo.FVs (tyCoVarsOfTypeList, tyConsOfTypes)
 import GHC.Core.TyCo.Rep (Coercion(..), MCoercion(..), TyLit(IntPrimTyLit), Type(LitTy, TyConApp, AppTy, FunTy, TyVarTy, TermVarTy, DepFunTy, DepDictTy, ForAllTy, ExistsTy, CastTy, CoercionTy))
 import GHC.Core.TyCon
 import GHC.Core.Type
-import GHC.Core.Unify (alwaysBindTv, tcMatchTy, tcMatchTys, tcUnifyTys)
+import GHC.Core.TyCo.Subst (lookupCoVar)
+import GHC.Core.Unify (BindFlag(..), UnifyResultM(..), alwaysBindTv, tcMatchTy, tcMatchTys, tcUnifyTys, tcUnifyTysFG)
 import GHC.Core.Utils (exprIsTrivial, exprType, findAlt, mergeAlts, stripTicksE, stripTicksTopE)
 import GHC.Data.Bag (emptyBag, isEmptyBag)
 import GHC.Data.FastString (fsLit)
@@ -178,7 +179,7 @@ import GHC.Types.Unique.FM (plusUFM_C)
 import GHC.Types.Unique.Set (addOneToUniqSet, elementOfUniqSet, emptyUniqSet, mkUniqSet, nonDetEltsUniqSet, sizeUniqSet)
 import GHC.Types.Unique.Supply (UniqSupply)
 import GHC.Types.Var (CoVar, ForAllTyFlag(Invisible), Id, VarBndr(..), forAllTermMode, funTyShape, idDetails, isCoVar, isFUNArg, isGlobalId, isId, mkTyVar, setIdDetails, setVarType, varName)
-import GHC.Types.Var.Env (InScopeSet, VarEnv, emptyVarEnv, extendInScopeSet, extendVarEnv, extendVarEnvList, lookupVarEnv, mkInScopeSet, uniqAway)
+import GHC.Types.Var.Env (InScopeSet, VarEnv, elemVarEnv, emptyVarEnv, extendInScopeSet, extendVarEnv, extendVarEnvList, lookupVarEnv, mkInScopeSet, uniqAway)
 import GHC.Types.Var.Set (TyCoVarSet, VarSet, delVarSet, elemVarSet, emptyVarSet, extendVarSet, extendVarSetList, intersectVarSet, isEmptyVarSet, mkVarSet, unionVarSet, unionVarSets)
 import GHC.Unit.External (eps_PIT, eps_PTE, eps_rule_base)
 import GHC.Unit.Home (homeUnitId)
@@ -450,6 +451,22 @@ isReflexiveNominalProof specialize (Core.Coercion co) =
     coercionRole co == Nominal && specialize (coercionLKind co) `eqType` specialize (coercionRKind co)
 isReflexiveNominalProof _ _ = False
 
+-- | A constructor that a table can use through its source signature. It has
+-- no class context, no retained field, and only type variables as
+-- existentials. It is not a type-data constructor, and its type is not a
+-- data family instance. It can have an equality specification.
+-- See Note [Constructors with an equality specification in tables] and
+-- Note [Large eliminations over indexed constructors].
+indexedSourceDataCon :: DataCon -> Bool
+indexedSourceDataCon dc
+  | LegacyConOrder 0 <- dataConSourceOrder dc
+  , (_, exs, _, theta, _, _) <- dataConFullSig dc
+  = null theta && null (dataConStupidTheta dc) &&
+    null (dataConRepArgBinders dc) && null (dataConTeleBndrs dc) &&
+    all isTyVar exs && not (isTypeDataCon dc) &&
+    isNothing (tyConDataFamInst_maybe (dataConTyCon dc))
+  | otherwise = False
+
 -- | Check an application of the worker or the wrapper of a constructor at the
 -- expected type. Return the type arguments of the promoted constructor, and
 -- each field argument with its type.
@@ -464,13 +481,9 @@ conAppFields fun dc expected arguments
       guard (lengthIs fields (length kinds))
       pure (args, zip kinds fields)
   | otherwise = do
-      let (_, exs, specs, theta, _, _) = dataConFullSig dc
+      let (_, exs, specs, _, _, _) = dataConFullSig dc
           variables = universals ++ exs
-      LegacyConOrder 0 <- pure (dataConSourceOrder dc)
-      guard (not (null specs) && null theta && null (dataConStupidTheta dc) &&
-             null (dataConRepArgBinders dc) && null (dataConTeleBndrs dc) &&
-             all isTyVar exs && not (any isBanged (dataConImplBangs dc)) &&
-             not (isTypeDataCon dc) && isNothing (tyConDataFamInst_maybe tc))
+      guard (not (null specs) && indexedSourceDataCon dc && not (any isBanged (dataConImplBangs dc)))
       (user_args, fields) <- if is_worker
         then do
           let (type_args, rest) = splitAt (length variables) arguments
@@ -3990,6 +4003,68 @@ The indexed builder uses the same telescope. See Note [Retained constructor
 fields in indexed tables] in GHC.Tc.Gen.SourceClosure.
 -}
 
+{- Note [Large eliminations over indexed constructors]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+A large elimination can match a constructor that fixes an index of its
+result type:
+
+  data KA (n :: Nat) where
+    KZ :: KA Z
+    KS :: KA (S Z)
+
+  fixed :: forall (n :: Nat). KA n -> Type
+  fixed KZ = Int
+  fixed KS = Bool
+
+gives the rows T:fixed Z 'KZ = Int and T:fixed (S Z) 'KS = Bool. The term
+level gives the same rows for a function over KA. See Note [Indexed GADT
+decision-tree and continuation compilation] in GHC.Tc.Gen.SourceClosure.
+
+The pattern KZ at type KA n binds the given n ~# Z ('readEmbPat'). Each
+row unifies the givens of its pattern ('refineEmbRow'). Only the skolems of
+the row can be bound: the type variables of the function.
+
+  * Unifiable: the row substitution maps each skolem to its type in the
+    row, and each given to a reflexive coercion. A skolem that the givens
+    do not fix gets a fresh row type variable. The row patterns, the
+    elaborated constructor pattern and the right-hand side all go through
+    this substitution. So a right-hand side that uses a given, such as
+    Proxy (KZ :: KA n), becomes Proxy 'KZ.
+  * SurelyApart: the givens never hold, so no value matches the row. The
+    certifier drops the row.
+  * MaybeApart: the givens mention a type family, or the unifier cannot
+    decide them for another reason. The certifier declines the table.
+
+A row is an instance of its source equation, and the closed family keeps
+the source order. So the first-match rule of the source equations still
+holds (Note [Catch-all rows of large eliminations]).
+
+The domain check ('checkDom') accepts a polymorphic domain T a b with
+distinct variables when each constructor is vanilla or
+'indexedSourceDataCon'. Each field must be lifted, a tau type, free of type
+families, and strictly positive. Its kind must be a case kind over the
+parameters and the existentials of the constructor.
+
+'checkExhaustiveEmbMatrix' skips a constructor that cannot match the column
+type ('dataConCannotMatch'). For a constructor with an equality
+specification, it takes the field types from the most general unifier of
+the equalities, with all variables flexible.
+
+A catch-all row after a row with a fixed index must not reduce for a rigid
+scrutinee. For example:
+
+  catchAll KZ = Int
+  catchAll _  = Bool
+
+gives T:catchAll Z 'KZ = Int and T:catchAll n x = Bool. The target
+T:catchAll (S Z) k, for a rigid k, is apart from the first row because S Z
+is apart from Z. So the second row would fire. The term-level table does
+not reduce such a call: it stays stuck until the scrutinee is a
+constructor. So, in a column where a row matches a constructor with an
+equality specification, 'checkExhaustiveEmbMatrix' refuses a variable in a
+later row. The certifier then declines the table.
+-}
+
 -- | The source fields of each constructor of a datatype that has a
 -- constructor with a promoted retained telescope, at the given type
 -- arguments. See Note [Large eliminations over retained constructors].
@@ -6638,7 +6713,9 @@ rebuildSourceFamilyWith subst_tc table
 
 data EmbPat
   = EmbPatVar (Maybe Id)
-  | EmbPatCon DataCon [Type] [EmbPat]
+  -- | The constructor, the universal arguments, the existential type
+  -- variables, the given equalities and the sub-patterns.
+  | EmbPatCon DataCon [Type] [TyVar] [CoVar] [EmbPat]
 
 data EmbRhs
   = EmbTypeRhs Type
@@ -6648,6 +6725,58 @@ data EmbRhs
 
 data EmbClause = EmbClause SrcSpan EmbPat [Maybe Id] EmbRhs
 data EmbSpec = EmbSpec Id Int Int [TyVar] [TcEvBinds] [EmbClause] [Type] [Id]
+
+-- | The given equalities of a pattern, outer first.
+embPatGivens :: EmbPat -> [CoVar]
+embPatGivens EmbPatVar{} = []
+embPatGivens (EmbPatCon _ _ _ givens subs) = givens ++ concatMap embPatGivens subs
+
+-- | The result of 'refineEmbRow'.
+data EmbRowResult
+  = EmbRowApart           -- ^ The givens never hold. The row is inaccessible.
+  | EmbRowStuck           -- ^ The unifier cannot decide the givens.
+  | EmbRow Subst [TyVar]  -- ^ The row substitution and the row type variables.
+
+-- | Unify the given equalities of a row. The first argument gives the
+-- skolems of the row in scoped order. The substitution maps each skolem to
+-- its type in the row, and each given to a reflexive coercion. A skolem that
+-- the givens do not fix gets a fresh row type variable.
+-- See Note [Large eliminations over indexed constructors].
+refineEmbRow :: [TyVar] -> [CoVar] -> TcM EmbRowResult
+refineEmbRow skolems givens =
+    case tcUnifyTysFG (\_ _ _ -> DontBindMe) bind_skolem lhss rhss of
+      SurelyApart     -> pure EmbRowApart
+      MaybeApart _ _  -> pure EmbRowStuck
+      Unifiable theta -> do
+        let fixed sk = case lookupTyVar theta sk of
+              Just t  -> getTyVar_maybe t /= Just sk
+              Nothing -> False
+            -- A free skolem gets the kind under theta. The kind can mention
+            -- a skolem that comes later in the scope, so sort again.
+            free = scopedSort [ mkTyVar (varName sk) (substTy theta (tyVarKind sk))
+                              | sk <- skolems, not (fixed sk) ]
+            alloc prs sk = do
+              name <- newSysName (nameOccName (varName sk))
+              let kind = substTy (zipTvSubst (map fst prs) (map (mkTyVarTy . snd) prs)) (tyVarKind sk)
+              pure (prs ++ [(sk, mkTyVar name kind)])
+        prs <- foldM alloc [] free
+        let fresh = zipTvSubst (map fst prs) (map (mkTyVarTy . snd) prs)
+            images = [ if fixed sk then substTy fresh (substTy theta (mkTyVarTy sk))
+                                   else substTyVar fresh sk
+                     | sk <- skolems ]
+            tv_subst = zipTvSubst skolems images
+            given_ok (l, r) = substTy tv_subst l `eqType` substTy tv_subst r
+            row_subst = foldl' (\s cv -> extendCvSubst s cv (mkNomReflCo (substTy tv_subst (fst (given_types cv)))))
+                               tv_subst givens
+        pure $ if all (given_ok . given_types) givens
+          then EmbRow row_subst (map snd prs)
+          else EmbRowStuck
+  where
+    given_types cv = let (l, r, _) = coVarTypesRole cv in (l, r)
+    (lhss, rhss) = unzip (map given_types givens)
+    sk_set = mkVarSet skolems
+    bind_skolem tv _ | tv `elemVarSet` sk_set = BindMe
+                     | otherwise              = DontBindMe
 
 {- Note [Catch-all rows of large eliminations]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -6757,28 +6886,32 @@ readEmbSpec binding = do
       BangPat _ inner | isStrictConPat inner -> readEmbPat inner
       XPat (ExpansionPat _ inner) -> readEmbPat (noLocA inner)
       XPat (CoPat WpHole inner _) -> readEmbPat (noLocA inner)
-      ConPat (ConPatTc ps [] [] cevs WpHole []) (L _ (RealDataCon con)) details -> do
+      -- The givens of a constructor with an equality specification are
+      -- nominal coercion variables.
+      -- See Note [Large eliminations over indexed constructors].
+      ConPat (ConPatTc ps [] givens cevs WpHole []) (L _ (RealDataCon con)) details
+        | all (\g -> isCoVar g && coVarRole g == Nominal) givens -> do
         fs <- case details of
           PrefixCon _ xs -> Just xs
           InfixCon _ x1 x2 -> Just [x1, x2]
           _ -> Nothing
         (sub_evs, sub_pats) <- unzip <$> traverse readEmbPat fs
-        Just (cevs : concat sub_evs, EmbPatCon con ps sub_pats)
+        Just (cevs : concat sub_evs, EmbPatCon con ps [] givens sub_pats)
       TuplePat ps fs Boxed | length fs /= 1 -> do
         (sub_evs, sub_pats) <- unzip <$> traverse readEmbPat fs
-        Just (concat sub_evs, EmbPatCon (tupleDataCon Boxed (length fs)) ps sub_pats)
+        Just (concat sub_evs, EmbPatCon (tupleDataCon Boxed (length fs)) ps [] [] sub_pats)
       ListPat elem_ty fs ->
         foldr (\hd acc -> do
                  (e1, p1) <- readEmbPat hd
                  (e2, p2) <- acc
-                 Just (e1 ++ e2, EmbPatCon consDataCon [elem_ty] [p1, p2]))
-              (Just ([], EmbPatCon nilDataCon [elem_ty] []))
+                 Just (e1 ++ e2, EmbPatCon consDataCon [elem_ty] [] [] [p1, p2]))
+              (Just ([], EmbPatCon nilDataCon [elem_ty] [] [] []))
               fs
       _ -> Nothing
 
     patBinders :: EmbPat -> [Maybe Id]
-    patBinders (EmbPatVar mb_v)     = [mb_v]
-    patBinders (EmbPatCon _ _ subs) = concatMap patBinders subs
+    patBinders (EmbPatVar mb_v)         = [mb_v]
+    patBinders (EmbPatCon _ _ _ _ subs) = concatMap patBinders subs
 
     readClause mono fun body_tvs arity col_idx
                (L loc (Match { m_pats = L _ pats, m_grhss = GRHSs _ (L _ (GRHS _ [] (L _ rhs)) :| []) (L _ (EmptyLocalBinds _)) }))
@@ -6872,7 +7005,14 @@ certifyEmbSpec strict final_exports env lookup_callee emb_callees (EmbSpec fun a
                   (mkTyConKindWithMatchability unmatchableDataConTy fam_binders res_kind)
                   fam_binders 0 res_kind Nothing
                   (ClosedTypeFamilyTyCon CTF_Abstract) Nothing NotInjective
-          mb_builders <- traverse (buildEmbClause placeholder_fam res_kind body_tvs tvs inst_args inst_dom inst_carried (varName fun) resolved_callees) clauses
+          let build clause@(EmbClause _ c_pat _ _) =
+                refineEmbRow body_tvs (embPatGivens c_pat) >>= \case
+                  EmbRowApart -> pure (Just Nothing)
+                  EmbRowStuck -> pure Nothing
+                  EmbRow row_subst row_tvs ->
+                    buildEmbClause placeholder_fam res_kind body_tvs tvs inst_args inst_dom inst_carried
+                                   (varName fun) resolved_callees row_subst row_tvs clause
+          mb_builders <- traverse build clauses
           case sequence mb_builders of
             Just builders | let real_brs = catMaybes builders, not (null real_brs) -> do
               table <- case if final_exports then sourceTableOccurrence env fun >>= sourceTableId_maybe else Nothing of
@@ -6919,14 +7059,15 @@ certifyEmbSpec strict final_exports env lookup_callee emb_callees (EmbSpec fun a
           checkExhaustiveEmbMatrix fts (map tail rows)
       | otherwise = isJust $ do
           guard (not strict || all is_con_pat (map head rows))
+          -- See Note [Large eliminations over indexed constructors].
+          guard (not (any is_var_pat (dropWhile (not . is_indexed_pat) (map head rows))))
           (tc, tc_args) <- caseDatatype ft
           guard (null (tyConStupidTheta tc))
-          forM_ (tyConDataCons tc) $ \dc -> do
-            guard (isVanillaDataCon dc && dataConUserTyVars dc == dataConUnivTyVars dc)
+          forM_ (tyConDataCons tc) $ \dc -> unless (dataConCannotMatch tc_args dc) $ do
             -- A later field type can mention a retained field.
             -- See Note [Large eliminations over retained constructors].
-            d_fts <- map snd <$> dataConSourceTelescope dc tc_args
-            let spec_row (EmbPatCon dc' _ sub_ps : rest_ps)
+            d_fts <- embConFieldTypes dc tc_args
+            let spec_row (EmbPatCon dc' _ _ _ sub_ps : rest_ps)
                   | dc' == dc = [sub_ps ++ rest_ps | length sub_ps == length d_fts]
                   | otherwise = []
                 spec_row (EmbPatVar _ : rest_ps) =
@@ -6937,6 +7078,22 @@ certifyEmbSpec strict final_exports env lookup_callee emb_callees (EmbSpec fun a
       where
         is_var_pat EmbPatVar{} = True; is_var_pat _ = False
         is_con_pat EmbPatCon{} = True; is_con_pat _ = False
+        is_indexed_pat (EmbPatCon dc _ _ _ _) | (_, _, specs, _, _, _) <- dataConFullSig dc = not (null specs)
+        is_indexed_pat _ = False
+
+    -- The field types of a constructor in a column of type T tc_args. For a
+    -- constructor with an equality specification, unify the equalities with
+    -- all variables flexible.
+    -- See Note [Large eliminations over indexed constructors].
+    embConFieldTypes :: DataCon -> [Type] -> Maybe [Type]
+    embConFieldTypes dc tc_args
+      | isVanillaDataCon dc && dataConUserTyVars dc == dataConUnivTyVars dc
+      = map snd <$> dataConSourceTelescope dc tc_args
+      | indexedSourceDataCon dc
+      , (_, theta, arg_tys) <- dataConInstSig dc tc_args
+      = do subst <- uncurry (tcUnifyTys alwaysBindTv) (unzip (map getEqPredTys theta))
+           pure (substTys subst arg_tys)
+      | otherwise = Nothing
 
     checkDom ty resolved = do
       let (telescope, tau) = splitForAllForAllTyBinders ty
@@ -6974,23 +7131,42 @@ certifyEmbSpec strict final_exports env lookup_callee emb_callees (EmbSpec fun a
                          -- A field kind can mention an earlier retained field.
                          Just teles -> forM_ teles $ \tele ->
                            guard (all (caseKind (args ++ [TermVarTy b | (Just b, _) <- tele]) . snd) tele)
-                         Nothing -> do
-                           guard (strictlyPositiveTyCon tc)
-                           forM_ (tyConDataCons tc) $ \con -> do
-                             guard (isVanillaDataCon con && dataConUserTyVars con == dataConUnivTyVars con)
-                             openDataConFieldTypes con args >>= guard . all (caseKind args)
+                         Nothing -> vanillaDom tc args <|> indexedDom tc args
                      pure (tc, map inst_body args)
             pure (mkTyConApp tc iargs, iargs)
-      let has_nested = any (\(EmbClause _ p _ _) -> case p of { EmbPatCon _ _ subs -> any (\case EmbPatCon{} -> True; _ -> False) subs; _ -> False }) clauses
+      let has_nested = any (\(EmbClause _ p _ _) -> case p of { EmbPatCon _ _ _ _ subs -> any (\case EmbPatCon{} -> True; _ -> False) subs; _ -> False }) clauses
       guard (not strict || not has_nested)
       guard (checkExhaustiveEmbMatrix [inst_dom] [[p] | EmbClause _ p _ _ <- clauses])
       pure (tv_flags, inst_args, inst_dom, map inst_body carried, res_kind, resolved)
 
+    -- A polymorphic domain T args with vanilla constructors.
+    vanillaDom tc args = do
+      guard (strictlyPositiveTyCon tc)
+      forM_ (tyConDataCons tc) $ \con -> do
+        guard (isVanillaDataCon con && dataConUserTyVars con == dataConUnivTyVars con)
+        openDataConFieldTypes con args >>= guard . all (caseKind args)
+
+    -- A polymorphic domain T args with a constructor that has an equality
+    -- specification. See Note [Large eliminations over indexed constructors].
+    indexedDom tc args =
+      forM_ (tyConDataCons tc) $ \con -> do
+        (exs, fields) <-
+          if isVanillaDataCon con && dataConUserTyVars con == dataConUnivTyVars con
+            then ([],) <$> openDataConFieldTypes con args
+            else do
+              guard (indexedSourceDataCon con)
+              let (exs, _, fields) = dataConInstSig con args
+              pure (exs, fields)
+        guard (all (\f -> tcIsLiftedTypeKind (typeKind f) && isTauTy f && isTyFamFree f &&
+                          caseKind (args ++ mkTyVarTys exs) f &&
+                          strictlyPositiveRetainedField (unitNameSet (tyConName tc)) emptyVarSet f)
+                   fields)
+
     buildEmbClause placeholder_fam res_kind body_tvs _ _ dom carried_tys owner_name resolved_callees
-                   (EmbClause loc c_pat carried emb_rhs) = do
+                   row_subst row_tvs (EmbClause loc c_pat carried emb_rhs) = do
       c_tys <- liftZonkM (traverse (traverse (zonkTcType . varType)) carried)
-      qvars <- forM body_tvs $ \sk -> flip mkTyVar (tyVarKind sk) <$> newSysName (nameOccName (varName sk))
-      let inst = substTyWith body_tvs (mkTyVarTys qvars)
+      let inst = substTy row_subst
+          fam_args = map inst (mkTyVarTys body_tvs)
           allocVar mb_v k = flip mkTyVar k <$> newSysName (maybe (mkTyVarOcc "_") (setOccNameSpace tvName . nameOccName . varName) mb_v)
           -- The first argument maps the source Ids that the pattern binds
           -- to the left to their table types.
@@ -7003,24 +7179,37 @@ certifyEmbSpec strict final_exports env lookup_callee emb_callees (EmbSpec fun a
               else do
                 tv <- allocVar mb_v exp_ty
                 pure (Just (mkTyVarTy tv, [(mb_v, tv)]))
-          elabEmbPat src exp_ty (EmbPatCon dc pat_args sub_pats) = do
+          elabEmbPat src exp_ty (EmbPatCon dc pat_args pat_exs _ sub_pats) = do
             z_args <- liftZonkM (zonkTcTypes pat_args)
             case splitTyConApp_maybe exp_ty of
               Just (exp_tc, exp_tc_args)
                 | dataConTyCon dc == exp_tc
-                , isVanillaDataCon dc && dataConUserTyVars dc == dataConUnivTyVars dc
                 , eqTypes (map inst z_args) exp_tc_args
-                , Just fields <- dataConSourceTelescope dc exp_tc_args
+                , Just (user_args, fields) <- conFields dc exp_tc_args (map (inst . mkTyVarTy) pat_exs)
                 , length sub_pats == length fields -> do
                     mb_subs <- elabFields src [] (zip fields sub_pats)
                     pure $ do
                       (sub_lhs_tys, sub_scopes) <- unzip <$> mb_subs
-                      let value_args = exp_tc_args ++ sub_lhs_tys
+                      let value_args = user_args ++ sub_lhs_tys
                       kind <- appliedKind (tyConKind (promoteDataCon dc))
                                           (promotedDataConMatchabilityArgs dc ++ value_args)
                       guard (kind `eqType` exp_ty)
                       pure (mkPromotedDataConApp dc value_args, concat sub_scopes)
               _ -> pure Nothing
+          -- The type arguments of the promoted constructor and the source
+          -- fields. A constructor with an equality specification takes its
+          -- user type variables. See Note [Large eliminations over indexed
+          -- constructors].
+          conFields dc tc_args ex_tys
+            | isVanillaDataCon dc && dataConUserTyVars dc == dataConUnivTyVars dc
+            = (tc_args,) <$> dataConSourceTelescope dc tc_args
+            | indexedSourceDataCon dc
+            , (_, exs, _, _, _, _) <- dataConFullSig dc
+            , equalLength exs ex_tys
+            , let sigma = zipTvSubst (dataConUnivTyVars dc ++ exs) (tc_args ++ ex_tys)
+            = Just ( map (substTyVar sigma) (dataConUserTyVars dc)
+                   , [ (Nothing, substTy sigma (scaledThing t)) | t <- dataConOrigArgTys dc ] )
+            | otherwise = Nothing
           -- Elaborate the fields from left to right. Replace each earlier
           -- retained binder by its elaborated type in the later field types.
           elabFields _ _ [] = pure (Just [])
@@ -7045,8 +7234,8 @@ certifyEmbSpec strict final_exports env lookup_callee emb_callees (EmbSpec fun a
             else do
               carried_tvs <- zipWithM allocVar carried (map inst carried_tys)
               let carried_scope = zip carried carried_tvs
-                  patterns = mkTyVarTys qvars ++ placeAt lhs_con (mkTyVarTys carried_tvs)
-                  binders = qvars ++ field_tvs ++ carried_tvs
+                  patterns = fam_args ++ placeAt lhs_con (mkTyVarTys carried_tvs)
+                  binders = scopedSort (row_tvs ++ field_tvs ++ carried_tvs)
               case emb_rhs of
                 EmbAbsurdRhs v -> pure $ do
                   tv <- lookup (Just v) (fields_scope ++ carried_scope)
@@ -7056,10 +7245,10 @@ certifyEmbSpec strict final_exports env lookup_callee emb_callees (EmbSpec fun a
                   zonked_rhs <- zonk_emb_rhs emb_rhs
                   pure $ do
                     guard (all isTyFamFree patterns && clean_emb_rhs zonked_rhs)
-                    _ <- rewriteEmb placeholder_fam qvars binders inst (inst dom) (mkTyVarTys qvars) fields_scope carried_scope zonked_rhs
+                    _ <- rewriteEmb placeholder_fam row_subst binders inst (inst dom) fam_args fields_scope carried_scope zonked_rhs
                     pure $ Just $ \fam ->
                       let rhs_t = fromMaybe (panic "certifyEmbSpec") $
-                                    rewriteEmb fam qvars binders inst (inst dom) (mkTyVarTys qvars) fields_scope carried_scope zonked_rhs
+                                    rewriteEmb fam row_subst binders inst (inst dom) fam_args fields_scope carried_scope zonked_rhs
                       in mkCoAxBranch binders [] [] patterns rhs_t (map (const Nominal) binders) loc
       where
         -- The kind of a source variable, with each field Id that the pattern
@@ -7116,7 +7305,7 @@ certifyEmbSpec strict final_exports env lookup_callee emb_callees (EmbSpec fun a
           Just (FTF_T_T, _, _, dom_k, cod_k) -> typeKind a `eqType` dom_k && check_app_kinds cod_k as
           _ -> False
 
-        rewriteEmb fam qvars binders inst inst_dom fam_args fields_scope carried_scope root_rhs = do
+        rewriteEmb fam row_subst binders inst inst_dom fam_args fields_scope carried_scope root_rhs = do
           let all_scope = fields_scope ++ carried_scope
               field_set = mkUniqSet (map snd fields_scope); bndr_set = mkVarSet binders
               is_self t = nameModule_maybe (tyConName t) == nameModule_maybe owner_name &&
@@ -7146,13 +7335,15 @@ certifyEmbSpec strict final_exports env lookup_callee emb_callees (EmbSpec fun a
                 let base_app = mkTyConApp fam (fam_args ++ v_args)
                 guard (check_app_kinds (typeKind base_app) extra_args)
                 pure (mkAppTys base_app extra_args)
+              -- The row substitution maps each skolem to its type in the row
+              -- and each given to a reflexive coercion.
+              -- See Note [Large eliminations over indexed constructors].
               map_with extra_sk =
-                let sk_map = extra_sk ++ zip body_tvs qvars
-                    (map_ty, _, _, _) = mapTyCo TyCoMapper
-                      { tcm_tyvar = \tv -> pure (mkTyVarTy (fromMaybe tv (lookup tv sk_map)))
+                let (map_ty, _, _, _) = mapTyCo TyCoMapper
+                      { tcm_tyvar = \tv -> pure (maybe (substTyVar row_subst tv) mkTyVarTy (lookup tv extra_sk))
                       , tcm_termvar = \v -> lookup (Just v) all_scope >>= \tv -> mkTyVarTy tv <$ guard (scopedKind inst fields_scope v `eqType` tyVarKind tv)
-                      , tcm_termbinder = \_ _ -> Nothing, tcm_covar = \_ -> Nothing, tcm_hole = \_ -> Nothing
-                      , tcm_tycobinder = \tv _ k -> guard (tv `notElem` body_tvs) *> k tv
+                      , tcm_termbinder = \_ _ -> Nothing, tcm_covar = lookupCoVar row_subst, tcm_hole = \_ -> Nothing
+                      , tcm_tycobinder = \tv _ k -> guard (not (tv `elemVarEnv` getTvSubstEnv row_subst)) *> k tv
                       , tcm_tcapp_ty = \_ tc mapped ->
                           if is_self tc then check_self_args mapped
                           else case resolve_callee tc of
