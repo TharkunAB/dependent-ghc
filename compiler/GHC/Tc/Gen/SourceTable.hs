@@ -6991,10 +6991,14 @@ expandEmbRows envs dom = go []
           Just (col_ty, rebuild) | strictExpandable col_ty -> expand col_ty rebuild
           _ -> pure Nothing
       | otherwise =
-      case asum [ expansionPath earlier e_rhs pat rhs >>= \path -> expandAt dom path pat
-                | EmbClause _ _ earlier _ e_rhs <- reverse done ] of
-        Nothing -> go (clause : done) rest
-        Just (col_ty, rebuild) -> expand col_ty rebuild
+      case [ path | EmbClause _ _ earlier _ e_rhs <- reverse done
+                  , Just path <- [expansionPath earlier e_rhs pat rhs] ] of
+        [] -> go (clause : done) rest
+        -- The row must get a constructor at the path. If it cannot, the
+        -- table declines.
+        path : _ -> case expandAt dom path pat of
+          Just (col_ty, rebuild) -> expand col_ty rebuild
+          Nothing -> pure Nothing
       where
         expand col_ty rebuild = do
           mb_pats <- conPatterns col_ty
@@ -7095,10 +7099,12 @@ expandEmbRows envs dom = go []
           -> Just path
         _ -> Nothing
 
+    -- True also for a type that is not a known datatype, so that an unknown
+    -- type makes the row expand, or the table decline.
     hasStrictConstructor ty = case caseDatatypeFam envs ty of
       Just (tc, args) -> or [ any isBanged (dataConImplBangs dc)
                             | dc <- tyConDataCons tc, not (embConCannotMatch args dc) ]
-      Nothing -> False
+      Nothing -> True
 
     onePath paths = and (zipWith isPrefixOf paths (drop 1 paths))
 
