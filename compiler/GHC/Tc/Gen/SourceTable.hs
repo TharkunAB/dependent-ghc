@@ -7004,20 +7004,28 @@ expandEmbRows envs dom = go []
               -> go done ([EmbClause loc evs (rebuild p) carried rhs | p <- pats] ++ rest)
             _ -> pure Nothing
 
-    -- The first position, from left to right, of a variable under a strict
-    -- field of a constructor pattern. Just Nothing when the fields of a
+    -- The first position, from left to right, of a variable that the term
+    -- match forces: a variable under a strict field, or under a newtype
+    -- constructor at a forced position. Just Nothing when the fields of a
     -- constructor with a strict field do not line up with its bangs.
     strictVarPath :: [Int] -> EmbPat -> Maybe (Maybe [Int])
-    strictVarPath path (EmbPatAs _ q) = strictVarPath path q
-    strictVarPath _ (EmbPatVar _) = Nothing
-    strictVarPath path (EmbPatCon dc _ _ _ subs)
+    strictVarPath = forcedVarPath False
+
+    forcedVarPath :: Bool -> [Int] -> EmbPat -> Maybe (Maybe [Int])
+    forcedVarPath forced path (EmbPatAs _ q) = forcedVarPath forced path q
+    forcedVarPath _ _ (EmbPatVar _) = Nothing
+    forcedVarPath forced path (EmbPatCon dc _ _ _ subs)
       | any isBanged bangs, not (equalLength bangs subs) = Just Nothing
       | otherwise =
           asum [ case stripEmbAs sub of
-                   EmbPatVar _ | isBanged bang -> Just (Just (reverse (i : path)))
-                   _ -> strictVarPath (i : path) sub
-               | (i, bang, sub) <- zip3 [0 ..] bangs subs ]
-      where bangs = dataConImplBangs dc
+                   EmbPatVar _ | strict -> Just (Just (reverse (i : path)))
+                   _ -> forcedVarPath strict (i : path) sub
+               | (i, strict, sub) <- zip3 [0 ..] stricts subs ]
+      where
+        bangs = dataConImplBangs dc
+        -- A newtype has no box. Forcing it forces its field.
+        stricts | isNewTyCon (dataConTyCon dc) = map (const forced) subs
+                | otherwise                    = map isBanged bangs
 
     -- A strict field can be expanded when its type is a datatype whose
     -- constructors have only lifted fields, and that does not reach itself
@@ -7037,7 +7045,8 @@ expandEmbRows envs dom = go []
             or [ strictCycle (extendNameSet seen (tyConName tc)) (scaledThing f)
                | dc <- tyConDataCons tc
                , Just fs <- [dataConInstOrigArgTys_maybe dc args]
-               , (bang, f) <- zip (dataConImplBangs dc) fs, isBanged bang ]
+               , (bang, f) <- zip (dataConImplBangs dc) fs
+               , isBanged bang || isNewTyCon tc ]
       Nothing -> False
 
     -- The position, as field indices from the root, where the later pattern
@@ -7050,9 +7059,10 @@ expandEmbRows envs dom = go []
     -- with a variable at pos: q has a fixed index at an open position, two
     -- open positions of q are not on one path from the root (the family can
     -- find the call apart from q at the second one), the right-hand sides
-    -- can be equal (the family then lets p fire past q), or a constructor of
-    -- the column type has a strict field (the term match of q evaluates that
-    -- field, see Note [Strict fields in source tables]).
+    -- can be equal (the family then lets p fire past q), or at pos or below
+    -- it q has a constructor whose column type has a constructor with a
+    -- strict field (the term match of q evaluates that value and so its
+    -- strict fields, see Note [Strict fields in source tables]).
     expansionPath :: EmbPat -> EmbRhs -> EmbPat -> EmbRhs -> Maybe [Int]
     expansionPath q q_rhs p p_rhs =
       case [ pos | pos@(_, _, status) <- conPositions [] q (Just p), status /= PosSame ] of
@@ -7060,7 +7070,8 @@ expandEmbRows envs dom = go []
           | or [ indexed | (_, indexed, _) <- open ]
             || not (onePath [ pth | (pth, _, _) <- open ])
             || not (rhsApart q_rhs p_rhs)
-            || maybe False (hasStrictConstructor . fst) (expandAt dom path p)
+            || or [ maybe True hasStrictConstructor (typeAt dom pth q)
+                  | (pth, _, _) <- conPositions [] q Nothing, path `isPrefixOf` pth ]
           -> Just path
         _ -> Nothing
 
@@ -7101,6 +7112,18 @@ expandEmbRows envs dom = go []
           (_, _, specs, _, _, _) = dataConFullSig dq
       in (reverse path, not (null specs), status)
            : concat [ conPositions (i : path) qs ps | (i, qs, ps) <- zip3 [0 ..] qsubs psubs ]
+
+    -- The column type at a position of a pattern.
+    typeAt :: Type -> [Int] -> EmbPat -> Maybe Type
+    typeAt ty [] _ = Just ty
+    typeAt ty path (EmbPatAs _ p') = typeAt ty path p'
+    typeAt ty (i : is) (EmbPatCon dp _ exs _ psubs)
+      | Just (_, tc_args) <- dataFamInstApp envs ty <|> splitTyConApp_maybe ty
+      , Just (_, fields) <- embConFields dp tc_args (mkTyVarTys exs)
+      , (_, field_ty) : _ <- drop i fields
+      , p_i : _ <- drop i psubs
+      = typeAt field_ty is p_i
+    typeAt _ _ _ = Nothing
 
     -- The column type at the position, and a function that puts a pattern
     -- there. The pattern has a variable at the position.
@@ -7266,12 +7289,34 @@ the family finds MkSB b apart from NoSB and fires the second row. So
 'expansionPath' expands a later row at a position where an earlier row has
 a constructor, when a constructor of the column type has a strict field.
 sb gets the rows for NoSB, MkSB 'True and MkSB 'False, and sb (MkSB b) is
-stuck.
+stuck. The earlier row also evaluates the values at its deeper constructor
+positions. For
+
+  data D2 = MkD2 SB
+
+  k :: D2 -> Type
+  k (MkD2 NoSB) = Int
+  k _           = Bool
+
+the term call k (MkD2 (MkSB b)) evaluates the field of MkD2 to compare it
+with NoSB, and so b. Thus 'expansionPath' checks each constructor position
+of the earlier row at or below the variable of the later row.
+
+A newtype has no box. A term match that forces a newtype value forces its
+field. So for
+
+  newtype N = MkN Bool
+  data SB = MkSB !N
+
+the variable in MkSB (MkN _) is forced, and the expansion gives
+MkSB (MkN 'True) and MkSB (MkN 'False). A newtype constructor at a lazy
+position forces nothing.
 
 The table declines when it cannot list the values of the field type: a
 type variable, a function type or Type. It also declines when a constructor
 of the field type has an unlifted field, as I# in Int, and when the field
-type reaches itself through strict fields, as in data SN = SZ | SS !SN.
+type reaches itself through strict fields or newtype fields, as in
+data SN = SZ | SS !SN.
 The term match then evaluates the whole spine of the field, so the rows
 would not end. An unpacked field changes the representation of the
 constructor, so the tables refuse it ('indexedSourceDataCon'), as closed

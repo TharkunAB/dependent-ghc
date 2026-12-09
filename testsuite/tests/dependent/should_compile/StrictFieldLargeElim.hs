@@ -65,3 +65,27 @@ pSBE = Refl
 
 pNoSBE :: sbe NoSB :~: Int
 pNoSBE = Refl
+
+newtype N = MkN Bool
+
+data SN = MkSN !N | NoSN
+
+-- The newtype field is forced. A closed call still reduces.
+sn :: SN -> Type
+sn NoSN = Int
+sn _ = Bool
+
+pSN :: sn (MkSN (MkN True)) :~: Bool
+pSN = Refl
+
+data D2 = MkD2 SB
+
+-- The first row forces the strict field of MkSB below MkD2. A closed call
+-- still reduces.
+d2 :: D2 -> Type
+d2 (MkD2 NoSB) = Int
+d2 _ = Bool
+
+pD2 :: d2 (MkD2 (MkSB False)) :~: Bool
+pD2 = Refl
+
