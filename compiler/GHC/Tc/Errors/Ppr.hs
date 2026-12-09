@@ -2439,6 +2439,11 @@ instance Diagnostic TcRnMessage where
         text "Logical arrows require immediate type errors, unbound variable errors, and typed hole errors."
       LogicalArrowSoundness failure ->
         pprLogicalSoundnessFailure failure
+      LogicalArrowKindShape ->
+        text "A logical arrow kind requires a closed structural argument kind, a closed structural result kind or Type, multiplicity Many and unmatchable matching."
+      LogicalArrowKindArgument arg ->
+        hang (text "At a logical arrow kind, the argument must be a finite constructor index or a logical variable:")
+          2 (ppr arg)
 
     TcRnReflectEq problem -> mkSimpleDecorated $ case problem of
       ReflectEqExtension -> text "reflectEq requires LogicalTypes."

@@ -434,7 +434,7 @@ mkIfaceTyConKind :: IfaceMatchability -> [IfaceTyConBinder] -> IfaceKind -> Ifac
 mkIfaceTyConKind ma bndrs res_kind = foldr mk res_kind bndrs
   where
     mk :: IfaceTyConBinder -> IfaceKind -> IfaceKind
-    mk (Bndr tv AnonTCB)        k = IfaceFunTy FTF_T_T ma many_ty (ifaceBndrType tv) k
+    mk (Bndr tv (AnonTCBWith af)) k = IfaceFunTy af ma many_ty (ifaceBndrType tv) k
     mk (Bndr tv (NamedTCB vis)) k = IfaceForAllTy ma (Bndr tv (IfaceForAllTyFlag vis)) k
 
 ifaceForAllSpecToBndrs :: [IfaceForAllSpecBndr] -> [IfaceForAllBndr]

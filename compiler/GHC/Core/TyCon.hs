@@ -1,3 +1,5 @@
+{-# LANGUAGE PatternSynonyms #-}
+
 {-
 (c) The University of Glasgow 2006
 (c) The GRASP/AQUA Project, Glasgow University, 1992-1998
@@ -16,7 +18,8 @@ module GHC.Core.TyCon(
         PromDataConInfo(..), TyConFlavour(..),
 
         -- * TyConBinder
-        TyConBinder, TyConBndrVis(..),
+        TyConBinder, TyConBndrVis(NamedTCB, AnonTCBWith, AnonTCB),
+        mkLogicalAnonTyConBinder,
         mkNamedTyConBinder, mkNamedTyConBinders,
         mkRequiredTyConBinder,
         mkAnonTyConBinder, mkAnonTyConBinders,
@@ -487,11 +490,23 @@ type TyConBinder     = VarBndr TyVar   TyConBndrVis
 
 data TyConBndrVis
   = NamedTCB ForAllTyFlag  -- ^ A named, forall-bound variable (invisible or not)
-  | AnonTCB                -- ^ an ordinary, visible type argument
+  | AnonTCBWith !FunTyFlag
+    -- ^ A visible type argument. The flag is the arrow of the binder in
+    -- the kind: 'FTF_T_T', or 'FTF_Logical' for a logical arrow kind.
+    -- See Note [Logical arrow kinds] in GHC.Tc.Gen.HsType.
+
+-- | An ordinary, visible type argument. As a pattern it also matches a
+-- logical binder: both are anonymous and visible.
+pattern AnonTCB :: TyConBndrVis
+pattern AnonTCB <- AnonTCBWith _
+  where AnonTCB = AnonTCBWith FTF_T_T
+
+{-# COMPLETE NamedTCB, AnonTCB #-}
 
 instance Outputable TyConBndrVis where
-  ppr (NamedTCB flag) = ppr flag
-  ppr AnonTCB         = text "AnonTCB"
+  ppr (NamedTCB flag)            = ppr flag
+  ppr (AnonTCBWith FTF_Logical)  = text "AnonTCB %L"
+  ppr AnonTCB                    = text "AnonTCB"
 
 mkAnonTyConBinder :: TyVar -> TyConBinder
 -- Make a visible anonymous TyCon binder
@@ -500,6 +515,12 @@ mkAnonTyConBinder tv = assert (isTyVar tv) $
 
 mkAnonTyConBinders :: [TyVar] -> [TyConBinder]
 mkAnonTyConBinders tvs = map mkAnonTyConBinder tvs
+
+-- | Make a visible anonymous binder at a logical arrow.
+-- See Note [Logical arrow kinds] in GHC.Tc.Gen.HsType.
+mkLogicalAnonTyConBinder :: TyVar -> TyConBinder
+mkLogicalAnonTyConBinder tv = assert (isTyVar tv) $
+                              Bndr tv (AnonTCBWith FTF_Logical)
 
 mkNamedTyConBinder :: ForAllTyFlag -> TyVar -> TyConBinder
 -- The odd argument order supports currying
@@ -573,7 +594,7 @@ mkTyConKindWithMatchability ma bndrs res_kind = foldr mk res_kind bndrs
   where
     mk :: TyConBinder -> Kind -> Kind
     mk (Bndr tv (NamedTCB vis)) k = mkForAllTy ma (Bndr tv vis) k
-    mk (Bndr tv AnonTCB)        k = mkNakedFunTy ma FTF_T_T (varType tv) k
+    mk (Bndr tv (AnonTCBWith af)) k = mkNakedFunTy ma af (varType tv) k
     -- mkNakedFunTy: see Note [Naked FunTy] in GHC.Builtin.WiredIn.Types
 
 -- | Matchability of the anonymous binders in a declaration's argument prefix.
@@ -770,17 +791,19 @@ instance OutputableBndr tv => Outputable (VarBndr tv TyConBndrVis) where
   ppr (Bndr v bi) = ppr bi <+> parens (pprBndr LetBind v)
 
 instance Binary TyConBndrVis where
+  put_ bh (AnonTCBWith FTF_Logical) = do { putByte bh 2 }
   put_ bh AnonTCB        = do { putByte bh 0 }
   put_ bh (NamedTCB vis) = do { putByte bh 1; put_ bh vis }
 
   get bh = do { h <- getByte bh
               ; case h of
                   0 -> return AnonTCB
+                  2 -> return (AnonTCBWith FTF_Logical)
                   _ -> do { vis <- get bh; return (NamedTCB vis) } }
 
 instance NFData TyConBndrVis where
-  rnf AnonTCB        = ()
-  rnf (NamedTCB vis) = rnf vis
+  rnf (AnonTCBWith af) = rnf af
+  rnf (NamedTCB vis)   = rnf vis
 
 
 

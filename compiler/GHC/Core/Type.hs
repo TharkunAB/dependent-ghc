@@ -1544,7 +1544,7 @@ tyConBindersPiTyBinders :: [TyConBinder] -> [PiTyBinder]
 tyConBindersPiTyBinders = map to_tyb
   where
     to_tyb (Bndr tv (NamedTCB vis)) = Named (Bndr tv vis)
-    to_tyb (Bndr tv AnonTCB)        = Anon (tymult (varType tv)) FTF_T_T
+    to_tyb (Bndr tv (AnonTCBWith af)) = Anon (tymult (varType tv)) af
 
 -- | Select the concrete default of a newly introduced source forall.
 defaultForAllMatchability :: TypeOrKind -> Matchability
