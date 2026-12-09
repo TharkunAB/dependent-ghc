@@ -692,6 +692,8 @@ termination.
   top-level function `f` makes GHC publish the equations of `f` without the
   size-change check. Reduction in types then relies on `-freduction-depth`. A
   false assertion stops with a reduction stack overflow, and GHC does not hang.
+  A closed call of the function runs in the interpreter, which has no limit
+  (T4).
   All other checks of the certifier still apply. For a mutual group, every
   member needs the pragma.
 - **Soundness:** consistency does not depend on termination. The rows of a
@@ -758,6 +760,31 @@ children. The check rejects partial families and cycles.
 [Tree definitions](../../testsuite/tests/ghc-api/nat_induction/InductionTree.hs) ·
 [Size theorem](../../testsuite/tests/ghc-api/nat_induction/TreeMirrorSize.hs) ·
 [Core Lint rules](../../compiler/GHC/Core/Lint/Induction.hs)
+
+### T4. A closed call that runs for a long time
+
+- **Sources:** GHC Proposal #378 has no termination requirement for a term in
+  a type. A Template Haskell splice runs without a time limit. The limit of the
+  thesis (section 4.4.7) counts reduction steps, so it does not depend on the
+  machine.
+- **Resolution:** GHC runs a closed call in a type in the interpreter until the
+  call returns. There is no time limit. After 10 seconds, GHC prints a notice
+  through the logger and continues. A call that does not terminate runs until
+  the user interrupts GHC. An interrupt, heap exhaustion, or a killed thread
+  stops the compilation. A call that raises an exception fails, and GHC uses
+  the fallback of the call.
+- **Reason:** a time limit made the result depend on the machine load. A call
+  that took 5 seconds on an idle machine reached the earlier 10-second limit
+  in a parallel build. GHC then used the equations of the function, and the
+  solver used more than 30 GB where the interpreter used less than 1 GB. The
+  notice is not a warning, because `-Werror` would make the result depend on
+  the load again. `-v0` removes the notice.
+- **Status:** implemented. See Note [No time limit for closed calls] in
+  `GHC.Tc.Gen.ClosedEval`. Test `ClosedCallNoTimeLimit`.
+  - Scope for improvement: a closed call that fails for another reason (an
+    exception, or a result that is not a supported value) still falls back to
+    the family application. The reduction of a large call by its equations can
+    then use much memory.
 
 ## R. Runtime reflection
 

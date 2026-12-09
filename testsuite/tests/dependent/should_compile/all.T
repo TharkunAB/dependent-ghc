@@ -1225,3 +1225,4 @@ test('DataFamLocalStandaloneDeriving', normal, compile, ['-dcore-lint'])
 test('DataFamLocalImportedValue',
      [extra_files(['DataFamLocalImportedValueLib.hs'])],
      multimod_compile, ['DataFamLocalImportedValue', '-v0 -dcore-lint'])
+test('ClosedCallNoTimeLimit', extra_hc_opts('-v0'), compile, [''])

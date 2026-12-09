@@ -13,7 +13,7 @@ module GHC.Runtime.Interpreter
   , abandonStmt
   , evalIO
   , evalString
-  , evalStringTimeout
+  , evalStringInterruptible
   , evalStringToIOString
   , mallocData
   , createBCOs
@@ -102,6 +102,8 @@ import GHC.Unit.Env
 
 #if defined(HAVE_INTERNAL_INTERPRETER)
 import GHCi.Run
+import Control.DeepSeq (force)
+import Unsafe.Coerce (unsafeCoerce)
 #endif
 
 import Control.Concurrent
@@ -115,7 +117,6 @@ import qualified GHC.Exts.Heap as Heap
 import GHC.Stack.CCS (CostCentre,CostCentreStack)
 import System.Directory
 import System.Process
-import System.Timeout (timeout)
 import qualified GHC.InfoProv as InfoProv
 
 import GHC.Builtin.Modules( gHC_PRIM, gHC_PRIMOPWRAPPERS )
@@ -344,15 +345,31 @@ evalString interp fhv =
   liftIO $ withForeignRef fhv $ \fhv ->
     interpCmd interp (EvalString fhv) >>= fromEvalResult
 
--- | Execute an action of type @IO String@ with a wall-clock timeout in
--- microseconds. For an external interpreter, run the blocking IPC call on a
--- worker thread so the caller remains interruptible, and terminate and reset
--- the external interpreter process if the timeout expires or the caller is
--- interrupted.
-evalStringTimeout :: Int -> Interp -> ForeignHValue -> IO (Maybe String)
-evalStringTimeout micros interp fhv = case interpInstance interp of
+-- | Execute an action of type @IO String@ that the caller can interrupt.
+-- Return 'Left' with the message of a synchronous exception that the action
+-- raises, in the format of 'toSerializableException' for both interpreters.
+-- Throw every other exception: an asynchronous exception (an interrupt, heap
+-- exhaustion, a killed thread) or a failure of the external interpreter
+-- process.
+--
+-- For the internal interpreter, run the action directly: 'evalString' catches
+-- asynchronous exceptions too and returns them as ordinary failures. For an
+-- external interpreter, run the blocking IPC call on a worker thread so the
+-- caller remains interruptible, and terminate and reset the external
+-- interpreter process if the caller is interrupted.
+evalStringInterruptible :: Interp -> ForeignHValue -> IO (Either String String)
+evalStringInterruptible interp fhv = case interpInstance interp of
 #if defined(HAVE_INTERNAL_INTERPRETER)
-  InternalInterp -> timeout micros (evalString interp fhv)
+  InternalInterp -> do
+    action <- wormhole interp fhv
+    res <- Ex.try $ do
+      str <- unsafeCoerce action :: IO String
+      evaluate (force str)
+    case res of
+      Left ex
+        | Just (_ :: SomeAsyncException) <- fromException ex -> throwIO ex
+        | otherwise -> pure (Left (failureMessage (toSerializableException ex)))
+      Right str -> pure (Right str)
 #endif
   ExternalInterp ext ->
     withForeignRef fhv $ \ref -> do
@@ -365,14 +382,16 @@ evalStringTimeout micros interp fhv = case interpInstance interp of
         let cancel_worker = do
               abortExtInterp ext
               killThread tid
-        mb_res <- restore (timeout micros (takeMVar res_var))
-                    `Ex.onException` cancel_worker
-        case mb_res of
-          Nothing -> do
-            cancel_worker
-            pure Nothing
-          Just (Left (ex :: Ex.SomeException)) -> Ex.throwIO ex
-          Just (Right eval_res) -> Just <$> fromEvalResult eval_res
+        res <- restore (takeMVar res_var) `Ex.onException` cancel_worker
+        case res of
+          Left (ex :: Ex.SomeException) -> Ex.throwIO ex
+          Right (EvalSuccess str) -> pure (Right str)
+          Right (EvalException EUserInterrupt) -> throwIO UserInterrupt
+          Right (EvalException ex) -> pure (Left (failureMessage ex))
+  where
+    failureMessage (EOtherException msg) = msg
+    failureMessage (EExitCode code) = show code
+    failureMessage EUserInterrupt = show UserInterrupt
 
 -- | Forcefully terminate a running external interpreter process and reset its
 -- status to 'InterpPending' so a subsequent operation spawns a fresh process.

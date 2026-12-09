@@ -90,7 +90,7 @@ import GHC.Iface.Syntax
 import GHC.Linker.Loader (executableDependenciesAvailable)
 import GHC.Rename.Env (DeprecationWarnings(..), addUsedGREs)
 import GHC.Runtime.Context (extendInteractiveContextWithIds)
-import GHC.Runtime.Interpreter (Interp, evalStringTimeout)
+import GHC.Runtime.Interpreter (Interp, evalStringInterruptible)
 import GHC.Types.SafeHaskell (SafeHaskellMode(..), getSafeMode)
 import GHC.Unit.Home (isHomeModule)
 import GHC.Unit.Home.Graph (lookupHugByModule)
@@ -104,7 +104,7 @@ import GHC.Unit.Types (moduleUnitId)
 import GHC.Data.Maybe (MaybeErr(..))
 
 import GHC.Types.Error (errorsOrFatalWarningsFound, singleMessage)
-import GHC.Utils.Error (mkPlainMsgEnvelope)
+import GHC.Utils.Error (mkPlainMsgEnvelope, putMsg)
 import GHC.Types.Id
 import GHC.Types.Name
 import GHC.Types.Name.Env
@@ -122,11 +122,12 @@ import GHC.Data.Bag (Bag)
 import GHC.Data.FastString (fsLit)
 import qualified GHC.LanguageExtensions as LangExt
 
-import GHC.Utils.Exception (Exception(..), SomeAsyncException, fromException, throwIO)
-import GHC.Utils.Logger (getLogger)
+import GHC.Utils.Exception (Exception(..), bracket)
+import GHC.Utils.Logger (Logger, getLogger, logVerbAtLeast)
 import GHC.Utils.Misc (equalLength, lengthIs)
 import GHC.Utils.Outputable
 
+import Control.Concurrent (forkIO, killThread, threadDelay)
 import Control.Monad
 import qualified Control.Monad.Trans.Class as Trans
 import qualified Control.Monad.Trans.State.Strict as State
@@ -1085,13 +1086,10 @@ tcPrepareClosedResult name result_kind = do
           pure (value, local_links ++ links, plusUDFM local_pkgs packages)
         (value, links, packages) <- either (bad . displayException) pure compiled
         recordThNeededRuntimeDeps links packages
-        outcome <- tryAllM $ liftIO $ evalStringTimeout 10000000 interp value
-        rendered <- case outcome of
-          Left exn | Just async <- (fromException exn :: Maybe SomeAsyncException) ->
-            liftIO $ throwIO async
-          Left exn -> bad (displayException exn)
-          Right Nothing -> bad "Compile-time evaluation exceeded the time limit."
-          Right (Just out) -> pure out
+        -- See Note [No time limit for closed calls].
+        logger <- getLogger
+        rendered <- either bad pure =<<
+          liftIO (withSlowClosedCallNotice logger loc name (evalStringInterruptible interp value))
         platform <- targetPlatform <$> getDynFlags
         case decodeClosedCallResult platform shape rendered of
           Just ty | typeKind ty `tcEqType` result_kind -> do
@@ -1117,8 +1115,8 @@ tcPrepareClosedResult name result_kind = do
 Repeated ground closed-call applications (for example, evaluating 'fib 15'
 across multiple type signatures, constraints, or solver iterations within the
 same module) previously re-ran 'checkClosedCallRules', 'closedCallRenderer',
-'hscLoadSameModuleClosedBcos', 'hscCompileCoreExpr', 'evalString', and
-'decodeClosedCallResult' on every occurrence.
+'hscLoadSameModuleClosedBcos', 'hscCompileCoreExpr', 'evalStringInterruptible',
+and 'decodeClosedCallResult' on every occurrence.
 
 'scs_closed_eval_cache' in 'SourceCheckState' memoizes the decoded result
 type together with its rule-proof dependencies, reached names, and same-module
@@ -1128,8 +1126,8 @@ tcg_rules)@ and the call 'CoreExpr' via 'CoreMap'. Cache hits replay
 new call site without re-running rule traversal, rendering, compilation, or
 bytecode execution.
 
-Entries are inserted only after 'evalString' and 'decodeClosedCallResult' both
-succeed, so failing or timed-out evaluations are never cached and in-flight
+Entries are inserted only after 'evalStringInterruptible' and
+'decodeClosedCallResult' both succeed, so failing evaluations are never cached and in-flight
 evaluations remain cycle-safe. The cache lives in the per-module 'TcGblEnv'
 'TcRef', so it is freed when module typechecking finishes and never leaks
 across GHCi reloads.
@@ -1801,7 +1799,7 @@ application at the checked function type and evaluates it in the configured
 target interpreter.
 
 Use the built-in 'Show' instance for scalar types and 'returnIO' to construct
-an @IO String@ for 'evalString'. Resolve 'IO', 'returnIO', and 'Show' by their
+an @IO String@ for 'evalStringInterruptible'. Resolve 'IO', 'returnIO', and 'Show' by their
 defining modules so local rebinding cannot alter the wire format. Scalar lists
 use 'showList' from the scalar dictionary, preserving the @String@ fast path.
 Compound lists, 'Maybe', 'Either', pairs, and user algebraic datatypes share a
@@ -1813,6 +1811,57 @@ evaluated global names in 'scs_evaluated_uses' before simplification and
 record loaded linkables through 'recordThNeededRuntimeDeps' (see Note [Object
 File Dependencies] in "GHC.HsToCore.Usage").
 -}
+
+{- Note [No time limit for closed calls]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+A closed call in a type runs in the interpreter until it returns, as a
+Template Haskell splice does. GHC sets no time limit. A time limit makes the
+result depend on the machine load: a call that returns in 5 seconds on an
+idle machine can take more than 10 seconds when many modules compile in
+parallel. A failed evaluation of an imported source function keeps the
+family application, and the solver then reduces it with the equations of the
+family. For a large call, this reduction uses much more memory than the
+interpreter.
+
+GHC Proposal #378 does not require that a call in a type terminates. A call
+that does not terminate makes the compilation run until the user interrupts
+it, as a splice that does not terminate does.
+
+When a call is still running after 'slowClosedCallSeconds' seconds,
+'withSlowClosedCallNotice' prints a notice through the logger. The notice is
+not a diagnostic, because a warning flag and -Werror would make the result of
+a compilation depend on the machine load again. The flag -v0 removes the
+notice. Under --make, GHC prints the messages of a module after the messages
+of the modules before it, so the notice can come late.
+
+An evaluation that raises a synchronous exception, for example in a call of a
+partial function, fails, and the caller can use its fallback. An asynchronous
+exception (an interrupt, heap exhaustion, or a killed thread) stops the
+compilation: 'evalStringInterruptible' throws it again. So the fallback never
+runs after an interrupt. A failure of the external interpreter process also
+stops the compilation, as it does for a splice.
+-}
+
+-- | The run time of a closed call after which GHC prints a notice.
+-- See Note [No time limit for closed calls].
+slowClosedCallSeconds :: Int
+slowClosedCallSeconds = 10
+
+-- | Run a closed call in a type. Print a notice when the call is still running
+-- after 'slowClosedCallSeconds' seconds.
+-- See Note [No time limit for closed calls].
+withSlowClosedCallNotice :: Logger -> SrcSpan -> Name -> IO a -> IO a
+withSlowClosedCallNotice logger loc name run =
+  bracket (forkIO notice) killThread (const run)
+  where
+    notice = do
+      threadDelay (slowClosedCallSeconds * 1000000)
+      when (logVerbAtLeast logger 1) $ putMsg logger $
+        hang (ppr loc <> colon <+> text "GHC is still evaluating the call of"
+                <+> quotes (ppr name) <+> text "in a type after"
+                <+> int slowClosedCallSeconds <+> text "seconds.")
+           4 (text "The evaluation has no time limit."
+              <+> text "Interrupt GHC to stop a call that does not terminate.")
 
 -- | Check the outer call before entering a nested operand.
 tcPreflightClosedCall :: Name -> TcM ()
