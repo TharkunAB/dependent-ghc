@@ -983,6 +983,18 @@ decisions. Entry E3 there (syntactic unification) also has status Partial.
 - **`TypeData`:** `type data` types work with type `case` and erased `forall`,
   and are rejected as `foreach` domains (`GHC-83605`, test
   `DependentTypeDataForeachFail`).
+- **Matchability in the kind of a datatype:** A constructor signature fixes
+  an inferred matchability of the datatype kind when the matchability is the
+  modifier of a visible argument kind, as in
+  `type R :: forall {m :: Matchability}. (Bool %m -> Bool) -> Type`. This
+  also holds for a constructor with a `foreach` binder (test
+  `RetainedConMatchabilityKind`). In two other shapes, GHC instantiates the
+  matchability with `Unmatchable`, also for a constructor without `foreach`
+  (`GHC-25897`):
+  - a specified binder, `forall (m :: Matchability).`, that the result type
+    does not apply. Write `S @m op` in the result type;
+  - an arrow under a type constructor, as in
+    `forall {m :: Matchability}. Proxy (Bool %m -> Bool) -> Type`.
 - **Status:** Open (tests `Ghc2024DependentBaseline`,
   `Ghc2021DependentBaseline`, `DependentDeepSubsumptionRun`,
   `DependentImpredicativeRun`, `DependentImpredicativeHigherRankRun`,
@@ -991,4 +1003,5 @@ decisions. Entry E3 there (syntactic unification) also has status Partial.
   `DependentThReifyRetainedRecordO2`, `DependentBangPatternConCert`,
   `DependentLinearRetained`, `DependentUnboxedUnliftedExtLit`,
   `DependentSyntaxExtCert`, `DependentSafeOpenInfer`,
-  `DependentLinearForeachPprFail`, and the extension-interaction failure tests).
+  `DependentLinearForeachPprFail`, `RetainedConMatchabilityKind`, and the
+  extension-interaction failure tests).
