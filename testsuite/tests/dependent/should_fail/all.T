@@ -380,6 +380,7 @@ test('IndexedLargeElimKindFail', normal, compile_fail, ['-dcore-lint'])
 test('IndexedLargeElimSiblingFail', normal, compile_fail, ['-dcore-lint -Wno-inaccessible-code -Wno-overlapping-patterns'])
 test('IndexedLargeElimFixedFieldFail', normal, compile_fail, ['-dcore-lint'])
 test('StrictFieldLargeElimFail', normal, compile_fail, ['-dcore-lint'])
+test('IndexedLargeElimRetainedFail', normal, compile_fail, ['-dcore-lint'])
 test('IndexedLargeElimExpandLimit', normal, compile_fail, [''])
 test('IndexedLargeElimFam',
      [extra_files(['IndexedLargeElimFamLib.hs'])],

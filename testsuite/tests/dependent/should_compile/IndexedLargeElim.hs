@@ -33,3 +33,6 @@ pField = Refl
 
 pFieldOpen :: forall (x :: E TI) (y :: E TI). fixedField (Add x y) :~: Maybe (fixedField x)
 pFieldOpen = Refl
+
+pRetained :: forall (m :: Nat). retained (RKS m) :~: V m
+pRetained = Refl

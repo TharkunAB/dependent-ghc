@@ -561,9 +561,7 @@ decisions. Entry E3 there (syntactic unification) also has status Partial.
   - a function or a large elimination whose domain is a data family
     instance;
   - a large elimination in a `where` clause;
-  - a class method that returns `Type`;
-  - a large elimination over a constructor that has both a retained
-    (`foreach`) field and a fixed index.
+  - a class method that returns `Type`.
 - **Resolved shapes:** A large elimination over an indexed datatype
   reduces: a constructor with a fixed index (`IndexedLargeElimGadt`), an
   existential (`IndexedLargeElimExist`), a closed index or other
@@ -574,10 +572,13 @@ decisions. Entry E3 there (syntactic unification) also has status Partial.
   `type T :: forall k. k -> Type` (`IndexedLargeElimKind`), the fields
   of a constructor can share an index that one field fixes
   (`IndexedLargeElimSibling`), and a field type can fix an index, as
-  `Add :: E TI -> E TI -> E TI` (`IndexedLargeElimFixedField`). A call
-  on a rigid scrutinee stays stuck (`IndexedLargeElimGadtFail`,
-  `IndexedLargeElimCatchAllStuck`, `IndexedLargeElimKindFail`,
-  `IndexedLargeElimSiblingFail`, `IndexedLargeElimFixedFieldFail`). A
+  `Add :: E TI -> E TI -> E TI` (`IndexedLargeElimFixedField`). A
+  constructor can have a retained field and a fixed index, as
+  `RKS :: foreach (m :: Nat) -> RK (S m)`, and a row can match the value
+  of the field (`IndexedLargeElimRetained`). A call on a rigid scrutinee
+  stays stuck (`IndexedLargeElimGadtFail`, `IndexedLargeElimCatchAllStuck`,
+  `IndexedLargeElimKindFail`, `IndexedLargeElimSiblingFail`,
+  `IndexedLargeElimFixedFieldFail`, `IndexedLargeElimRetainedFail`). A
   large elimination can match a constructor with a strict field. The table
   forces the field, also when an earlier row matches the argument, so a call
   reduces only when the field is a constructor (`StrictFieldLargeElim`,

@@ -666,6 +666,7 @@ test('IndexedLargeElimKind', normal, compile, ['-dcore-lint'])
 test('IndexedLargeElimSibling', normal, compile, ['-dcore-lint -Wno-inaccessible-code -Wno-overlapping-patterns'])
 test('IndexedLargeElimFixedField', normal, compile, ['-dcore-lint'])
 test('StrictFieldLargeElim', normal, compile, ['-dcore-lint'])
+test('IndexedLargeElimRetained', normal, compile, ['-dcore-lint'])
 test('IndexedLargeElim',
      [extra_files(['IndexedLargeElimLib.hs'])],
      multimod_compile, ['IndexedLargeElim', '-v0 -O0 -dcore-lint'])

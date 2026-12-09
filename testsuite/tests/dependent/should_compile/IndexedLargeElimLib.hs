@@ -6,6 +6,7 @@ module IndexedLargeElimLib
   ( Nat (..), KA (..), V (..), RU (..)
   , fixed (..), big (..), bigV (..), uniformZ (..), g (..)
   , TK (..), kindFixed (..), W (..), sibling (..), Ty (..), E (..), fixedField (..)
+  , RK (..), retained (..)
   ) where
 
 import Data.Kind (Type)
@@ -79,3 +80,12 @@ fixedField :: forall (t :: Ty). E t -> Type
 fixedField Lit = Int
 fixedField (Add a _) = Maybe (fixedField a)
 fixedField Tru = Char
+
+-- A constructor with a retained field and a fixed index.
+data RK (n :: Nat) where
+  RKZ :: RK Z
+  RKS :: foreach (m :: Nat) -> RK (S m)
+
+retained :: forall (n :: Nat). RK n -> Type
+retained RKZ = Int
+retained (RKS m) = V m
