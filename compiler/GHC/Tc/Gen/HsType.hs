@@ -2527,13 +2527,30 @@ a fresh arrow modifier. The kind of Box can quantify that modifier.
 A locally bound existential has a different Name and keeps the usual
 checking rules.
 
-When applying Box, defer an inferred modifier if a supplied argument
-checks against an arrow kind whose modifier is that variable. Its kind
-can then constrain the same variable. Generalise it while inferring a
-datatype or a closed family. In the final constructor check, use the
-modifier in the already inferred kind, including for nested recursive
-fields. If the context supplies no constraint, keep the previous default.
-No new inference follows from the result of applying the callback.
+When applying Box, defer an inferred modifier if the kind of a supplied
+argument mentions that variable, as in Bool %m -> Bool or in
+Proxy (Bool %m -> Bool). The kind of the argument can then constrain the
+same variable. Generalise it while inferring a datatype or a closed
+family. In the final constructor check, use the modifier in the already
+inferred kind, including for nested recursive fields. If the context
+supplies no constraint, keep the previous default. No new inference
+follows from the result of applying the callback.
+
+Defer a specified modifier in the same way, as for S op with
+
+  type S :: forall (m :: Matchability). (Bool %m -> Bool) -> Type
+
+GHC registers the variable with the enclosing solver. If no argument fixes
+the variable, the solver uses the default of its level: U in a type, M in a
+kind. A family pattern and a type application keep their own paths for a
+specified modifier.
+
+The inference of a synonym kind or a family kind (mode_synonym_metadata)
+keeps the earlier rule: it defers only an inferred modifier that is the
+arrow of a supplied argument kind. That inference generalises a deferred
+modifier, so type SynT op = S op would get a new inferred binder, and a
+use of SynT would not instantiate it with the U of S. Tests:
+DatatypeKindMatchability and SynonymSpecifiedMatchability.
 
 Every constructor check solves its kinds with pushLevelAndSolveKindArrowsX,
 also for a constructor with a retained binder or a retained record field
@@ -7777,17 +7794,22 @@ tcInferTyApps_nosat index_level expected_kind mode0 orig_hs_ty fun orig_hs_args
                    Just (defaults, _) -> bind <$> fresh_kind_arrow KindLevel defaults
                    Nothing -> fresh }
           -- See Note [Inferred datatype callback arrows].
-          | Inferred <- flag
+          | let in_synonym = isJust (mode_synonym_metadata mode)
+          , case flag of
+              Inferred -> True
+              Specified -> isNothing (mode_holes mode) && not in_synonym
+              _ -> False
           , tyVarKind tv `tcEqType` matchabilityTy
           , Just (tc, _) <- tcSplitTyConApp_maybe fun
           , case tyConFlavour tc of
               DataTypeFlavour -> True
               NewtypeFlavour -> True
               _ -> False
-          , any (callback_arrow tv) (take supplied_args (visible_domains inner_ki))
-          = case mode_callback_arrow mode of
-              InferUnsignedFamilyArrows -> fresh
-              InferDatatypeArrows {} -> fresh
+          , any (if in_synonym then callback_arrow tv else uses_index tv)
+                (take supplied_args (visible_domains inner_ki))
+          = case (flag, mode_callback_arrow mode) of
+              (Inferred, InferUnsignedFamilyArrows) -> fresh
+              (Inferred, InferDatatypeArrows {}) -> fresh
               _ -> do { defaults <- tcl_kind_arrow_defaults <$> getLclEnv
                       ; case defaults of
                           Just (owner, _) ->
@@ -7947,12 +7969,13 @@ tcInferTyApps_nosat index_level expected_kind mode0 orig_hs_ty fun orig_hs_args
         supplied_args = length [() | HsValArg{} <- all_args]
 
         higher_order_use tv inner_ki =
-          any (isJust . tcSplitFunTy_maybe) (filter uses_index domains) &&
+          any (isJust . tcSplitFunTy_maybe) (filter (uses_index tv) domains) &&
           (maybe False (isJust . tcSplitFunTy_maybe) expected_kind ||
-           lengthAtLeast (filter uses_index (take supplied_args domains)) 2)
+           lengthAtLeast (filter (uses_index tv) (take supplied_args domains)) 2)
           where
             domains = visible_domains inner_ki
-            uses_index domain = tv `elemVarSet` tyCoVarsOfType domain
+
+        uses_index tv domain = tv `elemVarSet` tyCoVarsOfType domain
 
         default_binder =
           tcInstInvisibleTyBinder (matchabilityInstantiationMode mode) subst
