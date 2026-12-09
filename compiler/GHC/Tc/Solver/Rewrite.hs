@@ -816,7 +816,7 @@ ty_con_binders_pi_tys [] = []
 ty_con_binders_pi_tys (Bndr tv vis : bs) =
   let !b = case vis of
              NamedTCB f -> Named (Bndr tv f)
-             AnonTCB    -> Anon (tymult (varType tv)) FTF_T_T
+             AnonTCBWith af -> Anon (tymult (varType tv)) af
       !rest = ty_con_binders_pi_tys bs
   in (matchableDataConTy, b) : rest
 

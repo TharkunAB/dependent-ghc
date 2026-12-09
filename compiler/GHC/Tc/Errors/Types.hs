@@ -5642,6 +5642,8 @@ data LogicalArrowRestriction
   | LogicalArrowWrapper
   | LogicalArrowDeferredErrors
   | LogicalArrowSoundness !LogicalSoundnessFailure
+  | LogicalArrowKindShape
+  | LogicalArrowKindArgument !Type
 
 -- | The restriction that prevented erased logical forall checking.
 data ErasedLogicalProblem

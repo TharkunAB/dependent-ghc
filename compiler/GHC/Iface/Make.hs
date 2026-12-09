@@ -766,8 +766,8 @@ mkIface_ hsc_env
 
      tcb_has_logical (Bndr b vis) =
        (case vis of
-          NamedTCB flag -> forAllTermMode flag == LogicalMode
-          AnonTCB       -> False)
+          NamedTCB flag  -> forAllTermMode flag == LogicalMode
+          AnonTCBWith af -> funTyTermMode af == LogicalMode)
        || bndr_has_logical b
 
      fa_bndr_has_logical (Bndr b vis) =

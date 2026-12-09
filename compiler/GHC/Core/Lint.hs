@@ -1208,7 +1208,7 @@ lintCoreExpr e@(App _ _)
 
        ; runrw_pr <- lintApp (text "runRW# expression")
                                lintCoreForAllArg lint_rw_cont
-                               (Just id)
+                               (Just id) noLogicalTypeArg
                                (idType fun) [ty_arg1,ty_arg2,cont_arg] zeroUE
        ; lintCoreArgs runrw_pr rest }
 
@@ -1793,7 +1793,7 @@ subtype of the required type, as one would expect.
 -- e.g. f :: Int -> Bool -> Int would return `Int` as result type.
 lintCoreArgs  :: (Type, UsageEnv) -> [CoreExpr] -> LintM (Type, UsageEnv)
 lintCoreArgs (fun_ty, fun_ue) args
-  = lintApp (text "expression") lintCoreForAllArg lintValArg (Just id) fun_ty args fun_ue
+  = lintApp (text "expression") lintCoreForAllArg lintValArg (Just id) noLogicalTypeArg fun_ty args fun_ue
 
 lintCoreForAllArg :: TyCoVar -> CoreExpr -> LintM Type
 lintCoreForAllArg tv (Type arg_ty)
@@ -3083,8 +3083,13 @@ lint_tyco_app msg fun_kind arg_tys
   = do { _ <- lintApp msg (\_ ty   -> do { lintType ty; return ty })
                           (\ty _ _ -> do { lintType ty; return (typeKind ty,()) })
                           Nothing
+                          lintLogicalIndex
                           fun_kind arg_tys ()
        ; return () }
+
+-- | A term application has no type argument at a logical arrow.
+noLogicalTypeArg :: Kind -> CoreExpr -> LintM ()
+noLogicalTypeArg _ _ = failWithL (text "Expected a logical value argument")
 
 ----------------
 lintApp :: forall a acc. Outputable a =>
@@ -3092,6 +3097,7 @@ lintApp :: forall a acc. Outputable a =>
           -> (TyCoVar -> a -> LintM Type)             -- Lint the forall argument for substitution
           -> (a -> Mult -> acc -> LintM (Kind, acc))  -- Lint the thing and return its type
           -> Maybe (a -> CoreExpr)                  -- Runtime arguments only
+          -> (Kind -> a -> LintM ())                -- A type argument at a logical arrow
           -> Type
           -> [a]                          -- The arguments
           -> acc                          -- Used (only) for UsageEnv in /term/ applications
@@ -3112,7 +3118,7 @@ lintApp :: forall a acc. Outputable a =>
 {-# INLINE lintApp #-}    -- INLINE: very few call sites;
                           -- not recursive; specialised at its call sites
 
-lintApp msg lint_forall_arg lint_arrow_arg runtime_arg !orig_fun_ty all_args acc
+lintApp msg lint_forall_arg lint_arrow_arg runtime_arg lint_logical_ty_arg !orig_fun_ty all_args acc
     = do { !in_scope <- getInScope
          -- We need the in_scope set to satisfy the invariant in
          -- Note [The substitution invariant] in GHC.Core.TyCo.Subst
@@ -3173,7 +3179,8 @@ lintApp msg lint_forall_arg lint_arrow_arg runtime_arg !orig_fun_ty all_args acc
                  = do { when (funTyTermMode af == LogicalMode) $
                           case runtime_arg of
                             Just operand -> lintLogicalArgument (operand arg)
-                            Nothing -> failWithL (text "Expected a logical value argument")
+                            -- See Note [Logical arrow kinds] in GHC.Tc.Gen.HsType.
+                            Nothing -> lint_logical_ty_arg (substTy subst exp_arg_ty) arg
                       ; (arg_ty, acc') <- lint_arrow_arg arg (substTy subst mult) acc
                       ; ensureEqTys (substTy subst exp_arg_ty) arg_ty $
                         lint_app_fail_msg msg orig_fun_ty all_args
@@ -3484,6 +3491,8 @@ lintCoercion co@(DepFunCo visL visR b domain body_co)
                 ; lintL (isNativeIndexDomainConversion source target)
                     (text "Unsupported retained domain conversion:" <+> ppr delta) }
        ; lintBinder LambdaBind b $
+         -- A logical binder is a logical value in the body, as in DepFunTy.
+         withLogicalIndexBinder (depFunTermMode visL) b $
          do { lintCoercion body_co
             ; lintL (depFunTermMode visL == varTermMode b)
                 (text "Retained coercion binder has a different termination mode:" <+> ppr b)
@@ -4248,7 +4257,9 @@ lint_branch ax_tc (CoAxBranch { cab_tvs = tvs, cab_cvs = cvs
       | ClosedTypeFamilyFlavour <- tyConFlavour ax_tc
       , isPrimFamilyPatBinder lhs_args rhs tv
       = lintType (varType tv) >> addInScopeTyCoVar tv inside
-      | otherwise = lintTyCoBndr tv inside
+      -- A pattern variable at a logical arrow stands for a logical index.
+      -- See Note [Logical arrow kinds] in GHC.Tc.Gen.HsType.
+      | otherwise = lintTyCoBndr tv (withLogicalIndexBinder (varTermMode tv) tv inside)
 
     lint_body = do { let lhs = mkTyConApp ax_tc lhs_args
                    ; lintType lhs

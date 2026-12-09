@@ -4036,6 +4036,8 @@ tc_pi_modifiers context mode mods = do
   case term_mode of
     Just (L loc LogicalMode) -> setSrcSpanA loc $ case (context, mode_tyki mode) of
       (FunctionArrow, TypeLevel) -> pure ()
+      -- See Note [Logical arrow kinds].
+      (FunctionArrow, KindLevel) -> pure ()
       (RetainedBinder, TypeLevel) -> pure ()
       (ErasedBinder True, _) -> pure ()
       (ErasedBinder False, _) -> failWithTc (TcRnErasedLogicalModifierUnavailable ErasedLogicalBinder)
@@ -4534,14 +4536,17 @@ tc_fun_type_x check type_level_ma mode mult ty1 ty2 exp_kind = case mode_tyki mo
                      ; pure (t1, t2) }
              else (,) <$> check ty1 liftedTypeKind
                       <*> check ty2 liftedTypeKind
-       ; (mult', explicit_ma, _) <- tc_arrow_modifiers FunctionArrow mode mult
-       ; ma <- case explicit_ma of
-                 Just ma -> pure ma
-                 Nothing | mode_declaration mode -> newFlexiTyVarTy matchabilityTy
-                         | otherwise -> pure matchableDataConTy
-       ; checkExpKind mode (HsFunTy noExtField mult ty1 ty2)
-                      (tcMkVisFunTy ma (fromMaybe manyDataConTy mult') ty1' ty2')
-                      liftedTypeKind exp_kind }
+       ; (mult', explicit_ma, term_mode) <- tc_arrow_modifiers FunctionArrow mode mult
+       ; let arg_mult = fromMaybe manyDataConTy mult'
+       ; arrow <- case term_mode of
+           Just (L loc LogicalMode) -> setSrcSpanA loc $
+             tcLogicalArrowKind ty1' ty2' arg_mult (fromMaybe unmatchableDataConTy explicit_ma)
+           _ -> do { ma <- case explicit_ma of
+                             Just ma -> pure ma
+                             Nothing | mode_declaration mode -> newFlexiTyVarTy matchabilityTy
+                                     | otherwise -> pure matchableDataConTy
+                   ; return (tcMkVisFunTy ma arg_mult ty1' ty2') }
+       ; checkExpKind mode (HsFunTy noExtField mult ty1 ty2) arrow liftedTypeKind exp_kind }
 
 -- | Check that a logical domain type satisfies strict positivity, has no
 -- TRUSTED datatype dependencies, and obeys Variant A predicative universe
@@ -4589,6 +4594,44 @@ tcLogicalArrow arg res mult ma = do
   deferred <- or <$> mapM goptM [Opt_DeferTypeErrors, Opt_DeferTypedHoles, Opt_DeferOutOfScopeVariables]
   when deferred $ failWithTc (TcRnLogicalArrowRestriction LogicalArrowDeferredErrors)
   return (FunTy FTF_Logical unmatchableDataConTy manyDataConTy arg' res')
+
+-- | Construct a logical unmatchable arrow kind @k1 %L -> k2@.
+-- See Note [Logical arrow kinds].
+tcLogicalArrowKind :: TcKind -> TcKind -> Mult -> Matchability -> TcM TcKind
+tcLogicalArrowKind arg res mult ma = do
+  (arg', res', mult', ma') <- liftZonkM $
+    (,,,) <$> zonkTcType arg <*> zonkTcType res <*> zonkTcType mult <*> zonkTcType ma
+  tcCheckLogicalDomainType (TcRnLogicalArrowRestriction . LogicalArrowSoundness) arg'
+  unless (isNativeClosedIndexType arg'
+          && (isNativeClosedIndexType res' || tcIsLiftedTypeKind res')
+          && mult' `tcEqType` manyDataConTy && ma' `tcEqType` unmatchableDataConTy) $
+    failWithTc (TcRnLogicalArrowRestriction LogicalArrowKindShape)
+  return (FunTy FTF_Logical unmatchableDataConTy manyDataConTy arg' res')
+
+{- Note [Logical arrow kinds]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+A logical arrow kind k1 %L -> k2 is the kind of a type-level function that
+is applied only to logical indices. The domain k1 is a closed index type.
+The result k2 is a closed index type or Type. The arrow is unmatchable and
+has multiplicity Many. Core represents the kind as FunTy FTF_Logical, the
+same arrow as a term-level logical function type.
+
+Every application of a type of such a kind must take a logical index: a
+finite constructor tree, a logical variable, or a certified logical value.
+checkValidType checks this in source signatures. Core Lint checks it for
+every type application. A programmatic variable or a stuck family
+application is not a logical index. For example, at f :: Nat %L -> Nat the
+type f n with a programmatic binder n is an error.
+
+A type lambda checked against a logical arrow kind, such as
+  type PlusZ :: Nat %L -> Nat
+  type PlusZ = \n -> plus n Z
+gets a logical binder n. Its lowered family gets a logical anonymous
+TyCon binder (AnonTCBWith FTF_Logical). Thus the kind of the family keeps
+the logical arrow, also in an interface. The pattern variable of the
+family equation is a logical type variable, so the equation obeys the
+rule above.
+-}
 
 -- | A closed lifted enumeration supported by ordinary source logical arrows.
 -- Check the constructor shape and the closed runtime type.
@@ -9871,17 +9914,18 @@ tcHsTypeLambda mb_pre_syn mode src binders0 body0 exp_kind = do
   let infer_written = case (exp_kind, all_bndrs) of
         (Infer _, _ : _ : _) -> all (isHsKindedTyVar . unLoc) all_bndrs
         _                    -> False
-  (mid_invis_skols, mid_invis_specs, dom_kinds_raw, res_kind_raw) <- if infer_written
+  (mid_invis_skols, mid_invis_specs, dom_kinds_raw, res_kind_raw, logicals) <- if infer_written
     then do
       domains <- mapM (const newMetaKindVar) all_bndrs
       result <- newMetaKindVar
-      pure ([], [], zip (repeat Nothing) domains, result)
+      pure ([], [], zip (repeat Nothing) domains, result, map (const False) all_bndrs)
     else do
       ek0 <- expTypeToType exp_kind >>= liftZonkM . zonkTcType
       skol_invis_info <- mkSkolemInfo (TyConSkol ClosedTypeFamilyFlavour fam_name)
       (mid_skols, ek_rho) <- tcSkolemiseInvisibleBndrs (getSkolemInfo skol_invis_info) ek0
       (domains, result) <- peel_unmatchable_arrows src all_bndrs ek_rho
-      pure (mid_skols, extract_invis_specs (length mid_skols) ek0, domains, result)
+      logical_arrows <- expected_logicals (length all_bndrs) ek_rho
+      pure (mid_skols, extract_invis_specs (length mid_skols) ek0, domains, result, logical_arrows)
   let hs_tvbs0 =
         [ HsTvb noAnn () (HsBndrVar noExtField b)
             (HsBndrKind noExtField (L (l2l (getLoc b)) (XHsType (HsCoreTyRn dk))))
@@ -9891,7 +9935,7 @@ tcHsTypeLambda mb_pre_syn mode src binders0 body0 exp_kind = do
                        , mode_pending_calls = Nothing
                        , mode_complete_type_arg = Nothing }
       check_bndr_tele subst [] [] = pure ([], [], Subst.substTyAddInScope subst res_kind_raw)
-      check_bndr_tele subst (L _ (HsTvb _ () _ bkind) : bs) ((b, (mb_tv, raw_kind)) : dks) = do
+      check_bndr_tele subst (L _ (HsTvb _ () _ bkind) : bs) ((b, (mb_tv, raw_kind), is_logical) : dks) = do
         let dk0 = Subst.substTyAddInScope subst raw_kind
         dk <- case bkind of
           HsBndrNoKind _ -> pure dk0
@@ -9899,8 +9943,11 @@ tcHsTypeLambda mb_pre_syn mode src binders0 body0 exp_kind = do
             sig_k <- tc_lhs_kind_sig kind_mode (TyVarBndrKindCtxt (unLoc b)) hs_k
             _ <- unifyKind (Just (HsTypeRnThing (unLoc hs_k))) sig_k dk0
             liftZonkM (zonkTcType sig_k)
-        z_sk <- newSkolemTyVar skol (unLoc b) dk
-        let next_subst = case mb_tv of
+        z_sk0 <- newSkolemTyVar skol (unLoc b) dk
+        -- A binder at a logical arrow is a logical variable.
+        -- See Note [Logical arrow kinds].
+        let z_sk = if is_logical then setVarTermMode LogicalMode z_sk0 else z_sk0
+            next_subst = case mb_tv of
               Nothing -> subst
               Just tv -> Subst.extendTvSubstAndInScope subst tv (mkTyVarTy z_sk)
         (z_rest, dk_rest, res) <- tcExtendNameTyVarEnv [(unLoc b, z_sk)] $
@@ -9908,7 +9955,7 @@ tcHsTypeLambda mb_pre_syn mode src binders0 body0 exp_kind = do
         pure (z_sk : z_rest, dk : dk_rest, res)
       check_bndr_tele _ _ _ = failWithTc TcRnTypeLambdaContext
   (z_skols, dom_kinds0, res_kind0) <- tcExtendTyVarEnv mid_invis_skols $
-    check_bndr_tele Subst.emptySubst all_bndrs (zip all_bndr_names dom_kinds_raw)
+    check_bndr_tele Subst.emptySubst all_bndrs (zip3 all_bndr_names dom_kinds_raw logicals)
   -- A later written binder kind can make an earlier argument dependent.
   -- Preserve the binder when constructing the inferred kind of the lambda.
   let required
@@ -9932,10 +9979,10 @@ tcHsTypeLambda mb_pre_syn mode src binders0 body0 exp_kind = do
       mid_skols <- mapM (liftZonkM . zonkTyCoVarKind) mid_invis_skols
       if in_kc
         then do
-          let full_k = lambda_kind required (zip mid_skols mid_invis_specs)
+          let full_k = lambda_kind required logicals (zip mid_skols mid_invis_specs)
                          (zipWith setTyVarKind z_skols dom_kinds) res_kind
           checkExpKind mode src (mkTyConApp anyTyCon [full_k]) full_k exp_kind
-        else build_case_lambda required gbl_site site wrap_syn_mb fam_name root_fam lam_loc
+        else build_case_lambda required logicals gbl_site site wrap_syn_mb fam_name root_fam lam_loc
                (zip mid_skols mid_invis_specs) z_skols dom_kinds res_kind scrut_col checked_rows
     Nothing -> do
       track_proofs <- xoptM LangExt.DependentTypes
@@ -9954,10 +10001,10 @@ tcHsTypeLambda mb_pre_syn mode src binders0 body0 exp_kind = do
       mid_skols <- mapM (liftZonkM . zonkTyCoVarKind) mid_invis_skols
       if in_kc
         then do
-          let full_k = lambda_kind required (zip mid_skols mid_invis_specs)
+          let full_k = lambda_kind required logicals (zip mid_skols mid_invis_specs)
                          (zipWith setTyVarKind z_skols dom_kinds) res_kind
           checkExpKind mode src (mkTyConApp anyTyCon [full_k]) full_k exp_kind
-        else build_beta_lambda required site wrap_syn_mb fam_name root_fam lam_loc
+        else build_beta_lambda required logicals site wrap_syn_mb fam_name root_fam lam_loc
                (zip mid_skols mid_invis_specs) z_skols dom_kinds res_kind body_ty proof_deps
   where
     gbl_site = ()
@@ -10023,20 +10070,38 @@ tcHsTypeLambda mb_pre_syn mode src binders0 body0 exp_kind = do
       _ <- unifyTypeAndEmit KindLevel orig unmatchableDataConTy ma
       pure ()
 
-    lambda_kind required mid_invis z_tvs res_kind
-      | or required =
+    lambda_kind required logicals mid_invis z_tvs res_kind
+      | or required || or logicals =
           mkTyConKindWithMatchability unmatchableDataConTy
-            (lambda_binders required [] [] mid_invis z_tvs res_kind) res_kind
+            (lambda_binders required logicals [] [] mid_invis z_tvs res_kind) res_kind
       | otherwise = mkSpecForAllTys [(unmatchableDataConTy, tv) | (tv, _) <- mid_invis]
                       (foldr (mkVisFunTyManyU . tyVarKind) res_kind z_tvs)
 
-    lambda_binders required pre_invis pre_vis mid_invis z_tvs res_kind =
+    lambda_binders required logicals pre_invis pre_vis mid_invis z_tvs res_kind =
       let tcbs = mkDependentTyConBinders pre_invis pre_vis mid_invis z_tvs res_kind
           explicit = mkVarSet [tv | (tv, True) <- zip z_tvs required]
+          logical  = mkVarSet [tv | (tv, True) <- zip z_tvs logicals]
           set_required (Bndr tv vis)
             | tv `elemVarSet` explicit = Bndr tv (NamedTCB Required)
             | otherwise = Bndr tv vis
-      in if or required then map set_required tcbs else tcbs
+          -- See Note [Logical arrow kinds].
+          set_logical b@(Bndr tv vis)
+            | AnonTCB <- vis, tv `elemVarSet` logical = mkLogicalAnonTyConBinder tv
+            | otherwise = b
+          tcbs' = if or required then map set_required tcbs else tcbs
+      in if or logicals then map set_logical tcbs' else tcbs'
+
+    -- Whether each of the first n visible arrows of the expected kind is
+    -- logical. See Note [Logical arrow kinds].
+    expected_logicals :: Int -> TcKind -> TcM [Bool]
+    expected_logicals 0 _ = pure []
+    expected_logicals n k = do
+      k' <- liftZonkM (zonkTcType k)
+      case coreFullView k' of
+        FunTy { ft_af = af, ft_res = res }
+          | isVisibleFunArg af -> ((af == FTF_Logical) :) <$> expected_logicals (n - 1) res
+        ForAllTy _ (Bndr _ Required) res -> (False :) <$> expected_logicals (n - 1) res
+        _ -> pure (replicate n False)
 
     pprPanic_or_rhs co orig_k = pFst (coercionKind co) `seq` pSnd (coercionKind co)
       where _ = orig_k
@@ -10176,10 +10241,10 @@ tcHsTypeLambda mb_pre_syn mode src binders0 body0 exp_kind = do
       mapAccumLM (\s tv -> do
         nm <- newSysName (mkTyVarOccFS (occNameFS (nameOccName (getName tv))))
         let ki  = resolveRecTcTypes rec_tenv (substSynthCaptures id_env s (tyVarKind tv))
-            tv' = mkTyVar nm ki
+            tv' = setVarTermMode (varTermMode tv) (mkTyVar nm ki)
         pure (Subst.extendTvSubstAndInScope s tv (mkTyVarTy tv'), tv')) subst0 skols
 
-    build_beta_lambda required site wrap_syn_mb fam_name root_fam lam_loc mid_invis z_skols dom_kinds res_kind body_ty proof_deps = do
+    build_beta_lambda required logicals site wrap_syn_mb fam_name root_fam lam_loc mid_invis z_skols dom_kinds res_kind body_ty proof_deps = do
       (rec_tenv, subst_c, id_env, p_invis0, p_vis0, cap_args0) <-
         prepare_lambda_captures site mid_invis z_skols dom_kinds res_kind [body_ty]
       let res_rec = resolveRecTcTypes rec_tenv
@@ -10195,7 +10260,7 @@ tcHsTypeLambda mb_pre_syn mode src binders0 body0 exp_kind = do
           rhs_raw  = sub_raw body_ty
           rhs_ty'  = res_rec rhs_raw
           qtvs     = map fst p_invis ++ p_vis ++ mid_tvs ++ z_tvs
-          tcbs     = lambda_binders required p_invis p_vis mid_out z_tvs res_k'
+          tcbs     = lambda_binders required logicals p_invis p_vis mid_out z_tvs res_k'
           leaked   = filterOut (`elemVarSet` mkVarSet qtvs) $
                        tyCoVarsOfTypesList (res_k' : rhs_ty' : map tyVarKind qtvs)
       unless (null leaked
@@ -10265,7 +10330,7 @@ tcHsTypeLambda mb_pre_syn mode src binders0 body0 exp_kind = do
         pat_tvs'    <- mapM (liftZonkM . zonkTyCoVarKind) pat_tvs
         pure (row_loc, pat_hs, pat_tvs', row_mid_tys, row_z_tys, pat_ty, rhs_ty, deps)
 
-    build_case_lambda required _ site wrap_syn_mb fam_name root_fam _ mid_invis z_skols dom_kinds res_kind scrut_col checked_rows = do
+    build_case_lambda required logicals _ site wrap_syn_mb fam_name root_fam _ mid_invis z_skols dom_kinds res_kind scrut_col checked_rows = do
       let sig_fvs = tyCoVarsOfTypes (res_kind : dom_kinds ++ map (tyVarKind . fst) mid_invis)
           lhs_pat_tvs = mkVarSet
             [ tv | (_, _, ptvs, mtys, _, p, _, _) <- checked_rows
@@ -10286,7 +10351,7 @@ tcHsTypeLambda mb_pre_syn mode src binders0 body0 exp_kind = do
           sub_raw   = substSynthCaptures id_env subst_z
           sub_rec   = res_rec . sub_raw
           res_k'    = sub_rec res_kind
-          tcbs      = lambda_binders required p_invis p_vis mid_out z_tvs res_k'
+          tcbs      = lambda_binders required logicals p_invis p_vis mid_out z_tvs res_k'
           fam_kind  = mkTyConKindWithMatchability unmatchableDataConTy tcbs res_k'
           abs_col   = length p_invis + length p_vis + length mid_tvs + scrut_col
           cap_vs    = map fst p_invis ++ p_vis

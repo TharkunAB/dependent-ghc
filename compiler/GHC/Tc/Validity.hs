@@ -88,7 +88,7 @@ import GHC.Types.Var.Env
 import GHC.Types.Var.Set
 import GHC.Types.Var     ( Id, ExistsTyFlag(ImplicitExists), VarBndr(..)
                         , isInvisibleDepFunFlag, isInvisibleFunArg, isVisibleFunArg, mkTyVar, tyVarName
-                        , isId, setVarType, varTermMode, TerminationMode(..) )
+                        , isId, isTyVar, setVarType, varTermMode, TerminationMode(..), funTyTermMode )
 import GHC.Types.SourceFile
 import GHC.Types.SrcLoc
 import GHC.Types.TyThing ( TyThing(..) )
@@ -1539,6 +1539,7 @@ check_type _ (TyVarTy _)
 check_type ve (AppTy ty1 ty2)
   = do  { check_type ve ty1
         ; check_arg_type False ve ty2
+        ; check_logical_args ve (typeKind ty1) [ty2]
         ; case (ve_instance_pat ve, ve_expand ve) of
             (_, NoExpand) -> pure ()
             (Just (mb_qtvs, skol_info, record), _) -> checkPatternMatchability mb_qtvs skol_info record ty1
@@ -1546,7 +1547,8 @@ check_type ve (AppTy ty1 ty2)
 
 check_type ve ty@(TyConApp tc tys)
   | isTypeSynonymTyCon tc || isTypeFamilyTyCon tc
-  = check_syn_tc_app ve ty tc tys
+  = do { check_syn_tc_app ve ty tc tys
+       ; check_logical_args ve (tyConKind tc) tys }
 
   -- Check for unboxed tuples and unboxed sums: these
   -- require the corresponding extension to be enabled.
@@ -1569,7 +1571,8 @@ check_type ve ty@(TyConApp tc tys)
                unless (this_mod == gHC_INTERNAL_SIZE || isAnySizeKind k) $
                  addErrTc (TcRnInvalidSizeKindArg tc k)
              [] -> pure ()
-       ; mapM_ (check_arg_type False ve) tys }
+       ; mapM_ (check_arg_type False ve) tys
+       ; check_logical_args ve (tyConKind tc) tys }
 
 check_type ve ty@(LitTy {}) =
   -- Type-level literals are forbidden from appearing in kinds unless DataKinds
@@ -1636,6 +1639,28 @@ check_type ve (ExistsTy flag tv body)
 
 check_type _ ty@(ForAllTy {}) = pprPanic "check_type" (ppr ty)
 check_type _ ty@(CoercionTy {}) = pprPanic "check_type" (ppr ty)
+
+-- | Check that each argument at a logical arrow kind is a logical index.
+-- See Note [Logical arrow kinds] in GHC.Tc.Gen.HsType.
+check_logical_args :: ValidityEnv -> Kind -> [Type] -> TcM ()
+check_logical_args ve = go
+  where
+    go _ [] = pure ()
+    go k args@(arg : rest)
+      | Just k' <- coreView k = go k' args
+      | FunTy { ft_af = af, ft_arg = dom, ft_res = res } <- k
+      = do { when (funTyTermMode af == LogicalMode) $
+               unless (isFiniteLogicalIndex bound dom arg) $
+                 failWithTc (TcRnLogicalArrowRestriction (LogicalArrowKindArgument arg))
+           ; go res rest }
+      | ForAllTy _ (Bndr tv _) body <- k
+      = go (substTyWith [tv] [arg] body) rest
+      | otherwise = pure ()
+    bound v
+      | isTyVar v = varTermMode v == LogicalMode
+      | otherwise = case lookupVarSet (ve_indices ve) v of
+          Just actual -> varTermMode actual == LogicalMode && varType actual `eqType` varType v
+          Nothing -> False
 
 -- | Check a runtime dependency against its actual lexical binding.
 -- See Note [Validity of retained binders].
