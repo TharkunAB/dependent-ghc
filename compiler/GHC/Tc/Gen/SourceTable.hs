@@ -128,7 +128,7 @@ import qualified GHC.LanguageExtensions as LangExt
 import GHC.Settings (UnitSettings(unitSettings_ghcInternalUnitId))
 import GHC.Tc.Errors.Types (RetainedQuantificationError(..), TcRnMessage(..))
 import GHC.Tc.Gen.SizeChange (SctGraph, SizeArg (..), SizePat (..), basicSct, callGraph, checkSctGraphs)
-import GHC.Tc.Instance.Family (tcGetFamInstEnvs)
+import GHC.Tc.Instance.Family (tcGetFamInstEnvs, tcLookupDataFamInst_maybe)
 import GHC.Tc.TyCl.Build (newImplicitBinder)
 import GHC.Tc.Types (SourceCheckState(..), SourceRuleUses(..), TcGblEnv(..), tcVisibleOrphanMods)
 import GHC.Tc.Types.BasicTypes (TcBinder(TcIdBndr, TcIdBndr_ExpType), TcTyThing(ATcId, ATcTyCon, tct_id))
@@ -3943,6 +3943,67 @@ emptyCaseDatatype ty = do
                          not (isAbstractTyCon tc) && null (tyConStupidTheta tc) &&
                          lengthIs args (tyConArity tc) && null (tyConDataCons tc))
 
+-- | 'caseDatatype', which also takes a saturated application of a data
+-- family with a data instance. Then it gives the representation TyCon of
+-- the instance and its arguments.
+-- See Note [Data family instance domains in tables].
+caseDatatypeFam :: FamInstEnvs -> Type -> Maybe (TyCon, [Type])
+caseDatatypeFam envs ty = caseDatatype ty <|> dataFamInstApp envs ty
+
+-- | The representation TyCon and its arguments for a saturated application
+-- of a data family with a data instance.
+dataFamInstApp :: FamInstEnvs -> Type -> Maybe (TyCon, [Type])
+dataFamInstApp envs ty = do
+    (fam, fam_args) <- splitTyConApp_maybe ty
+    guard (isDataFamilyTyCon fam && lengthIs fam_args (tyConArity fam))
+    (rep_tc, rep_args, _) <- tcLookupDataFamInst_maybe envs fam fam_args
+    (rep_tc, rep_args) <$ guard (isBoxedDataTyCon rep_tc && not (isNewTyCon rep_tc) && isLiftedAlgTyCon rep_tc &&
+                                 lengthIs rep_args (tyConArity rep_tc) && not (null (tyConDataCons rep_tc)))
+
+-- | Does the coercion relate an application of a data family to the
+-- representation type of its instance? A pattern of a data instance casts
+-- the scrutinee by such a coercion.
+-- See Note [Data family instance domains in tables].
+dataFamInstCast :: Coercion -> Bool
+dataFamInstCast co = rep a b || rep b a
+  where
+    a = coercionLKind co
+    b = coercionRKind co
+    rep fam_ty rep_ty
+      | Just (rep_tc, rep_args) <- splitTyConApp_maybe rep_ty
+      , Just (fam, fam_args) <- tyConDataFamInst_maybe rep_tc
+      , lengthIs rep_args (tyConArity rep_tc)
+      = mkTyConApp fam (substTysWith (tyConTyVars rep_tc) rep_args fam_args) `eqType` fam_ty
+      | otherwise = False
+
+{- Note [Data family instance domains in tables]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+A large elimination can match the constructors of a data instance:
+
+  data family DF a
+  data instance DF Bool = DT | DU Bool
+
+  g :: DF Bool -> Type
+  g DT = Int
+  g (DU b) = Proxy b
+
+The constructors DT and DU belong to the representation TyCon of the
+instance, R:DFBool, and not to DF. So 'caseDatatype' does not take DF Bool.
+'caseDatatypeFam' looks up the instance ('tcLookupDataFamInst_maybe') and
+gives R:DFBool. The domain check, the exhaustiveness check, the catch-all
+expansion and the elaboration of a pattern ('elabEmbPat') use it.
+
+The domain of the table stays DF Bool. The promoted constructor 'DT has
+kind DF Bool, so the rows are T:g 'DT = Int and T:g ('DU b) = Proxy b.
+A parameter that the function does not match can also have the type DF
+Bool ('embCarried').
+
+The type checker casts the scrutinee of a data instance pattern to the
+representation type (a CoPat with a WpCast). 'readEmbPat' accepts only a
+cast whose kind relates the family application to the representation type
+of its instance ('dataFamInstCast').
+-}
+
 caseKind :: [Type] -> Type -> Bool
 caseKind = casePublicKind (const True)
 
@@ -6919,8 +6980,8 @@ maxEmbRows = 256
 -- can match the column type at that position. Then visit the new rows
 -- again. Nothing means that the table declines.
 -- See Note [Catch-all rows of large eliminations].
-expandEmbRows :: Type -> [EmbClause] -> TcM (Maybe [EmbClause])
-expandEmbRows dom = go []
+expandEmbRows :: FamInstEnvs -> Type -> [EmbClause] -> TcM (Maybe [EmbClause])
+expandEmbRows envs dom = go []
   where
     go done [] = pure (Just (reverse done))
     go done (clause@(EmbClause loc evs pat carried rhs) : rest)
@@ -6962,14 +7023,14 @@ expandEmbRows dom = go []
     -- constructors have only lifted fields, and that does not reach itself
     -- through strict fields. So a type variable, a function type, Type, Int
     -- and data SN = SZ | SS !SN make the table decline.
-    strictExpandable ty = not (strictCycle emptyNameSet ty) && case caseDatatype ty of
+    strictExpandable ty = not (strictCycle emptyNameSet ty) && case caseDatatypeFam envs ty of
       Just (tc, args) ->
         and [ maybe False (all (tcIsLiftedTypeKind . typeKind . scaledThing))
                     (dataConInstOrigArgTys_maybe dc args)
             | dc <- tyConDataCons tc, not (embConCannotMatch args dc) ]
       Nothing -> False
 
-    strictCycle seen ty = case splitTyConApp_maybe ty of
+    strictCycle seen ty = case dataFamInstApp envs ty <|> splitTyConApp_maybe ty of
       Just (tc, args)
         | tyConName tc `elemNameSet` seen -> True
         | otherwise ->
@@ -7003,7 +7064,7 @@ expandEmbRows dom = go []
           -> Just path
         _ -> Nothing
 
-    hasStrictConstructor ty = case caseDatatype ty of
+    hasStrictConstructor ty = case caseDatatypeFam envs ty of
       Just (tc, args) -> or [ any isBanged (dataConImplBangs dc)
                             | dc <- tyConDataCons tc, not (embConCannotMatch args dc) ]
       Nothing -> False
@@ -7048,7 +7109,7 @@ expandEmbRows dom = go []
       (_, EmbPatAs x p') -> fmap (EmbPatAs x .) <$> expandAt ty path p'
       ([], EmbPatVar mb_x) -> Just (ty, \new -> maybe new (\x -> EmbPatAs x new) mb_x)
       (i : is, EmbPatCon dp ps exs gs psubs)
-        | Just (_, tc_args) <- splitTyConApp_maybe ty
+        | Just (_, tc_args) <- dataFamInstApp envs ty <|> splitTyConApp_maybe ty
         , Just (_, fields) <- embConFields dp tc_args (mkTyVarTys exs)
         , equalLength fields psubs
         , (_, field_ty) : _ <- drop i fields
@@ -7061,7 +7122,7 @@ expandEmbRows dom = go []
     -- wildcard fields. Its existentials and givens are fresh, as the type
     -- checker gives them for a source pattern.
     conPatterns :: Type -> TcM (Maybe [EmbPat])
-    conPatterns ty = case caseDatatype ty of
+    conPatterns ty = case caseDatatypeFam envs ty of
       Nothing -> pure Nothing
       Just (tc, args) ->
         sequence <$> traverse (conPattern args) (filter (not . embConCannotMatch args) (tyConDataCons tc))
@@ -7459,6 +7520,8 @@ readEmbSpec binding = do
       BangPat _ inner | isStrictConPat inner -> readEmbPat inner
       XPat (ExpansionPat _ inner) -> readEmbPat (noLocA inner)
       XPat (CoPat WpHole inner _) -> readEmbPat (noLocA inner)
+      -- See Note [Data family instance domains in tables].
+      XPat (CoPat (WpCast co) inner _) | dataFamInstCast co -> readEmbPat (noLocA inner)
       -- The givens of a constructor with an equality specification are
       -- nominal coercion variables.
       -- See Note [Large eliminations over indexed constructors].
@@ -7559,8 +7622,8 @@ readEmbSpec binding = do
     hsHead (HsAppType _ fn _) = hsHead (unLoc fn); hsHead (XExpr (WrapExpr _ fn)) = hsHead fn
     hsHead _ = Nothing
 
-certifyEmbSpec :: Bool -> Bool -> TcGblEnv -> (Id -> TcM (Maybe TyCon)) -> [Id] -> EmbSpec -> TcM (Maybe (Id, TyCon))
-certifyEmbSpec strict final_exports env lookup_callee emb_callees (EmbSpec fun arity col_idx body_tvs evidence clauses _ _) = do
+certifyEmbSpec :: FamInstEnvs -> Bool -> Bool -> TcGblEnv -> (Id -> TcM (Maybe TyCon)) -> [Id] -> EmbSpec -> TcM (Maybe (Id, TyCon))
+certifyEmbSpec fam_envs strict final_exports env lookup_callee emb_callees (EmbSpec fun arity col_idx body_tvs evidence clauses _ _) = do
     clean <- allM emptyEvidence evidence
     if not clean then pure Nothing else do
       ty <- liftZonkM (zonkTcType (varType fun))
@@ -7569,7 +7632,7 @@ certifyEmbSpec strict final_exports env lookup_callee emb_callees (EmbSpec fun a
         Nothing -> pure Nothing
         Just (tv_flags, inst_args, inst_dom, inst_carried, res_kind, resolved_callees) -> do
           -- See Note [Catch-all rows of large eliminations].
-          mb_rows <- if strict then pure (Just clauses) else expandEmbRows inst_dom clauses
+          mb_rows <- if strict then pure (Just clauses) else expandEmbRows fam_envs inst_dom clauses
           let rows = fromMaybe [] mb_rows
               nested (EmbClause _ _ p _ _) = case stripEmbAs p of
                 EmbPatCon _ _ _ _ subs -> any (\sub -> case stripEmbAs sub of { EmbPatCon{} -> True; _ -> False }) subs
@@ -7630,7 +7693,10 @@ certifyEmbSpec strict final_exports env lookup_callee emb_callees (EmbSpec fun a
       | Just (FTF_T_T, ma, mult, dom, res) <- splitFunTy_maybe arg
       = ma `eqType` unmatchableDataConTy && isManyTy mult && embCarried tvs dom && embCarried tvs res
       | tcIsLiftedTypeKind (typeKind arg), isTyFamFree arg, all (`elem` tvs) (tyCoVarsOfTypeList arg)
-      , Just (tc, _) <- splitTyConApp_maybe arg = isAlgTyCon tc && isLiftedDataOrNewTyCon tc
+      -- A data family application is a type of values too.
+      -- See Note [Data family instance domains in tables].
+      , Just (tc, _) <- splitTyConApp_maybe arg
+      = (isAlgTyCon tc && isLiftedDataOrNewTyCon tc) || isDataFamilyTyCon tc
       | otherwise = False
 
     peelNArrows 0 ty = Just ([], ty)
@@ -7653,7 +7719,7 @@ certifyEmbSpec strict final_exports env lookup_callee emb_callees (EmbSpec fun a
           guard (not strict || all is_con_pat (map head rows))
           -- See Note [Large eliminations over indexed constructors].
           guard (not (any is_var_pat (dropWhile (not . is_indexed_pat) (map head rows))))
-          (tc, tc_args) <- caseDatatype ft
+          (tc, tc_args) <- caseDatatypeFam fam_envs ft
           guard (null (tyConStupidTheta tc))
           forM_ (tyConDataCons tc) $ \dc -> unless (embConCannotMatch tc_args dc) $ do
             -- A later field type can mention a retained field.
@@ -7672,7 +7738,7 @@ certifyEmbSpec strict final_exports env lookup_callee emb_callees (EmbSpec fun a
       where
         is_var_pat EmbPatVar{} = True; is_var_pat _ = False
         is_con_pat EmbPatCon{} = True; is_con_pat _ = False
-        noConMatches ty = case caseDatatype ty of
+        noConMatches ty = case caseDatatypeFam fam_envs ty of
           Just (tc, tc_args) -> null (tyConStupidTheta tc) && all (embConCannotMatch tc_args) (tyConDataCons tc)
           Nothing -> False
         is_indexed_pat (EmbPatCon dc _ _ _ _) | (_, _, specs, _, _, _) <- dataConFullSig dc = not (null specs)
@@ -7711,7 +7777,7 @@ certifyEmbSpec strict final_exports env lookup_callee emb_callees (EmbSpec fun a
           -- of the function. See Note [Large eliminations over indexed
           -- constructors].
           indexed_dom = do
-            (tc, args) <- caseDatatype arg_ty
+            (tc, args) <- caseDatatypeFam fam_envs arg_ty
             guard (not strict && null (tyConStupidTheta tc) && isTyFamFree arg_ty &&
                    all (`elem` tvs) (concatMap tyCoVarsOfTypeList args) && all (`elem` lhs_fvs) tvs)
             indexedDom tc args
@@ -7746,7 +7812,9 @@ certifyEmbSpec strict final_exports env lookup_callee emb_callees (EmbSpec fun a
                              guard (isVanillaDataCon con && dataConUserTyVars con == dataConUnivTyVars con)
                              openDataConFieldTypes con args >>= guard . all (caseKind args)
                      pure (tc, map inst_body args)
-            pure (mkTyConApp tc iargs, iargs)
+            -- The domain of a data instance stays the family application.
+            -- See Note [Data family instance domains in tables].
+            pure (if isDataFamInstTyCon tc then inst_body arg_ty else mkTyConApp tc iargs, iargs)
       pure (tv_flags, inst_args, inst_dom, map inst_body carried, res_kind, resolved)
 
     -- A domain T args whose constructors are vanilla or have an equality
@@ -7768,9 +7836,11 @@ certifyEmbSpec strict final_exports env lookup_callee emb_callees (EmbSpec fun a
                    fields)
 
     -- 'openDataConFieldTypes', which also accepts strict fields that are
-    -- not unpacked. See Note [Strict fields in source tables].
+    -- not unpacked, and the constructors of a data instance. Their wrappers
+    -- cast to the family type. See Note [Strict fields in source tables] and
+    -- Note [Data family instance domains in tables].
     strictDataConFieldTypes con args
-      | any isBanged bangs = do
+      | any isBanged bangs || isDataFamInstTyCon (dataConTyCon con) = do
           guard (not (any isUnpacked bangs) && null (dataConRepArgBinders con) &&
                  null (dataConStupidTheta con) && not (isTypeDataCon con))
           map scaledThing <$> dataConInstOrigArgTys_maybe con args
@@ -7825,7 +7895,7 @@ certifyEmbSpec strict final_exports env lookup_callee emb_callees (EmbSpec fun a
               _ -> pure Nothing
           elabEmbPat src exp_ty (EmbPatCon dc pat_args pat_exs _ sub_pats) = do
             z_args <- liftZonkM (zonkTcTypes pat_args)
-            case splitTyConApp_maybe exp_ty of
+            case dataFamInstApp fam_envs exp_ty <|> splitTyConApp_maybe exp_ty of
               Just (exp_tc, exp_tc_args)
                 | dataConTyCon dc == exp_tc
                 , eqTypes (map inst z_args) exp_tc_args
@@ -8669,7 +8739,9 @@ sourceTableTyCons local final_exports raw_binds = do
         stepScc (available, checked) (AcyclicSCC (owner, payload, cs))
           | all (\f -> not (idName f `elemNameSet` cand_names) || idName f `elemNameSet` available) cs = do
               mb_tbl <- case payload of
-                Left (emb, emb_calls) -> certifyEmbSpec strict final_exports env (fmap (fmap snd) . lookupCallee checked) emb_calls emb
+                Left (emb, emb_calls) -> do
+                  fam_envs <- tcGetFamInstEnvs
+                  certifyEmbSpec fam_envs strict final_exports env (fmap (fmap snd) . lookupCallee checked) emb_calls emb
                 Right (raw_rhs, opt_rhs, callees) -> do
                   resolved <- traverse (lookupCallee checked) callees
                   maybe (pure Nothing) (\pairs -> certifyNominal pairs owner raw_rhs opt_rhs) (sequence resolved)

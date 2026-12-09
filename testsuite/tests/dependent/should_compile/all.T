@@ -667,6 +667,9 @@ test('IndexedLargeElimSibling', normal, compile, ['-dcore-lint -Wno-inaccessible
 test('IndexedLargeElimFixedField', normal, compile, ['-dcore-lint'])
 test('StrictFieldLargeElim', normal, compile, ['-dcore-lint'])
 test('IndexedLargeElimRetained', normal, compile, ['-dcore-lint'])
+test('DataFamLargeElim',
+     [extra_files(['DataFamLargeElimLib.hs'])],
+     multimod_compile, ['DataFamLargeElim', '-v0 -dcore-lint'])
 test('IndexedLargeElim',
      [extra_files(['IndexedLargeElimLib.hs'])],
      multimod_compile, ['IndexedLargeElim', '-v0 -O0 -dcore-lint'])

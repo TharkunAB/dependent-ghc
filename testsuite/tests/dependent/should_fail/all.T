@@ -381,6 +381,9 @@ test('IndexedLargeElimSiblingFail', normal, compile_fail, ['-dcore-lint -Wno-ina
 test('IndexedLargeElimFixedFieldFail', normal, compile_fail, ['-dcore-lint'])
 test('StrictFieldLargeElimFail', normal, compile_fail, ['-dcore-lint'])
 test('IndexedLargeElimRetainedFail', normal, compile_fail, ['-dcore-lint'])
+test('DataFamLargeElimFail',
+     [extra_files(['DataFamLargeElimFailLib.hs'])],
+     multimod_compile_fail, ['DataFamLargeElimFail', '-v0 -dcore-lint'])
 test('IndexedLargeElimExpandLimit', normal, compile_fail, [''])
 test('IndexedLargeElimFam',
      [extra_files(['IndexedLargeElimFamLib.hs'])],
