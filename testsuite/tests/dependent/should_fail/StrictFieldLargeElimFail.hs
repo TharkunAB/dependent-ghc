@@ -28,6 +28,11 @@ data SM = MkSM !(Maybe Bool)
 sm :: SM -> Type
 sm (MkSM _) = Int
 
+-- The match of NoSB evaluates the argument, and so its strict field.
+sbe :: SB -> Type
+sbe NoSB = Int
+sbe _ = Bool
+
 -- The values of the field type cannot be listed, so the tables decline.
 data SP a = MkSP !a
 
@@ -60,6 +65,11 @@ ma :: MA -> Type
 ma (MkMA _) = Int
 ma NoMA = Bool
 
+-- The match of SZ evaluates the whole spine.
+snc :: SN -> Type
+snc SZ = Int
+snc _ = Bool
+
 rKR :: forall (b :: Bool). kr (KRZ b) :~: Int
 rKR = Refl
 
@@ -83,3 +93,9 @@ rSN = Refl
 
 rMA :: forall (x :: MB). ma (MkMA x) :~: Int
 rMA = Refl
+
+rSBE :: forall (b :: Bool). sbe (MkSB b) :~: Bool
+rSBE = Refl
+
+rSNC :: forall (x :: SN). snc (SSucc x) :~: Bool
+rSNC = Refl

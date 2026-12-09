@@ -29,6 +29,11 @@ data SM = MkSM !(Maybe Bool)
 sm :: SM -> Type
 sm (MkSM _) = Int
 
+-- An earlier row forces the argument, and so its strict field.
+sbe :: SB -> Type
+sbe NoSB = Int
+sbe _ = Bool
+
 data SR = MkSR !Bool
 
 -- A variable at the root does not force the argument.
@@ -54,3 +59,9 @@ pSM = Refl
 
 pSR :: forall (b :: Bool). sr (MkSR b) :~: Int
 pSR = Refl
+
+pSBE :: sbe (MkSB True) :~: Bool
+pSBE = Refl
+
+pNoSBE :: sbe NoSB :~: Int
+pNoSBE = Refl

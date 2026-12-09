@@ -6906,8 +6906,10 @@ expandEmbRows dom = go []
     -- that variable. Expand p at pos if the family could fire p for a call
     -- with a variable at pos: q has a fixed index at an open position, two
     -- open positions of q are not on one path from the root (the family can
-    -- find the call apart from q at the second one), or the right-hand
-    -- sides can be equal (the family then lets p fire past q).
+    -- find the call apart from q at the second one), the right-hand sides
+    -- can be equal (the family then lets p fire past q), or a constructor of
+    -- the column type has a strict field (the term match of q evaluates that
+    -- field, see Note [Strict fields in source tables]).
     expansionPath :: EmbPat -> EmbRhs -> EmbPat -> EmbRhs -> Maybe [Int]
     expansionPath q q_rhs p p_rhs =
       case [ pos | pos@(_, _, status) <- conPositions [] q (Just p), status /= PosSame ] of
@@ -6915,8 +6917,14 @@ expandEmbRows dom = go []
           | or [ indexed | (_, indexed, _) <- open ]
             || not (onePath [ pth | (pth, _, _) <- open ])
             || not (rhsApart q_rhs p_rhs)
+            || maybe False (hasStrictConstructor . fst) (expandAt dom path p)
           -> Just path
         _ -> Nothing
+
+    hasStrictConstructor ty = case caseDatatype ty of
+      Just (tc, args) -> or [ any isBanged (dataConImplBangs dc)
+                            | dc <- tyConDataCons tc, not (dataConCannotMatch args dc) ]
+      Nothing -> False
 
     onePath paths = and (zipWith isPrefixOf paths (drop 1 paths))
 
@@ -7080,6 +7088,21 @@ call reduces only when the field is a constructor, as the term call does.
 A variable at the root, or under a lazy field, does not force a value, so
 it stays a variable. The new rows go through the expansion again, so a
 strict field of the new constructor is forced too.
+
+An earlier row also forces a value:
+
+  data SB = MkSB !Bool | NoSB
+
+  sb :: SB -> Type
+  sb NoSB = Int
+  sb _    = Bool
+
+To match NoSB, the term call sb (MkSB b) evaluates MkSB b, and so b. But
+the family finds MkSB b apart from NoSB and fires the second row. So
+'expansionPath' expands a later row at a position where an earlier row has
+a constructor, when a constructor of the column type has a strict field.
+sb gets the rows for NoSB, MkSB 'True and MkSB 'False, and sb (MkSB b) is
+stuck.
 
 The table declines when it cannot list the values of the field type: a
 type variable, a function type or Type. It also declines when a constructor

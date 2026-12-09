@@ -545,12 +545,17 @@ decisions. Entry E3 there (syntactic unification) also has status Partial.
     (`Unmatchable` against `Matchable`). A group with only data
     declarations works. Kind inference for synonyms covers only a singleton
     group (`GHC.Tc.TyCl`). Give the synonym a complete kind signature.
-  - a function that matches a constructor with a strict field, for example
-    `f :: KR n -> Nat` with `KRZ :: !Bool -> KR Z`.
+  - a function that returns a value and matches a constructor with a strict
+    field, for example `f :: KR n -> Nat` with `KRZ :: !Bool -> KR Z`.
     A closed call of a function over a vanilla constructor with a strict
     field reduces through closed evaluation. A type does not force the
     field, so a call with a rigid field must stay stuck
     (`IndexedLargeElimGadtFail`);
+  - a large elimination that matches a strict field whose values GHC cannot
+    list: a field of a type variable, a function type, `Type` or `Int`, or a
+    field whose type reaches itself through strict fields, as in
+    `data SN = SZ | SS !SN`. GHC does not make the table, so a closed call
+    such as `sn (SS SZ)` also stays opaque (`StrictFieldLargeElimFail`);
   - a large elimination whose catch-all rows need more than 256 rows after
     the expansion (`IndexedLargeElimExpandLimit`);
   - a function or a large elimination whose domain is a data family
@@ -574,9 +579,10 @@ decisions. Entry E3 there (syntactic unification) also has status Partial.
   `IndexedLargeElimCatchAllStuck`, `IndexedLargeElimKindFail`,
   `IndexedLargeElimSiblingFail`, `IndexedLargeElimFixedFieldFail`). A
   large elimination can match a constructor with a strict field. The table
-  forces the field, so a call reduces only when the field is a constructor
-  (`StrictFieldLargeElim`, `StrictFieldLargeElimFail`). A large elimination matches its rows
-  from left to right, as the term does: a call reduces only when the term
+  forces the field, also when an earlier row matches the argument, so a call
+  reduces only when the field is a constructor (`StrictFieldLargeElim`,
+  `StrictFieldLargeElimFail`). A large elimination matches its rows from left
+  to right, as the term does: a call reduces only when the term
   call does not look at a rigid variable first (`LargeElimLeftToRight`,
   `LargeElimLeftToRightFail`). A large elimination can match a parameter
   with a case expression, and it can use an as-pattern (`LargeElimCaseOf`,
