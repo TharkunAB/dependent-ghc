@@ -1217,3 +1217,9 @@ test('TotalityLogicalCertifyDag',
 test('LargeElimLeftToRight', normal, compile, ['-dcore-lint'])
 test('LargeElimCaseOf', normal, compile, ['-dcore-lint'])
 test('SynonymSpecifiedMatchability', normal, compile, ['-dcore-lint'])
+test('DataFamLocalClassInstance', normal, compile, ['-dcore-lint'])
+test('DataFamLocalFieldInstance', normal, compile, ['-dcore-lint'])
+test('DataFamLocalStandaloneDeriving', normal, compile, ['-dcore-lint'])
+test('DataFamLocalImportedValue',
+     [extra_files(['DataFamLocalImportedValueLib.hs'])],
+     multimod_compile, ['DataFamLocalImportedValue', '-v0 -dcore-lint'])
