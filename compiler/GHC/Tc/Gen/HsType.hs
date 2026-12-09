@@ -11355,8 +11355,10 @@ so a call that can reduce still reduces. Every other call becomes opaque:
     or a large elimination;
   * an open call that cannot reduce: a case on a rigid operand, a missing
     definition, or the step limit;
-  * a closed call whose evaluation fails: it reaches bottom, its result is
-    not a supported value, or the interpreter result does not match.
+  * a closed call whose evaluation fails: it raises an exception, its result
+    is not a supported value, or the interpreter result does not match. A
+    closed call that does not terminate does not fail. See Note [No time
+    limit for closed calls] in GHC.Tc.Gen.ClosedEval.
 
 A failed closed call of an imported source family keeps the family
 application instead, because the family is the opaque head of that

@@ -8667,7 +8667,10 @@ the equations of f without the size-change check. Reduction in types then
 relies on the reduction-depth limit, as Eisenberg's thesis (section 4.4.7)
 describes: "GHC counts reduction steps and halts with an error message if
 the count gets too high". A function that does not terminate gives a
-reduction stack overflow, and GHC does not hang.
+reduction stack overflow, and GHC does not hang. A closed call of such a
+function runs in the interpreter, which has no limit, so it does not
+terminate either. See Note [No time limit for closed calls] in
+GHC.Tc.Gen.ClosedEval.
 
 Consistency does not depend on termination. The rows of a table come from
 complete constructor splits: expandCaseDefaults expands a DEFAULT branch
