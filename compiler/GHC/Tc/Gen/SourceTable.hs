@@ -4243,107 +4243,223 @@ retainedSourceDataType tc args = do
 -- this descends into referenced algebraic datatypes (including GADTs and
 -- retained constructors) so mutual negative recursion, nested negative
 -- datatypes, and indirect contravariant wrappers are rejected.
--- See Note [Large eliminations over retained constructors].
+-- See Note [Large eliminations over retained constructors] and
+-- Note [Hereditary positivity in source tables].
 strictlyPositiveRetainedField :: NameSet -> TyCoVarSet -> Type -> Bool
-strictlyPositiveRetainedField ancestors pos_tvs ty0
-  | Just ty' <- coreView ty0 = strictlyPositiveRetainedField ancestors pos_tvs ty'
-  | otherwise = case ty0 of
-      TyVarTy _    -> True
-      TermVarTy v  -> not (tcIsLiftedTypeKind (varType v))
-      LitTy _      -> True
-      CoercionTy _ -> True
-      CastTy t _   -> strictlyPositiveRetainedField ancestors pos_tvs t
-      FunTy _ _ _ a b ->
-        not (reachesTarget ancestors pos_tvs a) &&
-        strictlyPositiveRetainedField emptyNameSet emptyVarSet a &&
-        strictlyPositiveRetainedField ancestors pos_tvs b
-      DepFunTy _ b body ->
-        not (reachesTarget ancestors pos_tvs (varType b)) &&
-        not (reachesTarget ancestors pos_tvs (idMult b)) &&
-        strictlyPositiveRetainedField emptyNameSet emptyVarSet (varType b) &&
-        strictlyPositiveRetainedField ancestors pos_tvs body
-      DepDictTy d body ->
-        not (reachesTarget ancestors pos_tvs (varType d)) &&
-        strictlyPositiveRetainedField emptyNameSet emptyVarSet (varType d) &&
-        strictlyPositiveRetainedField ancestors pos_tvs body
-      ForAllTy _ b body ->
-        not (reachesTarget ancestors pos_tvs (binderType b)) &&
-        strictlyPositiveRetainedField emptyNameSet emptyVarSet (binderType b) &&
-        strictlyPositiveRetainedField ancestors (delVarSet pos_tvs (binderVar b)) body
-      ExistsTy _ b body ->
-        not (reachesTarget ancestors pos_tvs (varType b)) &&
-        strictlyPositiveRetainedField emptyNameSet emptyVarSet (varType b) &&
-        strictlyPositiveRetainedField ancestors (delVarSet pos_tvs b) body
-      TyConApp tc args
-        | isPrimTyCon tc || isPromotedDataCon tc ->
-            all (strictlyPositiveRetainedField ancestors pos_tvs) args
-        | isAlgTyCon tc, isLiftedDataOrNewTyCon tc, not (isAbstractTyCon tc)
-        , null (tyConStupidTheta tc)
-        , let tc_tvs = tyConTyVars tc
-        , equalLength args tc_tvs ->
-            if tyConName tc `elemNameSet` ancestors
-              then all (\(tv, arg) -> not (reachesTarget ancestors pos_tvs arg) ||
-                                      arg `eqType` mkTyVarTy tv) (zip tc_tvs args) &&
-                   all (strictlyPositiveRetainedField ancestors pos_tvs) args
-              else all (strictlyPositiveRetainedField ancestors pos_tvs) args &&
-                   let active_tvs = mkVarSet [ tv | (tv, arg) <- zip tc_tvs args
-                                                  , reachesTarget ancestors pos_tvs arg ]
-                       ancestors' = extendNameSet ancestors (tyConName tc)
-                       formal     = mkTyVarTys tc_tvs
-                       check_con con =
-                         let (univs, exs, specs, thetas, orig_scaled, _) = dataConFullSig con
-                             orig_fields = map scaledThing orig_scaled
-                             in_scope = mkInScopeSet $
-                               mkVarSet tc_tvs `unionVarSet`
-                               mkVarSet exs `unionVarSet`
-                               tyCoVarsOfTypes orig_fields
-                             sub = extendTvSubstList (mkEmptySubst in_scope) (zip univs formal)
-                             inst = substTy sub
-                             eq_active = unionVarSets
-                               [ tyCoVarsOfType (inst rhs)
-                               | spec <- specs
-                               , let (tv, rhs) = eqSpecPair spec
-                               , maybe False (`elemVarSet` active_tvs) (lookup tv (zip univs tc_tvs)) ]
-                             con_pos = active_tvs `unionVarSet` eq_active
-                         in equalLength univs tc_tvs &&
-                            null thetas &&
-                            null (dataConTeleBndrs con) &&
-                            all (strictlyPositiveRetainedField ancestors' con_pos . inst) orig_fields
-                   in all check_con (tyConDataCons tc)
-      _ -> not (tcIsLiftedTypeKind (typeKind ty0)) &&
-           not (reachesTarget ancestors pos_tvs ty0)
+strictlyPositiveRetainedField ancestors0 pos_tvs0 ty0 =
+    isJust (positive (emptyNameEnv, emptyNameEnv) ancestors0 pos_tvs0 ty0)
   where
-    reachesTarget :: NameSet -> TyCoVarSet -> Type -> Bool
-    reachesTarget targets init_tvs = go emptyNameSet init_tvs
+    -- Nothing when the type is not strictly positive. Otherwise the state of
+    -- the walk: for each datatype, the sets of active parameters for which
+    -- its check succeeded with no other ancestor; and the result of
+    -- 'reachFrom' for each datatype.
+    positive :: (NameEnv [TyCoVarSet], NameEnv (Maybe NameSet)) -> NameSet -> TyCoVarSet -> Type
+             -> Maybe (NameEnv [TyCoVarSet], NameEnv (Maybe NameSet))
+    positive st ancestors pos_tvs ty
+      | Just ty' <- coreView ty = positive st ancestors pos_tvs ty'
+      | otherwise = case ty of
+          TyVarTy _    -> Just st
+          TermVarTy v  -> st <$ guard (not (tcIsLiftedTypeKind (varType v)))
+          LitTy _      -> Just st
+          CoercionTy _ -> Just st
+          CastTy t _   -> positive st ancestors pos_tvs t
+          FunTy _ _ _ a b ->
+            negative a >>= \st' -> positive st' ancestors pos_tvs b
+          DepFunTy _ b body -> do
+            guard (not (reaches (idMult b)))
+            st' <- negative (varType b)
+            positive st' ancestors pos_tvs body
+          DepDictTy dict body ->
+            negative (varType dict) >>= \st' -> positive st' ancestors pos_tvs body
+          ForAllTy _ b body ->
+            negative (binderType b) >>= \st' ->
+              positive st' ancestors (delVarSet pos_tvs (binderVar b)) body
+          ExistsTy _ b body ->
+            negative (varType b) >>= \st' -> positive st' ancestors (delVarSet pos_tvs b) body
+          TyConApp tc args
+            | isPrimTyCon tc || isPromotedDataCon tc -> positives args
+            | isAlgTyCon tc, isLiftedDataOrNewTyCon tc, not (isAbstractTyCon tc)
+            , null (tyConStupidTheta tc)
+            , let tc_tvs = tyConTyVars tc
+            , equalLength args tc_tvs ->
+                if tyConName tc `elemNameSet` ancestors
+                  then do
+                    guard (all (\(tv, arg) -> not (reaches arg) || arg `eqType` mkTyVarTy tv)
+                               (zip tc_tvs args))
+                    positives args
+                  else do
+                    (done, reach) <- positives args
+                    let formal     = mkTyVarTys tc_tvs
+                        active_tvs = mkVarSet [ tv | (tv, arg) <- zip tc_tvs args, reaches arg ]
+                        (tc_reach, reach') = case lookupNameEnv reach (tyConName tc) of
+                          Just r  -> (r, reach)
+                          Nothing -> let r = reachFrom tc
+                                     in (r, extendNameEnv reach (tyConName tc) r)
+                        -- See Note [Hereditary positivity in source tables].
+                        in_group = maybe (not (isEmptyNameSet ancestors))
+                                         (`intersectsNameSet` ancestors) tc_reach
+                        ancestors' | in_group  = extendNameSet ancestors (tyConName tc)
+                                   | otherwise = unitNameSet (tyConName tc)
+                        succeeded = fromMaybe [] (lookupNameEnv done (tyConName tc))
+                        check_con st_con con = do
+                          let (univs, exs, specs, thetas, orig_scaled, _) = dataConFullSig con
+                              orig_fields = map scaledThing orig_scaled
+                              in_scope = mkInScopeSet $
+                                mkVarSet tc_tvs `unionVarSet`
+                                mkVarSet exs `unionVarSet`
+                                tyCoVarsOfTypes orig_fields
+                              sub = extendTvSubstList (mkEmptySubst in_scope) (zip univs formal)
+                              inst = substTy sub
+                              eq_active = unionVarSets
+                                [ tyCoVarsOfType (inst rhs)
+                                | spec <- specs
+                                , let (tv, rhs) = eqSpecPair spec
+                                , maybe False (`elemVarSet` active_tvs) (lookup tv (zip univs tc_tvs)) ]
+                              con_pos = active_tvs `unionVarSet` eq_active
+                          guard (equalLength univs tc_tvs && null thetas &&
+                                 null (dataConTeleBndrs con))
+                          foldM (\s f -> positive s ancestors' con_pos (inst f)) st_con orig_fields
+                        checks = foldM check_con (done, reach') (tyConDataCons tc)
+                        result
+                          | in_group = checks
+                          | active_tvs `elem` succeeded = Just (done, reach')
+                          | otherwise = do
+                              (done', reach'') <- checks
+                              pure (extendNameEnv done' (tyConName tc) (active_tvs : succeeded), reach'')
+                    result
+          _ -> st <$ guard (not (tcIsLiftedTypeKind (typeKind ty)) && not (reaches ty))
       where
-        go seen tvs t0
-          | Just t' <- coreView t0 = go seen tvs t'
+        reaches = reachesTarget ancestors pos_tvs
+        positives = foldM (\s -> positive s ancestors pos_tvs) st
+        -- A type in a negative position must not reach a target, and must be
+        -- strictly positive on its own.
+        negative a = do
+          guard (not (reaches a))
+          positive st emptyNameSet emptyVarSet a
+
+    -- The type constructors that the constructors of the datatype mention,
+    -- directly or through the constructors of other datatypes. A target is
+    -- one of them exactly when 'reachesTarget' finds it from the datatype.
+    -- Nothing when 'reachesTarget' answers True there for each target.
+    reachFrom :: TyCon -> Maybe NameSet
+    reachFrom tc = snd <$> enter (emptyNameSet, emptyNameSet) tc
+      where
+        enter (visited, heads) dt =
+          foldM con (extendNameSet visited (tyConName dt), heads) (tyConDataCons dt)
+        con acc dc = do
+          let (_, _, specs, thetas, orig_scaled, _) = dataConFullSig dc
+          guard (null thetas && null (dataConTeleBndrs dc))
+          foldM go acc (map scaledThing orig_scaled ++ map (snd . eqSpecPair) specs)
+        go acc t
+          | Just t' <- coreView t = go acc t'
+          | otherwise = case t of
+              TyVarTy _         -> Just acc
+              TermVarTy v       -> acc <$ guard (not (tcIsLiftedTypeKind (varType v)))
+              LitTy _           -> Just acc
+              CoercionTy _      -> Just acc
+              CastTy t' _       -> go acc t'
+              AppTy a b         -> foldM go acc [a, b]
+              FunTy _ _ _ a b   -> foldM go acc [a, b]
+              DepFunTy _ b body -> foldM go acc [varType b, idMult b, body]
+              DepDictTy d body  -> foldM go acc [varType d, body]
+              ForAllTy _ b body -> foldM go acc [binderType b, body]
+              ExistsTy _ b body -> foldM go acc [varType b, body]
+              TyConApp dt args  -> do
+                (visited, heads) <- foldM go acc args
+                let heads' = extendNameSet heads (tyConName dt)
+                if isAlgTyCon dt && isLiftedDataOrNewTyCon dt && not (isAbstractTyCon dt)
+                   && not (tyConName dt `elemNameSet` visited)
+                  then enter (visited, heads') dt
+                  else Just (visited, heads')
+              _ -> Nothing
+
+    -- Does the type mention a target, or a variable of the set, directly or
+    -- through the constructors of a datatype?
+    reachesTarget :: NameSet -> TyCoVarSet -> Type -> Bool
+    reachesTarget targets init_tvs ty = isNothing (go emptyNameSet init_tvs ty)
+      where
+        -- Nothing when the type reaches a target. Otherwise the datatypes
+        -- whose constructors the walk visited.
+        go visited tvs t0
+          | Just t' <- coreView t0 = go visited tvs t'
           | otherwise = case t0 of
-              TyVarTy v         -> v `elemVarSet` tvs
-              TermVarTy v       -> tcIsLiftedTypeKind (varType v)
-              LitTy _           -> False
-              CoercionTy _      -> False
-              CastTy t _        -> go seen tvs t
-              AppTy a b         -> go seen tvs a || go seen tvs b
-              FunTy _ _ _ a b   -> go seen tvs a || go seen tvs b
-              DepFunTy _ b body -> go seen tvs (varType b) || go seen tvs (idMult b) || go seen tvs body
-              DepDictTy d body  -> go seen tvs (varType d) || go seen tvs body
-              ForAllTy _ b body -> go seen tvs (binderType b) || go seen (delVarSet tvs (binderVar b)) body
-              ExistsTy _ b body -> go seen tvs (varType b) || go seen (delVarSet tvs b) body
-              TyConApp tc args  ->
-                tyConName tc `elemNameSet` targets
-                || any (go seen tvs) args
-                || (isAlgTyCon tc && isLiftedDataOrNewTyCon tc && not (isAbstractTyCon tc)
-                    && not (tyConName tc `elemNameSet` seen)
-                    && let seen' = extendNameSet seen (tyConName tc)
-                           con_reaches con =
-                             let (_, _, specs, thetas, orig_scaled, _) = dataConFullSig con
-                             in not (null thetas)
-                                || not (null (dataConTeleBndrs con))
-                                || any (go seen' emptyVarSet . scaledThing) orig_scaled
-                                || any (go seen' emptyVarSet . snd . eqSpecPair) specs
-                       in any con_reaches (tyConDataCons tc))
-              _ -> not (isEmptyNameSet targets) || not (isEmptyVarSet tvs)
+              TyVarTy v         -> visited <$ guard (not (v `elemVarSet` tvs))
+              TermVarTy v       -> visited <$ guard (not (tcIsLiftedTypeKind (varType v)))
+              LitTy _           -> Just visited
+              CoercionTy _      -> Just visited
+              CastTy t _        -> go visited tvs t
+              AppTy a b         -> walk tvs [a, b]
+              FunTy _ _ _ a b   -> walk tvs [a, b]
+              DepFunTy _ b body -> walk tvs [varType b, idMult b, body]
+              DepDictTy d body  -> walk tvs [varType d, body]
+              ForAllTy _ b body ->
+                walk tvs [binderType b] >>= \vis -> go vis (delVarSet tvs (binderVar b)) body
+              ExistsTy _ b body ->
+                walk tvs [varType b] >>= \vis -> go vis (delVarSet tvs b) body
+              TyConApp tc args
+                | tyConName tc `elemNameSet` targets -> Nothing
+                | otherwise -> do
+                    visited' <- walk tvs args
+                    if isAlgTyCon tc && isLiftedDataOrNewTyCon tc && not (isAbstractTyCon tc)
+                       && not (tyConName tc `elemNameSet` visited')
+                      then foldM walk_con (extendNameSet visited' (tyConName tc)) (tyConDataCons tc)
+                      else Just visited'
+              _ -> visited <$ guard (isEmptyNameSet targets && isEmptyVarSet tvs)
+          where
+            walk tvs' = foldM (\vis -> go vis tvs') visited
+
+        -- The walk checks the constructors of a datatype with an empty set of
+        -- variables. It thus visits each datatype once.
+        walk_con visited con = do
+          let (_, _, specs, thetas, orig_scaled, _) = dataConFullSig con
+          guard (null thetas && null (dataConTeleBndrs con))
+          foldM (\vis -> go vis emptyVarSet) visited
+                (map scaledThing orig_scaled ++ map (snd . eqSpecPair) specs)
+
+{- Note [Hereditary positivity in source tables]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+'strictlyPositiveRetainedField' goes into the constructors of each datatype
+that a field mentions. It keeps a set of ancestors: the datatypes on the path
+from the domain to the current type. An ancestor is a target. A field must not
+mention it in a negative position, and a recursive occurrence of it must have
+uniform arguments.
+
+A walk that follows each path is exponential in a DAG of datatypes. When each
+type has two fields of the types below it, there are 2^n paths but only 2n
+types. Thus the walk does as follows when it goes into a datatype D:
+
+  * The check of D reads an ancestor in two ways: as a target of
+    'reachesTarget' on a part of a constructor of D, and as a type constructor
+    that occurs in a constructor of D. In both, D reaches the ancestor
+    ('reachFrom'). The check of a datatype E that D mentions reads only
+    ancestors that E reaches, and D reaches each datatype that E reaches.
+    Thus an ancestor that D does not reach does not change the result.
+
+  * When D reaches none of its ancestors, the walk keeps D as the only
+    ancestor. The result of the check of D is then a function of D and its
+    active parameters. The walk keeps the checks that succeeded, and does not
+    do them again. A check that fails makes the complete result False.
+
+  * Otherwise the walk keeps all the ancestors, and checks D again on each
+    path. An ancestor that occurs again on a path stops the walk there. This
+    is the case when D and an ancestor are in a group of mutually recursive
+    datatypes. It is also the case when 'reachFrom' cannot tell which
+    datatypes D reaches (a constructor with a context or a telescope, or a
+    field type that it cannot read), and 'reachesTarget' then answers True for
+    each target.
+
+In a DAG, D reaches none of its ancestors. Thus the walk checks each datatype
+once for each set of active parameters. In a group of mutually recursive
+datatypes, the walk follows each path in the group, and the cost is
+exponential in the size of the group. One back edge is sufficient to make a
+large group: when the bottom of a DAG has a field of the domain type, all the
+DAG is in the group of the domain. The walk keeps the result of 'reachFrom'
+for each datatype, so the decision costs little on each path.
+
+'reachesTarget' also visits each datatype once. It checks the constructors of a
+datatype with an empty set of type variables. Thus a second visit cannot find a
+target that the first visit did not find.
+-}
 
 -- | A closed domain of a large elimination with a retained constructor.
 -- The conditions on the type arguments are those of 'ordinaryDataType'.
