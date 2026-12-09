@@ -668,6 +668,7 @@ test('IndexedLargeElimFixedField', normal, compile, ['-dcore-lint'])
 test('StrictFieldLargeElim', normal, compile, ['-dcore-lint'])
 test('IndexedLargeElimRetained', normal, compile, ['-dcore-lint'])
 test('RetainedConMatchabilityKind', normal, compile, ['-dcore-lint'])
+test('DatatypeKindMatchability', normal, compile, ['-dcore-lint'])
 test('DataFamLargeElim',
      [extra_files(['DataFamLargeElimLib.hs'])],
      multimod_compile, ['DataFamLargeElim', '-v0 -dcore-lint'])
@@ -1215,3 +1216,4 @@ test('TotalityLogicalCertifyDag',
      compile, ['-O0 -dcore-lint'])
 test('LargeElimLeftToRight', normal, compile, ['-dcore-lint'])
 test('LargeElimCaseOf', normal, compile, ['-dcore-lint'])
+test('SynonymSpecifiedMatchability', normal, compile, ['-dcore-lint'])
