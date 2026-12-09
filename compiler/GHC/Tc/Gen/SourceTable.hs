@@ -7275,9 +7275,8 @@ type reaches itself through strict fields, as in data SN = SZ | SS !SN.
 The term match then evaluates the whole spine of the field, so the rows
 would not end. An unpacked field changes the representation of the
 constructor, so the tables refuse it ('indexedSourceDataCon'), as closed
-evaluation does. The term tables build
-an application only of a constructor without strict fields
-('conAppFields').
+evaluation does. The term tables build an application only of a
+constructor without strict fields ('conAppFields').
 -}
 
 {- Note [Catch-all rows of large eliminations]

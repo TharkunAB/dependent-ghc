@@ -524,10 +524,17 @@ Proposal #378 does not discuss this topic.
   arguments, as in `uniformZ :: RU Z -> Type`. A recursive call can be at
   another index. A catch-all row after a row with a fixed index is
   replaced by one row for each constructor, so a call on a rigid
-  scrutinee stays stuck, as in the term-level table. GHC declines the table
-  when a given mentions a type family, when a constructor has a strict
-  field (a type does not force the field), and when the expansion needs
-  more than 256 rows.
+  scrutinee stays stuck, as in the term-level table. The rows match from
+  left to right, as the term does. A variable under a strict field is
+  replaced by one row for each constructor of the field type, because the
+  term forces the field: `sb (MkSB x)` reduces only when `x` is a
+  constructor. The domain can also be a data family instance, such as
+  `DF Bool`; another module reduces the calls. A large elimination can
+  use `case` expressions and as-patterns. GHC declines the table when a
+  given mentions a type family, when GHC cannot list the values of a strict
+  field type (a type variable, a function type, `Type`, or `Int` with its
+  unlifted field), when a strict field type reaches itself through strict
+  fields, and when the expansion needs more than 256 rows.
 - **Reason:** Without the refinement, a row has the type variable of the
   function where the constructor fixes the index, and the type checker
   cannot reduce a call. Closed type family first-match semantics would let
@@ -541,7 +548,14 @@ Proposal #378 does not discuss this topic.
   `IndexedLargeElimDomain`, `IndexedLargeElimRec`,
   `IndexedLargeElimCatchAll`, `IndexedLargeElim`,
   `IndexedLargeElimGadtFail`, `IndexedLargeElimFam` and
-  `IndexedLargeElimExpandLimit`. LIMITATIONS L14 lists the open shapes.
+  `IndexedLargeElimExpandLimit`. For strict fields, data family instances
+  and `case`, see `Note [Strict fields in source tables]`,
+  `Note [Data family instance domains in tables]` and
+  `Note [Case expressions in large eliminations]` in
+  `GHC.Tc.Gen.SourceTable`, and the tests `StrictFieldLargeElim`,
+  `DataFamLargeElim`, `LargeElimCaseOf`, `LargeElimLeftToRight` and their
+  failure tests. LIMITATIONS L14 lists
+  the open shapes.
 
 ## E. Extensions
 
@@ -811,6 +825,32 @@ children. The check rejects partial families and cycles.
 - **Status:** Implemented. Each module makes its own eta families. They
   are type lambda roots, so a third module can prove that the same type
   written in two modules is equal.
+
+### M3. A matchability in the kind of a datatype
+
+- **Difference:** The kind of a datatype can quantify over the
+  matchability of an arrow in a parameter kind, as in
+  `type S :: forall (m :: Matchability). (Bool %m -> Bool) -> Type`. When
+  the kind of a supplied argument mentions the matchability, GHC solves it
+  from the argument. This holds for an inferred and a specified binder,
+  and for an arrow under a type constructor, as in
+  `Proxy (Bool %m -> Bool)`. When no argument fixes the matchability, GHC
+  uses the default of its level: `U` in a type, `M` in a kind. An unsigned
+  datatype quantifies over the matchability of a nested arrow, as for an
+  arrow at the top: `data Box p = Box (P p)` gets
+  `Box :: forall {m :: Matchability}. Proxy (Bool %m -> Bool) -> Type`. A
+  type synonym and the kind of a type family keep the earlier rule:
+  `type SynT op = S op` keeps `U`, because the inference of a synonym kind
+  generalises a deferred matchability.
+- **Reason:** GHC Proposal #242 makes `U` the default for an omitted
+  matchability. With the default, a constructor or a function signature
+  that is polymorphic in the matchability failed with `GHC-25897`, because
+  the result type `S op` fixed `U` before the kind of `op` was used.
+- **Status:** Implemented. See `Note [Inferred datatype callback arrows]`
+  in `GHC.Tc.Gen.HsType` and the tests `DatatypeKindMatchability`,
+  `RetainedConMatchabilityKind` and `SynonymSpecifiedMatchability`. Open: an unsigned datatype with a
+  retained constructor does not quantify over the matchability (LIMITATIONS
+  L23).
 
 ## P. Plugins
 

@@ -989,7 +989,10 @@ decisions. Entry E3 there (syntactic unification) also has status Partial.
   `type S :: forall (m :: Matchability). (Bool %m -> Bool) -> Type` or
   `type P :: forall {m :: Matchability}. Proxy (Bool %m -> Bool) -> Type`.
   This also holds for a constructor with a `foreach` binder (tests
-  `RetainedConMatchabilityKind`, `DatatypeKindMatchability`).
+  `RetainedConMatchabilityKind`, `DatatypeKindMatchability`). Open: the
+  inferred kind of an unsigned datatype with a retained constructor or a
+  retained record uses `Unmatchable` for such a matchability. Give the
+  datatype a kind signature.
 - **Status:** Open (tests `Ghc2024DependentBaseline`,
   `Ghc2021DependentBaseline`, `DependentDeepSubsumptionRun`,
   `DependentImpredicativeRun`, `DependentImpredicativeHigherRankRun`,
