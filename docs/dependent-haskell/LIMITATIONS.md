@@ -558,8 +558,13 @@ decisions. Entry E3 there (syntactic unification) also has status Partial.
     such as `sn (SS SZ)` also stays opaque (`StrictFieldLargeElimFail`);
   - a large elimination whose catch-all rows need more than 256 rows after
     the expansion (`IndexedLargeElimExpandLimit`);
-  - a function or a large elimination whose domain is a data family
+  - a function that returns a value and whose domain is a data family
     instance;
+  - a large elimination over a data family instance, used in a type of the
+    module that declares the instance. GHC checks the instance after the
+    calls, so the calls do not reduce there;
+  - a large elimination whose domain is a data family applied to a type
+    variable, such as `DF a`;
   - a large elimination in a `where` clause;
   - a class method that returns `Type`.
 - **Resolved shapes:** A large elimination over an indexed datatype
@@ -589,6 +594,9 @@ decisions. Entry E3 there (syntactic unification) also has status Partial.
   with a case expression, and it can use an as-pattern (`LargeElimCaseOf`,
   `LargeElimCaseOfFail`). Another module reduces the calls
   (`IndexedLargeElim`, `IndexedLargeElimO1`, `IndexedLargeElimO2`).
+  The domain of a large elimination can be a data family instance, such as
+  `DF Bool` with `data instance DF Bool = DT | DU Bool`. Another module
+  reduces the calls (`DataFamLargeElim`, `DataFamLargeElimFail`).
   Polymorphic instantiation at a closed existential
   package whose payload mentions a stuck type family (for example
   `type HiddenH = exists (b :: Nat) | Flag (H b)`) is accepted without
