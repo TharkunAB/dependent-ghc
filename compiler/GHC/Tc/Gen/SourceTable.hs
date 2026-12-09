@@ -7029,25 +7029,45 @@ expandEmbRows envs dom = go []
 
     -- A strict field can be expanded when its type is a datatype whose
     -- constructors have only lifted fields, and that does not reach itself
-    -- through strict fields. So a type variable, a function type, Type, Int
-    -- and data SN = SZ | SS !SN make the table decline.
-    strictExpandable ty = not (strictCycle emptyNameSet ty) && case caseDatatypeFam envs ty of
+    -- through strict fields or newtype fields. So a type variable, a function
+    -- type, Type, Int and data SN = SZ | SS !SN make the table decline.
+    strictExpandable ty = not (strictCycle ty) && case caseDatatypeFam envs ty of
       Just (tc, args) ->
         and [ maybe False (all (tcIsLiftedTypeKind . typeKind . scaledThing))
                     (dataConInstOrigArgTys_maybe dc args)
             | dc <- tyConDataCons tc, not (embConCannotMatch args dc) ]
       Nothing -> False
 
-    strictCycle seen ty = case dataFamInstApp envs ty <|> splitTyConApp_maybe ty of
-      Just (tc, args)
-        | tyConName tc `elemNameSet` seen -> True
-        | otherwise ->
-            or [ strictCycle (extendNameSet seen (tyConName tc)) (scaledThing f)
-               | dc <- tyConDataCons tc
-               , Just fs <- [dataConInstOrigArgTys_maybe dc args]
-               , (bang, f) <- zip (dataConImplBangs dc) fs
-               , isBanged bang || isNewTyCon tc ]
-      Nothing -> False
+    -- True when a walk from the type through strict fields and newtype
+    -- fields finds a type constructor twice on one path. The walk explores
+    -- each type once. See Note [Strict fields in source tables].
+    strictCycle ty = isNothing (strictWalk emptyNameSet [] ty)
+
+    -- Nothing when the walk finds a type constructor twice on one path.
+    -- Otherwise the explored types, each with the type constructors on the
+    -- paths from it, and the type constructors on the paths from this type.
+    -- A path through an explored type has a repeat when the type
+    -- constructors on the paths from that type include one in 'seen'.
+    strictWalk :: NameSet -> [(Type, NameSet)] -> Type -> Maybe ([(Type, NameSet)], NameSet)
+    strictWalk seen explored ty
+      | Just (_, below) <- find (eqType ty . fst) explored =
+          (explored, below) <$ guard (not (below `intersectsNameSet` seen))
+      | otherwise = case dataFamInstApp envs ty <|> splitTyConApp_maybe ty of
+          Just (tc, args)
+            | tyConName tc `elemNameSet` seen -> Nothing
+            | otherwise -> do
+                let seen' = extendNameSet seen (tyConName tc)
+                    field (done, below) f = do
+                      (done', below_f) <- strictWalk seen' done f
+                      pure (done', below `unionNameSet` below_f)
+                (explored', below) <- foldM field (explored, unitNameSet (tyConName tc))
+                  [ scaledThing f
+                  | dc <- tyConDataCons tc
+                  , Just fs <- [dataConInstOrigArgTys_maybe dc args]
+                  , (bang, f) <- zip (dataConImplBangs dc) fs
+                  , isBanged bang || isNewTyCon tc ]
+                pure ((ty, below) : explored', below)
+          Nothing -> Just (explored, emptyNameSet)
 
     -- The position, as field indices from the root, where the later pattern
     -- p must get a constructor. Walk the constructor positions of the
@@ -7318,10 +7338,22 @@ of the field type has an unlifted field, as I# in Int, and when the field
 type reaches itself through strict fields or newtype fields, as in
 data SN = SZ | SS !SN.
 The term match then evaluates the whole spine of the field, so the rows
-would not end. An unpacked field changes the representation of the
-constructor, so the tables refuse it ('indexedSourceDataCon'), as closed
-evaluation does. The term tables build an application only of a
-constructor without strict fields ('conAppFields').
+would not end. The check ('strictCycle') walks the types of the strict
+fields and the newtype fields. It finds a type constructor twice on one
+path, so it also stops on polymorphic recursion, as in
+data L a = MkL !(L (Maybe a)).
+
+A deep DAG of strict fields, where each type has two strict fields of the
+type below it, has exponentially many paths but only linearly many types.
+Thus the walk explores each type once. It keeps each explored type with the
+type constructors on the paths from it. A later path that comes to an
+explored type has a repeat when one of these type constructors is already
+on the path. Thus the result is the same as for a walk of each path.
+
+An unpacked field changes the representation of the constructor, so the
+tables refuse it ('indexedSourceDataCon'), as closed evaluation does. The
+term tables build an application only of a constructor without strict
+fields ('conAppFields').
 -}
 
 {- Note [Catch-all rows of large eliminations]
