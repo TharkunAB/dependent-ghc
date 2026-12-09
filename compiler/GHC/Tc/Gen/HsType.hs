@@ -2534,6 +2534,20 @@ datatype or a closed family. In the final constructor check, use the
 modifier in the already inferred kind, including for nested recursive
 fields. If the context supplies no constraint, keep the previous default.
 No new inference follows from the result of applying the callback.
+
+Every constructor check solves its kinds with pushLevelAndSolveKindArrowsX,
+also for a constructor with a retained binder or a retained record field
+(tcConDecl in GHC.Tc.TyCl). Then an inferred matchability in the kind of
+the datatype gets a fresh variable, and the signature of the constructor
+can fix it:
+
+  type R :: forall {m :: Matchability}. (Bool %m -> Bool) -> Type
+  data R op where
+    MkR :: forall {m :: Matchability} (op :: Bool %m -> Bool).
+           foreach (i :: Bool) -> R op
+
+With pushLevelAndSolveEqualitiesX, the result type R op instantiates m
+with Unmatchable, and the kind of op does not match.
 -}
 
 -- | Check an equation of an unsigned closed family. See Note

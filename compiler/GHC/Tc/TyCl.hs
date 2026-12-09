@@ -39,7 +39,7 @@ import qualified GHC.Hs.Decls as HsDecls
 
 import GHC.Tc.Errors.Types
 import GHC.Tc.TyCl.Build
-import GHC.Tc.Solver( pushLevelAndSolveEqualities, pushLevelAndSolveEqualitiesX
+import GHC.Tc.Solver( pushLevelAndSolveEqualities
                     , pushLevelAndSolveKindArrows, pushLevelAndSolveKindArrowsX, inferSynonymMatchabilities
                     , reportUnsolvedEqualities )
 import GHC.Tc.Utils.Monad
@@ -5882,7 +5882,8 @@ tcConDecl _ dd_info rep_tycon tc_bndrs _ tag_map
            _ -> failWithTc (TcRnRetainedQuantificationError RetainedPackageDeclaration)
        ; skol_info <- mkSkolemInfo (DataConSkol name)
        ; (tclvl, wanted, (retained, bangs, full_ty)) <-
-           pushLevelAndSolveEqualitiesX "tcConDecl:retained record" $
+           -- See Note [Inferred datatype callback arrows] in GHC.Tc.Gen.HsType.
+           pushLevelAndSolveKindArrowsX "tcConDecl:retained record" $
              tcCheckRetainedConType True False False (tcDataConMult IsNotPrefixConGADT) sig
        ; reportUnsolvedEqualities skol_info (binderVars tc_bndrs) tclvl wanted
        ; (parameters, zonked) <- initZonkEnv NoFlexi $
@@ -6016,7 +6017,8 @@ tcConDecl new_or_data dd_info rep_tycon tc_bndrs _ tag_map
        ; skol_info <- mkSkolemInfo (DataConSkol name)
        ; tcCheckRuntimeForAllMatchability (hsOuterMatchability outer_bndrs)
        ; (tclvl, wanted, (tc_outer, (inner_tvbs, ctxt, (retained, bangs, tele_shape, full_ty)))) <-
-           pushLevelAndSolveEqualitiesX "tcConDecl:retained" $
+           -- See Note [Inferred datatype callback arrows] in GHC.Tc.Gen.HsType.
+           pushLevelAndSolveKindArrowsX "tcConDecl:retained" $
            tcOuterTKBndrs skol_info outer_bndrs $
            tcConDeclTelescope skol_info inner_bndrs $
            do { prefix <- tcConGADTArgs (TheKind liftedTypeKind) args
