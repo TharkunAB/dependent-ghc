@@ -41,6 +41,7 @@ import qualified GHC.Core.DataCon as DC
 import GHC.Core.Dependent (hasExistentialExpr, hasNativeDependentExpr)
 import GHC.Core.FamInstEnv (emptyFamInstEnvs, mkBranchedCoAxiom, mkCoAxBranch, normaliseTcAppWithFuel)
 import GHC.Core.FVs (exprFreeVars, exprSomeFreeVarsList)
+import GHC.Core.Make (mkWildValBinder)
 import GHC.Core.OpenWhnf (appliedKind, checkedMultiplicityCast, checkedPromoted)
 import GHC.Core.Predicate (isDictId, mkNomEqPred, tyCoVarsOfTypesWellScoped)
 import GHC.Core.Reduction (reductionReducedType)
@@ -53,7 +54,7 @@ import GHC.Core.TyCo.Rep (Coercion(..), MCoercion(MRefl), Scaled(..), Type(..), 
 import GHC.Core.TyCon
   ( AlgTyConFlav(VanillaAlgTyCon), FamTyConFlav(ClosedTypeFamilyTyCon), Injectivity(NotInjective)
   , TyCon, TyConBinder, TyConBndrVis(AnonTCB, NamedTCB), closedFamilyTyConCoAxiom_maybe, famTyConFlav_maybe
-  , isAlgTyCon, isFamilyTyCon, isNewTyCon, isPromotedDataCon, isPromotedDataCon_maybe, isTypeDataTyCon, isTypeFamilyTyCon
+  , isAlgTyCon, isBoxedDataTyCon, isFamilyTyCon, isNewTyCon, isPromotedDataCon, isPromotedDataCon_maybe, isTypeDataTyCon, isTypeFamilyTyCon
   , mkAlgTyCon, mkAnonTyConBinder, mkFamilyTyCon, mkLevPolyDataTyConRhs, mkNamedTyConBinder
   , mkNamedTyConBinders, mkTyConKind, mkTyConKindWithMatchability, synTyConRhs_maybe, tyConArity
   , tyConBinders, tyConDataCons, tyConKind, tyConName, tyConRepName_maybe, unwrapNewTyConEtad_maybe )
@@ -77,7 +78,7 @@ import GHC.Tc.Gen.SizeChange (SizeArg(..), SizePat(..), basicSct, callGraph, che
 import GHC.Tc.Gen.SourceTable
   ( currentImportedId, hasSourceMethodRule, isBootModuleReady, isNominalStructuralSource, isReflexiveNominalProof, ordinaryImport
   , rebuildSourceFamilyWith, sourceEquationDatatypes, sourceRuleOwners, sourceTableCallees, sourceTableKind
-  , sourceTableOwner, splitRequiredForeach, tidySourceAxBranch, visibleSourceMethodRules )
+  , sourceTableOwner, splitRequiredForeach, strictFieldCycle, tidySourceAxBranch, visibleSourceMethodRules )
 import GHC.Tc.TyCl.Build (buildDataCon, newImplicitBinder, newTyConRepName)
 import GHC.Tc.Types (tcVisibleOrphanMods)
 import GHC.Tc.Utils.Env (tcLookupIdMaybe)
@@ -688,7 +689,8 @@ earlyClosureCandidateType ty
   , let val_doms = [d | Right d <- pis]
   , Right first_dom : _ <- [Right d | Right d <- pis]
   , isLiftedTypeKind (typeKind out_ty)
-  = any (\d -> isIndexedAlgDomain d || isRetainedConDomain d) val_doms || isIndexedCallbackTy first_dom ||
+  = any (\d -> isIndexedAlgDomain d || isRetainedConDomain d || isStrictConDomain d) val_doms ||
+    isIndexedCallbackTy first_dom ||
     any isForeachPi pis || isRetainedConDomain out_ty
   | otherwise = False
 
@@ -1239,7 +1241,7 @@ indexedAlt scrutinee con all_binders = do
            length tele_proofs == length tele && all isCoVar tele_proofs &&
            all isValueVar values && length values == length fields &&
            eqTypes (map instantiate (retainedFieldTypes con values fields)) (map varType values) &&
-           tableConstructor con)
+           tableMatchConstructor con)
     zipWithM_ (\spec b -> let (tv, ty) = DC.eqSpecPair spec; co = CoVarCo b in
       guard (coercionRole co == Nominal && coercionLKind co `eqType` instantiate (mkTyVarTy tv) &&
              coercionRKind co `eqType` instantiate (DC.instRetainedFieldType witnesses ty))) specs eq_proofs
@@ -1255,6 +1257,47 @@ indexedAlt scrutinee con all_binders = do
       pure (idx, b)) cast_pairs
     pure (IndexedConstructor kind con (map (instantiate . mkTyVarTy) (DC.dataConUserTyVars con))
             tele_proofs cast_proofs (map IndexedVariable values), map snd unif_pairs)
+
+-- | Check a constructor in a table pattern. A strict constructor can
+-- appear here after the decision tree has forced its strict fields.
+-- See Note [Strict fields in indexed tables].
+tableMatchConstructor :: DC.DataCon -> Bool
+tableMatchConstructor con =
+    tableConstructor con ||
+    (null (DC.dataConStupidTheta con) && null (DC.dataConRepArgBinders con) &&
+     null (DC.dataConTeleBndrs con) && not (any DC.isUnpacked (DC.dataConImplBangs con)))
+
+-- | Check the promoted type of a table pattern.
+-- See Note [Strict fields in indexed tables].
+checkedPromotedPattern :: DC.DataCon -> Kind -> [Type] -> [Type] -> Maybe Type
+checkedPromotedPattern con kind source fields
+  | any DC.isBanged (DC.dataConImplBangs con) = do
+      guard (tableMatchConstructor con)
+      let args = source ++ fields
+      _ <- appliedKind (tyConKind (DC.promoteDataCon con))
+                       (DC.promotedDataConMatchabilityArgs con ++ args)
+      let result = DC.mkPromotedDataConApp con args
+      result <$ guard (typeKind result `eqType` kind)
+  | otherwise = checkedPromoted con kind source fields
+
+{- Note [Strict fields in indexed tables]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+A match on a constructor also forces its strict fields. For example, a
+match on (K x) for data K = K !Bool evaluates x even if the body ignores
+it. A row with pattern (K x) would reduce when x is rigid.
+
+Before the decision tree visits the body of an alternative, add a case
+on each strict field. The DEFAULT branch expands into one branch per
+constructor of the field type. This applies to explicit alternatives
+and to alternatives made from a DEFAULT branch on the outer constructor.
+
+The expansion has a budget per decision tree. A split consumes the
+product of the strict fields' constructor counts. Nested splits consume
+the same budget. The table declines when a field type reaches itself
+through strict fields, when GHC cannot enumerate the constructors of a
+strict field type, or when a field is unpacked. Constructor applications
+in right-hand sides still use 'tableConstructor'.
+-}
 
 indexedPatternTypes :: (Type -> Type) -> IndexedPattern -> MaybeT TcM (Type, [(Id, Type)], [(CoVar, CoVar)])
 indexedPatternTypes specialize pat = do
@@ -1284,7 +1327,7 @@ indexedPatternTypes specialize pat = do
                 child_tys
               spec_kind = spec kind
           packed <- if null cast_cos
-            then MaybeT (pure (checkedPromoted con spec_kind (map spec source) tele_args))
+            then MaybeT (pure (checkedPromotedPattern con spec_kind (map spec source) tele_args))
             else do
               (tc, kind_args) <- MaybeT (pure (splitTyConApp_maybe spec_kind))
               let cast_by_idx = [(j, cv) | (j, _, cv) <- cast_cos]
@@ -1453,9 +1496,15 @@ indexedSigHeader :: Id -> Maybe ([MixedPiSpec], Type)
 indexedSigHeader owner = do
     (pis, sig_out_ty) <- ordinaryCallerSigHeader owner
     let val_sig_doms = [d | Right d <- pis]
-    guard (any (\d -> isIndexedAlgDomain d || isIndexedCallbackTy d || isRetainedConDomain d) val_sig_doms ||
-           any isForeachPi pis || isRetainedConDomain sig_out_ty)
+    guard (hasIndexedShape pis sig_out_ty || any isStrictConDomain val_sig_doms)
     pure (pis, sig_out_ty)
+
+-- | Does the owner qualify for an indexed table without a strict constructor?
+hasIndexedShape :: [MixedPiSpec] -> Type -> Bool
+hasIndexedShape pis result =
+    any (\d -> isIndexedAlgDomain d || isIndexedCallbackTy d || isRetainedConDomain d)
+        [d | Right d <- pis] ||
+    any isForeachPi pis || isRetainedConDomain result
 
 -- | A datatype with a retained constructor field, with or without an index.
 -- See Note [Retained constructor fields in indexed tables].
@@ -1463,6 +1512,16 @@ isRetainedConDomain :: Type -> Bool
 isRetainedConDomain ty
   | Just (tc, _) <- splitTyConApp_maybe ty
   = isRuntimeAlgTyCon tc && any (not . null . DC.dataConRepArgBinders) (tyConDataCons tc)
+  | otherwise = False
+
+-- | A datatype whose constructor match can force a field.
+-- See Note [Strict fields in indexed tables].
+isStrictConDomain :: Type -> Bool
+isStrictConDomain ty
+  | Just (tc, _) <- splitTyConApp_maybe ty
+  = isBoxedDataTyCon tc && isRuntimeAlgTyCon tc &&
+    any (\con -> tableMatchConstructor con && any DC.isBanged (DC.dataConImplBangs con))
+        (tyConDataCons tc)
   | otherwise = False
 
 buildIndexedHeaderTelescope :: Id -> [MixedPiSpec] -> Type -> TcM ([TyConBinder], Kind)
@@ -1524,7 +1583,38 @@ compileIndexedCore allow_ordinary bindings resolveTable mb_case_names mb_expecte
           -- See Note [Visible foreach owners of indexed tables].
           foreach_params = [v | (pi, Right v) <- zip pis bndrs, isForeachPi pi]
       (mb_pack, mb_worker, pats0, tree0) <- unwrapPackWorker is_prenex prenex_tvs val_params body0
-      let unwrapScrutCast eq_scope = go_scrut
+      let max_strict_splits = 256 :: Int
+      strict_budget <- lift (newTcRef max_strict_splits)
+      let -- See Note [Strict fields in indexed tables].
+          forceStrictFields dc binders body
+            | not (any DC.isBanged bangs) = pure body
+            | otherwise = do
+                let fields = filter isValueVar binders
+                    strict_fields = [v | (v, bang) <- zip fields bangs, DC.isBanged bang]
+                guard (length fields == length bangs)
+                remaining <- lift (readTcRef strict_budget)
+                cost <- MaybeT (pure (foldM (strictFieldCost remaining) 1 strict_fields))
+                lift (writeTcRef strict_budget (remaining - cost))
+                let force v inner =
+                      Core.Case (Core.Var v) (mkWildValBinder (idMult v) (varType v))
+                                (exprType body) [Core.Alt Core.DEFAULT [] inner]
+                pure (foldr force body strict_fields)
+            where
+              bangs = DC.dataConImplBangs dc
+
+              strictFieldCost remaining count field = do
+                (tc, args) <- splitTyConApp_maybe (varType field)
+                guard (isBoxedDataTyCon tc && isRuntimeAlgTyCon tc)
+                let cons = tyConDataCons tc
+                    n = length cons
+                guard (n > 0 && n <= remaining `div` count &&
+                       not (strictFieldCycle emptyFamInstEnvs (varType field)))
+                guard (all (\con ->
+                    maybe False (all (isLiftedTypeKind . typeKind . scaledThing))
+                      (DC.dataConInstOrigArgTys_maybe con args)) cons)
+                pure (count * n)
+
+          unwrapScrutCast eq_scope = go_scrut
             where
               go_scrut (Core.Var v) = Just v
               go_scrut (Core.Cast e co)
@@ -1536,7 +1626,7 @@ compileIndexedCore allow_ordinary bindings resolveTable mb_case_names mb_expecte
             let (univs, exs, specs, thetas, fields, _) = DC.dataConFullSig dc
                 tele = DC.dataConTeleBndrs dc
             guard (tc == DC.dataConTyCon dc && null thetas && length args == length univs &&
-                   all isTyVar exs && all (isCoVar . DC.ctb_var) tele && tableConstructor dc)
+                   all isTyVar exs && all (isCoVar . DC.ctb_var) tele && tableMatchConstructor dc)
             let base_sub = zip univs args
             locals <- lift $ foldM (\acc tv -> do
               let k = substTyWith (map fst (base_sub ++ acc)) (map snd (base_sub ++ acc)) (varType tv)
@@ -1871,13 +1961,14 @@ compileIndexedCore allow_ordinary bindings resolveTable mb_case_names mb_expecte
                           | otherwise = []
                         proofs' = proofs ++ eqs ++ foreach_proofs
                         pats'   = [(p, replacePat scrut node pat) | (p, pat) <- pats]
-                    case peelDirectTreeStep known' proofs' ae_alt rhs_e of
+                    forced <- forceStrictFields dc bs' rhs_e
+                    case peelDirectTreeStep known' proofs' ae_alt forced of
                       Just (ae', s_e', sv, next_bndr, next_alts)
                         | let leaf_vars' = concatMap (indexedFields . snd) pats'
                         , sv `elem` leaf_vars' ->
                             descendCase allow_rc known' pats' proofs' ae' leaf_vars' sv s_e' (updateBndrTy ae' next_bndr) next_alts
                       _ -> do
-                        let rhs_s = simplifyTreeExpr known' proofs (applyExprAlias ae_alt rhs_e)
+                        let rhs_s = simplifyTreeExpr known' proofs (applyExprAlias ae_alt forced)
                         if isPatErrorExpr bindings rhs_s
                           then do
                             refuted <- checkRefuted dc
@@ -1894,7 +1985,8 @@ compileIndexedCore allow_ordinary bindings resolveTable mb_case_names mb_expecte
                       let known' = (scrut, (dc, bs)) : known_alts
                           rhs_s  = simplifyTreeExpr known' (proofs ++ eqs) (applyExprAlias ae_bndr def_raw)
                       guard (not (isPatErrorExpr bindings rhs_s))
-                      descendTree allow_rc known' [(p, replacePat scrut node pat) | (p, pat) <- pats] (proofs ++ eqs) emptyAliasEnv rhs_s
+                      forced <- forceStrictFields dc bs rhs_s
+                      descendTree allow_rc known' [(p, replacePat scrut node pat) | (p, pat) <- pats] (proofs ++ eqs) emptyAliasEnv forced
                     _ -> MaybeT (pure Nothing)) cons
 
           compileExpr allow_self row_pats param_lhs_env floats val_env co_env specialize proofs mb_exp_rhs = go floats
@@ -2359,6 +2451,9 @@ compileIndexedCore allow_ordinary bindings resolveTable mb_case_names mb_expecte
             pure ((eq, mb_helper), used_self, used_callees)
 
       raw_rows <- descendTree True [] pats0 [] emptyAliasEnv tree0
+      unless (allow_ordinary || hasIndexedShape pis sig_out_ty) $ do
+        remaining <- lift (readTcRef strict_budget)
+        guard (remaining < max_strict_splits)
       guard (not (null raw_rows) && (isNothing mb_pack || length raw_rows > 1))
       case_names <- case [() | (_, _, Right _) <- raw_rows] of
         [] -> pure Nothing

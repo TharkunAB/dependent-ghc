@@ -545,12 +545,11 @@ decisions. Entry E3 there (syntactic unification) also has status Partial.
     (`Unmatchable` against `Matchable`). A group with only data
     declarations works. Kind inference for synonyms covers only a singleton
     group (`GHC.Tc.TyCl`). Give the synonym a complete kind signature.
-  - a function that returns a value and matches a constructor with a strict
-    field, for example `f :: KR n -> Nat` with `KRZ :: !Bool -> KR Z`.
-    A closed call of a function over a vanilla constructor with a strict
-    field reduces through closed evaluation. A type does not force the
-    field, so a call with a rigid field must stay stuck
-    (`IndexedLargeElimGadtFail`);
+  - a function that returns a value and matches a strict field that GHC
+    cannot expand into boxed constructors. The table also declines unpacked
+    fields, strict fields whose types reach themselves through strict fields,
+    and expansions that exceed the case budget
+    (`StrictFieldTermTableFail`);
   - a large elimination that matches a strict field whose values GHC cannot
     list: a field of a type variable, a function type, `Type` or `Int`, or a
     field whose type reaches itself through strict fields, as in
@@ -596,6 +595,10 @@ decisions. Entry E3 there (syntactic unification) also has status Partial.
   with a case expression, and it can use an as-pattern (`LargeElimCaseOf`,
   `LargeElimCaseOfFail`). Another module reduces the calls
   (`IndexedLargeElim`, `IndexedLargeElimO1`, `IndexedLargeElimO2`).
+  A function that returns a value can also match a strict field. A call
+  in a type stays stuck if the field is rigid. A call with a known field
+  can reduce in the defining module and after import
+  (`StrictFieldTermTable`).
   The domain of a large elimination can be a data family instance, such as
   `DF Bool` with `data instance DF Bool = DT | DU Bool`. Another module
   reduces the calls (`DataFamLargeElim`, `DataFamLargeElimFail`). A
