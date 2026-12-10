@@ -162,6 +162,11 @@ assoc = reflectEq (associate @m @k n) Refl
 The native entry contains the ordinary `Refl` value. An importing
 module can observe it with `seq` or match on it to use the equality.
 
-Formal metatheory proofs (motive soundness, call-by-need erasure, and
-logical-fragment normalization) are maintained in Dependent Haskell in an
-external formalization rather than inside the GHC repository.
+The external System DE formalization proves that equal, well-typed logical
+natural-number scrutinees give equal instances of the same well-typed `L0`
+motive in its calculus. It also proves call-by-need termination for the
+erasures of its closed logical terms. A proof that connects the native
+producer's motive checks and emitted code to these results through GHC
+optimization and runtime execution remains open. The example emits the
+producer at `-O2` and tests clients compiled at `-O0` and `-O2`.
+[Induction motive lemma](https://github.com/TharkunAB/dependent-haskell-core/blob/52dbf5818eca62d1f0bca7bc55c4ff3b47fa5af4/src/DHCore/Dep/SystemDE/LogicalRel.hs#L929-L964) · [Call-by-need termination](https://github.com/TharkunAB/dependent-haskell-core/blob/52dbf5818eca62d1f0bca7bc55c4ff3b47fa5af4/src/DHCore/Dep/SystemDE/Soundness.hs#L1676-L1706)

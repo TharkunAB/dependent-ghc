@@ -102,11 +102,21 @@ The following obligations define the full target.
   irrelevant arguments need their specified erasures. The proof of equality
   joinability uses mode-aware parallel reduction (§4.2 and Appendix C);
   GHC need not evaluate programs with that relation. The paper's Coq artifact
-  establishes results about System DE. Formal proofs of motive soundness,
-  call-by-need erasure, and ``%L`` normalization for this compiler are written
-  in Dependent Haskell in an external formalization (not in Lean inside the
-  GHC repository); tests in this repository check concrete elaborations and
-  runtime observations.
+  establishes results about System DE.
+
+  A separate formalization written in Dependent Haskell proves properties of
+  its own System DE calculus. The `induction motive lemmas`_ derive equal
+  instances of the same well-typed ``L0`` motive from equal, well-typed logical
+  scrutinees of natural-number or binary-tree type. Erasing a closed logical
+  term in that calculus gives a term that
+  `terminates under the modeled call-by-need semantics`_.
+  A separate `adequacy theorem`_ shows that call-by-name and call-by-need
+  evaluation on the model's erased runtime terms agree on termination and
+  yield matching observable heads.
+
+  The correspondence from GHC's source checks and Core evidence through
+  optimization to native execution remains open. The tests in this
+  repository check concrete elaborations and runtime observations.
 
 Logical soundness obligations
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -131,9 +141,9 @@ Bridging that gap requires four conditions together:
    ``-XDependentTypes`` alone have no universe-level parameters and no syntax
    changes. Even without general recursion and with strict positivity, an
    impredicative self-typed universe admits Hurkens' paradox and produces a
-   closed logical inhabitant of ``Void``. Under ``-XLogicalTypes``, GHC
-   therefore enforces Variant A inferred predicative universe stratification
-   for ``%L`` binders, arrows, reflections, and checked induction:
+   closed logical inhabitant of ``Void``. At the logical positions it
+   currently supports under ``-XLogicalTypes``, GHC applies Variant A's
+   inferred predicative universe checks:
 
    * **Option A (``T-TYPE`` / ``LTy``) with inferred predicative levels.**
      Small strictly positive predicative datatypes (such as ``Bool``, ``Nat``,
@@ -142,8 +152,8 @@ Bridging that gap requires four conditions together:
      ``p :: Nat -> Type``) live at ``L1``. The checker rejects ``Type :: Type``
      self-typing in ``%L``, impredicative datatype constructors (existential or
      higher-rank ``forall (a :: Type)`` inside a ``Type``-kinded ``data``
-     declaration), impredicative instantiation of ``L0`` parameters with ``L1``
-     types, and cyclic ``l < l`` quantification, closing Hurkens' paradox.
+     declaration), and impredicative instantiation of ``L0`` parameters with
+     ``L1`` types.
    * **On-demand level-checking of ordinary imports.** Declarations imported
      from ordinary (non-``-XLogicalTypes``) modules such as ``base`` and
      ``dependent-base`` remain usable without edits. When an imported type or
@@ -156,12 +166,13 @@ Bridging that gap requires four conditions together:
 
 4. **Normalization to consistency.** Once the logical fragment enforces
    conditions (1)–(3), prove normalization (for example, Normalization by
-   Evaluation or a semantic logical-relations model) for the logical fragment
-   in an external Dependent Haskell formalization. Normalization together with
-   progress and canonical forms yields uninhabitedness of ``Void``, subject to
-   Gödel's second incompleteness theorem: proving consistency for logical
-   universe levels below ``n`` requires a metatheory of at least level ``n``
-   (for example, ``n + 1`` universes or an external universe-stratified prover).
+   Evaluation or a semantic logical-relations model) for a calculus that
+   covers GHC's accepted logical fragment. Use progress and canonical forms to
+   derive uninhabitedness of ``Void`` and show that GHC's checks enforce the
+   premises. The external formalization proves `weak-head normalization`_
+   and `uninhabitedness of empty datatypes`_ in its standalone predicative
+   fragment. Both results require closed expressions with a
+   ``LogicalHasType`` derivation and a ``LogicalWfSig`` signature.
 
 Totality checking
 ~~~~~~~~~~~~~~~~~
@@ -188,8 +199,8 @@ The separate branch checker proves the equality and verifies
 that operands such as ``size l`` are finite. Termination of a function
 alone says nothing about which two indices are equal.
 
-**Next use.** A named logical computation must carry evidence for its
-result. Consider these functions with the same argument contract::
+**Certified named results.** A named logical computation must carry evidence
+for its result. Consider these functions with the same argument contract::
 
     copy :: Bool %L -> Maybe Bool
     copy b = Just b
@@ -197,15 +208,17 @@ result. Consider these functions with the same argument contract::
     partial :: Bool %L -> Maybe Bool
     partial b = if b then Just undefined else Nothing
 
-Both definitions are ordinary Haskell functions. The proposed logical
-result checker can verify ``copy`` by checking its constructor and field
-under the logical premise for ``b``. It must reject a logical result
-claim for ``partial``: evaluating ``Just undefined`` to its outer
-constructor is insufficient. A client with a verified logical ``b``
-can then use ``copy b`` where a logical ``Maybe Bool`` is required.
-For separate compilation the evidence must identify the checked definition
-and its dependencies. Changing the body or a relevant rule must invalidate
-the evidence even when the ordinary function type is unchanged.
+Both definitions are ordinary Haskell functions. GHC certifies ``copy`` by
+checking its constructor and field under the logical premise for ``b``.
+It rejects a logical result claim for ``partial`` because reaching the outer
+constructor of ``Just undefined`` leaves its field unevaluated. A client
+with a verified logical ``b`` can use ``copy b`` where a logical
+``Maybe Bool`` is required. GHC publishes this certification in the
+interface. The `separate compilation test`_ checks that changing the body
+invalidates the certification even when the type stays the same.
+Interface evidence must identify the checked definition and track the
+dependencies that affect its validity. Changes to those dependencies,
+including relevant rewrite rules, must invalidate the evidence.
 
 **Returning evidence to the checker.** A checked logical derivation can
 support a positive totality result under its recorded input assumptions.
@@ -591,10 +604,10 @@ client, compatible with the imported mode.
    For the branching fragment, check ``size (mirror t) :~: size t`` in a
    user library and force the exported witness in a separate native client
    at ``-O0`` and ``-O2``. Test missing hypotheses, partial proof helpers,
-   and partial or cyclic lemma operands. This is the current milestone.
-2. **Logical results and relative totality.** Start with a separately
-   compiled ``copy`` as specified above. Check its body and inputs; reject
-   its partial counterpart; verify recompilation after a body-only change.
+   and partial or cyclic lemma operands.
+2. **Logical results and relative totality.** GHC certifies supported structural
+   results for named functions such as ``copy``, including across module
+   interfaces.
    Extend to higher-order and dependent results only when the corresponding
    abstraction, application, and substitution judgments are checked.
 3. **Full modal formation and evidence.** Implement the sort and context
@@ -603,22 +616,22 @@ client, compatible with the imported mode.
    examples where evidence captures a binder local to congruence or tries
    to derive logical typing from a programmatic term. Cover the full
    natural-number eliminator and its two computation rules.
-4. **Correspondence and backend qualification.** Require the ordinary
-   compilation path to verify evidence before erasure, even with
-   ``-dcore-lint`` off. Relate the accepted Core evidence to the formal
-   rules. Validate substitution and reduction,
-   then connect erasure to GHC evaluation. Compare a term before and
-   after erasure, including cases with a demanded exception, ignored
-   bottom, lazy constructor fields, and a shared argument. Check every
-   claimed backend. Record the proof obligations for Haskell-specific
-   features separately from the paper's formal calculus.
-5. **Logical consistency and default-mode ergonomics.** Enforce strict
-   positivity and guarded recursive ``newtype`` rules for logical datatypes,
-   add universe stratification for logical sorts to prevent Hurkens' paradox
-   from ``Type :: Type``, and establish normalization (for example, via
-   Normalization by Evaluation) for the logical fragment so consistency of
-   ``Void`` follows from progress and canonical forms. Once the core
-   logical-mode syntax stabilizes, add module-local ``-XLogical`` and
+4. **Correspondence and backend qualification.** GHC verifies supported
+   logical Core evidence before erasure even with ``-dcore-lint`` off.
+   The `pre-erasure verification test`_ exercises these checks. Extend the
+   checks to the full contract and relate the accepted Core evidence to the
+   formal rules. Validate substitution and reduction, then connect erasure
+   to GHC evaluation. Compare a term before and after erasure, including
+   cases with a demanded exception, ignored bottom, lazy constructor fields,
+   and a shared argument. Check every claimed backend. Record the
+   Haskell-specific proof obligations separately from those for the paper's
+   calculus.
+5. **Logical consistency and default-mode ergonomics.** Extend the positivity,
+   guarded-recursion and universe checks from the supported logical positions
+   to the full fragment. Relate these checks to a calculus with normalization
+   (for example, via Normalization by Evaluation), progress and canonical forms
+   that establish uninhabitedness of ``Void``. Once the core logical-mode
+   syntax stabilizes, add module-local ``-XLogical`` and
    ``-XLogicalData`` default extensions with explicit ``%P``
    opt-outs and defined rules for inference, ``deriving``, and Template
    Haskell.
@@ -641,6 +654,13 @@ References
 
 .. _Liu and Weirich's System DE: https://electriclam.com/papers/systemde.pdf
 .. _authors' mechanization: https://github.com/yiyunliu/LogicProgram/tree/ad37a65ffac3822040ea8a6094b86f16e62bf2c7/coq
+.. _induction motive lemmas: https://github.com/TharkunAB/dependent-haskell-core/blob/52dbf5818eca62d1f0bca7bc55c4ff3b47fa5af4/src/DHCore/Dep/SystemDE/LogicalRel.hs#L929-L1001
+.. _terminates under the modeled call-by-need semantics: https://github.com/TharkunAB/dependent-haskell-core/blob/52dbf5818eca62d1f0bca7bc55c4ff3b47fa5af4/src/DHCore/Dep/SystemDE/Soundness.hs#L1676-L1706
+.. _adequacy theorem: https://github.com/TharkunAB/dependent-haskell-core/blob/52dbf5818eca62d1f0bca7bc55c4ff3b47fa5af4/src/DHCore/Dep/EraseThm/CallByNeed/Adequacy.hs#L1436-L1445
+.. _weak-head normalization: https://github.com/TharkunAB/dependent-haskell-core/blob/52dbf5818eca62d1f0bca7bc55c4ff3b47fa5af4/src/DHCore/Dep/Logical/Fundamental.hs#L1456-L1466
+.. _uninhabitedness of empty datatypes: https://github.com/TharkunAB/dependent-haskell-core/blob/52dbf5818eca62d1f0bca7bc55c4ff3b47fa5af4/src/DHCore/Dep/Logical/Consistency.hs#L122-L143
+.. _separate compilation test: ../../../testsuite/tests/dependent/should_run/SystemDELogicalReturnIface.sh
+.. _pre-erasure verification test: ../../../testsuite/tests/dependent/should_run/SystemDEPreErasureVerify.sh
 .. _dependent type design principles (#378): https://ghc-proposals.readthedocs.io/en/latest/proposals/0378-dependent-type-design.html
 .. _Linear Types (#111): https://ghc-proposals.readthedocs.io/en/latest/proposals/0111-linear-types.html
 .. _matchability (#242): https://ghc-proposals.readthedocs.io/en/latest/proposals/0242-unsaturated-type-families.html
