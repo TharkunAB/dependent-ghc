@@ -494,22 +494,18 @@ interacting bugs:
 Synergy with System DE (``-XLogical`` / ``-XLogicalData``)
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-``-XDependentTypes``, System DE's logical extensions (``-XLogicalTypes``,
-``-XLogical``, ``-XLogicalData``), and ``-XSizedTypes`` reinforce one another
-symmetrically:
+This section describes the proposed integration of ``-XDependentTypes``,
+``-XLogicalTypes``, the logical module defaults, and ``-XSizedTypes``.
 
 **1. How SizedTypes empowers System DE (GHC.Core.Termination and reflectEq).**
-In the current System DE implementation
-(``compiler/GHC/Core/Termination.hs``), ``isFiniteLogicalArgumentWith`` admits
-only lexical ``%L`` variables, saturated constructor trees of closed native
-types (``isNativeClosedIndexType``), exhaustive cases, non-recursive ``let``
-bindings, fully applied variable lambdas, and *non-recursive* published
-constructor functions (``logicalConstructorFnSig_maybe``). Separately,
-``GHC.Driver.NativeNatTransport`` checks only a restricted structural induction
-fragment for erased ``reflectEq`` proofs.
+The current checker admits selected finite arguments and saturated calls
+to certified functions over closed structural types. This includes some
+recursive functions with unconditional built-in totality evidence and
+checked bodies. See the `recursive logical result test <../../../testsuite/tests/dependent/should_run/SystemDETotalLogicalReturn.sh>`_.
+``GHC.Driver.NativeNatTransport`` separately checks a restricted structural
+induction fragment for erased ``reflectEq`` proofs.
 
-``-XSizedTypes`` upgrades System DE from syntactic checking of non-recursive
-constructor wrappers to **modular, type-checked logical result certification**:
+The proposed integration uses sized types to extend this certification:
 
 * A recursive or higher-order function carrying ``%L`` binders and verified by
   ``-XSizedTypes`` (such as ``split``, ``mergeSort``, ``roseMap``, or
@@ -523,9 +519,9 @@ constructor wrappers to **modular, type-checked logical result certification**:
   reduce and reason over size-verified functions (for example, proving
   ``length (mergeSort xs) :~: length xs`` or ``roseSize (roseMap f t) :~: roseSize t``)
   without ad-hoc structural-induction encodings.
-* Productive coinductive definitions (``fibs``, ``zipWithS``) and coinductive
-  bisimulations (``Bisim``, ``bisimTrans``) receive
-  ``VerdictProductive CoreTotalityProv`` and enter ``%L`` as logical codata.
+* The target admits productive coinductive definitions (``fibs``, ``zipWithS``)
+  and coinductive bisimulations (``Bisim``, ``bisimTrans``) as logical codata
+  with separate checked productivity evidence.
   ``reflectEq`` may unfold finite observation prefixes of logical streams
   (such as ``headInf fibs :~: 0`` and ``headInf (tailInf fibs) :~: 1``), while
   System DE's inductive eliminator (``T-Ind``) remains strictly forbidden on
@@ -538,7 +534,7 @@ non-positive datatypes, and arbitrary ``seq``. Without mode separation, a
 programmatic ``undefined :: SList i a`` or partial ``%P`` helper can still
 break termination at runtime.
 
-System DE's ``%L`` / ``%P`` modality solves this boundary cleanly:
+The proposed integration must preserve the ``%L`` / ``%P`` boundary.
 
 * Mode separation guarantees that programmatic (``%P``) terms, ``undefined``,
   non-positive ``%P`` datatypes, and ``unsafeCoerce#`` cannot flow into ``%L``
@@ -548,14 +544,16 @@ System DE's ``%L`` / ``%P`` modality solves this boundary cleanly:
   (``%L ⊆ %P``), and under Phase 2–3 subtyping every bounded size satisfies
   ``i <: Infty``. Library authors therefore write one logical, size-verified
   definition and reuse it from both ``%L`` proofs and ``%P`` application code.
-* Under ``-XLogical`` and ``-XLogicalData``, datatypes default to inductive
-  strictly positive logical data (with ``{-# COINDUCTIVE T #-}`` selecting
-  logical codata and ``data %P`` selecting programmatic data), and arrows
-  default to ``%L`` (with ``%P`` as the explicit escape hatch).
-* ``-XSizedTypes`` therefore preserves type safety and ``seq`` safety in
-  ``%P`` (no segfaults, no ``coerce`` loopholes, no premature forcing of
-  ``Delayed`` or ``j <# Size0`` branches), and achieves full logical soundness
-  (termination, productivity, and ``Void`` uninhabitedness) inside ``%L``.
+* The proposed `logical module defaults <logical-equality.rst#logical-modules-future-stage>`_
+  check logical datatypes and, under ``-XLogical``, declaration bodies.
+  Sized types can supply evidence for decrease or productivity. A ``%P``
+  binder changes the input contract of that binder. The proposal treats
+  the programmatic boundary for declarations separately.
+* The combined language must preserve type safety and demand behavior in
+  ``%P``, including for ``coerce``, ``Delayed``, and ``j <# Size0`` branches.
+  The logical fragment requires proofs of termination for inductive
+  computations, productivity for admitted codata, and uninhabitedness
+  of ``Void``.
 
 **3. Universe stratification (System DE Soundness Obligation #3) and Size.**
 As recorded in ``logical-equality.rst`` ("Logical soundness obligations"),
