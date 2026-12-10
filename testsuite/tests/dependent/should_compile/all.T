@@ -666,6 +666,9 @@ test('IndexedLargeElimKind', normal, compile, ['-dcore-lint'])
 test('IndexedLargeElimSibling', normal, compile, ['-dcore-lint -Wno-inaccessible-code -Wno-overlapping-patterns'])
 test('IndexedLargeElimFixedField', normal, compile, ['-dcore-lint'])
 test('StrictFieldLargeElim', normal, compile, ['-dcore-lint'])
+test('StrictFieldTermTable',
+     [extra_files(['StrictFieldTermTableLib.hs'])],
+     multimod_compile, ['StrictFieldTermTable', '-v0 -dcore-lint'])
 test('StrictFieldDagLargeElim', compile_timeout_multiplier(0.1), compile, [''])
 test('StrictDomainDagLargeElim', compile_timeout_multiplier(0.1), compile, [''])
 test('IndexedLargeElimRetained', normal, compile, ['-dcore-lint'])
