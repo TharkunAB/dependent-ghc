@@ -12,10 +12,10 @@ structural value such as a natural or tree, the derivation establishes
 finiteness.
 An explicit operation, ``reflectEq``, lets a checked proof justify a nominal
 equality in the type of an expression. A client can use the library through
-its normal interface. `Liu and Weirich's System DE`_ is the target calculus
-for this extension. The current GHC implementation covers a fragment. The
-full target, the Haskell-specific obligations, and the acceptance criteria
-for later stages are specified below.
+its normal interface. The full target combines `Liu and Weirich's System DE`_
+with a checked Haskell surface fragment. The proposed ``-XLogical`` extension
+makes totality an obligation for logical declarations in an opt-in module.
+The GHC prototype supports selected logical arguments, results, and proofs.
 
 Motivation
 ----------
@@ -101,8 +101,8 @@ The following obligations define the full target.
   the erased language (Lemmas 3.8–3.9). Coercions, reified evidence, and
   irrelevant arguments need their specified erasures. The proof of equality
   joinability uses mode-aware parallel reduction (§4.2 and Appendix C);
-  GHC need not evaluate programs with that relation. The paper's Coq artifact
-  establishes results about System DE.
+  GHC need not evaluate programs with that relation. The `authors'
+  mechanization`_ establishes results about System DE.
 
   A separate formalization written in Dependent Haskell proves properties of
   its own System DE calculus. The `induction motive lemmas`_ derive equal
@@ -113,6 +113,15 @@ The following obligations define the full target.
   A separate `adequacy theorem`_ shows that call-by-name and call-by-need
   evaluation on the model's erased runtime terms agree on termination and
   yield matching observable heads.
+
+  The full target requires an external formalization in Dependent Haskell
+  that relates GHC's checked fragment to its model, including motive
+  checking, logical normalization, and call-by-need erasure. The metatheory
+  must be sufficiently stratified to interpret the object universes and
+  justify those results. A logical relation or equivalent adequacy theorem
+  must account for observations of lazy inductive fields and for repeated
+  application of logical function results. State the metatheoretic
+  assumptions independently of the consistency of the fragment it models.
 
   The correspondence from GHC's source checks and Core evidence through
   optimization to native execution remains open. The tests in this
@@ -143,7 +152,9 @@ Bridging that gap requires four conditions together:
    impredicative self-typed universe admits Hurkens' paradox and produces a
    closed logical inhabitant of ``Void``. At the logical positions it
    currently supports under ``-XLogicalTypes``, GHC applies Variant A's
-   inferred predicative universe checks:
+   inferred predicative universe checks. Require satisfiable level constraints
+   throughout the full logical judgment. In particular, reject cycles of
+   strict inequalities such as ``l < l``.
 
    * **Option A (``T-TYPE`` / ``LTy``) with inferred predicative levels.**
      Small strictly positive predicative datatypes (such as ``Bool``, ``Nat``,
@@ -177,9 +188,37 @@ Bridging that gap requires four conditions together:
 Totality checking
 ~~~~~~~~~~~~~~~~~
 
-System DE gives a checked *use* for totality information. Its logical
-judgment also gives the compiler a way to *produce* totality information.
-Neither direction requires all Haskell modules to terminate.
+**Target decision procedure.** Give the admitted source syntax and its
+declarative typing rules independently of the implementation. A logical
+typing judgment admits logical variables, saturated constructors with
+logical fields, lambda and application checked at their modes, exhaustive
+case analysis, and let bindings with checked definitions. Recursive groups
+must use a structural decrease specified by the rules, or supply checked
+size or well-founded decrease evidence at each recursive call. Specify
+where source must supply types, elimination motives, and evidence for
+induction and conversion. For sufficiently annotated source in this
+fragment, elaboration and verification must terminate, accept only
+derivable terms, and accept every derivable term. The explicit Core checker
+must also be sound, terminating, and complete for its declarative rules.
+
+The programmer supplies the proof. Proof search and recognition of every
+terminating Haskell program are outside this contract. Conversion can use
+reductions on checked logical definitions and explicit coercions. Arbitrary programmatic subterms,
+including closed ones, stay opaque to logical conversion unless a rule
+supplies checked evidence for a specific equality. The paper allows
+reflexivity at programmatic endpoints, so a logical proof can state that a
+loop equals itself without evaluating it.
+
+**Meaning of totality.** Close a logical function's open context with a
+substitution that satisfies its assumptions. The function must then yield a
+logical result on every logical input. A higher-order result has the same
+obligation at its function type. An inductive result normalizes to a finite
+constructor structure with logical payloads, including its lazy fields.
+Weak head normal form exposes only the outer constructor or lambda. Logical
+typing retains Haskell's demand behavior. Erasure has separate evidence and
+relevance rules. If the fragment later admits codata, require a separate
+productivity judgment that ensures termination of each finite observation.
+That judgment cannot serve as the finiteness premise for induction.
 
 **Current use.** GHC's existing `totality checker`_ examines pattern
 coverage, desugared Core, and size change across recursive calls. A total
@@ -210,30 +249,24 @@ for its result. Consider these functions with the same argument contract::
 
 Both definitions are ordinary Haskell functions. GHC certifies ``copy`` by
 checking its constructor and field under the logical premise for ``b``.
-It rejects a logical result claim for ``partial`` because reaching the outer
-constructor of ``Just undefined`` leaves its field unevaluated. A client
-with a verified logical ``b`` can use ``copy b`` where a logical
-``Maybe Bool`` is required. GHC publishes this certification in the
-interface. The `separate compilation test`_ checks that changing the body
-invalidates the certification even when the type stays the same.
-Interface evidence must identify the checked definition and track the
-dependencies that affect its validity. Changes to those dependencies,
-including relevant rewrite rules, must invalidate the evidence.
+The binder contract permits ``partial`` as a programmatic definition.
+A logical result claim for it fails because ``Just undefined`` has a
+partial field. A client with a verified logical ``b`` can use ``copy b``
+where a logical ``Maybe Bool`` is required. GHC publishes this
+certification in the interface. The `separate compilation test`_ checks
+that changing the body invalidates the certification even when the type
+stays the same. The `recursive logical result test`_ exercises a
+body-only change at ``-O0`` and ``-O2``.
 
 **Returning evidence to the checker.** A checked logical derivation can
 support a positive totality result under its recorded input assumptions.
 Reflection is checked during typechecking, while the existing totality
 analysis normally inspects desugared Core later. Producers must publish
 checked evidence, or check a candidate body in a separate phase, before
-consumers can rely on it. The implementation must check that these assumptions and the result
-obligation match the requested totality claim. It cannot certify every
-function of type ``A %L -> B`` from its type. Conversely the totality
-checker can supply termination premises, while the logical checker still
-checks typing, scope, finite operands and the exact equality. An unknown
-verdict leaves ordinary Haskell available; it cannot authorize reflection.
-The paper illustrates the distinction with reflexivity at programmatic
-endpoints: a logical proof that a looping expression equals itself need
-not evaluate that expression.
+consumers can rely on it. The implementation must match the recorded input
+assumptions and result obligation to the requested claim. The totality
+checker can supply termination premises. The logical checker still checks
+typing, scope, finite operands, and the exact equality.
 
 Source syntax and scope
 ~~~~~~~~~~~~~~~~~~~~~~~
@@ -260,36 +293,43 @@ Source syntax and scope
    with the extension off. The signature imposes the same obligation at
    every call site.
 
-Module-local default extensions (future stage)
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+Logical modules (future stage)
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-Once the logical-mode surface extension stabilizes, a follow-up stage can add
-a pair of module-local default extensions mirroring ``-XStrict`` and
-``-XStrictData``: tentatively ``-XLogical`` and ``-XLogicalData``. Both
-extensions require or imply the logical-mode extension, and ``-XLogical``
-implies ``-XLogicalData`` just as ``-XStrict`` implies ``-XStrictData``.
+``-XLogicalData`` implies ``-XLogicalTypes``. Each local ``data`` and ``newtype``
+declaration must meet the logical datatype rules unless explicitly marked
+programmatic. These rules cover positivity, guarded recursion, logical
+constructor fields, and universe formation.
 
-* **``-XLogicalData``.** Every ``data`` and ``newtype`` declaration in the
-  module defaults to the logical fragment (strict positivity, guarded
-  recursion, logical constructor arrows, and universe checking once
-  stratified). An explicit programmatic opt-out (for example, ``data %P`` or a
-  pragma) selects a programmatic, negative, or coinductive datatype.
-* **``-XLogical``.** Every arrow (``->``), ``foreach``, and ``forall`` binder
-  written in the module defaults to ``%L`` instead of ``%P``. Explicit ``%P``
-  (``a %P -> b``, ``foreach (x %P :: a) ->``, ``forall (a %P :: k).``) acts as
-  the escape hatch, mirroring ``~`` under ``-XStrict``.
+``-XLogical`` implies ``-XLogicalData`` and defaults arrows, ``foreach``, and
+``forall`` binders written in the module to ``%L``. In addition, GHC must
+check the body of each default logical declaration in the logical judgment
+and certify its result under the declared assumptions. This obligation
+covers local declarations and the dependencies used in logical positions,
+including captured variables, helper definitions, imported bindings, and
+any dictionaries that the body uses. Check mutually recursive bodies
+together. An imported name keeps its original contract. A logical use
+requires applicable interface evidence or derivation from available checked
+definitions.
 
-Implementing these defaults requires specifying three boundaries:
+An explicit ``%P`` binder changes the premise for that argument. A logical
+body can ignore a programmatic argument or use it where the rules permit a
+programmatic term. To obtain a logical value from it requires a logical
+derivation. The body and result still need checking at logical mode.
 
-1. **Module locality.** Keep the changed default strictly module-local so
-   imported programmatic modules retain ``%P`` signatures and cannot cross
-   silently into ``%L``.
-2. **Generated and inferred syntax.** Specify how the default applies to
-   unannotated local bindings and lambdas, type-class instances, ``deriving``
-   clauses, and Template Haskell quotes and splices.
-3. **Evaluation strategy.** Keep termination mode orthogonal to evaluation
-   order: ``%L`` enforces termination and finiteness, not strict evaluation,
-   so ``-XLogical`` must remain distinct from ``-XStrict``.
+A programmatic body in the same module requires an explicit declaration
+opt-out. The opt-out selects programmatic checking for the body. The
+signature still records its binder modes, including the module defaults
+where the signature has no explicit modifiers. The source spelling of the
+opt-out remains open. A failed logical obligation is an error at the
+definition or use. GHC never silently changes the declaration's mode.
+
+The defaults are module-local. Specify how they apply to inferred bindings
+and lambdas, instance methods and dictionaries, ``deriving``, and Template
+Haskell quotes and splices before admitting those forms. A generated body
+subject to the logical default has the same obligation as a written body.
+The defaults change what GHC checks and leave the evaluation order of
+retained Haskell expressions unchanged.
 
 Typing and evaluation
 ~~~~~~~~~~~~~~~~~~~~~
@@ -315,8 +355,9 @@ inference variable cannot stand in for the proof obligation.
 For ``reflectEq proof body``, GHC first checks ``proof`` in the surrounding
 context. The witness must establish nominal equality between two endpoints
 of the same kind. GHC then checks ``body`` with the equality available and
-erases the checked use of the witness. The new equality is out of scope
-while GHC checks its own justification.
+erases the checked use of the witness. This lets a proof justify conversion
+in a type in that scope. The new equality is out of scope while GHC checks
+its own justification. Unification elsewhere uses its ordinary rules.
 
 The initial evidence rules admit explicitly ascribed ``Refl`` when the
 endpoints are already convertible or when the outer context supplies the
@@ -409,6 +450,46 @@ can now convert an index while leaving the payload lazy::
 
 See the `library definitions`_, the `complete proof`_ including the
 arithmetic lemmas, and the `separately compiled client`_.
+
+Target example: an ordinary proof module
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+The `complete proof`_ includes an arithmetic lemma. The proposed defaults
+let it use ordinary recursive equations without writing ``%L`` on each
+binder. The dependent signature states the proposition. This example
+specifies the intended behavior of a future implementation::
+
+    {-# LANGUAGE DataKinds, DependentTypes, GADTs, Logical, TypeOperators #-}
+
+    import Data.Type.Equality ((:~:)(Refl))
+
+    data Nat = Z | S Nat
+
+    plus :: Nat -> Nat -> Nat
+    plus Z     y = y
+    plus (S x) y = S (plus x y)
+
+    plusZero :: foreach (n :: Nat) -> plus n Z :~: n
+    plusZero Z     = Refl
+    plusZero (S n) = case plusZero n of Refl -> Refl
+
+GHC must accept the proof. The equations cover both constructors and the
+recursive calls decrease on a field. Replacing the base case with
+``plusZero Z = undefined`` must fail even if no client calls it. A recursive
+call on the original ``S n`` instead of ``n`` must also fail without a
+valid decrease derivation. A client can use the checked proof through
+reflection to convert an index involving ``plus n Z`` to ``n``.
+
+The same module could define a search with no empty-list case::
+
+    searchTrue :: [Bool] %P -> Bool
+    searchTrue (True  : _)  = True
+    searchTrue (False : bs) = searchTrue bs
+
+As written, ``-XLogical`` must reject this definition. With an explicit
+programmatic declaration opt-out it must accept the body for ordinary
+use. An unchecked result such as ``searchTrue []`` still fails in a
+logical position.
 
 Target example: zero-bounds-check, zero-copy mutable arrays
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -551,9 +632,10 @@ Alternatives
 * **Imply the feature from DependentTypes.** This makes proof reflection
   available whenever a user wants an indexed datatype. Independent
   extensions also let a library use logical ordinary arrows on their own.
-* **Require whole-module totality.** This excludes useful programs that
-  combine a logical argument with an ordinary, potentially partial result.
-  The binder contract expresses the smaller obligation at the API boundary.
+* **Use binder contracts alone.** ``-XLogicalTypes`` can put a logical argument
+  contract on a programmatic function. The logical module proposal adds a
+  result obligation so a proof author can require that GHC check every
+  logical declaration.
 
 Scoped explicit universe stratification under ``-XLogicalTypes``
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -579,6 +661,60 @@ ordinary imports) and stages smoothly to optional explicit
 ``Type 0`` / ``Type 1`` / ``forall l`` under ``-XLogicalTypes`` later if
 logical large eliminations or in-Dependent-Haskell normalization proofs require
 explicit level polymorphism. ``-XSizedTypes`` stays orthogonal to both designs.
+
+Deferred extensions
+-------------------
+
+Evaluated programmatic values
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+The value rule (TMVAL) in `Combining Proofs and Programs`_ (§3.3 and
+Lemma 6) uses a property of *mobile* types. At those types the logical and
+programmatic fragments contain the same values. The proof relies on
+call-by-value semantics. A variable in lazy Haskell can instead name a thunk.
+
+The first candidate admits only evaluated case binders in branches that
+match a constructor of a closed enumeration or ``(:~:)``. Inside such a
+branch the matched constructor establishes the value invariant. The
+enclosing case can still diverge. Its demand stays in place even when
+the branch uses the binder only in a proof. The rule gives no evidence
+for a bare ``Bool`` thunk. Matching the outer constructor of
+``Just undefined`` says nothing about the lazy field. Reaching a lambda
+says nothing about whether it returns a logical result. There is no
+coercion from an arbitrary term to a total one, and this rule adds no
+implicit forcing. Generalization to hereditarily strict datatypes requires
+a separate lazy semantics proof of the value invariant, including
+preservation through Core and optimization. Keep the rule disabled until
+that argument is established for its admitted cases.
+
+Small functional extensionality
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+`System DE §5.4`_ leaves functional extensionality open. Consider a
+separately justified rule for a nondependent, unmatchable logical arrow
+whose domain and codomain are closed structural index types. Require a
+logical derivation for both functions and a checked proof of equality of
+their results at an arbitrary logical input. The rule would provide
+evidence that could be reflected in logical index positions. It would confer
+no matchability, injectivity, or decomposition of applications.
+
+For example, consider these two functions with logical ``Bool`` inputs::
+
+    constantTrue _     = True
+    matchTrue True     = True
+    matchTrue False    = True
+
+A proof by cases can show that their results agree at every logical
+``Bool``. With the corresponding programmatic arrows, ``constantTrue
+undefined`` returns ``True`` and ``matchTrue undefined`` diverges. Checking
+the proof at introduction is insufficient if later congruence, type
+reduction, or optimization can apply the functions at a partial argument.
+Before admitting the rule, establish and enforce the logical argument
+restriction throughout the fragment. Validate all uses of the evidence,
+including substitution, coercion projection, apartness, imported
+interfaces, and transformations before erasure. Keep the rule disabled
+until the model proves consistency and the compiler-to-model
+correspondence covers those uses.
 
 Unresolved Questions
 --------------------
@@ -610,6 +746,12 @@ client, compatible with the imported mode.
    interfaces.
    Extend to higher-order and dependent results only when the corresponding
    abstraction, application, and substitution judgments are checked.
+   For the full target, compile a client with the provider's source hidden.
+   Tie the interface evidence to the checked body, its input assumptions,
+   and the transitive dependencies that justify it. Check recompilation
+   when a body or dependency changes without a signature change, including
+   helper definitions, dictionaries, and applicable rewrite rules. Reject
+   stale evidence and recheck consumers that depended on it.
 3. **Full modal formation and evidence.** Implement the sort and context
    judgments, the mode on equality itself, general reification, reflection,
    and the remaining congruence and projection rules. Check negative
@@ -618,23 +760,27 @@ client, compatible with the imported mode.
    natural-number eliminator and its two computation rules.
 4. **Correspondence and backend qualification.** GHC verifies supported
    logical Core evidence before erasure even with ``-dcore-lint`` off.
-   The `pre-erasure verification test`_ exercises these checks. Extend the
-   checks to the full contract and relate the accepted Core evidence to the
-   formal rules. Validate substitution and reduction, then connect erasure
-   to GHC evaluation. Compare a term before and after erasure, including
-   cases with a demanded exception, ignored bottom, lazy constructor fields,
-   and a shared argument. Check every claimed backend. Record the
+   The `pre-erasure verification test`_ exercises these checks. Require the
+   ordinary driver to verify the full contract after evidence-changing
+   transformations and before erasure, with optional lint off. Relate the
+   accepted Core evidence to the formal rules. Validate substitution and
+   reduction, then connect erasure to GHC evaluation. Compare a term before
+   and after erasure, including cases with a demanded exception, ignored
+   bottom, lazy constructor fields, and a shared argument. Check every claimed
+   backend. Record the
    Haskell-specific proof obligations separately from those for the paper's
-   calculus.
+   calculus. Run the separate-compilation and pre-erasure controls at
+   ``-O0`` and ``-O2``, including evidence made invalid by optimization.
 5. **Logical consistency and default-mode ergonomics.** Extend the positivity,
    guarded-recursion and universe checks from the supported logical positions
    to the full fragment. Relate these checks to a calculus with normalization
    (for example, via Normalization by Evaluation), progress and canonical forms
    that establish uninhabitedness of ``Void``. Once the core logical-mode
-   syntax stabilizes, add module-local ``-XLogical`` and
-   ``-XLogicalData`` default extensions with explicit ``%P``
-   opt-outs and defined rules for inference, ``deriving``, and Template
-   Haskell.
+   syntax stabilizes, implement the logical module defaults and the explicit
+   declaration opt-out. Establish soundness, termination, and completeness
+   of checking against the declarative fragment. Compile the ordinary proof
+   module and its rejected variants, including a partial captured or
+   imported helper and a failed declaration with no client.
 
 The native producer currently requires
 ``-fchecked-native-nat-transport``. The portable language contract requires
@@ -654,12 +800,15 @@ References
 
 .. _Liu and Weirich's System DE: https://electriclam.com/papers/systemde.pdf
 .. _authors' mechanization: https://github.com/yiyunliu/LogicProgram/tree/ad37a65ffac3822040ea8a6094b86f16e62bf2c7/coq
+.. _System DE §5.4: https://electriclam.com/papers/systemde.pdf#page=24
+.. _Combining Proofs and Programs: https://www.seas.upenn.edu/~sweirich/papers/popl14-trellys.pdf
 .. _induction motive lemmas: https://github.com/TharkunAB/dependent-haskell-core/blob/52dbf5818eca62d1f0bca7bc55c4ff3b47fa5af4/src/DHCore/Dep/SystemDE/LogicalRel.hs#L929-L1001
 .. _terminates under the modeled call-by-need semantics: https://github.com/TharkunAB/dependent-haskell-core/blob/52dbf5818eca62d1f0bca7bc55c4ff3b47fa5af4/src/DHCore/Dep/SystemDE/Soundness.hs#L1676-L1706
 .. _adequacy theorem: https://github.com/TharkunAB/dependent-haskell-core/blob/52dbf5818eca62d1f0bca7bc55c4ff3b47fa5af4/src/DHCore/Dep/EraseThm/CallByNeed/Adequacy.hs#L1436-L1445
 .. _weak-head normalization: https://github.com/TharkunAB/dependent-haskell-core/blob/52dbf5818eca62d1f0bca7bc55c4ff3b47fa5af4/src/DHCore/Dep/Logical/Fundamental.hs#L1456-L1466
 .. _uninhabitedness of empty datatypes: https://github.com/TharkunAB/dependent-haskell-core/blob/52dbf5818eca62d1f0bca7bc55c4ff3b47fa5af4/src/DHCore/Dep/Logical/Consistency.hs#L122-L143
 .. _separate compilation test: ../../../testsuite/tests/dependent/should_run/SystemDELogicalReturnIface.sh
+.. _recursive logical result test: ../../../testsuite/tests/dependent/should_run/SystemDETotalLogicalReturn.sh
 .. _pre-erasure verification test: ../../../testsuite/tests/dependent/should_run/SystemDEPreErasureVerify.sh
 .. _dependent type design principles (#378): https://ghc-proposals.readthedocs.io/en/latest/proposals/0378-dependent-type-design.html
 .. _Linear Types (#111): https://ghc-proposals.readthedocs.io/en/latest/proposals/0111-linear-types.html
