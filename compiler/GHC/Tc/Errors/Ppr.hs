@@ -4351,7 +4351,8 @@ pprRetainedQuantificationError reason = case reason of
   RetainedPackageDeclaration ->
     vcat [ text "A retained constructor requires an ordinary data declaration (not a newtype) with a lifted result kind."
          , text "Its erased quantifiers must name the datatype parameters first, in datatype order."
-         , text "A record field that a later field type mentions requires datatype parameters of kind Type and no result refinement." ]
+         , text "A dependent record parameter kind must be Type, a lifted data kind, or Type -> Type."
+         , text "A dependent record cannot refine its result." ]
   RetainedConstructorResult ty ->
     vcat [ text "Retained fields that appear in a result argument must have closed structural index types,"
          , text "indexed GADT domains, or lifted type-variable domains."

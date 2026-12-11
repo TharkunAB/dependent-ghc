@@ -386,8 +386,9 @@ decisions. Entry E3 there (syntactic unification) also has status Partial.
     equation and an expression annotation (test `DependentSumSites`);
   - a record field that a later field type mentions, in a `data`
     declaration with an unlifted, representation-polymorphic, constraint,
-    kind-polymorphic, or arrow-kinded parameter (GHC-83605), or in a
-    `data instance` (GHC-45510).
+    kind-polymorphic, or unsupported arrow-kinded parameter (GHC-83605), or
+    in a `data instance` (GHC-45510). A parameter of kind `Type -> Type` is
+    supported along with `Type` and lifted data kinds.
   Some impredicative instantiations at retained types are also rejected.
   An equality between retained function types is rejected when the
   function-valued domains differ and the body uses the binder. For example,

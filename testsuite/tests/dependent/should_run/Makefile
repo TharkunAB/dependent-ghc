@@ -43,16 +43,18 @@ PatSynInterleaved:
 # nothing. See Note [Code for closed calls in types] in GHC.Driver.Downsweep.
 
 .PHONY: NativeClosedCallNoCodeObjects HasochismOrderedMerge LateConstructorResult \
-        RetainedResultTransport UnpackRetainedTelescope UnpackRetainedWitness \
+        RetainedResultTransport RetainedArrowRecordImport \
+        UnpackRetainedTelescope UnpackRetainedWitness \
         NativeRetainedFamilyField NativeSimplifiedCoreHydrate
 
 # Give each client only the provider's interface and object on its import path.
 HasochismOrderedMerge: provider = HasochismOrderedList
 LateConstructorResult: provider = LateConstructorResultTypes
 RetainedResultTransport: provider = RetainedResultTransportTypes
+RetainedArrowRecordImport: provider = RetainedArrowRecordTypes
 UnpackRetainedTelescope: provider = UnpackRetainedTelescopeProvider
 UnpackRetainedTelescope: provider_flags = -Werror=unusable-unpack-pragmas
-HasochismOrderedMerge LateConstructorResult RetainedResultTransport UnpackRetainedTelescope:
+HasochismOrderedMerge LateConstructorResult RetainedResultTransport RetainedArrowRecordImport UnpackRetainedTelescope:
 	@set -e; \
 	for opt in 0 2; do \
 	  mkdir "O$$opt"; \
