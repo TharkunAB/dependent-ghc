@@ -23,6 +23,12 @@
 #include "Arena.h"
 #include <stdbool.h>
 
+#if defined(USE_RUST_RTS) && !defined(TSAN_ENABLED) && \
+    defined(linux_HOST_OS) && defined(x86_64_HOST_ARCH)
+#define GHC_RUST_RTS_SYMBOLS 1
+RTS_PRIVATE void *ghc_rust_copy_rts_symbols(const void *source, size_t bytes);
+#endif
+
 #if defined(mingw32_HOST_OS)
 #include <sys/stat.h>
 #include <io.h>
@@ -1269,10 +1275,14 @@ RtsSymbolVal const * getRtsSymbols(void) {
             { 0, 0, STRENGTH_NORMAL, SYM_TYPE_CODE, NULL } /* sentinel */
       };
 
+#if defined(GHC_RUST_RTS_SYMBOLS)
+      return ghc_rust_copy_rts_symbols(_rtsSyms, sizeof(_rtsSyms));
+#else
       RtsSymbolVal * rtsSyms = stgMallocBytes(sizeof(_rtsSyms), "getRtsSymbols");
       memcpy(rtsSyms, _rtsSyms, sizeof(_rtsSyms));
 
       return rtsSyms;
+#endif
 }
 
 
