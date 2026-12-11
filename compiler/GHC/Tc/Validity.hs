@@ -1546,10 +1546,6 @@ check_type ve (AppTy ty1 ty2)
             _ -> pure () }
 
 check_type ve ty@(TyConApp tc tys)
-  | isTypeSynonymTyCon tc || isTypeFamilyTyCon tc
-  = do { check_syn_tc_app ve ty tc tys
-       ; check_logical_args ve (tyConKind tc) tys }
-
   -- Check for unboxed tuples and unboxed sums: these
   -- require the corresponding extension to be enabled.
   | isUnboxedTupleTyCon tc
@@ -1557,22 +1553,12 @@ check_type ve ty@(TyConApp tc tys)
   | isUnboxedSumTyCon tc
   = check_ubx_tuple_or_sum UnboxedSumType   ve ty tys
 
+  | not (ordinary_kind_prefix kind tys)
+  = check_tycon_app ve ty tc tys >> check_logical_args ve kind tys
   | otherwise
-  = do { -- We require DataKinds to use a type constructor in a kind, unless it
-         -- is exempted (e.g., Type, TYPE, etc., which is checked by
-         -- isKindTyCon) or a `type data` type constructor.
-         -- See Note [Checking for DataKinds].
-         unless (isKindTyCon tc || isTypeDataTyCon tc) $
-         checkDataKinds ve ty
-       ; when (tc `hasKey` sizeLtTyConKey || tc `hasKey` sizeLeTyConKey || tc `hasKey` delayedTyConKey) $
-           case tys of
-             k : _ -> do
-               this_mod <- fmap tcg_mod getGblEnv
-               unless (this_mod == gHC_INTERNAL_SIZE || isAnySizeKind k) $
-                 addErrTc (TcRnInvalidSizeKindArg tc k)
-             [] -> pure ()
-       ; mapM_ (check_arg_type False ve) tys
-       ; check_logical_args ve (tyConKind tc) tys }
+  = check_tycon_app ve ty tc tys
+  where
+    kind = tyConKind tc
 
 check_type ve ty@(LitTy {}) =
   -- Type-level literals are forbidden from appearing in kinds unless DataKinds
@@ -1639,6 +1625,39 @@ check_type ve (ExistsTy flag tv body)
 
 check_type _ ty@(ForAllTy {}) = pprPanic "check_type" (ppr ty)
 check_type _ ty@(CoercionTy {}) = pprPanic "check_type" (ppr ty)
+
+{-# INLINE check_tycon_app #-}
+check_tycon_app :: ValidityEnv -> Type -> TyCon -> [Type] -> TcM ()
+check_tycon_app ve ty tc tys
+  | isTypeSynonymTyCon tc || isTypeFamilyTyCon tc
+  = check_syn_tc_app ve ty tc tys
+
+  | otherwise
+  = do { -- We require DataKinds to use a type constructor in a kind, unless it
+         -- is exempted (e.g., Type, TYPE, etc., which is checked by
+         -- isKindTyCon) or a `type data` type constructor.
+         -- See Note [Checking for DataKinds].
+         unless (isKindTyCon tc || isTypeDataTyCon tc) $
+         checkDataKinds ve ty
+       ; when (tc `hasKey` sizeLtTyConKey || tc `hasKey` sizeLeTyConKey || tc `hasKey` delayedTyConKey) $
+           case tys of
+             k : _ -> do
+               this_mod <- fmap tcg_mod getGblEnv
+               unless (this_mod == gHC_INTERNAL_SIZE || isAnySizeKind k) $
+                 addErrTc (TcRnInvalidSizeKindArg tc k)
+             [] -> pure ()
+       ; mapM_ (check_arg_type False ve) tys }
+
+-- | The given arguments reach only ordinary binders in the raw kind.
+-- Substitution preserves a visible FunTy or ForAllTy constructor. Use the
+-- full kind check if a later head depends on substitution or expansion.
+ordinary_kind_prefix :: Kind -> [Type] -> Bool
+ordinary_kind_prefix _ [] = True
+ordinary_kind_prefix (FunTy { ft_af = af, ft_res = res }) (_ : rest) =
+  funTyTermMode af /= LogicalMode && ordinary_kind_prefix res rest
+ordinary_kind_prefix (ForAllTy _ _ body) (_ : rest) =
+  ordinary_kind_prefix body rest
+ordinary_kind_prefix _ _ = False
 
 -- | Check that each argument at a logical arrow kind is a logical index.
 -- See Note [Logical arrow kinds] in GHC.Tc.Gen.HsType.
