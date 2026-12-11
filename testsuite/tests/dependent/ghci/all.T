@@ -18,3 +18,5 @@ test('InferredRetainedPrint', extra_files(['InferredRetainedPrintDefs.hs']), ghc
 test('ScopedAliasType',
      extra_files(['../should_run/NativeScopedRigidHeaderProvider.hs']),
      ghci_script, ['ScopedAliasType.script'])
+test('LogicalBreakpoint', extra_files(['LogicalBreakpoint.hs']),
+     ghci_script, ['LogicalBreakpoint.script'])
