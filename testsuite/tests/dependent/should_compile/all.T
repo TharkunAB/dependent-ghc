@@ -657,6 +657,10 @@ test('RetainedLargeElimO1',
 test('RetainedLargeElimO2',
      [only_ways(['normal']), extra_files(['RetainedLargeElimLib.hs', 'RetainedLargeElim.hs'])],
      multimod_compile, ['RetainedLargeElim', '-v0 -O2 -dcore-lint'])
+test('MethodLargeElim', normal, compile, ['-dcore-lint'])
+test('MethodLargeElimImport',
+     extra_files(['MethodLargeElimLib.hs']),
+     multimod_compile, ['MethodLargeElimImport', '-v0 -O1 -dcore-lint'])
 test('IndexedLargeElimGadt', normal, compile, ['-dcore-lint'])
 test('IndexedLargeElimExist', normal, compile, ['-dcore-lint'])
 test('IndexedLargeElimDomain', normal, compile, ['-dcore-lint -Wno-inaccessible-code -Wno-overlapping-patterns'])

@@ -157,12 +157,12 @@ import GHC.Types.Id
   , mkLocalId, mkSysLocal, mkSysLocalM, mkVanillaGlobal, realIdUnfolding, setIdExported, setIdInfo, setIdType, setSourceMethodIds
   , sourceLiteralCons_maybe, sourceMethodAliases, sourceMethodDFunClass, sourceMethodTarget_maybe, sourceTableId_maybe
   , splitSourceDFunTy, uninterpTableId_maybe )
-import GHC.Types.Id.Info (IdDetails(CheckedClosureSourceTableId, DFunId, RecSelId, SourceTableId, UninterpTableId, VanillaId, WithheldBodyId, sel_sourceTable), SourceDFun(..), hasDeclaredLogicalResult, logicalResultInfo, setLogicalResultInfo, setSourceProofRuleInfo)
+import GHC.Types.Id.Info (IdDetails(CheckedClosureSourceTableId, DFunId, InstMethId, RecSelId, SourceTableId, UninterpTableId, VanillaId, WithheldBodyId, sel_sourceTable), SourceDFun(..), hasDeclaredLogicalResult, logicalResultInfo, setLogicalResultInfo, setSourceProofRuleInfo)
 import GHC.Types.Id.Make (mkDictSelRhs)
 import GHC.Types.InlinePragma (ActivationX(ActiveAfter, ActiveBefore), PhaseNum, isDefaultInlinePragma, isNeverActive, isOpaquePragma)
 import GHC.Types.Name
   ( Name, OccName, SourceProofArg(..), SourceProofArgs, SourceProofRule, isExternalName, isFieldOcc, isVarOcc
-  , mkInstTyCoOcc, nameIsLocalOrFrom, mkSourceFstOcc, mkSourceSndOcc, mkSourceTableOcc, mkTcOcc, mkTyVarOcc, mkVarOcc, nameModule, nameModule_maybe
+  , isDerivedOccName, mkInstTyCoOcc, nameIsLocalOrFrom, mkSourceFstOcc, mkSourceSndOcc, mkSourceTableOcc, mkTcOcc, mkTyVarOcc, mkVarOcc, nameModule, nameModule_maybe
   , nameOccName, nameSrcSpan, nameStableString, occNameString, setOccNameSpace, sourceTableTermOcc, stableNameCmp, tidyNameOcc, tvName )
 import GHC.Types.Name.Env (NameEnv, delFromNameEnv, elemNameEnv, emptyNameEnv, extendNameEnv, extendNameEnv_C, isEmptyNameEnv, lookupNameEnv, mkNameEnv, nonDetNameEnvElts, plusNameEnv, plusNameEnv_C)
 import GHC.Types.Name.Reader (GlobalRdrElt, GlobalRdrEnv, gre_imp, isLocalGRE, is_decl, is_isboot, lookupGRE_Name)
@@ -6773,6 +6773,8 @@ checkLocalRetainedWitnessExports :: TcGblEnv -> [Id] -> TcM ()
 checkLocalRetainedWitnessExports env owners = do
     let exported = availsToNameSet (tcg_exports env)
         exported_tycons = tyConsOfTypes (exportedLargeElimInterfaceTypes exported (tcg_type_env env))
+        method_targets = mkNameSet
+          [target | v <- owners, (_, target) <- sourceMethodAliases v, isDerivedOccName (nameOccName target)]
         emit span_nm owner mb_dep detail = setSrcSpan (nameSrcSpan span_nm) $
           addErr (TcRnOpenTypeEval owner mb_dep ("The dependent type needs this equation. " ++ detail ++ " to make it available."))
     -- See Note [Export lists and published tables].
@@ -6780,6 +6782,7 @@ checkLocalRetainedWitnessExports env owners = do
       Just table
         | SourceTableId _ _ NominalSourceTable <- idDetails owner, isLargeElimTable table
         , let name = idName owner; exposed = table `elementOfUniqSet` exported_tycons
+        , not (name `elemNameSet` method_targets)
         , name `elemNameSet` exported || exposed ->
             -- See Note [Export lists and published tables].
             case unexportedLargeElimCallees env exported table of
@@ -7624,8 +7627,10 @@ eliminations].
 -}
 
 readEmbSpec :: HsBind GhcTc -> Maybe EmbSpec
-readEmbSpec binding = do
-    (fun, mono, body_tvs, evidence, raw_matches) <- sourceMatches binding
+readEmbSpec binding = sourceMatches binding >>= readEmbMatches
+
+readEmbMatches :: SourceMatches -> Maybe EmbSpec
+readEmbMatches (fun, mono, body_tvs, evidence, raw_matches) = do
     let matches = peelLeadingLams raw_matches
     guard (not (null matches))
     guard (has_type_codomain False (varType fun))
@@ -8304,21 +8309,36 @@ certifyEmbSpec fam_envs strict final_exports env lookup_callee emb_callees (EmbS
                               all (`elemVarSet` bndr_set) (tyCoVarsOfTypeList rewritten) &&
                               typeKind rewritten `eqType` res_kind)
 
-sourceMatches :: HsBind GhcTc -> Maybe (Id, Id, [TyVar], [TcEvBinds], [LMatch GhcTc (LHsExpr GhcTc)])
+type SourceMatches = (Id, Id, [TyVar], [TcEvBinds], [LMatch GhcTc (LHsExpr GhcTc)])
+
+sourceMatches :: HsBind GhcTc -> Maybe SourceMatches
 sourceMatches binding = do
+    matches@(fun, _, _, _, _) <- checkedSourceMatches False binding
+    matches <$ guard (isExternalName (varName fun))
+
+checkedSourceMatches :: Bool -> HsBind GhcTc -> Maybe SourceMatches
+checkedSourceMatches nested binding = do
     (fun, mono, body_tvs, MG { mg_ext = MatchGroupTc { mg_origin = FromSource }, mg_alts = L _ matches }, evidence) <-
       case binding of
         XHsBindsLR (AbsBinds { abs_tvs = [], abs_ev_vars = [], abs_ev_binds = evs
                              , abs_exports = [ABE { abe_poly = fun, abe_mono = mono, abe_wrap = WpHole }]
                              , abs_binds = body_binds, abs_sig = has_sig }) -> do
           (bound, body_tvs, wrap_evs, matches) <- listToMaybe
-            [ fb | L _ b <- body_binds, Just fb@(f, _, _, _) <- [funBind b], f == mono ]
+            [ fb | L _ b <- body_binds, Just fb@(f, _, _, _) <- [innerBind b], f == mono ]
           (fun, mono, body_tvs, matches, evs ++ wrap_evs) <$ guard (bound == mono && (null body_tvs || has_sig))
         _ -> do
           (f, [], wrap_evs, ms) <- funBind binding
           pure (f, f, [], ms, wrap_evs)
-    (fun, mono, body_tvs, evidence, matches) <$ guard (isExternalName (varName fun))
+    pure (fun, mono, body_tvs, evidence, matches)
   where
+    innerBind (XHsBindsLR AbsBinds{abs_tvs = [], abs_ev_vars = [], abs_ev_binds = evs
+                                 , abs_exports = [ABE{abe_poly = poly, abe_mono = mono, abe_wrap = WpHole}]
+                                 , abs_binds = bs})
+      | nested
+      = listToMaybe [(poly, tvs, evs ++ wrap_evs, ms)
+                    | L _ b <- bs, Just (bound, tvs, wrap_evs, ms) <- [innerBind b], bound == mono]
+    innerBind b = funBind b
+
     -- Signed polymorphic bindings place solved implication dictionaries in a
     -- WpLet wrapper on the inner FunBind; collect them so emptyEvidence checks
     -- that every bound dictionary is a certified instance DFun.
@@ -9312,16 +9332,31 @@ isSimpleNominalTable owner table
       CastTy t _      -> validSelfCalls n_invis col_idx field_tvs t
       _               -> True
 
--- | Certify monomorphic, polymorphic, constrained, and multi-parameter local
--- instance method workers (including stock @deriving Eq@ tag-based @==@
--- workers) from desugared local instance bindings.
+{- Note [Type-valued instance methods]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+A method that returns Type needs the checked source clauses. Desugaring
+replaces a Type expression with an error term. For a monomorphic instance
+without a context, 'certifyLocalInstanceMethods' reads the checked binding
+of the verified dictionary field. The checked method has an extra AbsBinds
+between the instance method binder and the user's clauses.
+
+As for term-valued methods, a private external Id owns the table and the
+DFun links the selector to that Id. A use checks dictionary selection before
+applying the family. The method table cannot depend on a local source family:
+the method alias alone does not ensure that the interface publishes it.
+-}
+
+-- | Certify local instance methods. Type-valued methods use their checked
+-- source clauses. Other methods use the desugared instance bindings.
 certifyLocalInstanceMethods
-  :: TcGblEnv -> [(Id, Core.CoreExpr)]
+  :: TcGblEnv -> LHsBinds GhcTc -> [(Id, Core.CoreExpr)]
   -> TcM ([LHsBind GhcTc], [(Id, TyCon)], [(Id, [(Id, Id)])])
-certifyLocalInstanceMethods env0 pairs
+certifyLocalInstanceMethods env0 checked_binds pairs
   | null dfun_candidates = pure ([], [], [])
   | otherwise = do
       strict <- xoptM LangExt.Strict
+      dep_types <- xoptM LangExt.DependentTypes
+      fam_envs <- tcGetFamInstEnvs
       dflags <- getDynFlags
       mb_and_id <- lookupBootModuleIdMaybe gHC_CLASSES (mkVarOcc "&&")
       let mb_and_tc = mb_and_id >>= sourceTableId_maybe
@@ -9385,26 +9420,16 @@ certifyLocalInstanceMethods env0 pairs
                                 compileDerivedEqCoreM mb_and_id mb_and_tc eq_tables cls sel inst_ty dfun meth_id norm_rhs
                               _ -> pure Nothing
                             case mb_cct of
-                              Nothing -> pure Nothing
+                              Nothing
+                                | dep_types, null dfun_tvs, null dfun_theta ->
+                                    certify_emb fam_envs strict env dfun cls sel pred_args meth_id
+                                | otherwise -> pure Nothing
                               Just cct -> do
                                 (target_id, mb_bind) <- if isExternalName (idName meth_id) && null dfun_theta
                                   then pure (meth_id, Nothing)
                                   else do
-                                    ext_name <- newImplicitBinder (idName dfun) $ \df_occ ->
-                                      mkVarOcc (occNameString df_occ ++ "_" ++ occNameString (nameOccName (idName meth_id)))
-                                    (ren, synth_tvs) <- freshenTyVarBndrs dfun_tvs
-                                    let synth_theta = map (substTy ren) dfun_theta
-                                        synth_pred_args = map (substTy ren) pred_args
-                                    synth_dicts <- mapM (mkSysLocalM (fsLit "d") manyDataConTy) synth_theta
-                                    let synth = setIdExported (mkLocalId ext_name manyDataConTy (varType meth_id))
-                                        dfun_app = Core.mkApps (Core.Var dfun)
-                                                     (map Core.Type (mkTyVarTys synth_tvs) ++ map Core.Var synth_dicts)
-                                        wrap = mkWpTyLams synth_tvs
-                                           <.> mkWpEvLams synth_dicts
-                                           <.> mkWpEvApps [EvExpr dfun_app]
-                                           <.> mkWpTyApps (classOpSelectorArgs cls sel synth_pred_args)
-                                        rhs_tc = mkLHsWrap wrap (noLocA (HsVar noExtField (noLocA sel)))
-                                    pure (synth, Just (mkVarBind synth rhs_tc))
+                                    (target, bind) <- methodTableOwner dfun cls sel meth_id dfun_tvs dfun_theta pred_args
+                                    pure (target, Just bind)
                                 table <- publishCompiledTable target_id cct
                                 let target_details
                                       | target_id /= meth_id && isExternalName (idName meth_id)
@@ -9442,6 +9467,45 @@ certifyLocalInstanceMethods env0 pairs
                      remaining
       step env0 [] [] [] [] dfun_candidates
   where
+    -- See Note [Type-valued instance methods].
+    checked_methods = mkNameEnv
+      [ (idName fun, (mono, tvs, evs, matches))
+      | L _ b@(XHsBindsLR AbsBinds{abs_exports = [ABE{abe_poly = owner}]}) <- checked_binds
+      , InstMethId{} <- [idDetails owner]
+      , Just (fun, mono, tvs, evs, matches) <- [checkedSourceMatches True b] ]
+
+    certify_emb fam_envs strict env dfun cls sel pred_args meth_id =
+      case lookupNameEnv checked_methods (idName meth_id) of
+        Nothing -> pure Nothing
+        Just (mono, tvs, evs, matches) -> do
+          (target, bind) <- methodTableOwner dfun cls sel meth_id [] [] pred_args
+          case readEmbMatches (target, mono, tvs, evs, matches) of
+            Just emb -> do
+              checked <- certifyEmbSpec fam_envs strict False env (const (pure Nothing)) [] emb
+              pure $ do
+                (owner, table) <- checked
+                guard (null (unexportedLargeElimCallees env emptyNameSet table))
+                let target_id = setIdDetails owner (SourceTableId (idName owner) table NominalSourceTable)
+                pure (sel, target_id, table, Just bind)
+            Nothing -> pure Nothing
+
+    methodTableOwner dfun cls sel meth_id dfun_tvs dfun_theta pred_args = do
+      ext_name <- newImplicitBinder (idName dfun) $ \df_occ ->
+        mkVarOcc (occNameString df_occ ++ "_" ++ occNameString (nameOccName (idName meth_id)))
+      (ren, synth_tvs) <- freshenTyVarBndrs dfun_tvs
+      let synth_theta = map (substTy ren) dfun_theta
+          synth_pred_args = map (substTy ren) pred_args
+      synth_dicts <- mapM (mkSysLocalM (fsLit "d") manyDataConTy) synth_theta
+      let synth = setIdExported (mkLocalId ext_name manyDataConTy (varType meth_id))
+          dfun_app = Core.mkApps (Core.Var dfun)
+                       (map Core.Type (mkTyVarTys synth_tvs) ++ map Core.Var synth_dicts)
+          wrap = mkWpTyLams synth_tvs
+             <.> mkWpEvLams synth_dicts
+             <.> mkWpEvApps [EvExpr dfun_app]
+             <.> mkWpTyApps (classOpSelectorArgs cls sel synth_pred_args)
+          rhs_tc = mkLHsWrap wrap (noLocA (HsVar noExtField (noLocA sel)))
+      pure (synth, mkVarBind synth rhs_tc)
+
     dfun_candidates =
       [ (dfun, cls, dfun_tvs, dfun_theta, pred_args, rhs_tvs, rhs_dicts,
          [s | s@(sel, _) <- slots, sel `elem` classMethods cls])

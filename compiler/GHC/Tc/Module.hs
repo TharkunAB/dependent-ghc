@@ -827,7 +827,7 @@ tcRnSrcDecls explicit_mod_hdr export_ies decls
                     let inst_binds = instanceRelevantBinds (tcg_insts env_u) (tcg_binds env_u)
                     (def_map, _) <- tryTcDiscardingErrs (pure (emptyNameEnv, emptyNameEnv))
                                       (opportunisticOpenDefinitions (tcg_ev_binds env_u) inst_binds)
-                    (m_binds, m_tables, m_dfuns) <- certifyLocalInstanceMethods env_u (nonDetNameEnvElts def_map)
+                    (m_binds, m_tables, m_dfuns) <- certifyLocalInstanceMethods env_u inst_binds (nonDetNameEnvElts def_map)
                     if null m_dfuns
                       then pure env_u
                       else do
@@ -4674,7 +4674,7 @@ tcSourceValueBindsWithInsts stages dm_ids late_class_names deferred_names init_i
                                 then do
                                   (def_map, _) <- tryTcDiscardingErrs (pure (emptyNameEnv, emptyNameEnv))
                                                     (opportunisticOpenDefinitions zonked_ev zonked_insts)
-                                  certifyLocalInstanceMethods g2 (nonDetNameEnvElts def_map)
+                                  certifyLocalInstanceMethods g2 zonked_insts (nonDetNameEnvElts def_map)
                                 else pure ([], [], [])
                             g3 <- setGblEnv g2 (installSourceTables extra_meth_tables)
                             for_ extra_dfuns $ \(_, m_pairs) -> for_ m_pairs $ \(_, target) ->
@@ -4847,7 +4847,7 @@ tcTopSrcDeclGroupWithMethods deferred_val_names previous_deriving group@(HsGroup
                         defs@(def_map, _) <- tryTcDiscardingErrs (pure (emptyNameEnv, emptyNameEnv))
                                                (opportunisticOpenDefinitions zonked_ev zonked_staged) ;
                         let { ds_pairs = nonDetNameEnvElts def_map } ;
-                        (m_binds, m_tables, m_dfuns) <- certifyLocalInstanceMethods g3 ds_pairs ;
+                        (m_binds, m_tables, m_dfuns) <- certifyLocalInstanceMethods g3 zonked_staged ds_pairs ;
                         pure (defs, m_binds, m_tables, m_dfuns) }
                       else pure ((emptyNameEnv, emptyNameEnv), [], [], []) ;
                   g3b <- setGblEnv g3 (installSourceTables extra_meth_tables) ;
