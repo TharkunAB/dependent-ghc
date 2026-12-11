@@ -730,19 +730,20 @@ Lemma 6) uses a property of *mobile* types. At those types the logical and
 programmatic fragments contain the same values. The proof relies on
 call-by-value semantics. A variable in lazy Haskell can instead name a thunk.
 
-The first candidate admits only evaluated case binders in branches that
-match a constructor of a closed enumeration or ``(:~:)``. Inside such a
-branch the matched constructor establishes the value invariant. The
-enclosing case can still diverge. Its demand stays in place even when
-the branch uses the binder only in a proof. The rule gives no evidence
-for a bare ``Bool`` thunk. Matching the outer constructor of
-``Just undefined`` says nothing about the lazy field. Reaching a lambda
-says nothing about whether it returns a logical result. There is no
-coercion from an arbitrary term to a total one, and this rule adds no
-implicit forcing. Generalization to hereditarily strict datatypes requires
-a separate lazy semantics proof of the value invariant, including
-preservation through Core and optimization. Keep the rule disabled until
-that argument is established for its admitted cases.
+With ``-XLogicalTypes``, a successful case alternative of the form
+``b@True`` establishes a logical value for its outer as-pattern binder.
+The constructor must belong to a closed enumeration whose constructors
+all have no fields. The branch can pass ``b`` to a logical argument or use
+it as a logical index. The enclosing case evaluates the original
+scrutinee even when the branch uses ``b`` only in an erased argument.
+A wildcard or a lazy pattern does not establish this evidence.
+
+Ordinary equality elimination can use a match on ``Refl``. Extending the
+mobility rule to an alias of that equality witness is a separate proposal.
+A general rule for hereditarily strict datatypes also needs a value
+invariant for each field and a proof that lazy evaluation and Core
+optimization preserve it. For example, matching the outer constructor
+of ``Just undefined`` leaves its field unevaluated.
 
 Small functional extensionality
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
