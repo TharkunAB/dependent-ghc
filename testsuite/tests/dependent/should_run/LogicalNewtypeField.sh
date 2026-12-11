@@ -31,7 +31,7 @@ for opt in O0 O2; do
 module Reject where
 
 import Data.Coerce (coerce)
-import Data.Sequence.Internal (Elem(..))
+import Data.Sequence.Internal (Elem(..), Seq)
 import GHC.TerminationMode (L)
 import LogicalNewtypeFieldProvider
 
@@ -41,12 +41,15 @@ unknown bits = report (Box (Elem bits))
 shallowCast :: [Bool] -> Bool
 shallowCast bits = bits `seq` report (Box (coerce bits))
 
+shallowSequence :: Seq [Bool] -> Bool
+shallowSequence value = value `seq` reportSequence (SequenceBox value)
+
 HASKELL
         cat > RejectDomain.hs <<'HASKELL'
 {-# LANGUAGE LogicalTypes #-}
 module RejectDomain where
 
-import Data.Sequence.Internal (Elem)
+import Data.Sequence.Internal (Elem, Seq)
 import GHC.TerminationMode (L)
 
 newtype Cycle = Cycle Cycle
@@ -57,13 +60,32 @@ cycleField value = True
 
 root :: Elem [Bool] %L -> Bool
 root value = True
+
+bareSequence :: Seq [Bool] %L -> Bool
+bareSequence value = True
+
+data FunctionField a = SafeField a | FunctionField a (a -> Bool)
+data UnsafeNested a = Store a | Grow (UnsafeNested (FunctionField a))
+
+unsafeProduct :: UnsafeNested Bool %L -> Bool
+unsafeProduct value = True
+
+data Pair a = Pair a a
+data NoPayload a = Initial | Next (NoPayload (Pair a))
+
+missingParameter :: NoPayload Bool %L -> Bool
+missingParameter value = True
 HASKELL
         for reject in Reject RejectDomain; do
             if "$ghc" "${flags[@]}" -"$opt" -c "$reject.hs" > error.txt 2>&1; then
                 echo "expected rejection: $reject"
                 exit 1
             fi
-            test "$(grep -Fc '[GHC-89317]' error.txt)" -eq 2 || { cat error.txt; exit 1; }
+            case $reject in
+                Reject) count=3 ;;
+                RejectDomain) count=5 ;;
+            esac
+            test "$(grep -Fc '[GHC-89317]' error.txt)" -eq "$count" || { cat error.txt; exit 1; }
         done
     )
 done
