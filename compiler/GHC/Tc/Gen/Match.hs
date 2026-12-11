@@ -66,7 +66,6 @@ import GHC.Tc.Types.CtLoc ( ctLocEnv, ctLocLevel, mkGivenLoc )
 import GHC.Tc.Zonk.TcType ( zonkId, zonkTcType )
 import GHC.Tc.Gen.Pat
 import GHC.Tc.Gen.Head( tcCheckId )
-import GHC.Tc.Gen.HsType ( logicalEnumerationTyCon_maybe )
 import GHC.Tc.Utils.TcMType
 import GHC.Tc.Utils.TcType
 import GHC.Tc.Gen.Bind
@@ -89,7 +88,7 @@ import GHC.Core.Subst ( extendIdSubstWithClone )
 import qualified GHC.Core.TyCo.Subst as Subst
 import GHC.Core.Type ( coreFullView, expandTypeSynonyms, isFamFreeTy, isManyTy, splitTyConApp_maybe
                      , anyFreeVarsOfType, typeKind, isNativeIndexFunctionId, isNativeOpaqueValueId
-                     , isNativeOpaqueValueType, isNativeIndexType, isStrictRetainedRecordType
+                     , isNativeOpaqueValueType, isNativeIndexType, isNativeClosedIndexType, isStrictRetainedRecordType
                      , isInvisibleForAllTyFlag, isNativeIndexId, nativeIndexDataConTyArgs
                      , isStrictRetainedRecordId, strictRetainedRecordDataConTyArgs
                      , isNativeIndexType, isStrictRetainedRecordType
@@ -3661,7 +3660,7 @@ tcExprCaseMatches ctxt tc_body (Scaled scrut_mult scrut_ty) matches res_ty = do
       prepared <- prepareUnguardedWhereMatches res_ty matches
       let originals = map unLoc (unLoc (mg_alts matches))
           row_pats = map (unLoc . m_pats . unLoc) (unLoc (mg_alts prepared))
-      tcMatchesFromWithRowEnv (\pats _ -> withEvaluatedEnumerationAlias ctxt pats) (const id)
+      tcMatchesFromWithRowEnv (\pats _ -> withEvaluatedConstructorAlias ctxt pats) (const id)
         row_pats (const originals) ctxt tc_body [pat_ty] res_ty prepared
     else tcExprMatchesWithWhereFromWith tc_body id ctxt [pat_ty] res_ty matches
   where
@@ -4534,29 +4533,42 @@ In tcMatches, we might encounter an empty list of matches if the user wrote
   Test case: typecheck/should_fail/T25004
 -}
 
--- | Scope the logical judgment for the alias of a matched enumeration.
--- See Note [Evaluated enumeration aliases].
-withEvaluatedEnumerationAlias :: HsMatchContextRn -> [LPat GhcRn] -> TcM a -> TcM a
-withEvaluatedEnumerationAlias CaseAlt [pat] inside
+-- | Scope the logical judgment for an alias whose pattern matches every field.
+-- See Note [Evaluated constructor aliases].
+withEvaluatedConstructorAlias :: HsMatchContextRn -> [LPat GhcRn] -> TcM a -> TcM a
+withEvaluatedConstructorAlias CaseAlt [pat] inside
   | L _ (AsPat _ (L _ name) con_pat) <- strip_parens pat
-  , L _ ConPat { pat_con = L _ con_name, pat_args = PrefixCon _ [] } <- strip_parens con_pat
   = do entry <- tcLookupLcl_maybe name
-       con_like <- tcLookupConLike con_name
-       case (entry, con_like) of
-         (Just local@ATcId { tct_id = alias }, RealDataCon con) -> do
+       case entry of
+         Just local@ATcId { tct_id = alias } -> do
            ty <- liftZonkM (zonkTcType (idType alias))
-           case logicalEnumerationTyCon_maybe ty of
-             Just tc | tc == dataConTyCon con ->
-               let logical = local { tct_id = setVarTermMode LogicalMode alias }
-               in updLclCtxt (tcExtendLocalTypeEnv [(name, logical)]) inside
+           case splitTyConApp_maybe ty of
+             Just (tc, _) | isNativeClosedIndexType ty -> do
+               matched <- evaluated_con con_pat
+               case matched of
+                 Just con | dataConTyCon con == tc ->
+                   let logical = local { tct_id = setVarTermMode LogicalMode alias }
+                   in updLclCtxt (tcExtendLocalTypeEnv [(name, logical)]) inside
+                 _ -> inside
              _ -> inside
          _ -> inside
   where
+    evaluated_con p
+      | L _ ConPat { pat_con = L _ con_name
+                   , pat_args = PrefixCon _ fields } <- strip_parens p
+      = do con_like <- tcLookupConLike con_name
+           case con_like of
+             RealDataCon con | isVanillaDataCon con -> do
+               fields_matched <- traverse evaluated_con fields
+               pure (con <$ sequence fields_matched)
+             _ -> pure Nothing
+      | otherwise = pure Nothing
+
     strip_parens (L _ (ParPat _ inner)) = strip_parens inner
     strip_parens other = other
-withEvaluatedEnumerationAlias _ _ inside = inside
+withEvaluatedConstructorAlias _ _ inside = inside
 
-{- Note [Evaluated enumeration aliases]
+{- Note [Evaluated constructor aliases]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 See Chris Casinghino, Vilhelm Sjöberg and Stephanie Weirich,
 "Combining Proofs and Programs in a Dependently Typed Language"
@@ -4565,14 +4577,15 @@ https://doi.org/10.1145/2535838.2535883
 
 Zombie uses call-by-value evaluation. TMVAL admits programmatic values of
 mobile types to the logical fragment. In lazy Haskell, a variable can name
-a thunk. A successful match on a nullary constructor of a closed
-enumeration establishes the value of the alias x in x@C for that branch.
-Give the branch's local type environment a logical view of the existing
-Id. This keeps the identity of the index in dependent uses.
+a thunk. A successful match on a nullary constructor of a closed enumeration
+fixes the value of the alias x in x@C. The same holds for a constructor
+pattern that matches every field with such a pattern. A wildcard, variable,
+lazy pattern or view pattern supplies no evidence for a field.
 
-The desugarer binds the same Id to the constructor inside the branch.
-See Note [Desugaring evaluated enumeration aliases] in GHC.HsToCore.Match.
-The whole-case finite argument check still requires a finite scrutinee.
+Give the branch's type environment a logical view of the existing Id. The
+desugarer matches the original value and binds the same Id to the constructor
+tree on success. See Note [Desugaring evaluated constructor aliases] in
+GHC.HsToCore.Match. The whole-case check still requires a finite scrutinee.
 -}
 
 -------------

@@ -59,7 +59,7 @@ import GHC.Core.Type
 import GHC.Core.TyCo.Compare( eqType, eqTypes )
 import GHC.Core.Coercion ( eqCoercion )
 import GHC.Core.TyCon
-  ( isAbstractTyCon, isAlgTyCon, isEnumerationTyCon, isFamilyTyCon, isNewTyCon
+  ( isAbstractTyCon, isAlgTyCon, isFamilyTyCon, isNewTyCon
   , tyConDataCons_maybe, tyConSingleDataCon_maybe )
 import GHC.Core.Multiplicity
 import GHC.Builtin.WiredIn.Types
@@ -974,7 +974,7 @@ matchWrapper ctxt scrs (MG { mg_alts = L _ matches
                             selectMatchVars (zipWithEqual
                                               (\a b -> (scaledMult a, unLoc b))
                                                 arg_tys
-                                                (fst (enum_alias dflags (hsLMatchPats m))))
+                                                (fst (evaluated_alias dflags (hsLMatchPats m))))
 
         -- Pattern match check warnings for /this match-group/.
         -- @rhss_nablas@ is a flat list of covered Nablas for each RHS.
@@ -1042,21 +1042,29 @@ matchWrapper ctxt scrs (MG { mg_alts = L _ matches
   where
     pattern_binders = concatMap (collectPatsBinders CollWithDictBinders . hsLMatchPats) matches
 
-    -- See Note [Desugaring evaluated enumeration aliases].
-    enum_alias dflags pats
+    -- See Note [Desugaring evaluated constructor aliases].
+    evaluated_alias dflags pats
       | CaseAlt <- ctxt
       , xopt LangExt.LogicalTypes dflags
       , [pat] <- pats
       , L _ (AsPat _ (L _ alias) inner) <- strip_parens pat
-      , L _ ConPat { pat_con = L _ (RealDataCon con)
-                   , pat_con_ext = ConPatTc { cpt_dicts = [] }
-                   , pat_args = PrefixCon _ [] } <- strip_parens inner
-      , Just (tc, []) <- splitTyConApp_maybe (idType alias)
-      , dataConTyCon con == tc
-      , isEnumerationTyCon tc
       , isNativeClosedIndexType (idType alias)
-      = ([inner], Just (NonRec alias (Var (dataConWorkId con))))
+      , Just value <- evaluated_pattern inner
+      , exprType value `eqType` idType alias
+      = ([inner], Just (NonRec alias value))
       | otherwise = (pats, Nothing)
+
+    evaluated_pattern pat
+      | L _ ConPat { pat_con = L _ (RealDataCon con)
+                   , pat_con_ext = ConPatTc { cpt_arg_tys = tys, cpt_tvs = []
+                                            , cpt_dicts = [] }
+                   , pat_args = PrefixCon _ fields } <- strip_parens pat
+      , isVanillaDataCon con
+      , Nothing <- dataConWrapId_maybe con
+      , equalLength fields (dataConRepArgTys con)
+      , Just args <- traverse evaluated_pattern fields
+      = Just (mkCoreConApps con (map Type tys ++ args))
+      | otherwise = Nothing
 
     strip_parens (L _ (ParPat _ inner)) = strip_parens inner
     strip_parens pat = pat
@@ -1067,7 +1075,7 @@ matchWrapper ctxt scrs (MG { mg_alts = L _ matches
                 -> DsM EquationInfo
     mk_eqn_info (L _ (Match { m_pats = L _ pats, m_grhss = grhss })) (pat_nablas, rhss_nablas)
       = do { dflags <- getDynFlags
-           ; let (pats', alias_bind) = enum_alias dflags pats
+           ; let (pats', alias_bind) = evaluated_alias dflags pats
                  upats = map (decideBangHood dflags) pats'
            -- pat_nablas is the covered set *after* matching the pattern, but
            -- before any of the GRHSs. We extend the environment with pat_nablas
@@ -1087,21 +1095,20 @@ matchWrapper ctxt scrs (MG { mg_alts = L _ matches
     isTotalArgMatchCtxt LamAlt{} = True
     isTotalArgMatchCtxt _        = False
 
-{- Note [Desugaring evaluated enumeration aliases]
+{- Note [Desugaring evaluated constructor aliases]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-A named nullary constructor of a closed enumeration determines the value
-of an outer as-pattern alias. Keep the constructor match on the original
-scrutinee, and bind the alias to the constructor in its branch. Do not
-reuse that alias as the match variable. The branch binding supplies a
-finite constructor to Core Lint and keeps the source Id in term and type
-uses. In particular, both occurrences of b in
+A successful match on a closed constructor tree fixes the value of an
+outer as-pattern alias. Keep the match on the original scrutinee. Bind the
+alias to the constructor tree in the successful branch. This gives Core
+Lint a finite value and keeps the source Id in term and type uses. For
+example, in
 
-  case p of b@True -> continue @b (erased @b)
+  case p of x@(Just True) -> continue @x (erased @x)
 
-refer to the same binding. Float-out can move uses of the constructor
-binding without treating the original programmatic input as finite.
-The case still forces the original scrutinee.
-See Note [Evaluated enumeration aliases] in GHC.Tc.Gen.Match.
+both occurrences of x refer to the branch binding. Float-out can move uses
+of that binding. The case still forces the original scrutinee and the
+nested field, even when the branch uses x only as an erased index.
+See Note [Evaluated constructor aliases] in GHC.Tc.Gen.Match.
 -}
 
 -- | True if a pattern covers every WHNF value of its type without refuting
