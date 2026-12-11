@@ -1774,16 +1774,21 @@ renameSig ctxt sig@(ProgrammaticSig (_, st) target)
               is_tycon = isTcClsNameSpace (rdrNameSpace rdr)
               required_ext = if is_tycon then LangExt.LogicalData else LangExt.Logical
               target_ctxt = case ctxt of
-                TopSigCtxt _ | is_tycon ->
+                TopSigCtxt names ->
                   TopSigCtxt $ mkNameSet
                     [ greName gre
                     | gre <- lookupGRE (tcg_rdr_env env)
-                        (LookupOccName (rdrNameOcc rdr) (RelevantGREsFOS WantNormal))
+                        (LookupRdrName rdr (RelevantGREsFOS WantNormal))
                     , isLocalGRE gre
-                    , IAmTyCon flavour <- [greInfo gre]
-                    , flavour == DataTypeFlavour || flavour == NewtypeFlavour
+                    , valid_target names gre
                     ]
                 _ -> ctxt
+              valid_target names gre
+                | is_tycon = case greInfo gre of
+                    IAmTyCon DataTypeFlavour -> True
+                    IAmTyCon NewtypeFlavour  -> True
+                    _                        -> False
+                | otherwise = greName gre `elemNameSet` names
         ; enabled <- xoptM required_ext
         ; unless enabled $
             addErrAt (getLocA target) (TcRnProgrammaticPragmaRequiresExtension required_ext)
