@@ -618,9 +618,10 @@ decisions. Entry E3 there (syntactic unification) also has status Partial.
   call does not look at a rigid variable first (`LargeElimLeftToRight`,
   `LargeElimLeftToRightFail`). A large elimination can match several
   arguments. It inspects the columns from left to right (`LargeElimColumns`,
-  `LargeElimColumnsStuck`). Recursive calls must decrease the first matched
-  argument and may pass a nullary enumeration constructor as another
-  argument (`LargeElimColumnsRec`). With `Strict`, every source row must
+  `LargeElimColumnsStuck`). All recursive calls must decrease the same
+  matched argument. This argument can follow earlier constructor tests.
+  A call can pass a nullary enumeration constructor as another argument
+  (`LargeElimColumnsRec`). With `Strict`, every source row must
   match a constructor in every column (`LargeElimColumnsStrict`). In a
   multi-column table an explicit empty case can follow the productive rows
   (`LargeElimColumnsAbsurd`). A large elimination can match a parameter
