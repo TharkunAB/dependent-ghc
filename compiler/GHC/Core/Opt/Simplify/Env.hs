@@ -1464,10 +1464,12 @@ adjustJoinPointType mult new_res_ty join_id
                 -- mkMultMul: see Note [Scaling join point arguments]
                 !arg_mult' = arg_mult `mkMultMul` mult
 
-                -- the new_res_ty might be ConstraintLike while the original
-                -- one was TypeLike.  So we may need to adjust the FunTyFlag.
-                -- (see #23952)
-                !af' = mkFunTyFlag (funTyFlagArgTypeOrConstraint af) res_torc
+                -- Preserve the logical argument mode. Only rebuild the flag
+                -- if the continuation changes the result kind class
+                -- (see #23952).
+                !af'
+                  | funTyFlagResultTypeOrConstraint af == res_torc = af
+                  | otherwise = mkFunTyFlag (funTyFlagArgTypeOrConstraint af) res_torc
 
       | otherwise
       = pprPanic "adjustJoinPointType" (ppr join_arity <+> ppr orig_ty)
