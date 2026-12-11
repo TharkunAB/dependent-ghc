@@ -40,7 +40,7 @@ module GHC.Tc.Gen.SourceTable
   , withSourceProofSignature, recordSourceProofAliasUse
   , sourceProofRulesFor, takeSourceProofRulesFor
   , captureSourceMethodProof, closedSourceProofArgs, checkAndInstallSourceProofs
-  , strictFieldCycle
+  , strictFieldsAcyclic, strictTableConFieldTypes
   ) where
 
 import qualified Data.Map.Strict as M
@@ -7098,13 +7098,20 @@ embPatRetained (EmbPatCon dc _ _ _ subs) =
 maxEmbRows :: Int
 maxEmbRows = 256
 
--- | True when a walk from the type through strict fields and newtype
--- fields finds a type constructor twice on one path. The walk explores
--- each type once. See Note [Strict fields in source tables].
-strictFieldCycle :: FamInstEnvs -> Type -> Bool
-strictFieldCycle envs ty = isNothing (strictWalk emptyNameSet [] ty)
+-- | Instantiate the fields with just the datatype arguments. Constructors
+-- with existential variables need more arguments and cannot use this check.
+strictTableConFieldTypes :: DataCon -> [Type] -> Maybe [Type]
+strictTableConFieldTypes dc args = do
+  guard (null (dataConExTyCoVars dc) && equalLength (dataConUnivTyVars dc) args)
+  map scaledThing <$> dataConInstOrigArgTys_maybe dc args
+
+-- | Check that strict fields and newtype fields form an acyclic graph.
+-- See Note [Strict fields in source tables].
+strictFieldsAcyclic :: FamInstEnvs -> Type -> Bool
+strictFieldsAcyclic envs ty = isJust (strictWalk emptyNameSet [] ty)
   where
-    -- Nothing when the walk finds a type constructor twice on one path.
+    -- Nothing when a demanded field cannot be inspected or the walk finds
+    -- a type constructor twice on one path.
     -- Otherwise the explored types, each with the type constructors on the
     -- paths from it, and the type constructors on the paths from this type.
     -- A path through an explored type has a repeat when the type
@@ -7121,14 +7128,21 @@ strictFieldCycle envs ty = isNothing (strictWalk emptyNameSet [] ty)
                     field (done, below) f = do
                       (done', below_f) <- strictWalk seen' done f
                       pure (done', below `unionNameSet` below_f)
-                (explored', below) <- foldM field (explored, unitNameSet (tyConName tc))
-                  [ scaledThing f
-                  | dc <- tyConDataCons tc
-                  , Just fs <- [dataConInstOrigArgTys_maybe dc args]
-                  , (bang, f) <- zip (dataConImplBangs dc) fs
-                  , isBanged bang || isNewTyCon tc ]
+                    constructor acc dc = demandedFields args dc >>= foldM field acc
+                (explored', below) <- foldM constructor (explored, unitNameSet (tyConName tc))
+                                     (tyConDataCons tc)
                 pure ((ty, below) : explored', below)
           Nothing -> Just (explored, emptyNameSet)
+
+    demandedFields args dc
+      | isNewTyCon (dataConTyCon dc) = strictTableConFieldTypes dc args
+      | not (any isBanged bangs) = pure []
+      | otherwise = do
+          fields <- strictTableConFieldTypes dc args
+          guard (equalLength bangs fields)
+          pure [f | (bang, f) <- zip bangs fields, isBanged bang]
+      where
+        bangs = dataConImplBangs dc
 
 -- | Expand catch-all positions. The domains use the type variables of the
 -- function. Visit the rows in order. For each earlier
@@ -7196,10 +7210,10 @@ expandEmbRows envs doms = go []
     -- constructors have only lifted fields, and that does not reach itself
     -- through strict fields or newtype fields. So a type variable, a function
     -- type, Type, Int and data SN = SZ | SS !SN make the table decline.
-    strictExpandable ty = not (strictFieldCycle envs ty) && case caseDatatypeFam envs ty of
+    strictExpandable ty = strictFieldsAcyclic envs ty && case caseDatatypeFam envs ty of
       Just (tc, args) ->
-        and [ maybe False (all (tcIsLiftedTypeKind . typeKind . scaledThing))
-                    (dataConInstOrigArgTys_maybe dc args)
+        and [ maybe False (all (tcIsLiftedTypeKind . typeKind))
+                    (strictTableConFieldTypes dc args)
             | dc <- tyConDataCons tc, not (embConCannotMatch args dc) ]
       Nothing -> False
 
@@ -7478,7 +7492,7 @@ of the field type has an unlifted field, as I# in Int, and when the field
 type reaches itself through strict fields or newtype fields, as in
 data SN = SZ | SS !SN.
 The term match then evaluates the whole spine of the field, so the rows
-would not end. The check ('strictFieldCycle') walks the types of the strict
+would not end. The check ('strictFieldsAcyclic') walks the types of the strict
 fields and the newtype fields. It finds a type constructor twice on one
 path, so it also stops on polymorphic recursion, as in
 data L a = MkL !(L (Maybe a)).
@@ -8085,7 +8099,7 @@ certifyEmbSpec fam_envs strict final_exports env lookup_callee emb_callees (EmbS
       | any isBanged bangs || isDataFamInstTyCon (dataConTyCon con) = do
           guard (not (any isUnpacked bangs) && null (dataConRepArgBinders con) &&
                  null (dataConStupidTheta con) && not (isTypeDataCon con))
-          map scaledThing <$> dataConInstOrigArgTys_maybe con args
+          strictTableConFieldTypes con args
       | otherwise = openDataConFieldTypes con args
       where bangs = dataConImplBangs con
 

@@ -79,7 +79,7 @@ import GHC.Tc.Gen.SizeChange (SizeArg(..), SizePat(..), basicSct, callGraph, che
 import GHC.Tc.Gen.SourceTable
   ( currentImportedId, hasSourceMethodRule, isBootModuleReady, isNominalStructuralSource, isReflexiveNominalProof, ordinaryImport
   , rebuildSourceFamilyWith, sourceEquationDatatypes, sourceRuleOwners, sourceTableCallees, sourceTableKind
-  , sourceTableOwner, splitRequiredForeach, strictFieldCycle, tidySourceAxBranch, visibleSourceMethodRules )
+  , sourceTableOwner, splitRequiredForeach, strictFieldsAcyclic, strictTableConFieldTypes, tidySourceAxBranch, visibleSourceMethodRules )
 import GHC.Tc.TyCl.Build (buildDataCon, newImplicitBinder, newTyConRepName)
 import GHC.Tc.Types (tcVisibleOrphanMods)
 import GHC.Tc.Utils.Env (tcLookupIdMaybe)
@@ -1646,10 +1646,10 @@ compileIndexedCore allow_ordinary bindings resolveTable mb_case_names mb_expecte
                 let cons = tyConDataCons tc
                     n = length cons
                 guard (n > 0 && n <= remaining `div` count &&
-                       not (strictFieldCycle emptyFamInstEnvs (varType field)))
+                       strictFieldsAcyclic emptyFamInstEnvs (varType field))
                 guard (all (\con ->
-                    maybe False (all (isLiftedTypeKind . typeKind . scaledThing))
-                      (DC.dataConInstOrigArgTys_maybe con args)) cons)
+                    maybe False (all (isLiftedTypeKind . typeKind))
+                      (strictTableConFieldTypes con args)) cons)
                 pure (count * n)
 
           unwrapScrutCast eq_scope = go_scrut
