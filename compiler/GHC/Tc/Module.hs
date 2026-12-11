@@ -1305,7 +1305,7 @@ checkLogicalModuleSource hsc_env hsc_src trusted decls = do
       DocD{} -> pure ()
       _ -> logicalModuleError (text "Logical does not support this declaration.")
 
--- | Require complete signatures for the first-order logical fragment.
+-- | Require complete first-order signatures for checked logical definitions.
 checkLogicalSignatures :: HsGroup GhcRn -> TcM ()
 checkLogicalSignatures HsGroup{hs_valds = vals@(XValBindsLR (HsVBG _ sigs))} = do
   env <- getGblEnv
@@ -1317,9 +1317,11 @@ checkLogicalSignatures HsGroup{hs_valds = vals@(XValBindsLR (HsVBG _ sigs))} = d
     unless (name `elemNameSet` typed || name `elemNameSet` programmatic) $
       setSrcSpan (nameSrcSpan name) $
         logicalModuleError (text "Logical requires a complete signature for" <+> quotes (ppr name) <> dot)
-  for_ type_sigs $ \(loc, _, sig) -> setSrcSpanA loc $
-    unless (complete_first_order sig) $
-      logicalModuleError (text "Logical requires a complete signature with no forall or foreach.")
+  for_ type_sigs $ \(loc, names, sig) ->
+    unless (all ((`elemNameSet` programmatic) . unLoc) names) $
+      setSrcSpanA loc $
+        unless (complete_first_order sig) $
+          logicalModuleError (text "Logical requires a complete signature with no forall or foreach.")
   where
     complete_first_order (HsWC { hswc_ext = [], hswc_body = L _ sig })
       | HsSig{sig_bndrs = HsOuterImplicit{}, sig_body = body} <- sig

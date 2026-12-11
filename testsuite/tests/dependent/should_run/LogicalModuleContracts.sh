@@ -171,6 +171,27 @@ HASKELL
     "$ghc" "${flags[@]}" -"$opt" -fno-code -c Client.hs
 done
 
+cat > QuantifiedProgrammatic.hs <<'HASKELL'
+{-# LANGUAGE DataKinds, DependentTypes, Logical #-}
+module QuantifiedProgrammatic (poly, pair) where
+
+import Data.Proxy (Proxy(..))
+
+poly :: %P forall a. a %P -> a
+poly x = x
+
+pair :: %P foreach (b %P :: Bool) -> (Bool, Proxy b)
+pair b = (b, Proxy)
+HASKELL
+"$ghc" "${flags[@]}" -O0 -c QuantifiedProgrammatic.hs
+"$ghc" -B"$libdir" --show-iface QuantifiedProgrammatic.hi > QuantifiedProgrammatic.iface
+if grep -Fq 'LogicalResult: declared premises' QuantifiedProgrammatic.iface; then
+    cat QuantifiedProgrammatic.iface
+    exit 1
+fi
+sed 's/:: %P /:: %L /' QuantifiedProgrammatic.hs > QuantifiedLogical.hs
+expect_rejection '[GHC-87422]' -fno-code -c QuantifiedLogical.hs
+
 cat > DataOnly.hs <<'HASKELL'
 {-# LANGUAGE LogicalData #-}
 module DataOnly where
