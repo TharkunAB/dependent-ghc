@@ -46,6 +46,11 @@ Dependent types
     contents of the map retain their usual laziness. An unused call stays
     lazy.
 
+    This rule applies outside Quick Look inference. See
+    :ref:`impredicative-polymorphism`. With :extension:`ImpredicativeTypes`
+    enabled, Quick Look rejects the logical arrow before it checks the
+    operand. For the signature above, even ``report True`` is rejected.
+
     If an imported ``curried`` has type ``Bool %L -> Bool %P -> Bool``, the
     partial call ``curried b`` still requires static evidence that ``b`` is
     finite. Static evidence is also required for calls that instantiate a

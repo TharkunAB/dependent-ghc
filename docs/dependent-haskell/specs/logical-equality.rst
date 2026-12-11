@@ -409,6 +409,11 @@ synonyms, the result type must have a known boxed data type constructor at
 its head. This admits an observation such as ``Map.null m`` while preserving
 the container contents' laziness. An unused call stays lazy.
 
+This rule applies outside `Quick Look inference`_. With
+``ImpredicativeTypes`` enabled, Quick Look rejects the logical arrow before
+it checks the operand. For example, if ``report :: Bool %L -> Maybe Bool``,
+even ``report True`` is rejected.
+
 If an imported ``curried`` has type ``Bool %L -> Bool %P -> Bool``, the
 partial call ``curried b`` requires static evidence that ``b`` is finite.
 Calls that instantiate a type parameter, even implicitly, also use the
@@ -960,6 +965,7 @@ References
 .. _matchability (#242): https://ghc-proposals.readthedocs.io/en/latest/proposals/0242-unsaturated-type-families.html
 .. _modifiers (#370): https://ghc-proposals.readthedocs.io/en/latest/proposals/0370-modifiers.html
 .. _source contract: ../SYSTEM-DE-MODALITY.md#source-contract
+.. _Quick Look inference: ../../users_guide/exts/impredicative_types.rst#impredicative-polymorphism
 .. _implementation comparison: ../SYSTEM-DE-MODALITY.md#correspondence-with-the-paper
 .. _library definitions: ../../../testsuite/tests/ghc-api/nat_induction/InductionTree.hs
 .. _complete proof: ../../../testsuite/tests/ghc-api/nat_induction/TreeMirrorSize.hs
