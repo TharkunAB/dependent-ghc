@@ -309,6 +309,15 @@ for opt in O0 O2; do
         fi
     }
 
+    reject_static_bool() {
+        local name=$1 source="$here/neg/direct-$1.hs"
+        cat > "$source"
+        # The direct call evaluates the programmatic Bool. A longer call spine
+        # still needs a checked certificate for that same source expression.
+        "$ghc" "${base_flags[@]}" -fforce-recomp -"$opt" -i"$here/ifaces" -fno-code -c "$source"
+        sed 's/^bad b = boolL (/bad b = (id boolL) (/' "$source" | reject "$name" GHC-89317
+    }
+
     for bad_fn in unmarkedRec partialRec termRec trustedRec opaqueRec; do
         reject "val-$bad_fn" GHC-89317 <<HASKELL
 {-# LANGUAGE DependentTypes, LogicalTypes #-}
@@ -323,7 +332,7 @@ HASKELL
     done
 
     for bad_fn in hurkImpredApp hurkImpredData hurkTypeInType; do
-        reject "val-$bad_fn" GHC-89317 <<HASKELL
+        reject_static_bool "val-$bad_fn" <<HASKELL
 {-# LANGUAGE DependentTypes, LogicalTypes #-}
 module Reject where
 import GHC.TerminationMode (L)

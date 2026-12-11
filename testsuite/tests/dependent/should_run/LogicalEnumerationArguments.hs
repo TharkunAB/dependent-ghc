@@ -38,6 +38,18 @@ fromMaybeCase flag = Paint.acceptsBool (case flag of Nothing -> False; Just b ->
 fromListCase :: [Bool] %L -> Bool
 fromListCase xs = Paint.acceptsBool (case xs of [] -> False; b : _ -> b)
 
+computedOperand :: Bool
+computedOperand = Paint.acceptsBool (Paint.isRed Paint.Red)
+
+programmaticListCase :: [Bool] -> Bool
+programmaticListCase xs = Paint.acceptsBool (case xs of [] -> False; x : _ -> x)
+
+singleMaybeCase :: Maybe Bool %L -> Bool
+singleMaybeCase x = Paint.acceptsBool (case x of Just b -> b)
+
+programmaticCaseArm :: Bool -> Maybe Bool %L -> Bool
+programmaticCaseArm p x = Paint.acceptsBool (case x of Nothing -> p; Just b -> b)
+
 tailCase :: [Bool] %L -> Bool
 tailCase xs = Paint.listFlag (case xs of [] -> []; _ : rest -> rest)
 
@@ -60,6 +72,8 @@ main = do
   print (ordinaryList False)
   print (fromMaybeCase (Just True), fromMaybeCase Nothing, fromListCase ((:) True []),
          fromListCase [], tailCase ((:) False ((:) True [])))
+  print (computedOperand, programmaticListCase [True], singleMaybeCase (Just True),
+         programmaticCaseArm True Nothing)
   forM_ [Paint.partialPacket True, Paint.partialFromMaybe (Just True)] $ \packet -> do
     case packet of
       Paint.Packet (Paint.Flags first _) lastField -> print (first, lastField)

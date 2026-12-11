@@ -50,8 +50,16 @@ for opt in O0 O2; do
             ./computed
             for variant in CASE_{PROGRAMMATIC,BOTTOM,MISSING,DUPLICATE,EARLY_DEFAULT,FALLBACK,GUARD} \
                            ABSTRACTION_{ARGUMENT,BODY,NAMED}; do
+                static=()
+                if [[ $variant == CASE_* ]]; then
+                    # The direct call permits a programmatic Boolean. Keep the
+                    # same operand in a longer spine to check the static rule.
+                    "$ghc" "${flags[@]}" -i -i../provider-internal -c -fno-code -D"$variant" Main.hs \
+                        >"$variant.direct.log" 2>&1 || { cat "$variant.direct.log"; exit 1; }
+                    static+=(-DSTATIC_BOOL_ARGUMENT)
+                fi
                 status=0
-                "$ghc" "${flags[@]}" -i -i../provider-internal -c -fno-code -D"$variant" Main.hs \
+                "$ghc" "${flags[@]}" -i -i../provider-internal -c -fno-code -D"$variant" "${static[@]}" Main.hs \
                     >"$variant.log" 2>&1 || status=$?
                 if [[ $status != 1 ]] || ! grep -Fq '[GHC-89317]' "$variant.log"; then
                     cat "$variant.log" >&2
