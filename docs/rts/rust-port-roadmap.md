@@ -20,11 +20,11 @@ After the RTS C API is covered, move GHC callers to Rust entries in small groups
 
 For RTS-only changes, compile changed C and Rust objects directly for the affected ways. Replace their static archive members or relink the shared RTS from existing objects. Check installed libraries and run Haskell programs through the public entry points. Reserve the next Hadrian build for final integration after C API coverage. Defer full `-O0` and `-O2` comparisons until the C files are covered and the RTS is pure Rust.
 
-At `8c805f6bcd`, 72 of the 181 current RTS C files have no Rust operation. This inventory uses the rebased upstream source list and the current Rust guards; four covered callers use shared headers instead of a guard in their C file. Directory counts include code for other targets and build options.
+At `55f75ac4fc`, 71 of the 181 current RTS C files have no Rust operation. This inventory uses the rebased upstream source list and the current Rust guards; four covered callers use shared headers instead of a guard in their C file. Directory counts include code for other targets and build options.
 
 | Source area | Files without a Rust operation | Examples |
 | --- | ---: | --- |
-| RTS root | 19 | `Interpreter.c`, `Disassembler.c` |
+| RTS root | 18 | `Disassembler.c`, `STM.c` |
 | Storage and GC (`sm`) | 11 | `Storage.c`, `Evac.c`, `Scav.c` |
 | Linker | 15 | `Elf.c`, `MMap.c`, Mach-O and PE loaders |
 | POSIX | 0 | All 13 POSIX files have at least one Rust operation. |
@@ -34,9 +34,9 @@ At `8c805f6bcd`, 72 of the 181 current RTS C files have no Rust operation. This 
 | Primitive operations | 1 | `longlong.c`, used on 32-bit targets |
 | Wasm | 6 | OS memory, threads, and JavaScript FFI |
 | Windows | 13 | I/O managers, OS memory, threads, and signals |
-| **Total** | **72** | |
+| **Total** | **71** | |
 
-Complete the native x86-64 paths first. Then use target builds and running programs for the Windows, Wasm, 32-bit, and architecture-specific linker files. The 109 touched files also need their remaining C operations triaged before the RTS is pure Rust.
+Complete the native x86-64 paths first. Then use target builds and running programs for the Windows, Wasm, 32-bit, and architecture-specific linker files. The 110 touched files also need their remaining C operations triaged before the RTS is pure Rust.
 
 At `c3bc290292`, C resolves the owner of an interior compact closure before its liveness check. At `40e224cf7e`, the Rust liveness path does the same. At `015c081f4e`, C uses owner metadata for nonmoving weak keys and debug checks. The registered static and shared RTS libraries passed the live interior-key regression and the dead-key finalizer witness under copying and nonmoving GC. The direct shared libraries retained their dynamic symbol sets.
 
@@ -195,6 +195,10 @@ At `b2ef9c61ae`, `ghciLookupSymbolInfo` in `Linker.c` calls Rust for string-hash
 
 A direct C caller matched the saved C output in all four static RTS ways for absent, weak, normal, and strong symbols. Both debug ways emitted the same single weak-promotion log. A GHCi object-code module imported and called `getpid`. GDB reached the Rust helper from `lookupDependentSymbol` through the installed threaded shared RTS; this trace does not show a weak-symbol promotion. Four static archives and four shared libraries retained their member lists, dynamic symbol sets, and load metadata. C-only, ThreadSanitizer, and profiling fallback syntax passed. The full Hadrian build, other targets, and performance remain unqualified.
 
+At `55f75ac4fc`, `Interpreter.c` asks Rust to classify the seven bytecode return-frame labels. The C wrapper supplies the labels. C retains stack traversal, breakpoint state, and the other interpreter operations. The file remains partial; first-touch coverage rises to **110/181**.
+
+The `T26042g` and `T27633c` debugger step-out transcripts matched the C baseline byte for byte through the installed threaded shared RTS. They include two and three breakpoint stops respectively. Four static archives and four shared libraries retained their member lists, dynamic symbol sets, and load metadata. The native interpreter object references the private Rust helper. C-only, ThreadSanitizer, and profiling fallback syntax passed. A GDB trace was not completed; the attempted invocation exited before entering GHCi. The full Hadrian build, other targets, and performance remain unqualified.
+
 At `27352bc3e2`, C clamps positive poll waits before adding the rounding increment. UBSan reproduced signed overflow for a wait near `INT64_MAX`; corrected C matched a safe division-and-remainder oracle on 1,000,012 values. Corrected C and Rust then matched a separate oracle on 1,000,012 direct cases per conversion, including zero, indefinite waits, saturation, and unchanged output structs for indefinite waits. Nine paired process-CPU measurements of 20 million calls to each conversion gave median Rust/C ratios of 1.072 for short waits, 1.019 for capped waits, and 1.189 for zero or indefinite waits. These direct-call timings do not measure event-loop time.
 
 At `287a524c47`, Rust selects the next weak-collection stage and calls the Rust traversal directly. At `e7d838936b`, stable-name lookup calls Rust for indirections and blackholes. Ordinary closures stay on the existing fast path. Four registered static RTS libraries and the shared RTS contain the new stable-name code. A threaded program preserved the identity and hash of 4,096 names across minor and major collections under copying, compacting and nonmoving GC. A second program created names concurrently with major GC. Both changes extend files already counted above. The full stage2 builds at `86f4936fe5`, `d71832b7b7`, `619e876a55`, `10aa98ab3c`, `6b157b4d27`, `d28b8b1f68` and `190e84a609` each routed 169 Haskell compilations through the persistent worker. In each build, all eight registered RTS products matched their build outputs. Each compiler built and ran Tiny and Fibonacci in vanilla static, threaded static and dynamic builds. [Weak stages](../../rts/rust/mark_weak.rs) · [Stable names](../../rts/StableName.c)
@@ -225,6 +229,7 @@ At `287a524c47`, Rust selects the next weak-collection stage and calls the Rust 
 | Complete ELF initializer lists | Rust allocates and frees list nodes. C sorts by priority and calls section callbacks. Port sorting through the existing list ABI, then check callback order in a compiler that uses the rebuilt RTS for native object loading. |
 | Complete symbol extras | Rust writes the x86-64 target address and jump bytes. C allocates nearby memory and changes page protection. Port allocation and protection after checking the contiguous-map, m32 allocator, and position-independent branches separately. |
 | Complete POSIX native loading | Rust owns the list of loadable code ranges. C identifies ELF segments, opens and closes shared objects, and reports loader errors. Check the eager-to-lazy retry and unload ownership before moving the remaining loader decisions. |
+| Complete Mach-O segment setup | `initSegment` is defined in `Linker.c`, but its only callers are in `linker/MachO.c`. Port it when a macOS mixed RTS can build and run it. Check section-index array initialization and release on unload. |
 | Complete nonmoving allocation | Rust finds the next free block in a segment bitmap. C still selects allocators, acquires locks, manages segment lists, and updates live-data estimates. Move these state transitions with their ownership and performance checks. |
 | Complete object unload checks | Rust finds a section by address in the sorted index. C owns index updates, loaded-object lists, dependency marking, and the linker lock. Move table maintenance before changing the object-marking transition. |
 | Complete POSIX timeout handling | Rust converts wait durations for poll, timespec, and timeval. C still inserts and cancels queue entries, wakes threads, and adjusts idle-GC timeouts. Move queue ownership and completion delivery with their scheduler and GC barriers. |
