@@ -567,7 +567,12 @@ decisions. Entry E3 there (syntactic unification) also has status Partial.
   - a large elimination whose domain is a data family applied to a type
     variable, such as `DF a`;
   - a large elimination in a `where` clause;
-  - a class method that returns `Type`.
+  - a class method that returns `Type` outside the supported instance case.
+    A unary call with a unique, coherent, monomorphic instance without a
+    context can use a certified method table. The checked method clauses
+    must satisfy the ordinary large elimination rules. A rigid argument
+    stays stuck when the clauses must inspect it (`MethodLargeElimStuck`).
+    An incoherent instance stays opaque (`MethodLargeElimIncoherent`).
 - **Resolved shapes:** A large elimination over an indexed datatype
   reduces: a constructor with a fixed index (`IndexedLargeElimGadt`), an
   existential (`IndexedLargeElimExist`), a closed index or other

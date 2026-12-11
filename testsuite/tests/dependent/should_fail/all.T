@@ -374,6 +374,10 @@ test('RetainedFieldTelePredFail', normal, compile_fail, [''])
 test('RetainedFieldEqCoerceFail', normal, compile_fail, [''])
 test('RetainedFieldEqPromoteFail', normal, compile_fail, [''])
 test('RetainedLargeElimFail', normal, compile_fail, ['-dcore-lint'])
+test('MethodLargeElimIncoherent', normal, compile_fail, ['-dcore-lint'])
+test('MethodLargeElimStuck',
+     extra_files(['../should_compile/MethodLargeElimLib.hs']),
+     multimod_compile_fail, ['MethodLargeElimStuck', '-v0 -dcore-lint'])
 test('IndexedLargeElimGadtFail', normal, compile_fail, ['-dcore-lint'])
 test('IndexedLargeElimCatchAllStuck', normal, compile_fail, ['-dcore-lint'])
 test('IndexedLargeElimKindFail', normal, compile_fail, ['-dcore-lint'])

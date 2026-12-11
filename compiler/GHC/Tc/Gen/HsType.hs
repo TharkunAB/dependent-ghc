@@ -5257,6 +5257,10 @@ tcTermAppInType mode rn_ty exp_kind
       selected <- if ordinary_call then checkedClassMethod fun args else pure Nothing
       case selected of
         Just check -> check
+        Nothing
+          | isJust (isClassOpId_maybe fun)
+          , let (_, _, result) = splitPiTys (varType fun)
+          , tcIsLiftedTypeKind result -> unsupported name
         Nothing -> do
           open_dict <- if ordinary_call && isJust (isClassOpId_maybe fun)
                           && (any open_mapping_operand args || all isClosedConTypeOperand args)
