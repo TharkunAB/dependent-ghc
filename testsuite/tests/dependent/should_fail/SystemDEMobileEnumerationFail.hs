@@ -36,4 +36,4 @@ synonym p = case p of
   _   -> False
 
 whole :: Bool -> Bool
-whole p = accepts (case p of {False -> False; True -> True})
+whole p = (id accepts) (case p of {False -> False; True -> True})
