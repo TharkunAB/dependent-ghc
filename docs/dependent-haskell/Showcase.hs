@@ -243,6 +243,7 @@ import qualified ParameterizedIndexLibrary as Parameterized
 import qualified PackedProjection
 import qualified PackageEquality
 import AppendLengthClient (appendTwoAndOne)
+import qualified LogicalVectorProof
 import PackedVecLibrary
 import OrdinaryZipRows (headerCountReport, zipReport)
 import qualified AppendByMethodClient
@@ -1352,6 +1353,18 @@ plusZeroLogical :: foreach (n %L :: DepBase.Nat) -> DepBase.plus n 0 :~: n
 plusZeroLogical DepBase.Zero = Refl
 plusZeroLogical (DepBase.Succ k) = case plusZeroLogical k of Refl -> Refl
 
+-- | Pass the matched constructor alias to a checked definition.
+checkMatchedOrder :: Ordering -> Bool
+checkMatchedOrder ordering = case ordering of
+    below@LT -> LogicalVectorProof.atMostEqual below
+    equal@EQ -> LogicalVectorProof.atMostEqual equal
+    above@GT -> LogicalVectorProof.atMostEqual above
+
+-- | Use a scoped pointwise projection to transport the vector at its length.
+transportPointwise :: foreach (n %L :: Nat) -> Vec a (previous (S n)) -> Vec a n
+transportPointwise n values = case LogicalVectorProof.projectPredecessor n of
+    Refl -> values
+
 -- | Match the proof to bring its nominal equality into scope for reflectEq.
 reflectLength :: forall a n. (Add n 'Z :~: n) -> Vec a n -> Vec a (Add n 'Z)
 reflectLength proof values = case proof of
@@ -1395,6 +1408,9 @@ main = do
         (reverseOrder LT, orderIndex GT :: Proxy 'GT)
     observe "prove right identity of addition on a logical natural"
         (plusZeroLogical (DepBase.Succ (DepBase.Succ DepBase.Zero)))
+    observe "pass matched aliases to a Logical module and transport a vector using funext"
+        (map checkMatchedOrder [LT, EQ, GT],
+         toList (transportPointwise (S (S Z)) (VCons True (VCons False VNil))))
     observe "reflect the equality checked in a GADT branch"
         (toList (reflectLength (rightZero (S Z)) (VCons True VNil)))
     observe "supply a structural natural as an erased logical argument"
