@@ -793,11 +793,12 @@ decisions. Entry E3 there (syntactic unification) also has status Partial.
   - an `exists` body of a kind other than `Type`;
   - substitution of `let`-bound variables in the type of a `let` expression;
   - the `@Pack` form with `(/\#)`;
-  - a constructor whose result index uses a later type binder under a type
-    constructor, or whose index changes kind without being the binder itself
-    (GHC-83605, "the result index cannot use this later type binder"). For
-    example, `AtM :: foreach (n :: Nat) -> forall (i :: Fin n) -> AtM n (Just i)`.
-    The direct form `At n i` works.
+- **Supported retained result indices:** A later type variable can appear
+  under a type constructor, for example
+  `AtM :: foreach (n :: Nat) -> forall (i :: Fin n) -> AtM n (Just i)`.
+  When an index changes kind, GHC uses earlier nominal result equalities to
+  transport its kind. The index must be the later variable or a monotype
+  that mentions it. The witness stays within its declaring scope.
 - **Workaround:** use `withEvidence`, `discardEvidence` or a `MkCPair`
   match to open a pair. Write `Pack @w` to give a witness.
 - **Status:** Open. The users guide section on existential types lists
