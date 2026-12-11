@@ -1261,3 +1261,5 @@ test('DataFamLocalImportedValue',
      [extra_files(['DataFamLocalImportedValueLib.hs'])],
      multimod_compile, ['DataFamLocalImportedValue', '-v0 -dcore-lint'])
 test('ClosedCallNoTimeLimit', extra_hc_opts('-v0'), compile, [''])
+
+test('LogicalJoinMode', normal, compile, ['-O0 -dcore-lint -dstg-lint'])
