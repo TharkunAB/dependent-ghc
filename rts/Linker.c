@@ -94,9 +94,16 @@ RTS_PRIVATE int ghc_rust_object_load_status(
     ObjectCode *head, const pathchar *path, size_t next_offset,
     size_t name_offset, size_t status_offset, int not_loaded_status);
 RTS_PRIVATE const char *ghc_rust_symbol_type_string(int type);
+RTS_PRIVATE HsBool ghc_rust_lookup_symbol_info(
+    StrHashTable *table, const SymbolName *key, RtsSymbolInfo **result,
+    size_t strength_offset, int weak_strength, int normal_strength,
+    void (*log_promotion)(const SymbolName *key));
 GHC_STATIC_ASSERT(SYM_TYPE_CODE == 1 && SYM_TYPE_DATA == 2 &&
                   SYM_TYPE_INDIRECT_DATA == 4,
                   "Rust symbol type tags");
+GHC_STATIC_ASSERT(sizeof(SymStrength) == sizeof(int) &&
+                  sizeof(HsBool) == sizeof(void *),
+                  "Rust symbol lookup ABI");
 #endif
 
 #define UNUSED(x) (void)(x)
@@ -429,12 +436,29 @@ int ghciInsertSymbolTable(
 /* -----------------------------------------------------------------------------
 * Looks up symbols into hash tables.
 *
-* Returns: 0 on failure and result is not set,
-*          nonzero on success and result set to nonzero pointer
+* Return zero and set *result to NULL if the symbol is absent.
+* Return nonzero and set *result to the symbol information otherwise.
 */
+#if defined(GHC_RUST_LINKER_OBJECTS) && defined(DEBUG)
+static void logSymbolPromotion(const SymbolName *key)
+{
+    IF_DEBUG(linker, debugBelch("lookupSymbolInfo: promoting %s\n", key));
+}
+#endif
+
 HsBool ghciLookupSymbolInfo(StrHashTable *table,
     const SymbolName* key, RtsSymbolInfo **result)
 {
+#if defined(GHC_RUST_LINKER_OBJECTS)
+#if defined(DEBUG)
+    void (*log_promotion)(const SymbolName *) = logSymbolPromotion;
+#else
+    void (*log_promotion)(const SymbolName *) = NULL;
+#endif
+    return ghc_rust_lookup_symbol_info(
+        table, key, result, offsetof(RtsSymbolInfo, strength),
+        STRENGTH_WEAK, STRENGTH_NORMAL, log_promotion);
+#else
     RtsSymbolInfo *pinfo = lookupStrHashTable(table, key);
     if (!pinfo) {
         *result = NULL;
@@ -448,6 +472,7 @@ HsBool ghciLookupSymbolInfo(StrHashTable *table,
 
     *result = pinfo;
     return HS_BOOL_TRUE;
+#endif
 }
 
 /* -----------------------------------------------------------------------------
