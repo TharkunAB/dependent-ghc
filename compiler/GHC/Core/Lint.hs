@@ -49,7 +49,7 @@ import GHC.Core
 import GHC.Core.FVs
 import GHC.Core.Utils
 import GHC.Core.Dependent (hasScopedDictionaryExpr, hasScopedDictionaryProgram)
-import GHC.Core.Termination (isFiniteLogicalArgumentInWith, isFiniteLogicalIndex,
+import GHC.Core.Termination (isFiniteLogicalArgumentForLint, isFiniteLogicalIndex,
                              isLogicalProofArgument, isLogicalProofArrow,
                              isLogicalProofResultType, logicalProofEqualityKind_maybe)
 import GHC.Core.Stats ( coreBindsStats )
@@ -4831,7 +4831,7 @@ withLogicalGiven v body
 logicalArgumentFact :: CoreExpr -> LintM Bool
 logicalArgumentFact arg = LintM $ \env errs ->
   fromBoxedLResult
-    (Just (isFiniteLogicalArgumentInWith
+    (Just (isFiniteLogicalArgumentForLint
              (lookupVarEnv (le_logical_bodies env))
              (le_logical_values env)
              arg
@@ -4853,7 +4853,7 @@ withLogicalTopLevelBinds binds body = LintM $ \env errs ->
 
     add_binding bodies values (v, rhs)
       | isNonCoVarId v, not (isJoinId v)
-      = extendVarEnv values v (isFiniteLogicalArgumentInWith (lookupVarEnv bodies) values rhs
+      = extendVarEnv values v (isFiniteLogicalArgumentForLint (lookupVarEnv bodies) values rhs
                                 || isLogicalProofArgument values rhs)
       | otherwise = values
 

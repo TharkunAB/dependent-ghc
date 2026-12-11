@@ -4,6 +4,7 @@ module GHC.Core.Termination
   , isFiniteLogicalArgumentIn
   , isFiniteLogicalArgumentWith
   , isFiniteLogicalArgumentInWith
+  , isFiniteLogicalArgumentForLint
   , isFiniteLogicalArgumentCertified
   , isFiniteLogicalFunctionBody
   , isFiniteLogicalFunctionBodyWith
@@ -154,7 +155,7 @@ import GHC.Types.Name.Env (NameEnv, emptyNameEnv, extendNameEnv, extendNameEnvLi
 import GHC.Types.Name.Set (NameSet, delFromNameSet, delListFromNameSet, elemNameSet, emptyNameSet,
                            extendNameSet, extendNameSetList, isEmptyNameSet, mkNameSet,
                            unionNameSet, unitNameSet)
-import GHC.Types.Tickish (tickishCounts)
+import GHC.Types.Tickish (GenTickish(Breakpoint), tickishCounts)
 import GHC.Types.Totality (TotalityInfo(..), TotalityProvenance(..), TotalityVerdict(..),
                            isEmptyTotalityAssumptions, isPluginTotalityProv)
 import GHC.Types.Unique (hasKey, mkUniqueGrimilyWithTag)
@@ -191,24 +192,29 @@ isFiniteLogicalArgument = isFiniteLogicalArgumentWith (const Nothing)
 -- See Note [Published logical constructor functions] and
 -- Note [Certified logical return values].
 isFiniteLogicalArgumentWith :: (Id -> Maybe CoreExpr) -> (Id -> Bool) -> CoreExpr -> Bool
-isFiniteLogicalArgumentWith =
-    isFiniteLogicalArgumentCertified (\v -> isGlobalId v && logicalResultInfo (idInfo v))
+isFiniteLogicalArgumentWith = finiteLogicalArgumentWith False
+
+finiteLogicalArgumentWith :: Bool -> (Id -> Maybe CoreExpr) -> (Id -> Bool) -> CoreExpr -> Bool
+finiteLogicalArgumentWith through_breakpoints =
+    finiteLogicalArgument through_breakpoints Nothing declaredResult
+      (\v -> isGlobalId v && logicalResultInfo (idInfo v))
 
 -- | Generalization of 'isFiniteLogicalArgumentWith' parameterized by the
 -- predicate recognizing already-certified logical-result bindings.
 -- See Note [Certified logical return values].
 isFiniteLogicalArgumentCertified :: (Id -> Bool) -> (Id -> Maybe CoreExpr) -> (Id -> Bool) -> CoreExpr -> Bool
-isFiniteLogicalArgumentCertified = finiteLogicalArgument Nothing declaredResult
+isFiniteLogicalArgumentCertified = finiteLogicalArgument False Nothing declaredResult
 
 -- The whole-body check also needs a derivation for each local definition.
-finiteLogicalArgument :: Maybe (Type -> Bool)
+finiteLogicalArgument :: Bool -- ^ Look through GHCi breakpoints in Core Lint
+                      -> Maybe (Type -> Bool)
                       -> (Id -> Bool) -- ^ Certified at the declared premises
                       -> (Id -> Bool) -- ^ Certified if all arguments are finite
                       -> (Id -> Maybe CoreExpr)
                       -> (Id -> Bool)
                       -> CoreExpr
                       -> Bool
-finiteLogicalArgument domain_check is_declared is_certified lookup_fn in_scope expr =
+finiteLogicalArgument through_breakpoints domain_check is_declared is_certified lookup_fn in_scope expr =
     check emptyVarEnv expr
   where
     domain_ok = fromMaybe (const True) domain_check
@@ -220,7 +226,10 @@ finiteLogicalArgument domain_check is_declared is_certified lookup_fn in_scope e
       && not (isOpaquePragma (idInlinePragma v))
       && not (totalityInfoAssumesPragmas (totalityInfo (idInfo v)))
 
-    check locals value = case collectArgsTicks (not . tickishCounts) value of
+    skip_tick Breakpoint{} = through_breakpoints
+    skip_tick t = not (tickishCounts t)
+
+    check locals value = case collectArgsTicks skip_tick value of
       (Var v, [], _)
         | finiteValue locals v -> True
         | isLocalId v, isNonCoVarId v, is_machine_rep (varType v) -> True
@@ -426,6 +435,12 @@ isFiniteLogicalArgumentIn = isFiniteLogicalArgumentInWith (const Nothing)
 isFiniteLogicalArgumentInWith :: (Id -> Maybe CoreExpr) -> VarEnv Bool -> CoreExpr -> Bool
 isFiniteLogicalArgumentInWith lookup_fn env =
     isFiniteLogicalArgumentWith lookup_fn (fromMaybe False . lookupVarEnv env)
+
+-- | Check a finite value under GHCi breakpoint instrumentation.
+-- See Note [Finite constructor arguments].
+isFiniteLogicalArgumentForLint :: (Id -> Maybe CoreExpr) -> VarEnv Bool -> CoreExpr -> Bool
+isFiniteLogicalArgumentForLint lookup_fn env =
+    finiteLogicalArgumentWith True lookup_fn (fromMaybe False . lookupVarEnv env)
 
 -- | Recognize an exported, non-withheld, non-OPAQUE binding whose type can
 -- supply a published logical constructor function.
@@ -1155,7 +1170,7 @@ finiteLogicalFunctionBody domain_check is_declared is_certified domains res_ty b
     strip e                                          = e
 
     finite_in bound e =
-      finiteLogicalArgument domain_check is_declared is_certified (const Nothing)
+      finiteLogicalArgument False domain_check is_declared is_certified (const Nothing)
         (fromMaybe False . lookupVarEnv bound) e
 
     go bound bound_list doms expr = case strip expr of
@@ -1485,7 +1500,7 @@ checkLogicalDefinitionBinds selected unchecked_tcs has_rule binds =
         && finiteLogicalFunctionBody (Just domain_ok) (declared known) (certified known) doms res rhs
       | let ty = varType b, isNativeClosedIndexType ty
       = domain_ok ty
-        && finiteLogicalArgument (Just domain_ok) (declared known) (certified known)
+        && finiteLogicalArgument False (Just domain_ok) (declared known) (certified known)
                                  (const Nothing) (const False) rhs
       | otherwise = False
 
@@ -1965,6 +1980,11 @@ preserves the same checked representation. The desugarer can wrap a strict sourc
 as `letrec v = rhs in v` even when the RHS has no recursive occurrence.
 For that shape, check the RHS with the recursive binder unavailable. An
 occurrence of the binder cannot establish finiteness of its own value.
+
+Core Lint also checks the value under a GHCi breakpoint. The tick can
+suspend evaluation in the debugger. Its body still needs a finite-value
+derivation. Lint checks the tick's variables separately and keeps the
+tick in Core. Keep the existing rules for certificates and inlining.
 
 For a fully applied value lambda, check every argument in the outer scope.
 Then check the body with its binders in scope. No binder supplies a premise
