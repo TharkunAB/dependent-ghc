@@ -5455,7 +5455,7 @@ tcInstFunWithPrefix look_arg prefix_only prefix retained_holes_ref expected_rho 
                LogicalMode -> do
                  let domain = scaledThing arg_ty
                      tree = logicalListConstructorTree arg
-                 can_force <- forceBoolOperand domain
+                 can_force <- forceBoolOperand domain res_ty
                  finite <- logicalSourceArgument True can_force domain (fromMaybe arg tree)
                  pure (maybe arg (L (getLoc arg) . mkExpandedLExpr (unLoc arg)) tree, not finite)
            ; let arg_pos = pos + count written_prefix_arg acc
@@ -5476,7 +5476,7 @@ tcInstFunWithPrefix look_arg prefix_only prefix retained_holes_ref expected_rho 
            ; go plan fun_orig (pos+1) acc' res_ty' rest_args }
       where
         -- See Note [Forcing a logical Bool operand].
-        forceBoolOperand domain
+        forceBoolOperand domain result
           | NoQL <- do_ql, not prefix_only
           , HsVar{} <- tc_fun
           , all paren acc, all paren rest_args
@@ -5484,9 +5484,11 @@ tcInstFunWithPrefix look_arg prefix_only prefix retained_holes_ref expected_rho 
           = do enabled <- xoptM LangExt.LogicalTypes
                logical <- xoptM LangExt.Logical
                stage <- getThLevel
-               pure $ case stage of
-                 Comp -> enabled && not logical
-                 _ -> False
+               case stage of
+                 Comp | enabled && not logical -> do
+                   result' <- zonkAppTypeIfNeeded result
+                   pure (maybe False (isBoxedDataTyCon . fst) (tcSplitTyConApp_maybe result'))
+                 _ -> pure False
           | otherwise = pure False
 
         paren :: HsExprArg p -> Bool
@@ -6884,7 +6886,11 @@ call inside the case, so an unused application stays lazy. The case still
 runs when the callee uses the Bool only in types.
 
 This path covers a unary named, non-dependent call in a programmatic module
-with LogicalTypes. Logical modules, staged expressions and erased arguments
+with LogicalTypes. The zonked result must have a known data constructor type.
+One written argument alone can leave a function result, including through a
+synonym or an unresolved type variable. Forcing the Bool before returning
+that function can change when a caller observes bottom.
+Logical modules, staged expressions and erased arguments
 use the static check. Runtime validation affects only the Bool, including
 when an observation such as Map.null produces it. It does not evaluate the
 contents of a data structure that the observation inspects.
