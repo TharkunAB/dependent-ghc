@@ -79,6 +79,7 @@ import {-# SOURCE #-} GHC.HsToCore.Binds (dsHsWrapper, dsTopLHsBinds)
 import GHC.Core (CoreExpr, flattenBinds)
 import qualified GHC.Core as Core
 import GHC.Core.FVs (exprSomeFreeVarsList)
+import GHC.Core.Termination (checkLogicalDomainType, isAlgDataTyCon)
 import GHC.Core.Utils (exprType)
 import GHC.Builtin.WiredIn.Types (unitDataConId)
 import GHC.Data.OrdList (fromOL)
@@ -264,7 +265,7 @@ tcRnModule hsc_env mod_sum
  = withTiming logger
               (text "Renamer/typechecker"<+>brackets (ppr this_mod))
               (const ()) $
-   initTc tcm_plugin_handling hsc_env hsc_src save_rn_syntax this_mod real_loc $
+   initTc tcm_plugin_handling hsc_env hsc_src keep_syntax this_mod real_loc $
           tcRnModuleTcRnM hsc_env mod_sum parsedModule this_mod
 
   | otherwise
@@ -272,6 +273,7 @@ tcRnModule hsc_env mod_sum
 
   where
     hsc_src = ms_hsc_src mod_sum
+    keep_syntax = save_rn_syntax || xopt LangExt.Logical (hsc_dflags hsc_env)
     logger  = hsc_logger hsc_env
     home_unit = hsc_home_unit hsc_env
     err_msg = mkPlainErrorMsgEnvelope loc $
@@ -305,6 +307,7 @@ tcRnModuleTcRnM hsc_env mod_sum
  = setSrcSpan loc $
    do { let { explicit_mod_hdr = isJust maybe_mod
             ; hsc_src          = ms_hsc_src mod_sum }
+      ; checkLogicalModuleSource hsc_env hsc_src (isJust mod_trusted) local_decls
       ; -- Load the hi-boot interface for this module, if any
         -- We do this now so that the boot_names can be passed
         -- to tcTyAndClassDecls, because the boot_names are
@@ -730,6 +733,7 @@ tcRnSrcDecls explicit_mod_hdr export_ies decls
           checkCloseCoUses tcg_env'
           checkAndInstallSourceProofs tcg_env'
       ; failIfErrsM
+      ; setGblEnv tcg_env' checkLogicalDatatypes
       ; tables_enabled <- xoptM LangExt.DependentTypes
       ; write_equations <- goptM Opt_WriteSourceEquations
       ; setGblEnv tcg_env' $ do
@@ -1267,6 +1271,89 @@ run_th_modfinalizers = do
       setGblEnv tcg_env' $ addTopEvBinds new_ev_binds run_th_modfinalizers
         -- addTopDecls can add declarations which add new finalizers.
 
+-- | Check that every source declaration has a defined checking judgment.
+-- See Note [Checking logical module definitions] in GHC.Core.Termination.
+checkLogicalModuleSource :: HscEnv -> HscSource -> Bool -> [LHsDecl GhcPs] -> TcM ()
+checkLogicalModuleSource hsc_env hsc_src trusted decls = do
+  logical <- xoptM LangExt.Logical
+  logical_data <- xoptM LangExt.LogicalData
+  logical_types <- xoptM LangExt.LogicalTypes
+  when (logical || logical_data) $ do
+    unless (logical_types && (not logical || logical_data)) $
+      logicalModuleError (text "Logical requires LogicalData and LogicalData requires LogicalTypes.")
+    when (hsc_src /= HsSrcFile || trusted || has_plugins) $
+      logicalModuleError (text "Logical modules require source definitions and cannot use plugins or TRUSTED.")
+  when logical $ do
+    deferred <- or <$> mapM goptM
+      [Opt_DeferTypeErrors, Opt_DeferTypedHoles, Opt_DeferOutOfScopeVariables]
+    staged <- or <$> mapM xoptM
+      [LangExt.TemplateHaskell, LangExt.TemplateHaskellQuotes, LangExt.QuasiQuotes]
+    when (deferred || staged) $
+      logicalModuleError (text "Logical modules do not support staging or deferred errors.")
+    mapM_ check_decl decls
+  where
+    plugins = hsc_plugins hsc_env
+    has_plugins = not (null (loadedPlugins plugins) && null (staticPlugins plugins)
+                       && null (externalPlugins plugins) && null (pluginModNames (hsc_dflags hsc_env)))
+
+    check_decl (L loc decl) = setSrcSpanA loc $ case decl of
+      ValD _ FunBind{} -> pure ()
+      SigD _ TypeSig{} -> pure ()
+      SigD _ ProgrammaticSig{} -> pure ()
+      SigD _ FixSig{} -> pure ()
+      TyClD _ DataDecl{tcdDataDefn = HsDataDefn{dd_derivs = []}} -> pure ()
+      DocD{} -> pure ()
+      _ -> logicalModuleError (text "Logical does not support this declaration.")
+
+-- | Require complete signatures for the first-order logical fragment.
+checkLogicalSignatures :: HsGroup GhcRn -> TcM ()
+checkLogicalSignatures HsGroup{hs_valds = vals@(XValBindsLR (HsVBG _ sigs))} = do
+  env <- getGblEnv
+  programmatic <- readTcRef (tcg_programmatic env)
+  let definitions = collectHsValBinders CollNoDictBinders vals
+      type_sigs = [(loc, names, sig) | L loc (TypeSig _ _ names sig) <- sigs]
+      typed = mkNameSet [unLoc name | (_, names, _) <- type_sigs, name <- names]
+  for_ definitions $ \name ->
+    unless (name `elemNameSet` typed || name `elemNameSet` programmatic) $
+      setSrcSpan (nameSrcSpan name) $
+        logicalModuleError (text "Logical requires a complete signature for" <+> quotes (ppr name) <> dot)
+  for_ type_sigs $ \(loc, _, sig) -> setSrcSpanA loc $
+    unless (complete_first_order sig) $
+      logicalModuleError (text "Logical requires a complete signature with no forall or foreach.")
+  where
+    complete_first_order (HsWC { hswc_ext = [], hswc_body = L _ sig })
+      | HsSig{sig_bndrs = HsOuterImplicit{}, sig_body = body} <- sig
+      = hsTypeHasNoAnonWildcards body && not (contains_quantifier body)
+    complete_first_order _ = False
+
+    contains_quantifier :: Data a => a -> Bool
+    contains_quantifier x = case cast x :: Maybe (HsType GhcRn) of
+      Just HsForAllTy{}  -> True
+      Just HsForEachTy{} -> True
+      _                 -> or (gmapQ contains_quantifier x)
+checkLogicalSignatures _ =
+  logicalModuleError (text "Cannot identify source declarations for Logical.")
+
+-- | Check datatype formation independently of uses in logical definitions.
+checkLogicalDatatypes :: TcM ()
+checkLogicalDatatypes = do
+  enabled <- xoptM LangExt.LogicalData
+  when enabled $ do
+    env <- getGblEnv
+    programmatic <- readTcRef (tcg_programmatic env)
+    trusted_tcs <- readTcRef (tcg_trusted_tcs env)
+    fam_envs <- tcGetFamInstEnvs
+    for_ (tcg_tcs env) $ \tc ->
+      when (isAlgDataTyCon tc && not (tyConName tc `elemNameSet` programmatic)) $
+        setSrcSpan (nameSrcSpan (tyConName tc)) $
+          case checkLogicalDomainType fam_envs (trusted_tcs `unionNameSet` programmatic)
+                                      (mkTyConApp tc (mkTyVarTys (tyConTyVars tc))) of
+            Right () -> pure ()
+            Left err -> failWithTc (TcRnLogicalArrowRestriction (LogicalArrowSoundness err))
+
+logicalModuleError :: SDoc -> TcM a
+logicalModuleError = failWithTc . TcRnLogicalModuleRestriction
+
 tc_rn_src_decls :: [LHsDecl GhcPs]
                 -> TcM (TcGblEnv, TcLclEnv, WantedConstraints)
 -- Loops around dealing with each top level inter-splice group
@@ -1284,6 +1371,8 @@ tc_rn_src_decls ds
                               rnTopSrcDecls first_group
                 -- rnTopSrcDecls fails if there are any errors
 
+      ; whenXOptM LangExt.Logical $
+          setGblEnv tcg_env $ checkLogicalSignatures rn_decls
       ; traceRn "tc_rn_src_decls 77" empty
         -- Get TH-generated top-level declarations and make sure they don't
         -- contain any splices since we don't handle that at the moment
@@ -6112,7 +6201,10 @@ tcRnDeclsi hsc_env local_decls
   -- without having to re-initialise them.
   --
   -- See Note [Stop TcM plugins after desugaring] in GHC.Driver.Main.
-  = runTcInteractive StartAndKeepRunningTcMPlugins hsc_env $
+  = runTcInteractive StartAndKeepRunningTcMPlugins hsc_env $ do
+    whenXOptM LangExt.Logical $
+      logicalModuleError (text "Logical declarations require a source module.")
+    checkLogicalModuleSource hsc_env HsSrcFile False local_decls
     tcRnSrcDecls False Nothing local_decls
 
 externaliseAndTidyId :: Module -> Id -> TcM Id

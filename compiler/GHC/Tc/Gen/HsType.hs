@@ -150,7 +150,7 @@ import GHC.Tc.Utils.Instantiate ( tcInstInvisibleTyBinders, tcInstInvisibleTyCoB
 import GHC.Tc.Zonk.TcType
 
 import GHC.Core.Reduction (Reduction(..), reductionCoercion, reductionReducedType)
-import GHC.Core.Termination (LogicalSoundnessFailure(..), checkLogicalDomainType, checkLogicalTypePredicative)
+import GHC.Core.Termination (LogicalSoundnessFailure(..), checkLogicalDomainType, checkLogicalTypePredicative, logicalConstructorFnSig_maybe)
 import GHC.Core.Coercion (coercionKind, emptyLiftingContext,
                           extendLiftingContextAndInScope, hasCoercionHole, liftCoSubst,
                           mkGReflRightMCo, mkNomReflCo, mkTransCo, mkTyConAppCo,
@@ -1196,7 +1196,8 @@ tcCheckRetainedSigType allow_function allow_result_forall skol_info hs_ty kind
        ; logical_types <- xoptM LangExt.LogicalTypes
        ; rank_n <- xoptM LangExt.RankNTypes
        ; let allow_callback = rank_n && isEmptyNameEnv indices
-       ; case if logical_types && (allow_result_forall || allow_callback)
+       ; logical_module <- xoptM LangExt.Logical
+       ; case if logical_types && not logical_module && (allow_result_forall || allow_callback)
               then checkPrefix mode allow_callback False hs_ty
               else Nothing of
            Just check_prefix -> do { level <- getThLevel
@@ -4511,9 +4512,12 @@ tc_fun_type_x check type_level_ma mode mult ty1 ty2 exp_kind = case mode_tyki mo
        ; ty2'  <- check ty2 res_k
        ; (mult', explicit_ma, term_mode) <- tc_arrow_modifiers FunctionArrow mode mult
        ; let arg_mult = fromMaybe manyDataConTy mult'
+             logical_arrow = tcLogicalArrow ty1' ty2' arg_mult
+                               (fromMaybe unmatchableDataConTy explicit_ma)
+       ; default_logical <- xoptM LangExt.Logical
        ; arrow <- case term_mode of
-           Just (L loc LogicalMode) -> setSrcSpanA loc $
-             tcLogicalArrow ty1' ty2' arg_mult (fromMaybe unmatchableDataConTy explicit_ma)
+           Just (L loc LogicalMode) -> setSrcSpanA loc logical_arrow
+           Nothing | default_logical -> logical_arrow
            _ -> do { ma <- maybe (type_level_ma ty2') pure explicit_ma
                    ; return (tcMkVisFunTy ma arg_mult ty1' ty2') }
        ; checkExpKind mode (HsFunTy noExtField mult ty1 ty2) arrow liftedTypeKind exp_kind }
@@ -4576,7 +4580,10 @@ tcLogicalArrow arg res mult ma = do
   tcCheckLogicalDomainType (TcRnLogicalArrowRestriction . LogicalArrowSoundness) arg'
   tcCheckLogicalResultType (TcRnLogicalArrowRestriction . LogicalArrowSoundness) res'
   -- The result check limits the source types. It provides no logical evidence.
-  unless (isNativeClosedIndexType arg' && isNativeClosedIndexType res'
+  logical_module <- xoptM LangExt.Logical
+  let structural_result = isNativeClosedIndexType res'
+          || (logical_module && isJust (logicalConstructorFnSig_maybe res'))
+  unless (isNativeClosedIndexType arg' && structural_result
           && mult' `tcEqType` manyDataConTy && ma' `tcEqType` unmatchableDataConTy) $
     failWithTc (TcRnLogicalArrowRestriction LogicalArrowShape)
   deferred <- or <$> mapM goptM [Opt_DeferTypeErrors, Opt_DeferTypedHoles, Opt_DeferOutOfScopeVariables]

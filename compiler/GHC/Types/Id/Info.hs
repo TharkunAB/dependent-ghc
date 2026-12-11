@@ -27,7 +27,8 @@ module GHC.Types.Id.Info (
         vanillaIdInfo, noCafIdInfo,
         sourceProofRuleInfo, setSourceProofRuleInfo,
         totalityInfo, setTotalityInfo,
-        logicalResultInfo, setLogicalResultInfo,
+        LogicalResultStatus(..), logicalResultStatus, setLogicalResultStatus,
+        logicalResultInfo, setLogicalResultInfo, hasDeclaredLogicalResult,
         inferredRetainedIdInfo, setInferredRetainedIdInfo,
         invisibleRetainedIdInfo, setInvisibleRetainedIdInfo,
 
@@ -584,7 +585,8 @@ data IdInfo
 -- - Bit   2   (1):  InferredSpec flag on invisible retained DepFunTy binders
 -- - Bits  3-31(29): Call Arity info
 -- - Bit  32   (1):  logicalResultInfo (certified logical return value)
--- - Bits 33-62(30): Arity info
+-- - Bits 33-61(29): Arity info
+-- - Bit  62   (1): the logical result holds under the declared premises
 -- - Bit  63   (1):  DepFunInvisible flag on retained DataCon field binders
 --
 newtype BitField = BitField Word64
@@ -615,7 +617,7 @@ bitfieldGetCallArityInfo (BitField bits) =
 
 bitfieldGetArityInfo :: BitField -> ArityInfo
 bitfieldGetArityInfo (BitField bits) =
-    fromIntegral ((bits `shiftR` 33) .&. ((1 `shiftL` 30) - 1))
+    fromIntegral ((bits `shiftR` 33) .&. ((1 `shiftL` 29) - 1))
 
 bitfieldSetOneShotInfo :: OneShotInfo -> BitField -> BitField
 bitfieldSetOneShotInfo info (BitField bits) =
@@ -650,9 +652,9 @@ bitfieldSetCallArityInfo info (BitField bits) =
 
 bitfieldSetArityInfo :: ArityInfo -> BitField -> BitField
 bitfieldSetArityInfo info (BitField bits) =
-    assert (info < 2^(30 :: Int) - 1) $
+    assert (info < 2^(29 :: Int) - 1) $
     let arity_mask :: Word64
-        arity_mask = ((1 `shiftL` 30) - 1) `shiftL` 33
+        arity_mask = ((1 `shiftL` 29) - 1) `shiftL` 33
     in BitField ((bits .&. complement arity_mask) .|. (fromIntegral info `shiftL` 33))
 
 -- Getters
@@ -767,8 +769,38 @@ logicalResultInfo = bitfieldGetLogicalResult . bitfield
 -- | Record whether this binding has a certified logical return value.
 -- See Note [Certified logical return values] in GHC.Core.Termination.
 setLogicalResultInfo :: IdInfo -> Bool -> IdInfo
-setLogicalResultInfo info lr =
-    info { bitfield = bitfieldSetLogicalResult lr (bitfield info) }
+setLogicalResultInfo info lr
+  | lr && hasDeclaredLogicalResult info = info
+  | lr = setLogicalResultStatus info FiniteArgumentsResult
+  | otherwise = setLogicalResultStatus info NoLogicalResult
+
+-- | Scope of a logical result certificate.
+data LogicalResultStatus
+  = NoLogicalResult
+  | FiniteArgumentsResult -- ^ Every supplied argument must be finite.
+  | DeclaredPremisesResult -- ^ Only arguments of logical binders must be finite.
+  deriving (Eq)
+
+-- | Return the premises of the binding's logical result certificate.
+logicalResultStatus :: IdInfo -> LogicalResultStatus
+logicalResultStatus info
+  | hasDeclaredLogicalResult info = DeclaredPremisesResult
+  | logicalResultInfo info = FiniteArgumentsResult
+  | otherwise = NoLogicalResult
+
+-- | Test whether the certificate follows from the signature's premises.
+hasDeclaredLogicalResult :: IdInfo -> Bool
+hasDeclaredLogicalResult info = case bitfield info of
+  BitField bits -> testBit bits 62
+
+-- | Store the certificate and the premises it requires.
+setLogicalResultStatus :: IdInfo -> LogicalResultStatus -> IdInfo
+setLogicalResultStatus info status =
+  let BitField bits = bitfieldSetLogicalResult (status /= NoLogicalResult) (bitfield info)
+      encoded = case status of
+        DeclaredPremisesResult -> setBit bits 62
+        _ -> clearBit bits 62
+  in info { bitfield = BitField encoded }
 
 -- | Test whether an invisible retained 'DepFunTy' binder has 'InferredSpec'.
 inferredRetainedIdInfo :: IdInfo -> Bool

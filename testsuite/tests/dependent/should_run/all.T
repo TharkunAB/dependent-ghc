@@ -956,3 +956,7 @@ test('NativeNestedRetainedTypeCaseRunO1',
       extra_files(['NativeNestedRetainedTypeCaseRun.hs']),
       use_specs({'stdout': 'NativeNestedRetainedTypeCaseRun.stdout'})],
      multimod_compile_and_run, ['NativeNestedRetainedTypeCaseRun', '-O1 -dcore-lint -dstg-lint'])
+test('LogicalModuleContracts',
+     [only_ways(['normal']),
+      extra_files(['LogicalModuleContracts.sh'])],
+     run_command, ['bash LogicalModuleContracts.sh "{compiler}" "{libdir}"'])

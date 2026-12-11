@@ -165,7 +165,7 @@ import GHC.Types.Avail (availsToNameSet)
 import GHC.Types.Error
 import GHC.Types.ForeignStubs
 import GHC.Types.Id
-import GHC.Types.Id.Info (IdDetails(DFunId, VanillaId), isStrongLoopBreaker)
+import GHC.Types.Id.Info (IdDetails(DFunId, VanillaId), LogicalResultStatus(DeclaredPremisesResult), hasDeclaredLogicalResult, isStrongLoopBreaker, setLogicalResultStatus)
 import GHC.Types.Var (setIdDetails)
 import GHC.Types.Name.Cache (NameCache)
 import GHC.Types.Name.Env (elemNameEnv, filterNameEnv, lookupNameEnv, mapNameEnv, mkNameEnv)
@@ -180,7 +180,7 @@ import GHC.Types.SourceError
 import GHC.Types.SafeHaskell
 import GHC.Types.SourceFile
 import GHC.Types.SrcLoc
-import GHC.Types.TypeEnv (TypeEnv, extendTypeEnv, lookupTypeEnv, plusTypeEnv, typeEnvFromEntities, typeEnvIds)
+import GHC.Types.TypeEnv (TypeEnv, extendTypeEnv, extendTypeEnvList, lookupTypeEnv, plusTypeEnv, typeEnvFromEntities, typeEnvIds)
 import GHC.Types.TyThing (TyThing(..), implicitTyConThings)
 import GHC.Types.Unique.Supply ( UniqSupply, mkSplitUniqSupply, splitUniqSupply, uniqFromTag, UniqueTag(BcoTag, HscTag) )
 import GHC.Types.Unique.Set
@@ -412,8 +412,11 @@ hscTypecheckRenameWithDiagnostics
   :: HscEnv -> ModSummary -> TcMPluginHandling -> HsParsedModule
   -> IO ((TcGblEnv, RenamedStuff), Messages GhcMessage)
 hscTypecheckRenameWithDiagnostics hsc_env mod_summary tcm_plugin_handling rdr_module
-  = runHsc' hsc_env $
-      hsc_typecheck tc_rn_opts mod_summary (Just rdr_module)
+  = runHsc' hsc_env $ do
+      result@(tc_result, _) <- hsc_typecheck tc_rn_opts mod_summary (Just rdr_module)
+      when (xopt LangExt.Logical (hsc_dflags hsc_env)) $
+        void (hscDesugar' (ms_location mod_summary) tc_result)
+      pure result
   where
     tc_rn_opts =
       TcRnModuleOptions
@@ -1023,8 +1026,9 @@ hscDesugarAndSimplifyInternal opaque summary (FrontendTypecheck tc_result) tc_wa
             True local_eval_terms mutated_names
             (mg_rules desugared_guts ++ mg_rules simplified_guts)
             (mg_binds desugared_guts) (Just (mg_binds simplified_guts)) (Just (cg_binds cg_guts))
-          let base_types = finalizeEarlyClosureTypes (Just (cg_binds cg_guts)) exported_names
-                             (md_types original_details)
+          let base_types = copyLogicalResultContracts dflags (mg_binds desugared_guts) $
+                             finalizeEarlyClosureTypes (Just (cg_binds cg_guts)) exported_names
+                               (md_types original_details)
           (method_pub, closure_pub) <- liftIO $
             finalizeSimplifiedSourceTables hsc_env hsc_src after_tidy want_methods want_closures
               (mg_module checked) (mg_binds desugared_guts) (cg_binds cg_guts) tc_result base_types
@@ -1080,7 +1084,8 @@ hscDesugarAndSimplifyInternal opaque summary (FrontendTypecheck tc_result) tc_wa
             True local_eval_terms mutated_names
             (mg_rules desugared_guts ++ mg_rules simplified_guts)
             (mg_binds desugared_guts) (Just (mg_binds simplified_guts)) (Just (cg_binds cg_guts))
-          let type_env0 = copyTotalityVerdicts (mg_binds desugared_guts) $
+          let type_env0 = copyLogicalResultContracts dflags (mg_binds desugared_guts) $
+                          copyTotalityVerdicts (mg_binds desugared_guts) $
                           finalizeEarlyClosureTypes (Just (cg_binds cg_guts)) exported_names
                             (tcg_type_env tc_result)
               -- Keep every external top-level binder referenced by
@@ -1174,7 +1179,8 @@ hscDesugarAndSimplifyInternal opaque summary (FrontendTypecheck tc_result) tc_wa
             pure tc_result
         -- See Note [Totality verdicts in interfaces] in GHC.Tc.Gen.Totality.
         let final_tc = checked_tc
-              { tcg_type_env = maybe id (copyTotalityVerdicts . mg_binds) mb_desugar $
+              { tcg_type_env = maybe id (copyLogicalResultContracts dflags . mg_binds) mb_desugar $
+                               maybe id (copyTotalityVerdicts . mg_binds) mb_desugar $
                                finalizeEarlyClosureTypes Nothing
                                  (availsToNameSet (tcg_exports checked_tc))
                                  (tcg_type_env checked_tc) }
@@ -1217,6 +1223,18 @@ validateSimpleSourceTables original final env
     invalidName name = name `elemNameSet` families
     clearOwner (AnId owner) = AnId (clearInvalidSourceOwner owners families owner)
     clearOwner thing = thing
+
+-- | Preserve checked source contracts through optimisation and typecheck-only
+-- interface generation. The original Core supplies the certificates.
+copyLogicalResultContracts :: DynFlags -> CoreProgram -> TypeEnv -> TypeEnv
+copyLogicalResultContracts dflags binds env
+  | not (xopt LangExt.Logical dflags) = env
+  | otherwise = extendTypeEnvList env
+      [ AnId (v `setIdInfo` setLogicalResultStatus (idInfo v) DeclaredPremisesResult)
+      | owner <- bindersOfBinds binds
+      , hasDeclaredLogicalResult (idInfo owner)
+      , Just (AnId v) <- [lookupTypeEnv env (idName owner)]
+      ]
 
 {- Note [Checked source equations in typecheck-only interfaces]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~

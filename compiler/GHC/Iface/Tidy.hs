@@ -677,7 +677,7 @@ trimId do_trim id
   = id `setIdInfo`      (keep_opaque_prag $
                          vanillaIdInfo `setSourceProofRuleInfo` sourceProofRuleInfo (idInfo id)
                                        `setTotalityInfo` totalityInfo (idInfo id)
-                                       `setLogicalResultInfo` logicalResultInfo (idInfo id))
+                                       `setLogicalResultStatus` logicalResultStatus (idInfo id))
        `setIdUnfolding` idUnfolding id
        -- We respect the final unfolding chosen by tidyTopIdInfo.
        -- We have already trimmed it if we don't want it for -O0;
@@ -1979,7 +1979,7 @@ tidyTopIdInfo rhs_tidy_env name rhs_ty orig_rhs tidy_rhs idinfo show_unfold
                         -- Arity, strictness, and totality info are enough;
                         --      c.f. GHC.Core.Tidy.tidyLetBndr
         `setTotalityInfo`   totalityInfo idinfo
-        `setLogicalResultInfo` logicalResultInfo idinfo
+        `setLogicalResultStatus` logicalResultStatus idinfo
         `setArityInfo`      arity
         `setDmdSigInfo`     final_sig
         `setCprSigInfo`     final_cpr
@@ -1989,7 +1989,7 @@ tidyTopIdInfo rhs_tidy_env name rhs_ty orig_rhs tidy_rhs idinfo show_unfold
   | otherwise           -- Externally-visible Ids get the whole lot
   = vanillaIdInfo `setSourceProofRuleInfo` sourceProofRuleInfo idinfo
         `setTotalityInfo`    totalityInfo idinfo
-        `setLogicalResultInfo` logicalResultInfo idinfo
+        `setLogicalResultStatus` logicalResultStatus idinfo
         `setArityInfo`       arity
         `setDmdSigInfo`      final_sig
         `setCprSigInfo`      final_cpr

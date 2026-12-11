@@ -4821,6 +4821,8 @@ data TcRnMessage where
   TcRnUnexpectedErasedBinderModifier :: HsModifier GhcRn -> !Kind -> TcRnMessage
 
   -- | A source expression is outside the checked logical arrow fragment.
+  TcRnLogicalModuleRestriction :: !SDoc -> TcRnMessage
+
   TcRnLogicalArrowRestriction :: LogicalArrowRestriction -> TcRnMessage
 
   -- | A use of the checked source reflection entry is outside its fragment.

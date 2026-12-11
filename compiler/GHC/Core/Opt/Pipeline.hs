@@ -754,7 +754,11 @@ doCorePassFor mb_mut_ref core_mode pass guts = do
 
     CoreDoSimplify opts       -> {-# SCC "Simplify" #-}
                                  let opts' = opts
-                                       { so_pass_result_cfg =
+                                       { so_mode = (so_mode opts)
+                                           { sm_preserve_logical_results =
+                                               sm_preserve_logical_results (so_mode opts)
+                                               || mg_has_logical_constructs guts }
+                                       , so_pass_result_cfg =
                                            fmap (withLintLogicalBodies (mg_logical_bodies guts))
                                                 (so_pass_result_cfg opts) }
                                  in liftIOWithCount $ simplifyPgm logger (hsc_unit_env hsc_env) name_ppr_ctx opts' guts

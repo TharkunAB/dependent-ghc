@@ -78,6 +78,7 @@ import GHC.Types.Avail
 import GHC.Types.ForeignCall
 import GHC.Types.Annotations( AnnPayload, AnnTarget )
 import GHC.Types.Basic
+import GHC.Types.Id.Info (LogicalResultStatus(..))
 import GHC.Types.InlinePragma
 import GHC.Types.Tickish
 import GHC.Types.SrcLoc
@@ -213,7 +214,7 @@ data IfaceDecl
               ifIdTotality :: TotalityInfo,
                 -- ^ See Note [Totality verdicts in interfaces]
                 -- in GHC.Tc.Gen.Totality
-              ifIdLogicalResult :: !Bool
+              ifIdLogicalResult :: !LogicalResultStatus
                 -- ^ See Note [Certified logical return values]
                 -- in GHC.Core.Termination
               }
@@ -1733,7 +1734,10 @@ pprIfaceDecl ss (IfaceId { ifName = var, ifType = ty,
          , ppShowIface ss (ppr info)
          , ppShowIface ss (ppUnless (null deps) (text "SourceProof" <+> ppr deps))
          , ppShowIface ss (ppUnless (tot == TotalityUnchecked) (text "Totality:" <+> ppr tot))
-         , ppShowIface ss (ppUnless (not lr) (text "LogicalResult: certified"))
+         , ppShowIface ss (case lr of
+             NoLogicalResult -> empty
+             FiniteArgumentsResult -> text "LogicalResult: certified"
+             DeclaredPremisesResult -> text "LogicalResult: declared premises")
          , ppShowIface ss (maybe empty ((text "SizeSummary:" <+>) . ppr)
                                  (totalitySizeSummary tot))
          , ppShowIface ss (let fp = totalityDictFootprint tot
@@ -2729,10 +2733,12 @@ instance Binary IfaceDecl where
         -- See Note [Totality verdicts in interfaces] in GHC.Tc.Gen.Totality
         -- and Note [Certified logical return values] in GHC.Core.Termination.
         case (tot, lr) of
-          (TotalityUnchecked, False) -> putSourceProofTag bh deps 0 11 12
-          (_,                 False) -> putSourceProofTag bh deps 16 17 18
-          (TotalityUnchecked, True)  -> putSourceProofTag bh deps 28 29 30
-          (_,                 True)  -> putSourceProofTag bh deps 31 32 33
+          (TotalityUnchecked, NoLogicalResult) -> putSourceProofTag bh deps 0 11 12
+          (_,                 NoLogicalResult) -> putSourceProofTag bh deps 16 17 18
+          (TotalityUnchecked, FiniteArgumentsResult) -> putSourceProofTag bh deps 28 29 30
+          (_,                 FiniteArgumentsResult) -> putSourceProofTag bh deps 31 32 33
+          (TotalityUnchecked, DeclaredPremisesResult) -> putSourceProofTag bh deps 34 35 36
+          (_,                 DeclaredPremisesResult) -> putSourceProofTag bh deps 37 38 39
         putIfaceTopBndr bh name
         lazyPut bh (ty, details, idinfo)
         putSourceProofRules bh deps
@@ -2864,18 +2870,24 @@ instance Binary IfaceDecl where
     get bh = do
         h <- getByte bh
         case h of
-            0 -> get_id (pure []) (pure TotalityUnchecked) False
-            11 -> get_id (getLegacySourceProofRules bh) (pure TotalityUnchecked) False
-            12 -> get_id (get bh) (pure TotalityUnchecked) False
-            16 -> get_id (pure []) (get bh) False
-            17 -> get_id (getLegacySourceProofRules bh) (get bh) False
-            18 -> get_id (get bh) (get bh) False
-            28 -> get_id (pure []) (pure TotalityUnchecked) True
-            29 -> get_id (getLegacySourceProofRules bh) (pure TotalityUnchecked) True
-            30 -> get_id (get bh) (pure TotalityUnchecked) True
-            31 -> get_id (pure []) (get bh) True
-            32 -> get_id (getLegacySourceProofRules bh) (get bh) True
-            33 -> get_id (get bh) (get bh) True
+            0 -> get_id (pure []) (pure TotalityUnchecked) NoLogicalResult
+            11 -> get_id (getLegacySourceProofRules bh) (pure TotalityUnchecked) NoLogicalResult
+            12 -> get_id (get bh) (pure TotalityUnchecked) NoLogicalResult
+            16 -> get_id (pure []) (get bh) NoLogicalResult
+            17 -> get_id (getLegacySourceProofRules bh) (get bh) NoLogicalResult
+            18 -> get_id (get bh) (get bh) NoLogicalResult
+            28 -> get_id (pure []) (pure TotalityUnchecked) FiniteArgumentsResult
+            29 -> get_id (getLegacySourceProofRules bh) (pure TotalityUnchecked) FiniteArgumentsResult
+            30 -> get_id (get bh) (pure TotalityUnchecked) FiniteArgumentsResult
+            31 -> get_id (pure []) (get bh) FiniteArgumentsResult
+            32 -> get_id (getLegacySourceProofRules bh) (get bh) FiniteArgumentsResult
+            33 -> get_id (get bh) (get bh) FiniteArgumentsResult
+            34 -> get_id (pure []) (pure TotalityUnchecked) DeclaredPremisesResult
+            35 -> get_id (getLegacySourceProofRules bh) (pure TotalityUnchecked) DeclaredPremisesResult
+            36 -> get_id (get bh) (pure TotalityUnchecked) DeclaredPremisesResult
+            37 -> get_id (pure []) (get bh) DeclaredPremisesResult
+            38 -> get_id (getLegacySourceProofRules bh) (get bh) DeclaredPremisesResult
+            39 -> get_id (get bh) (get bh) DeclaredPremisesResult
             1 -> error "Binary.get(TyClDecl): ForeignType"
             2  -> get_data InductiveData False False
             20 -> get_data InductiveData False True
@@ -3870,7 +3882,7 @@ instance NFData ImpIfaceList where
 instance NFData IfaceDecl where
   rnf = \case
     IfaceId f1 f2 f3 f4 deps tot lr ->
-      rnf f1 `seq` rnf f2 `seq` rnf f3 `seq` rnf f4 `seq` rnf deps `seq` rnf tot `seq` rnf lr
+      rnf f1 `seq` rnf f2 `seq` rnf f3 `seq` rnf f4 `seq` rnf deps `seq` rnf tot `seq` lr `seq` ()
 
     IfaceData f1 f2 f3 f4 f5 f6 f7 f8 f9 f10 f11 f12 f13 f14 ->
       rnf f1 `seq` rnf f2 `seq` rnf f3 `seq` rnf f4 `seq` rnf f5 `seq`

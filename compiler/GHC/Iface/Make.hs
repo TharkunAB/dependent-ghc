@@ -79,7 +79,7 @@ import GHC.Driver.Plugins
 
 import GHC.Types.Basic (DefMethSpec(GenericDM), isStableUserSource)
 import GHC.Types.Id
-import GHC.Types.Id.Info (IdDetails(UninterpTableId, WithheldBodyId), vanillaIdInfo)
+import GHC.Types.Id.Info (IdDetails(UninterpTableId, WithheldBodyId), LogicalResultStatus(NoLogicalResult), vanillaIdInfo)
 import GHC.Types.Unique (hasKey)
 import GHC.Types.Unique.Set (nonDetEltsUniqSet)
 import GHC.Types.Var ( TerminationMode(..), VarBndr(..), depFunTermMode, forAllTermMode, funTyTermMode, isCoVar )
@@ -942,9 +942,11 @@ sanitizeIfaceDeclTotality write_totality semantic_mod local_occs trusted_tcs rul
   decl { ifIdTotality      = if write_totality || totalityInfoAssumesPragmas tot
                                then sanitize_info tot
                                else TotalityUnchecked
-       , ifIdLogicalResult = lr && not (totalityInfoAssumesPragmas tot)
-                                && not (nm `elemNameSet` rule_heads)
-                                && not (intersectsNameSet trusted_tcs (freeNamesIfDecl decl))
+       , ifIdLogicalResult =
+           if totalityInfoAssumesPragmas tot || nm `elemNameSet` rule_heads
+              || intersectsNameSet trusted_tcs (freeNamesIfDecl decl)
+           then NoLogicalResult
+           else lr
        }
   where
     sanitize_info TotalityUnchecked         = TotalityUnchecked

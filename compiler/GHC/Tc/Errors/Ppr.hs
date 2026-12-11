@@ -2419,6 +2419,7 @@ instance Diagnostic TcRnMessage where
     TcRnUnexpectedErasedBinderModifier mod kind -> mkSimpleDecorated $
       hang (text "An erased forall binder accepts only a termination modifier.") 2 $
         text "Modifier" <+> pprHsModifier mod <+> text "has kind" <+> quotes (ppr kind)
+    TcRnLogicalModuleRestriction reason -> mkSimpleDecorated reason
     TcRnLogicalArrowRestriction reason -> mkSimpleDecorated $ case reason of
       LogicalArrowShape ->
         text "A logical arrow requires closed structural argument and result types, multiplicity Many and unmatchable matching."
@@ -3215,6 +3216,8 @@ instance Diagnostic TcRnMessage where
     TcRnErasedLogicalModifierUnavailable{}
       -> ErrorWithoutFlag
     TcRnUnexpectedErasedBinderModifier{}
+      -> ErrorWithoutFlag
+    TcRnLogicalModuleRestriction{}
       -> ErrorWithoutFlag
     TcRnLogicalArrowRestriction{}
       -> ErrorWithoutFlag
@@ -4080,6 +4083,8 @@ instance Diagnostic TcRnMessage where
     TcRnErasedLogicalModifierUnavailable{}
       -> noHints
     TcRnUnexpectedErasedBinderModifier{}
+      -> noHints
+    TcRnLogicalModuleRestriction{}
       -> noHints
     TcRnLogicalArrowRestriction{}
       -> noHints

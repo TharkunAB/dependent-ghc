@@ -12,7 +12,9 @@ module GHC.Core.Termination
   , isCoreTotalLogicalFn
   , isFiniteLogicalUnfolding
   , logicalConstructorFnSig_maybe
+  , logicalResultFnSig_maybe
   , certifyLogicalResultBinds
+  , checkLogicalDefinitionBinds
   , LogicalLevel(..)
   , logicalLevel0
   , logicalLevel1
@@ -129,7 +131,7 @@ import GHC.Types.Basic (isOneShotInfo)
 import GHC.Types.Id (Id, idCoreRules, idInfo, idInlinePragma, idMult, idName, idOneShotInfo,
                      isDataConWorkId, isDataConWorkId_maybe, isDataConWrapId, isExportedId,
                      isGlobalId, isJoinId, isPrimOpId_maybe, isWithheldBodyId, mkSysLocal)
-import GHC.Types.Id.Info (logicalResultInfo, totalityInfo)
+import GHC.Types.Id.Info (hasDeclaredLogicalResult, logicalResultInfo, totalityInfo)
 import GHC.Types.InlinePragma (isNeverActive, isOpaquePragma)
 import GHC.Types.Name (Name)
 import GHC.Types.Name.Env (NameEnv, emptyNameEnv, extendNameEnv, extendNameEnvList,
@@ -142,7 +144,7 @@ import GHC.Types.Totality (TotalityInfo(..), TotalityProvenance(..), TotalityVer
                            isEmptyTotalityAssumptions, isPluginTotalityProv)
 import GHC.Types.Unique (hasKey, mkUniqueGrimilyWithTag)
 import GHC.Types.Unique.Set (UniqSet, nonDetEltsUniqSet)
-import GHC.Types.Var (Var, VarBndr(..), binderType, isCoVar, isFUNArg,
+import GHC.Types.Var (Var, VarBndr(..), FunTyFlag(FTF_Logical), binderType, isCoVar, isFUNArg,
                       isLocalId, isNonCoVarId, isTyVar, tyVarKind, varType)
 import GHC.Types.Var.Env (VarEnv, emptyVarEnv, extendInScopeSet, extendVarEnv,
                           extendVarEnvList, lookupVarEnv, mkInScopeSet, mkVarEnv, uniqAway)
@@ -152,6 +154,7 @@ import GHC.Types.Var.Set (VarSet, elemVarSet, emptyVarSet,
 import GHC.Utils.Misc (equalLength, splitAtList)
 
 import Control.Monad (foldM, forM_, unless, when)
+import GHC.Data.Graph.Directed (Node(..), SCC(..), stronglyConnCompFromEdgedVerticesUniq)
 import Data.Maybe (fromMaybe, isJust, isNothing)
 
 -- | Finite values and the validated continuation used by match compilation.
@@ -177,13 +180,25 @@ isFiniteLogicalArgumentWith =
 -- predicate recognizing already-certified logical-result bindings.
 -- See Note [Certified logical return values].
 isFiniteLogicalArgumentCertified :: (Id -> Bool) -> (Id -> Maybe CoreExpr) -> (Id -> Bool) -> CoreExpr -> Bool
-isFiniteLogicalArgumentCertified is_certified lookup_fn in_scope expr =
+isFiniteLogicalArgumentCertified = finiteLogicalArgument Nothing declaredResult
+
+-- The whole-body check also needs a derivation for each local definition.
+finiteLogicalArgument :: Maybe (Type -> Bool)
+                      -> (Id -> Bool) -- ^ Certified at the declared premises
+                      -> (Id -> Bool) -- ^ Certified if all arguments are finite
+                      -> (Id -> Maybe CoreExpr)
+                      -> (Id -> Bool)
+                      -> CoreExpr
+                      -> Bool
+finiteLogicalArgument domain_check is_declared is_certified lookup_fn in_scope expr =
     check emptyVarEnv expr
   where
+    domain_ok = fromMaybe (const True) domain_check
+    whole_body = isJust domain_check
+
     eligible_binding v =
       not (isDataConWorkId v)
       && not (isDataConWrapId v)
-      && not (isWithheldBodyId v)
       && not (isOpaquePragma (idInlinePragma v))
       && not (totalityInfoAssumesPragmas (totalityInfo (idInfo v)))
 
@@ -196,6 +211,7 @@ isFiniteLogicalArgumentCertified is_certified lookup_fn in_scope expr =
         -> True
         | isGlobalId v
         , eligible_binding v
+        , not (isWithheldBodyId v)
         , isNativeClosedIndexType (varType v)
         , Just body <- lookup_fn v
         , exprType body `eqType` varType v
@@ -210,21 +226,23 @@ isFiniteLogicalArgumentCertified is_certified lookup_fn in_scope expr =
               actuals = [ty | Type ty <- type_args]
               univs = dataConUnivTyVars con
               res = dataConOrigResTy con
+              res_ty = if null univs then res else substTyWith univs actuals res
         , univs `equalLength` actuals
-        , isNativeClosedIndexType
-            (if null univs then res else substTyWith univs actuals res)
+        , isNativeClosedIndexType res_ty
+        , domain_ok res_ty
         , fields `equalLength` dataConRepArgTys con
         -> all (check locals) fields
            && (null univs || and (zipWith fieldType fields (dataConInstArgTys con actuals)))
       (Var fun, args@(_:_), _)
         | eligible_binding fun
         , is_certified fun
-        , Just (domains, _res_ty) <- logicalConstructorFnSig_maybe (varType fun)
+        , Just (domains, _res_ty) <- logicalResultDomains (is_declared fun) (varType fun)
         , equalLength domains args
-        , and (zipWith (\d a -> check locals a && exprType a `eqType` d) domains args)
+        , and (zipWith (checkCallArg locals) domains args)
         -> True
         | isGlobalId fun
         , eligible_binding fun
+        , not (isWithheldBodyId fun)
         , Just body <- lookup_fn fun
         , Just (domains, res_ty) <- logicalConstructorFnSig_maybe (varType fun)
         , equalLength domains args
@@ -241,7 +259,9 @@ isFiniteLogicalArgumentCertified is_certified lookup_fn in_scope expr =
            && check (extendVarEnvList locals [(v, FiniteValue) | v <- binders]) body
       (Let (NonRec v rhs) body, [], _)
         | isNonCoVarId v, not (isJoinId v)
-        -> check (extendVarEnv locals v (bindingFact locals v rhs)) body
+        -> let fact = bindingFact locals v rhs
+           in (not whole_body || checkedFact fact)
+              && check (extendVarEnv locals v fact) body
       (Case scrut b result alts, [], _)
         | isNonCoVarId b, not (isJoinId b)
         , Just (tc, actuals) <- splitTyConApp_maybe (varType b)
@@ -255,6 +275,29 @@ isFiniteLogicalArgumentCertified is_certified lookup_fn in_scope expr =
         | isMultiplicityWeakeningCo co
         -> check locals (mkApps head_expr args)
       _ -> False
+
+    checkCallArg locals (needs_finite, domain) arg =
+      exprType arg `eqType` domain
+      && (if needs_finite
+            then check locals arg
+            else not whole_body || programmaticOperand arg)
+
+    -- The whole-body checker still requires a proof for source local
+    -- declarations. Allow programmatic operands without nested bindings.
+    programmaticOperand e = case e of
+      Let{} -> False
+      Lam _ body -> programmaticOperand body
+      App f a -> programmaticOperand f && programmaticOperand a
+      Case scrut _ _ alts -> programmaticOperand scrut
+                            && all (\(Alt _ _ rhs) -> programmaticOperand rhs) alts
+      Cast body _ -> programmaticOperand body
+      Tick _ body -> programmaticOperand body
+      Pack _ _ body -> programmaticOperand body
+      Unpack _ _ pkg body -> programmaticOperand pkg && programmaticOperand body
+      _ -> True
+
+    checkedFact UncheckedValue = False
+    checkedFact _              = True
 
     finiteValue locals v = case lookupVarEnv locals v of
       Just FiniteValue -> True
@@ -350,8 +393,8 @@ isCoreTotalLogicalFn v =
 -- See Note [Totality-certified logical return values].
 isFiniteLogicalUnfolding :: Id -> CoreExpr -> Bool
 isFiniteLogicalUnfolding v unf
-  | Just (doms, res) <- logicalConstructorFnSig_maybe (varType v)
-  = isFiniteLogicalFunctionBody doms res unf
+  | Just (doms, res) <- logicalResultFnSig_maybe v
+  = finiteLogicalFunctionBody Nothing (const False) (const False) doms res unf
   | isNativeClosedIndexType (varType v)
   = exprType unf `eqType` varType v && isFiniteLogicalArgument (const False) unf
   | otherwise
@@ -954,7 +997,21 @@ checkLogicalTypeWithState fam_envs trusted_tcs init_cache root_ty
 -- argument types and closed structural result type.
 -- See Note [Published logical constructor functions].
 logicalConstructorFnSig_maybe :: Type -> Maybe ([Type], Type)
-logicalConstructorFnSig_maybe = go []
+logicalConstructorFnSig_maybe = logicalFunctionDomains (\_ ty -> ty)
+
+-- | The finite-argument requirements of a result certificate.
+logicalResultFnSig_maybe :: Id -> Maybe ([(Bool, Type)], Type)
+logicalResultFnSig_maybe v = logicalResultDomains (declaredResult v) (varType v)
+
+declaredResult :: Id -> Bool
+declaredResult v = isGlobalId v && hasDeclaredLogicalResult (idInfo v)
+
+logicalResultDomains :: Bool -> Type -> Maybe ([(Bool, Type)], Type)
+logicalResultDomains declared = logicalFunctionDomains require_finite
+  where require_finite flag domain = (not declared || flag == FTF_Logical, domain)
+
+logicalFunctionDomains :: (FunTyFlag -> Type -> a) -> Type -> Maybe ([a], Type)
+logicalFunctionDomains domain = go []
   where
     go rev_doms ty
       | Just (af, ma, mult, dom, res) <- splitFunTy_maybe ty
@@ -962,7 +1019,7 @@ logicalConstructorFnSig_maybe = go []
       , ma `eqType` unmatchableDataConTy
       , isManyTy mult
       , isNativeClosedIndexType dom
-      = go (dom : rev_doms) res
+      = go (domain af dom : rev_doms) res
       | not (null rev_doms)
       , isNothing (splitFunTy_maybe ty)
       , isNativeClosedIndexType ty
@@ -1003,8 +1060,18 @@ isFiniteLogicalFunctionBody = isFiniteLogicalFunctionBodyWith (const False)
 -- logical-result bindings recognized by @is_certified@.
 -- See Note [Certified logical return values].
 isFiniteLogicalFunctionBodyWith :: (Id -> Bool) -> [Type] -> Type -> CoreExpr -> Bool
-isFiniteLogicalFunctionBodyWith is_certified domains res_ty body
-  | null domains || not (all isNativeClosedIndexType (res_ty : domains))
+isFiniteLogicalFunctionBodyWith is_certified domains =
+    finiteLogicalFunctionBody Nothing declaredResult is_certified [(True, dom) | dom <- domains]
+
+finiteLogicalFunctionBody :: Maybe (Type -> Bool)
+                          -> (Id -> Bool) -- ^ Certified at the declared premises
+                          -> (Id -> Bool) -- ^ Certified if all arguments are finite
+                          -> [(Bool, Type)]
+                          -> Type
+                          -> CoreExpr
+                          -> Bool
+finiteLogicalFunctionBody domain_check is_declared is_certified domains res_ty body
+  | null domains || not (all isNativeClosedIndexType (res_ty : map snd domains))
   = False
   | otherwise
   = go emptyVarEnv [] domains body
@@ -1014,7 +1081,7 @@ isFiniteLogicalFunctionBodyWith is_certified domains res_ty body
     strip e                                          = e
 
     finite_in bound e =
-      isFiniteLogicalArgumentCertified is_certified (const Nothing)
+      finiteLogicalArgument domain_check is_declared is_certified (const Nothing)
         (fromMaybe False . lookupVarEnv bound) e
 
     go bound bound_list doms expr = case strip expr of
@@ -1022,31 +1089,96 @@ isFiniteLogicalFunctionBodyWith is_certified domains res_ty body
         | isNonCoVarId v
         , not (isJoinId v)
         -> let finite = finite_in bound rhs
-           in go (extendVarEnv bound v finite) (v : bound_list) doms inner
+           in (isNothing domain_check || finite)
+              && go (extendVarEnv bound v finite) (v : bound_list) doms inner
       Lam b rhs
-        | dom : rest_doms <- doms
+        | (logical, dom) : rest_doms <- doms
         , isNonCoVarId b
         , not (isJoinId b)
         , isManyTy (idMult b) || isOneTy (idMult b)
         , varType b `eqType` dom
         , isNativeClosedIndexType (varType b)
-        -> go (extendVarEnv bound b True) (b : bound_list) rest_doms rhs
+        -> go (extendVarEnv bound b logical) (b : bound_list) rest_doms rhs
       rest -> finish bound bound_list doms rest
 
     finish bound bound_list rem_doms rest =
       let in_scope0 = mkInScopeSet (exprFreeVars rest `unionVarSet` mkVarSet bound_list)
           mk_dummies _ [] = []
-          mk_dummies in_scope ((i, d) : ds) =
+          mk_dummies in_scope ((i, (_, d)) : ds) =
             let raw = mkSysLocal (fsLit "logical_param") (mkUniqueGrimilyWithTag 'L' i) manyDataConTy d
                 fresh = uniqAway in_scope raw
             in fresh : mk_dummies (extendInScopeSet in_scope fresh) ds
           dummies = mk_dummies in_scope0 (zip [1..] rem_doms)
-          bound' = extendVarEnvList bound [(d, True) | d <- dummies]
+          bound' = extendVarEnvList bound (zip dummies (map fst rem_doms))
           applied = mkApps rest (map Var dummies)
       in case applyTypeToArgs_maybe (exprType rest) (map Var dummies) of
            Just applied_ty -> applied_ty `eqType` res_ty
                               && finite_in bound' applied
            Nothing -> False
+
+-- | Check the selected source definitions against their declared premises.
+-- The result contains exactly the bindings for which this check found a proof.
+-- See Note [Checking logical module definitions].
+checkLogicalDefinitionBinds :: NameSet -- ^ Selected source definitions
+                            -> NameSet -- ^ Unchecked datatype dependencies
+                            -> (Id -> Bool) -- ^ Visible rule on this head
+                            -> CoreProgram
+                            -> VarSet
+checkLogicalDefinitionBinds selected unchecked_tcs has_rule binds =
+    foldl' check_component emptyVarSet components
+  where
+    pairs = flattenBinds binds
+    local_binders = mkVarSet (map fst pairs)
+    domain_ok ty = case checkLogicalDomainType emptyFamInstEnvs unchecked_tcs ty of
+      Right () -> True
+      Left _   -> False
+    components = stronglyConnCompFromEdgedVerticesUniq
+      [ DigraphNode (b, rhs) b [v | v <- nonDetEltsUniqSet (exprFreeVars rhs),
+                                   idName v `elemNameSet` selected]
+      | (b, rhs) <- pairs, idName b `elemNameSet` selected
+      ]
+
+    certified known v
+      | v `elemVarSet` local_binders = v `elemVarSet` known
+      | otherwise = isGlobalId v && logicalResultInfo (idInfo v) && not (has_rule v)
+
+    declared known v
+      | v `elemVarSet` local_binders = v `elemVarSet` known
+      | otherwise = declaredResult v
+
+    check known (b, rhs)
+      | has_rule b = False
+      | Just (doms, res) <- logicalResultDomains True (varType b)
+      = all domain_ok (res : map snd doms)
+        && finiteLogicalFunctionBody (Just domain_ok) (declared known) (certified known) doms res rhs
+      | let ty = varType b, isNativeClosedIndexType ty
+      = domain_ok ty
+        && finiteLogicalArgument (Just domain_ok) (declared known) (certified known)
+                                 (const Nothing) (const False) rhs
+      | otherwise = False
+
+    check_component known (AcyclicSCC pair@(b, _))
+      | check known pair = extendVarSet known b
+    check_component known _ = known
+
+{- Note [Checking logical module definitions]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+The logical premise comes from a logical arrow. A programmatic arrow
+supplies no finite-value premise for its argument. Check the original
+desugared body and every local right-hand side, including fields and
+branches that optimisations can discard.
+
+This check implements the closed structural fragment. Local dependencies
+need a derivation from this check. Imported calls need a logical-result
+certificate and must have no visible user rule. Legacy certificates
+require finite values for every argument. A checked declaration requires
+finite values only for arguments of logical binders. Programmatic
+operands can contain ordinary computations. The whole-body check
+rejects bindings inside that operand because it has no derivation for
+their right-hand sides. The certificate survives source body withholding
+without exposing source equations. A programmatic declaration does not
+receive this certificate.
+-}
 
 -- | Certify top-level bindings in a module whose results are guaranteed to be
 -- hereditarily finite values over closed structural domains.
@@ -1420,6 +1552,7 @@ isFiniteLogicalIndex in_scope domain index =
       , not (isOpaquePragma (idInlinePragma v))
       , not (totalityInfoAssumesPragmas (totalityInfo (idInfo v)))
       , logicalResultInfo (idInfo v)
+      , not (hasDeclaredLogicalResult (idInfo v))
       = varType v `eqType` expected
       | otherwise = False
     check expected (TyConApp tc args)
