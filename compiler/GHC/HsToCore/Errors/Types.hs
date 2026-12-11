@@ -134,6 +134,7 @@ data DsMessage
   | DsLazyPatCantBindVarsOfUnliftedType [Var]
 
   | DsNotYetHandledByTH !ThRejectionReason
+  | DsLogicalDefinition !Name
 
   | DsAggregatedViewExpressions [[LHsExpr GhcTc]]
 

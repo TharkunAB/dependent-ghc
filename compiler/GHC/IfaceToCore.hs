@@ -742,7 +742,7 @@ tc_iface_decl _ ignore_prags (IfaceId {ifName = name, ifType = iface_type,
         ; info <- tcIdInfo ignore_prags TopLevel name ty info
         ; rules <- tcIfaceSourceProofRules deps
         ; let checked_info = if null rules then info else setSourceProofRuleInfo info rules
-              total_info   = setLogicalResultInfo (setTotalityInfo checked_info tot) lr
+              total_info   = setLogicalResultStatus (setTotalityInfo checked_info tot) lr
         ; return (AnId (mkGlobalId details name ty total_info)) }
 
 tc_iface_decl _ _

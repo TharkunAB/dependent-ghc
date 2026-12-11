@@ -81,7 +81,7 @@ import GHC.Core.Make ( mkCharExpr, mkCoreTup, mkIfThenElse, mkIntegerExpr, mkNat
 import GHC.Core.Multiplicity ( mkMultMul )
 import GHC.Core.Reduction ( Reduction(..), mkReduction )
 import GHC.Core.Rules ( emptyRuleEnv, getRules )
-import GHC.Core.Termination ( LogicalSoundnessFailure(..), checkLogicalDomainType, isFiniteLogicalArgument, isFiniteLogicalIndex, logicalConstructorFnSig_maybe, totalityInfoAssumesPragmas )
+import GHC.Core.Termination ( LogicalSoundnessFailure(..), checkLogicalDomainType, isFiniteLogicalArgument, isFiniteLogicalIndex, logicalResultFnSig_maybe, totalityInfoAssumesPragmas )
 import GHC.Core.Utils ( applyTypeToArgs, exprType, isVacuousRetainedBinder )
 import GHC.Core.FVs ( exprFreeVars, exprFreeVarsList )
 import GHC.Core.InstEnv ( ClsInst(is_tys), classNameInstances, lookupUniqueInstEnv, instanceDFunId )
@@ -111,7 +111,7 @@ import GHC.Types.TypeEnv ( lookupTypeEnv )
 import GHC.Types.Var
 import GHC.Types.Id ( idDetails, idInfo, idInlinePragma, idName, idType, isDataConWorkId, isDataConWorkId_maybe, isDataConWrapId, isDataConWrapId_maybe, isFCallId, isPrimOpId, isRecordSelector, isWithheldBodyId, mkLocalId, isClassOpId_maybe, isDFunId, realIdUnfolding, recordSelectorTyCon_maybe, setInlinePragma, sourceTableId_maybe, sourceMethodTarget_maybe, sourceLiteralCons_maybe )
 import GHC.Types.InlinePragma ( isNeverActive, isOpaquePragma, neverInlinePragma )
-import GHC.Types.Id.Info ( IdDetails(UninterpTableId, VanillaId, WithheldBodyId), RecSelParent(RecSelData), logicalResultInfo, totalityInfo )
+import GHC.Types.Id.Info ( IdDetails(UninterpTableId, VanillaId, WithheldBodyId), RecSelParent(RecSelData), hasDeclaredLogicalResult, logicalResultInfo, totalityInfo )
 import GHC.Types.FieldLabel ( FieldLabel(flSelector) )
 import GHC.Types.Var.Set ( VarSet, IdSet, elemVarSet, emptyVarSet, extendVarSet, intersectVarSet, isEmptyVarSet, lookupVarSet, mkVarSet, nonDetVarSetElems, sizeVarSet, unionVarSet, unitVarSet
                          , emptyDVarSet, isEmptyDVarSet, elemDVarSet, unionDVarSet, dVarSetElems )
@@ -6458,7 +6458,7 @@ checkLogicalSourceArgument ordinary_arrow dom arg = setSrcSpanA (getLoc arg) $ d
                    && not (isRecordSelector fun)
                    && not (isFCallId fun)
                    && not (isPrimOpId fun)
-                   && not (isWithheldBodyId fun)
+                   && (not (isWithheldBodyId fun) || hasDeclaredLogicalResult (idInfo fun))
                    && not (isOpaquePragma (idInlinePragma fun)))
             when (totalityInfoAssumesPragmas (totalityInfo (idInfo fun))) $
               liftMaybeT $ failWithTc $
@@ -6468,8 +6468,8 @@ checkLogicalSourceArgument ordinary_arrow dom arg = setSrcSpanA (getLoc arg) $ d
 
       publishedLogicalFn name = do
         fun <- publishedLogicalId name
-        (domains, res_ty) <- MaybeT (pure (logicalConstructorFnSig_maybe (idType fun)))
-        forM_ (res_ty : domains) $ \d ->
+        (domains, res_ty) <- MaybeT (pure (logicalResultFnSig_maybe fun))
+        forM_ (res_ty : map snd domains) $ \d ->
           case checkLogicalDomainType fam_envs trusted_tcs d of
             Right ()     -> pure ()
             Left failure -> liftMaybeT $ failWithTc $
@@ -6529,10 +6529,16 @@ checkLogicalSourceArgument ordinary_arrow dom arg = setSrcSpanA (getLoc arg) $ d
               (fun, domains, res_ty) <- publishedLogicalFn name
               guard (equalLength domains args && res_ty `tcEqType` expected)
               guard (logicalResultInfo (idInfo fun))
-              operands <- zipWithM (\d -> witness locals d []) domains args
+              operands <- zipWithM (callOperand locals) domains args
               liftMaybeT (updTcRef used_ref ((locA loc, fun) :))
               return (Core.mkApps (Core.Var fun) operands)
         _ -> mzero
+
+      -- The actual argument still goes through ordinary source
+      -- typechecking. The witness represents only the finite premises.
+      callOperand locals (needs_finite, domain) arg
+        | needs_finite = witness locals domain [] arg
+        | otherwise = Core.Var <$> liftMaybeT (newSysLocalId (fsLit "logical_operand") ManyTy domain)
 
       lambdaOperand locals (L _ (VarPat _ (L _ name)), operand) = do
         ty <- bindingDomain locals [] operand

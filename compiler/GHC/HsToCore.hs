@@ -55,6 +55,7 @@ import GHC.Tc.Gen.Totality
   )
 
 import GHC.Core.Type
+import GHC.Core.Termination (checkLogicalDefinitionBinds)
 import GHC.Core.TyCo.Compare( eqType )
 import GHC.Core.TyCon       ( tyConDataCons )
 import GHC.Core
@@ -100,8 +101,9 @@ import GHC.Utils.Logger
 
 import GHC.Types.Id
 import GHC.Types.Id.Info
-import GHC.Types.InlinePragma ( alwaysInlinePragma, competesWith )
+import GHC.Types.InlinePragma ( alwaysInlinePragma, competesWith, isNeverActive )
 import GHC.Types.ForeignStubs
+import GHC.Types.Error (addMessage)
 import GHC.Types.Avail
 import GHC.Types.Var ( isNonCoVarId )
 import GHC.Types.Var.Env ( isEmptyVarEnv, mkInScopeSet )
@@ -117,11 +119,13 @@ import GHC.Types.Totality ( TotalityInfo(TotalityFun), TotalityVerdict(VerdictTo
 import GHC.Types.Name.Ppr
 import GHC.Types.HpcInfo
 import GHC.Types.Unique.FM
+import GHC.Types.Unique.Set (nonDetEltsUniqSet)
 
 import GHC.Unit
 import GHC.Unit.Module.ModGuts
 import GHC.Unit.Module.ModIface
 import GHC.Unit.Module.Deps
+import GHC.Unit.External (eps_rule_base)
 
 import Data.List (partition)
 import Data.IORef
@@ -344,6 +348,10 @@ deSugar hsc_env
 
         ; docs <- extractDocs dflags tcg_env
 
+        ; (checked_binds, logical_msgs) <-
+            if xopt LangExt.Logical dflags
+              then checkLogicalModuleBinds hsc_env tcg_env ds_binds
+              else pure (ds_binds, emptyMessages)
         ; let mod_guts = ModGuts {
                 mg_module       = mod,
                 mg_hsc_src      = hsc_src,
@@ -364,7 +372,7 @@ deSugar hsc_env
                 mg_boot_exports = bootExports self_boot,
                 mg_patsyns      = patsyns,
                 mg_rules        = ds_rules_for_imps,
-                mg_binds        = setTotalityVerdicts verdicts ds_binds,
+                mg_binds        = setTotalityVerdicts verdicts checked_binds,
                 mg_foreign      = ds_fords,
                 mg_foreign_files = foreign_files,
                 mg_hpc_info     = ds_hpc_info,
@@ -377,11 +385,49 @@ deSugar hsc_env
                 mg_has_logical_constructs = has_logical_constructs,
                 mg_logical_bodies = logical_bodies
               }
-        ; let all_msgs = msgs `unionMessages` totality_msgs
+        ; let all_msgs = msgs `unionMessages` totality_msgs `unionMessages` logical_msgs
         ; if errorsFound all_msgs
             then return (all_msgs, Nothing)
             else return (all_msgs, Just mod_guts)
         }}}}
+
+-- | Check source declarations before an optimisation can discard their bodies.
+-- See Note [Checking logical module definitions] in GHC.Core.Termination.
+checkLogicalModuleBinds :: HscEnv -> TcGblEnv -> CoreProgram
+                        -> IO (CoreProgram, Messages DsMessage)
+checkLogicalModuleBinds hsc env binds = do
+  programmatic <- readIORef (tcg_programmatic env)
+  trusted_tcs <- readIORef (tcg_trusted_tcs env)
+  eps <- hscEPS hsc
+  let mod = tcg_mod env
+      src = tcg_src env
+      orphans = tcVisibleOrphanMods env
+  home <- hugRulesBelow hsc (homeUnitId (hsc_home_unit hsc))
+                        (GWIB (moduleName mod) (hscSourceToIsBoot src))
+  unloaded <- visibleSourceRuleHeads hsc mod src orphans
+  let visible = emptyRuleEnv { re_home_rules = home, re_eps_rules = eps_rule_base eps
+                             , re_visible_orphs = orphans }
+      blocks_rule BuiltinRule{} = False
+      blocks_rule r = not (isAutoRule r) && not (isNeverActive (ruleActivation r))
+      has_rule v = idName v `elemNameSet` unloaded
+                   || any blocks_rule (getRules visible (globaliseId v))
+      definitions = case tcg_rn_decls env of
+        Just group -> collectHsValBinders CollNoDictBinders (hs_valds group)
+        Nothing    -> pprPanic "Missing renamed declarations in a logical module" (ppr mod)
+      selected = filter (not . (`elemNameSet` programmatic)) definitions
+      checked = checkLogicalDefinitionBinds (mkNameSet selected)
+                    (trusted_tcs `unionNameSet` programmatic) has_rule binds
+      checked_names = mkNameSet (map idName (nonDetEltsUniqSet checked))
+      msgs = foldr add_error emptyMessages
+               [name | name <- selected, not (name `elemNameSet` checked_names)]
+      add_error name = addMessage $
+        mkPlainErrorMsgEnvelope (nameSrcSpan name) (DsLogicalDefinition name)
+      mark b
+        | b `elemVarSet` checked = b `setIdInfo` setLogicalResultStatus (idInfo b) DeclaredPremisesResult
+        | otherwise = b
+      mark_bind (NonRec b rhs) = NonRec (mark b) rhs
+      mark_bind (Rec pairs) = Rec [(mark b, rhs) | (b, rhs) <- pairs]
+  pure (map mark_bind binds, msgs)
 
 combineEvBinds :: [CoreBind] -> [(Id,CoreExpr)] -> [CoreBind]
 -- Top-level bindings can include coercion bindings, but not via superclasses

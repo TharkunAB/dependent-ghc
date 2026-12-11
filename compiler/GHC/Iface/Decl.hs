@@ -32,7 +32,7 @@ import GHC.Core.Multiplicity
 import GHC.Core.TyCo.Tidy
 
 import GHC.Types.Id
-import GHC.Types.Id.Info (logicalResultInfo, sourceProofRuleInfo, totalityInfo)
+import GHC.Types.Id.Info (LogicalResultStatus(NoLogicalResult), logicalResultStatus, sourceProofRuleInfo, totalityInfo)
 import GHC.Types.Totality (TotalityInfo (..))
 import GHC.Types.Var.Env
 import GHC.Types.Var
@@ -74,7 +74,7 @@ idToIfaceDecl id
               ifIdInfo    = toIfaceIdInfo (idInfo id),
               ifIdSourceProofRules = toIfaceSourceProofRules (sourceProofRuleInfo (idInfo id)),
               ifIdTotality = totalityInfo (idInfo id),
-              ifIdLogicalResult = logicalResultInfo (idInfo id) }
+              ifIdLogicalResult = logicalResultStatus (idInfo id) }
 
 --------------------------
 dataConToIfaceDecl :: DataCon -> IfaceDecl
@@ -85,7 +85,7 @@ dataConToIfaceDecl dataCon
               ifIdInfo    = [],
               ifIdSourceProofRules = [],
               ifIdTotality = TotalityUnchecked,
-              ifIdLogicalResult = False }
+              ifIdLogicalResult = NoLogicalResult }
 
 --------------------------
 coAxiomToIfaceDecl :: CoAxiom br -> IfaceDecl

@@ -160,6 +160,8 @@ instance Diagnostic DsMessage where
           hang (text "A lazy (~) pattern cannot bind variables of unlifted type." $$
                 text "Unlifted variables:")
              2 (vcat (map (\id -> ppr id <+> dcolon <+> ppr (idType id)) unlifted_bndrs))
+    DsLogicalDefinition name -> mkSimpleDecorated $
+      text "Cannot check the logical definition of" <+> quotes (ppr name) <> dot
     DsNotYetHandledByTH reason
       -> case reason of
              ThAmbiguousRecordUpdates fld
@@ -342,6 +344,7 @@ instance Diagnostic DsMessage where
     DsRuleBindersNotBound{}                     -> WarningWithoutFlag
     DsLazyPatCantBindVarsOfUnliftedType{}       -> ErrorWithoutFlag
     DsNotYetHandledByTH{}                       -> ErrorWithoutFlag
+    DsLogicalDefinition{}                       -> ErrorWithoutFlag
     DsAggregatedViewExpressions{}               -> WarningWithoutFlag
     DsUnbangedStrictPatterns{}                  -> WarningWithFlag Opt_WarnUnbangedStrictPatterns
     DsCannotMixPolyAndUnliftedBindings{}        -> ErrorWithoutFlag
@@ -384,6 +387,7 @@ instance Diagnostic DsMessage where
     DsRuleBindersNotBound{}                     -> noHints
     DsLazyPatCantBindVarsOfUnliftedType{}       -> noHints
     DsNotYetHandledByTH{}                       -> noHints
+    DsLogicalDefinition{}                       -> noHints
     DsAggregatedViewExpressions{}               -> noHints
     DsUnbangedStrictPatterns{}                  -> noHints
     DsCannotMixPolyAndUnliftedBindings{}        -> [SuggestAddTypeSignatures UnnamedBinding]

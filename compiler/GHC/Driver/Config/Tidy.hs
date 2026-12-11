@@ -62,6 +62,7 @@ initTidyOpts native scoped trusted_tcs plugin_mutated hsc_env guts = do
     , opt_has_retained_core = native
     , opt_has_scoped_dict_core = scoped
     , opt_certify_logical_results = xopt LangExt.LogicalTypes dflags
+                                    && not (xopt LangExt.Logical dflags)
                                     || xopt LangExt.DependentTypes dflags
     , opt_trusted_tcs       = trusted_tcs
     , opt_plugin_mutated    = plugin_mutated

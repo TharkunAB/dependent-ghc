@@ -3045,7 +3045,7 @@ tryInlining :: SimplEnv -> Logger -> OutId -> SimplCont -> SimplM (Maybe OutExpr
 tryInlining env logger var cont
   | Just expr <- callSiteInline env logger var lone_variable arg_infos interesting_cont
   , not (sm_core_mode (seMode env) == RetainedCore && blocks_retained_inline expr cont)
-  , not (sm_core_mode (seMode env) == RetainedCore && blocks_logical_result_inline var expr)
+  , not (preserveLogicalResults env && blocks_logical_result_inline var expr)
   = do { dump_inline expr cont
        ; return (Just expr) }
 
@@ -3057,7 +3057,7 @@ tryInlining env logger var cont
     interesting_cont = interestingCallContext env call_cont
 
     -- Do not inline a totality-certified logical-result global Id into a
-    -- RetainedCore module unless its unfolding is a pure finite constructor
+    -- logical module unless its unfolding is a pure finite constructor
     -- body. Keeps recursive, letrec, and helper-calling bodies as Var f for
     -- Core Lint and prevents client orphan rules from firing on internal callees.
     -- See Note [Totality-certified logical return values] in GHC.Core.Termination.
@@ -3421,16 +3421,21 @@ fireRuleAFTER env rule_match arg_specs cont
                                  wrapFloats floats e') }
 
 
+preserveLogicalResults :: SimplEnv -> Bool
+preserveLogicalResults env =
+  sm_core_mode mode == RetainedCore || sm_preserve_logical_results mode
+  where mode = seMode env
+
 tryRules :: SimplEnv -> [CoreRule]
          -> OutId -> [OutExpr]
          -> SimplM (Maybe RuleMatch)
 
 tryRules env rules fn args
   -- Do not fire rewrite rules (such as SpecConstr auto-rules) on a
-  -- logicalResultInfo global Id in RetainedCore mode: the rule RHS may target
+  -- logicalResultInfo global Id in a logical module: the rule RHS may target
   -- an uncertified specialized helper and fail Core Lint inside %L arguments.
   -- See Note [Totality-certified logical return values] in GHC.Core.Termination.
-  | sm_core_mode (seMode env) == RetainedCore
+  | preserveLogicalResults env
   , isGlobalId fn
   , logicalResultInfo (idInfo fn)
   = do { logger <- getLogger

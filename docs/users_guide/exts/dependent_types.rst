@@ -37,6 +37,37 @@ Dependent types
     the interface. Add :extension:`DependentTypes` to write a ``foreach``
     binder with a logical argument.
 
+.. extension:: LogicalData
+    :shortdesc: Check the formation of logical datatypes.
+    :implies: :extension:`LogicalTypes`
+    :status: Experimental
+
+    Check local data and newtype declarations for strict positivity, guarded
+    recursion, and predicative constructor fields. Use
+    ``{-# PROGRAMMATIC T #-}`` to select ordinary checking for a datatype.
+
+.. extension:: Logical
+    :shortdesc: Check the bodies of logical definitions.
+    :implies: :extension:`LogicalData`
+    :status: Experimental
+
+    Default written value arrows to ``%L``. Check each definition in the
+    logical fragment under its declared arguments. A ``%P`` parameter supplies
+    no logical assumption. For example, a checked definition can ignore it.
+
+    Write ``f :: %P Bool -> Bool`` to check the definition of ``f`` as ordinary
+    Haskell. Its arrow keeps the module's ``%L`` default. For a definition
+    without a signature, write ``{-# PROGRAMMATIC f #-}``. A checked logical
+    result remains available to importers when the export list hides the
+    source body. The interface still withholds the source equations.
+    A call through this certificate requires finite values at the logical
+    parameters. Earlier certificates require finite values at every parameter.
+
+    This implementation checks signed, first-order definitions over closed
+    structural types. It supports nonrecursive dependencies with checked
+    logical results. Recursive logical definitions and signatures with
+    ``forall`` or ``foreach`` are outside the current fragment.
+
 .. _GHC Proposal #267: https://github.com/ghc-proposals/ghc-proposals/pull/267
 .. _GHC Proposal #378: https://github.com/ghc-proposals/ghc-proposals/blob/master/proposals/0378-dependent-type-design.rst
 .. _GHC Proposal #473: https://github.com/ghc-proposals/ghc-proposals/pull/473

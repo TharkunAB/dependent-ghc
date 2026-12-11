@@ -67,6 +67,7 @@ initSimplMode dflags phase name = SimplMode
   , sm_eta_expand = gopt Opt_DoLambdaEtaExpansion dflags
   , sm_cast_swizzle = True
   , sm_inline = True
+  , sm_preserve_logical_results = xopt LangExt.LogicalTypes dflags
   , sm_uf_opts = unfoldingOpts dflags
   -- At -O0 under -XDependentTypes, keep case-of-case disabled (matching
   -- initGentleSimplMode) so Core unfoldings of source-table functions stay

@@ -223,6 +223,7 @@ type family GhcDiagnosticCode c = n | n -> c where
   GhcDiagnosticCode "DsRuleBindersNotBound"                         = 40548
   GhcDiagnosticCode "DsLazyPatCantBindVarsOfUnliftedType"           = 17879
   GhcDiagnosticCode "DsNotYetHandledByTH"                           = 65904
+  GhcDiagnosticCode "DsLogicalDefinition"                          = 77138
   GhcDiagnosticCode "DsAggregatedViewExpressions"                   = 19551
   GhcDiagnosticCode "DsUnbangedStrictPatterns"                      = 21030
   GhcDiagnosticCode "DsCannotMixPolyAndUnliftedBindings"            = 20036
@@ -778,6 +779,7 @@ type family GhcDiagnosticCode c = n | n -> c where
   GhcDiagnosticCode "TcRnTerminationModifierRequiresLogicalTypes" = 57429
   GhcDiagnosticCode "TcRnProgrammaticPragmaRequiresExtension"     = 13957
   GhcDiagnosticCode "TcRnLogicalArrowRestriction"                   = 89317
+  GhcDiagnosticCode "TcRnLogicalModuleRestriction"                  = 87422
   GhcDiagnosticCode "TcRnReflectEq"                                = 93017
 
   -- TcRnIllegalInvisibleTypePattern

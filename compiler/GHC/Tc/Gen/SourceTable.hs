@@ -156,7 +156,7 @@ import GHC.Types.Id
   , mkLocalId, mkSysLocal, mkSysLocalM, mkVanillaGlobal, realIdUnfolding, setIdExported, setIdInfo, setIdType, setSourceMethodIds
   , sourceLiteralCons_maybe, sourceMethodAliases, sourceMethodDFunClass, sourceMethodTarget_maybe, sourceTableId_maybe
   , splitSourceDFunTy, uninterpTableId_maybe )
-import GHC.Types.Id.Info (IdDetails(CheckedClosureSourceTableId, DFunId, RecSelId, SourceTableId, UninterpTableId, VanillaId, WithheldBodyId, sel_sourceTable), SourceDFun(..), logicalResultInfo, setLogicalResultInfo, setSourceProofRuleInfo)
+import GHC.Types.Id.Info (IdDetails(CheckedClosureSourceTableId, DFunId, RecSelId, SourceTableId, UninterpTableId, VanillaId, WithheldBodyId, sel_sourceTable), SourceDFun(..), hasDeclaredLogicalResult, logicalResultInfo, setLogicalResultInfo, setSourceProofRuleInfo)
 import GHC.Types.Id.Make (mkDictSelRhs)
 import GHC.Types.InlinePragma (ActivationX(ActiveAfter, ActiveBefore), PhaseNum, isDefaultInlinePragma, isNeverActive, isOpaquePragma)
 import GHC.Types.Name
@@ -821,6 +821,9 @@ withholdSourceBodies withheld type_env
           _                         -> logicalResultInfo (idInfo v) ]
   where
     clear_logical_result v
+      -- A Logical module checks definitions before optimisation. The
+      -- certificate states finiteness and does not expose a source equation.
+      | hasDeclaredLogicalResult (idInfo v) = v
       | logicalResultInfo (idInfo v) = setIdInfo v (setLogicalResultInfo (idInfo v) False)
       | otherwise                    = v
     tables = [ t | AnId v <- typeEnvElts type_env

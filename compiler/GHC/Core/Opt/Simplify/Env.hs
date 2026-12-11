@@ -287,6 +287,7 @@ data SimplMode = SimplMode -- See comments in GHC.Core.Opt.Simplify.Monad
   , sm_names        :: ![String]      -- ^ Name(s) of the phase
   , sm_rules        :: !Bool          -- ^ Whether RULES are enabled
   , sm_inline       :: !Bool          -- ^ Whether inlining is enabled
+  , sm_preserve_logical_results :: !Bool -- ^ Preserve checked logical calls
   , sm_eta_expand   :: !Bool          -- ^ Whether eta-expansion is enabled
   , sm_cast_swizzle :: !Bool          -- ^ Do we swizzle casts past lambdas?
   , sm_uf_opts      :: !UnfoldingOpts -- ^ Unfolding options
