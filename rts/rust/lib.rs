@@ -61,6 +61,8 @@ mod posix_ticker;
 mod spin_lock;
 mod incall;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+mod interpreter;
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 mod init_fini;
 mod liveness;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
