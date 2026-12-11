@@ -6,6 +6,7 @@ supply a structural natural as an erased logical argument: Proxy
 pass a closed parameterized logical argument with a checked let: (True,False)
 retain or erase the same optional flag index: (Proxy,Proxy)
 select a logical field from a computed optional flag: (True,False)
+pass Map.null as a logical argument without forcing the list element: (Just True,Just False)
 check an erased logical index after an unused ordinary argument: Proxy
 select the second field of a promoted data family pair: Refl
 retain a data family pair and read its fields: (Refl,(True,False))
