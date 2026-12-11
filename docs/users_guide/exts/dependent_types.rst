@@ -47,9 +47,11 @@ Dependent types
     lazy.
 
     This rule applies outside Quick Look inference. See
-    :ref:`impredicative-polymorphism`. With :extension:`ImpredicativeTypes`
-    enabled, Quick Look rejects the logical arrow before it checks the
-    operand. For the signature above, even ``report True`` is rejected.
+    :ref:`impredicative-polymorphism`. For this example with
+    :extension:`LogicalTypes` alone, enabling :extension:`ImpredicativeTypes`
+    makes Quick Look reject the logical arrow before it checks the operand.
+    This includes ``report True``. The example compiles when
+    :extension:`DependentTypes` is also enabled.
 
     If an imported ``curried`` has type ``Bool %L -> Bool %P -> Bool``, the
     partial call ``curried b`` still requires static evidence that ``b`` is
