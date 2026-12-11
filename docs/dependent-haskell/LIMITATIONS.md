@@ -557,10 +557,8 @@ decisions. Entry E3 there (syntactic unification) also has status Partial.
     such as `sn (SS SZ)` also stays opaque (`StrictFieldLargeElimFail`);
   - a large elimination whose catch-all rows need more than 256 rows after
     the expansion (`IndexedLargeElimExpandLimit`);
-  - use of a term table for a value function that matches an instance of a
-    data family, within the module that defines the function. Another
-    module can use the published table when the function matches a
-    resolved instance at an argument;
+  - use of a term table in the module that defines the value function and
+    declares the data family instance that it matches;
   - a same-module large elimination over a data family when an instance
     belongs to a class, has no constructors, has a context or CTYPE pragma,
     or uses a splice. A class instance or deriving declaration that depends
@@ -616,7 +614,9 @@ decisions. Entry E3 there (syntactic unification) also has status Partial.
   `DataFamLargeElimHead`). A value function can also match a resolved
   instance and publish a table for use from another module. For example,
   `DF Bool` and `DP (Maybe b)` can each have an instance that determines
-  the constructors of the argument (`DataFamTermTable`).
+  the constructors of the argument (`DataFamTermTable`). When the
+  instance is imported, the term table can also reduce within the module
+  that defines the function (`DataFamTermTableImportedInstance`).
   Polymorphic instantiation at a closed existential
   package whose payload mentions a stuck type family (for example
   `type HiddenH = exists (b :: Nat) | Flag (H b)`) is accepted without

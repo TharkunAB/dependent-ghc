@@ -687,6 +687,9 @@ test('DataFamTermTable',
 test('DataFamTermTableO2',
      [only_ways(['normal']), extra_files(['DataFamTermTableLib.hs', 'DataFamTermTable.hs'])],
      multimod_compile, ['DataFamTermTable', '-v0 -O2 -dcore-lint -dstg-lint'])
+test('DataFamTermTableImportedInstance',
+     [extra_files(['DataFamTermTableLib.hs'])],
+     multimod_compile, ['DataFamTermTableImportedInstance', '-v0 -dcore-lint -dstg-lint'])
 test('DataFamLargeElimLocal', normal, compile, ['-dcore-lint'])
 test('DataFamLargeElimHead',
      [extra_files(['DataFamLargeElimHeadLib.hs'])],
