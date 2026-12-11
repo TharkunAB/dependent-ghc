@@ -20,11 +20,11 @@ After the RTS C API is covered, move GHC callers to Rust entries in small groups
 
 For RTS-only changes, compile changed C and Rust objects directly for the affected ways. Replace their static archive members or relink the shared RTS from existing objects. Check installed libraries and run Haskell programs through the public entry points. Reserve the next Hadrian build for final integration after C API coverage. Defer full `-O0` and `-O2` comparisons until the C files are covered and the RTS is pure Rust.
 
-At `bcf9aed188`, 74 of the 181 current RTS C files have no Rust operation. This inventory uses the rebased upstream source list and the current Rust guards; four covered callers use shared headers instead of a guard in their C file. Directory counts include code for other targets and build options.
+At `840cd5e30c`, 73 of the 181 current RTS C files have no Rust operation. This inventory uses the rebased upstream source list and the current Rust guards; four covered callers use shared headers instead of a guard in their C file. Directory counts include code for other targets and build options.
 
 | Source area | Files without a Rust operation | Examples |
 | --- | ---: | --- |
-| RTS root | 21 | `Interpreter.c`, `Continuation.c` |
+| RTS root | 20 | `Interpreter.c`, `Continuation.c` |
 | Storage and GC (`sm`) | 11 | `Storage.c`, `Evac.c`, `Scav.c` |
 | Linker | 15 | `Elf.c`, `MMap.c`, Mach-O and PE loaders |
 | POSIX | 0 | All 13 POSIX files have at least one Rust operation. |
@@ -34,9 +34,9 @@ At `bcf9aed188`, 74 of the 181 current RTS C files have no Rust operation. This 
 | Primitive operations | 1 | `longlong.c`, used on 32-bit targets |
 | Wasm | 6 | OS memory, threads, and JavaScript FFI |
 | Windows | 13 | I/O managers, OS memory, threads, and signals |
-| **Total** | **74** | |
+| **Total** | **73** | |
 
-Complete the native x86-64 paths first. Then use target builds and running programs for the Windows, Wasm, 32-bit, and architecture-specific linker files. The 107 touched files also need their remaining C operations triaged before the RTS is pure Rust.
+Complete the native x86-64 paths first. Then use target builds and running programs for the Windows, Wasm, 32-bit, and architecture-specific linker files. The 108 touched files also need their remaining C operations triaged before the RTS is pure Rust.
 
 At `c3bc290292`, C resolves the owner of an interior compact closure before its liveness check. At `40e224cf7e`, the Rust liveness path does the same. At `015c081f4e`, C uses owner metadata for nonmoving weak keys and debug checks. The registered static and shared RTS libraries passed the live interior-key regression and the dead-key finalizer witness under copying and nonmoving GC. The direct shared libraries retained their dynamic symbol sets.
 
@@ -178,6 +178,10 @@ Four static public C callers matched the saved C table: 786 entries and content 
 At `bcf9aed188`, `ThreadPaused.c` delegates the black hole ownership check to Rust on native x86-64 Linux. Rust uses the generated layout for each RTS way. It reads the indirectee and info pointer with relaxed atomic order, removes the closure tag, and checks the owner of a clean or dirty blocking queue. C keeps the capability ownership precondition, stack handling, and thread pause logic. The profiling and ThreadSanitizer paths stay in C. The file remains partial, and first-touch coverage rises to **107/181**.
 
 Seven direct owner cases matched C in all four static RTS ways. The existing `T3279` and `T5558` programs passed in threaded release and debug, static and shared. GDB reached the Rust helper from `threadPaused` in both the static and installed shared threaded RTS. Four static archives and four shared libraries retained their member lists, exported symbols, and load metadata. C-only and ThreadSanitizer fallback syntax passed in four ways; profiling syntax passed. There was no Hadrian build, other-target run, or performance measurement.
+
+At `840cd5e30c`, `Linker.c` delegates `isAlreadyLoaded` and `lookupObjectByPath` to one Rust object-list traversal on native x86-64 Linux. C passes its field offsets and unloaded-status value. Rust compares paths with `strcmp`, skips unloaded entries only for `isAlreadyLoaded`, and returns the first matching object. C retains object loading, list mutation, linker locks, and the public entries. Profiling and ThreadSanitizer keep C. The file remains partial, and first-touch coverage rises to **108/181**.
+
+Four static public C callers matched the saved C behavior for duplicate paths, an unloaded first match, a missing path, and an empty list. The branch compiler completed a GHCi object-code expression. GDB reached the Rust helper from `lookupObjectByPath` in its installed threaded shared RTS. Four static archives and four shared libraries retained their member lists, dynamic symbol sets, and load metadata. C-only and ThreadSanitizer fallback syntax passed in four ways; profiling syntax passed. There was no Hadrian build, other-target run, or performance measurement.
 
 At `27352bc3e2`, C clamps positive poll waits before adding the rounding increment. UBSan reproduced signed overflow for a wait near `INT64_MAX`; corrected C matched a safe division-and-remainder oracle on 1,000,012 values. Corrected C and Rust then matched a separate oracle on 1,000,012 direct cases per conversion, including zero, indefinite waits, saturation, and unchanged output structs for indefinite waits. Nine paired process-CPU measurements of 20 million calls to each conversion gave median Rust/C ratios of 1.072 for short waits, 1.019 for capped waits, and 1.189 for zero or indefinite waits. These direct-call timings do not measure event-loop time.
 
