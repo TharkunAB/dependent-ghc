@@ -5649,6 +5649,7 @@ data LogicalArrowRestriction
   | LogicalArrowSoundness !LogicalSoundnessFailure
   | LogicalArrowKindShape
   | LogicalArrowKindArgument !Type
+  | LogicalArrowEqualityOperand
 
 -- | The restriction that prevented erased logical forall checking.
 data ErasedLogicalProblem
