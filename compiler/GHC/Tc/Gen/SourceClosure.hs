@@ -1421,6 +1421,58 @@ indexedResultCase is_failure expr = go [] expr
     failing (Core.Alt Core.DEFAULT [] rhs) = is_failure rhs
     failing _ = False
 
+{- Note [Inlined helper as a result case]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+The Simplifier can change the recursive clause
+
+  anyToWitness (There r) = weakenWitness (anyToWitness r)
+
+into a case on the recursive call. An independently compiled result case
+introduces a continuation family. The original equation has a call to the
+helper family in that position, so the two rows fail sameCompiledIndexed.
+
+Try to check the case against the original helper application before
+building a continuation. A match on the constructor fields alone does
+not prove that the helper demands its argument. Only accept a saturated
+helper with one value argument and one row. The row must match the same
+lazy constructor, and each field pattern must be a variable. This preserves
+demand to weak head normal form. An outer variable could accept bottom.
+A nested match could evaluate a field. The case must scrutinize a call to
+the owner. The final-Core helper-case check verifies the operand and
+compares the two results with fresh variables for the fields.
+
+If this optional check fails, restore the previous mismatch flag and
+try the continuation. This keeps the usual fallback available when the
+hint cannot establish agreement. The ordinary row and rule checks still apply.
+
+See Note [Inlined helper case on a computed index] for the branch check
+and Note [Certifying a checked source closure] for the rule checks.
+-}
+
+-- | Check the demand shape of a helper inlined around a recursive result.
+strictUnaryHelperCase :: Id -> IndexedResultCase -> Type -> Bool
+strictUnaryHelperCase owner
+    (IndexedResultCase [(call, _, IndexedConstructor _ con _ _ _ _, _)] _)
+    (TyConApp tc args) = isJust $ do
+      (Core.Var callee, _) <- pure (Core.collectArgs call)
+      guard (callee == owner)
+      _ <- sourceTableTermOcc (nameOccName (tyConName tc))
+      let isErased (Bndr _ (NamedTCB flag)) = isInvisiblePiFlag flag
+          isErased _ = False
+          (erased, runtime) = span isErased (tyConBinders tc)
+      [Bndr _ AnonTCB] <- pure runtime
+      let (erased_args, operands) = splitAt (length erased) args
+      [operand] <- pure operands
+      guard (all (not . eqType operand) erased_args && lazyConstructor con)
+      ax <- closedFamilyTyConCoAxiom_maybe tc
+      [row] <- pure (fromBranches (coAxiomBranches ax))
+      [pat] <- pure (drop (length erased) (coAxBranchLHS row))
+      (pat_con, pat_args) <- DC.splitPromotedDataConApp pat
+      let fields = drop (length (DC.dataConUserTyVars con)) pat_args
+      guard (pat_con == con && length fields == DC.dataConSourceArity con &&
+             all (isJust . getTyVar_maybe) fields)
+strictUnaryHelperCase _ _ _ = False
+
 {- Note [The TERMINATING pragma in the closure certifier]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 For an owner with {-# TERMINATING f #-}, compileIndexedCore drops its two
@@ -1969,8 +2021,9 @@ compileIndexedCore allow_ordinary bindings resolveTable mb_case_names mb_expecte
                         descendCase allow_rc known_alts pats proofs emptyAliasEnv leaf_vars scrut scrut_e bndr alts
                   _ | allow_rc, is_prenex, isNothing mb_pack
                     , any (\(_, pat) -> case pat of { IndexedConstructor{} -> True; _ -> False }) pats
-                    , Just rc <- indexedResultCase (isPatErrorExpr bindings) (unwrapLocalCallbackLets expr)
-                    -> pure [(pats, proofs, Right rc)]
+                    , let leaf = unwrapLocalCallbackLets expr
+                    , Just rc <- indexedResultCase (isPatErrorExpr bindings) leaf
+                    -> pure [(pats, proofs, Right (leaf, rc))]
                   Core.Case{}
                     | isJust mb_expected -> pure [(pats, proofs, Left (unwrapLocalCallbackLets expr))]
                     | otherwise          -> MaybeT (pure Nothing)
@@ -2431,8 +2484,27 @@ compileIndexedCore allow_ordinary bindings resolveTable mb_case_names mb_expecte
                 res_kind = specialize inst_out_ty
                 val_env       = val_env0 ++ [(p, t) | (p, t) <- param_lhs_env, isNothing (lookup p val_env0)]
                 row_proofs    = proofs ++ map fst co_env
+                match_exp exp_br = do
+                  m_sub <- tcMatchTys (coAxBranchLHS exp_br) lhs_tys
+                  pure (substTyUnchecked m_sub (coAxBranchRHS exp_br))
+                mb_exp_rhs = case mb_expected of
+                  Just (_, exp_brs) -> (mb_hint_br >>= match_exp) <|> asum (map match_exp exp_brs)
+                  Nothing -> Nothing
+                compileLeaf leaf_expr = do
+                  (b_self, b_tabs, b_fn) <- compileExpr True row_pats param_lhs_env bindings val_env co_env specialize row_proofs mb_exp_rhs False leaf_expr
+                  pure (b_fn, Nothing, b_self, b_tabs)
+                tryNamedHelper leaf_expr rc = do
+                  -- See Note [Inlined helper as a result case].
+                  guard (maybe False (strictUnaryHelperCase owner rc) mb_exp_rhs)
+                  case mb_mismatch of
+                    Nothing -> compileLeaf leaf_expr
+                    Just ref -> do
+                      previous <- lift (readTcRef ref)
+                      compileLeaf leaf_expr <|> do
+                        lift (writeTcRef ref previous)
+                        MaybeT (pure Nothing)
             (rhs_fn, mb_helper, used_self, used_callees) <- case leaf_or_rc of
-              Right (IndexedResultCase steps c_body) -> do
+              Right (leaf_expr, rc@(IndexedResultCase steps c_body)) -> tryNamedHelper leaf_expr rc <|> do
                 (c_name, c_ax) <- MaybeT (pure mb_cnames)
                 let all_rc_proofs = proofs ++ concat [eqs | (_, _, _, eqs) <- steps]
                     rc_eqs = unifiedProofs all_rc_proofs
@@ -2497,15 +2569,7 @@ compileIndexedCore allow_ordinary bindings resolveTable mb_case_names mb_expecte
                               , [e | (_, _, _, _, e, _, _) <- xs]
                               , [f | (_, _, _, _, _, f, _) <- xs]
                               , [g | (_, _, _, _, _, _, g) <- xs] )
-              Left leaf_expr -> do
-                let match_exp exp_br = do
-                      m_sub <- tcMatchTys (coAxBranchLHS exp_br) lhs_tys
-                      pure (substTyUnchecked m_sub (coAxBranchRHS exp_br))
-                    mb_exp_rhs = case mb_expected of
-                      Just (_, exp_brs) -> (mb_hint_br >>= match_exp) <|> asum (map match_exp exp_brs)
-                      Nothing -> Nothing
-                (b_self, b_tabs, b_fn) <- compileExpr True row_pats param_lhs_env bindings val_env co_env specialize row_proofs mb_exp_rhs False leaf_expr
-                pure (b_fn, Nothing, b_self, b_tabs)
+              Left leaf_expr -> compileLeaf leaf_expr
             let vars = tyCoVarsOfTypesWellScoped lhs_tys
                 (tvs, cvs) = partition isTyVar vars
                 eq = IndexedEquation tvs cvs lhs_tys rhs_fn

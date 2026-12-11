@@ -950,6 +950,11 @@ test('NativeExistentialCallCase',
       extra_files(['NativeExistentialCallCase.sh', 'NativeExistentialCallCase.hs',
                    'NativeExistentialCallCaseProv.hs', 'NativeExistentialCallCaseReject.hs'])],
      run_command, ['bash NativeExistentialCallCase.sh "{compiler}" "{libdir}"'])
+test('NativeInlinedResultCase',
+     [only_ways(['normal']),
+      extra_files(['NativeInlinedResultCase.sh', 'NativeInlinedResultCase.hs',
+                   'NativeInlinedResultCaseProv.hs', 'NativeInlinedResultCaseReject.hs'])],
+     run_command, ['bash NativeInlinedResultCase.sh "{compiler}" "{libdir}"'])
 test('NativeLetIndexedCaseRun',
      normal,
      compile_and_run, ['-O0 -dcore-lint -dstg-lint'])
