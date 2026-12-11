@@ -402,6 +402,24 @@ The `source contract`_ specifies the admitted conditionals, finite cases,
 nonrecursive bindings, and applications of an explicit lambda. The
 restriction applies even when the function ignores its argument.
 
+The prototype has a narrow runtime rule for ordinary callers. In a module
+with ``LogicalTypes`` and without ``Logical``, a direct unary call to a
+named function can evaluate a retained ``Bool`` argument before calling
+it. This admits an observation such as ``Map.null m`` without validating
+its container. The call stays lazy until demanded. An erased position has
+no runtime argument to evaluate.
+
+A programmatic library function can also validate a whole closed
+container by matching its representation and rebuilding it. The checked
+list and container validators pass the resulting value to a logical
+continuation. The continuation can use it in a type. The interface
+supplies the finite-value premise for that value. It supplies no nominal
+equality to the caller's original operand. The ``Int`` and ``Word`` field
+rules check the actual worker layout, including an unpacked scalar
+through a nullary newtype. They do not imply any ordering, balance, or
+size invariant and do not admit nested nonuniform recursion. See the
+`checked container validators`_ and their `source-hidden tests`_.
+
 The mode qualifies the *argument*. The body of a function taking a logical
 argument may diverge. For a retained logical binder the callee can inspect
 the supplied value. For a specified erased logical binder the caller writes
@@ -942,3 +960,6 @@ References
 .. _separately compiled client: ../../../testsuite/tests/ghc-api/nat_induction/TreeProofClient.hs
 .. _singleton encoding: https://repository.brynmawr.edu/compsci_pubs/10/
 .. _totality checker: ../../../compiler/GHC/Tc/Gen/Totality.hs
+
+.. _checked container validators: ../../../testsuite/tests/dependent/should_run/LogicalContainerValidators.hs
+.. _source-hidden tests: ../../../testsuite/tests/dependent/should_run/LogicalContainers.sh

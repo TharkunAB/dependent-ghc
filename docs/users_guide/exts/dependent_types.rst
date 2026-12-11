@@ -37,6 +37,26 @@ Dependent types
     the interface. Add :extension:`DependentTypes` to write a ``foreach``
     binder with a logical argument.
 
+    In a programmatic module with :extension:`LogicalTypes`, a direct
+    unary call to a named function such as ``report :: Bool %L -> Maybe Bool``
+    can evaluate an ordinary Boolean argument. For example,
+    ``report (Map.null m)`` evaluates ``Map.null m`` when the call is
+    demanded. This evaluates the observation of the map. The contents of
+    the map retain their usual laziness. The entire call stays lazy when
+    unused. Erased arguments and modules using :extension:`Logical` require
+    static evidence of finiteness.
+
+    A logical argument of a closed container type requires a finite value
+    in every field. This includes nested keys, elements, and subtrees in
+    ``Map Bool [Bool]``, ``Set [Bool]``, ``IntMap [Bool]``, and ``IntSet``.
+    A programmatic traversal can check every field and pass the rebuilt
+    value to a logical continuation. A continuation can use that value in
+    an erased index. That index identifies the delivered value. Nominal
+    equality to the original input needs separate evidence. A strict
+    container API or an arbitrary ``NFData`` instance supplies a runtime
+    operation. The logical boundary still requires a checked finite value. See
+    :ref:`logical-container-arguments` for an example.
+
 .. extension:: LogicalData
     :shortdesc: Check the formation of logical datatypes.
     :implies: :extension:`LogicalTypes`
@@ -227,6 +247,34 @@ An ordinary ``Haskell2010`` or ``GHC2024`` module can import and call dependent
 functions without enabling :extension:`DependentTypes`. GHCi loads dependent
 modules as interpreted source or bytecode and preserves local declarations
 across commands.
+
+.. _logical-container-arguments:
+
+Validating logical container arguments
+--------------------------------------
+
+Use a programmatic function to check a value that may contain unevaluated
+components. For example, with :extension:`LogicalTypes` enabled and
+``L`` imported from ``GHC.TerminationMode``, check a list before passing
+it to a logical continuation::
+
+    validateBits :: [Bool] -> ([Bool] %L -> Bool) -> Bool
+    validateBits input done = case input of
+      [] -> done []
+      bit : rest -> case bit of
+        False -> validateBits rest (\bits -> done ((:) False bits))
+        True  -> validateBits rest (\bits -> done ((:) True bits))
+
+This traversal enters the continuation only after it has matched every
+list constructor and every Boolean. An exception in a list element
+prevents entry even if the continuation uses the list only in a type.
+A container traversal can use the same function for a list-valued key or
+payload. Match the actual container constructors and rebuild each node
+from the checked fields. Rebuilding keeps the stored sizes, keys and
+payloads. The container library remains responsible for ordering and
+balance. The logical domain check accepts supported machine scalar fields
+and their unpacked representations. It covers regular recursive data.
+``Seq [Bool]`` uses a nonuniform finger tree and remains outside this domain.
 
 Quantifiers, telescopes, and visibility
 ---------------------------------------
