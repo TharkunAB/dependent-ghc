@@ -1847,7 +1847,7 @@ tcLexicalExistsLet original (L bind_loc (HsValBinds ann (XValBindsLR (HsVBG grou
         case con_like of
           RealDataCon con
             | let tc = dataConTyCon con
-            , isBoxedDataTyCon tc
+            , isBoxedDataTyCon tc || (isNewTyCon tc && isLiftedTypeKind (tyConResKind tc))
             , isJust (tyConSingleDataCon_maybe tc)
             , isVanillaDataCon con
             , null (dataConStupidTheta con)
@@ -1912,9 +1912,12 @@ Id as its Core case binder
 the usage environment before leaving the opening.
 
 Restrict this entry to an unsigned singleton nonrecursive binding with
-an unguarded RHS. A lazy pattern is a boxed tuple or a single vanilla
-constructor. Check the fields of prefix, infix, and record patterns in the
-same way. Each field can be a variable, wildcard, or smaller product pattern.
+an unguarded RHS. A lazy pattern is a boxed tuple, a single vanilla
+boxed data constructor, or a vanilla lifted newtype constructor. A lifted
+newtype adds no match of its own. Preserve the source pattern so the ordinary
+desugarer handles its representation and demand.
+Check the fields of prefix, infix, and record patterns in the same way.
+Each field can be a variable, wildcard, or smaller product pattern.
 Check each constructor for the absence of local evidence.
 Open a qualified pair
 only when the pattern selects its payload. The Given scopes over this

@@ -815,9 +815,10 @@ decisions. Entry E3 there (syntactic unification) also has status Partial.
   - substitution of `let`-bound variables in the type of a `let` expression;
   - the `@Pack` form with `(/\#)`;
 - **Local product patterns:** A singleton nonrecursive `let` can open a
-  package using a boxed tuple or a vanilla product constructor. Prefix,
-  infix, and record patterns can contain smaller product patterns. The
-  original pattern determines demand. The witness stays within the `let`
+  package using a boxed tuple, a vanilla boxed product, or a vanilla lifted
+  newtype constructor. Prefix, infix, and record patterns can contain
+  smaller product patterns. The original pattern determines demand. The
+  witness stays within the `let`
   (`NativeExistsLazyProductLet`).
 - **Supported retained result indices:** A later type variable can appear
   under a type constructor, for example
