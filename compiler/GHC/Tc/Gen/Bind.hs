@@ -61,7 +61,7 @@ import GHC.Core.Class   ( Class )
 import GHC.Core.Coercion( hasCoercionHole, mkSymCo )
 import GHC.Core.Type (anyFreeVarsOfType, mkStrLitTy, mkCastTy, coreFullView, isFamFreeTy)
 import GHC.Core.TyCon ( tyConName )
-import GHC.Core.TyCo.Rep (Type(ExistsTy, TyConApp))
+import GHC.Core.TyCo.Rep (Type(DepFunTy, ExistsTy, TyConApp))
 import GHC.Core.TyCo.Ppr( pprTyVars )
 import GHC.Core.TyCo.Tidy( tidyOpenTypeX )
 
@@ -704,7 +704,7 @@ tcPolyNoGen top_lvl rec_tc prag_fn tc_sig_fn bind_list
   = do { (binds', mono_infos) <- tcMonoBinds rec_tc tc_sig_fn
                                              (LetGblBndr prag_fn)
                                              bind_list
-       ; checkInferredRetainedTypes local_value mono_infos
+       ; checkInferredRetainedTypes local_value (pure False) mono_infos
        ; mono_ids' <- mapM tc_mono_info mono_infos
        ; return (binds', mono_ids') }
   where
@@ -913,7 +913,7 @@ tcPolyInfer top_lvl rec_tc prag_fn tc_sig_fn bind_list
              <- pushLevelAndCaptureConstraints  $
                 tcMonoBinds rec_tc tc_sig_fn LetLclBndr bind_list
 
-       ; checkInferredRetainedTypes (const False) mono_infos
+       ; checkInferredRetainedTypes (const False) imported_retained_alias mono_infos
        ; apply_mr <- checkMonomorphismRestriction mono_infos bind_list
 
        -- AbsBinds which are PatBinds can't be linear.
@@ -957,6 +957,28 @@ tcPolyInfer top_lvl rec_tc prag_fn tc_sig_fn bind_list
        ; return ([abs_bind], scaled_poly_ids) }
          -- poly_ids are guaranteed zonked by mkExport
   where
+    -- See Note [Inference of retained types].
+    imported_retained_alias
+      | NonRecursive <- rec_tc
+      , [L _ FunBind { fun_matches = MG { mg_alts = L _ [L _ Match
+            { m_pats = L _ []
+            , m_grhss = GRHSs _ (L _ (GRHS _ [] rhs) :| []) (L _ EmptyLocalBinds{}) }] } }] <- bind_list
+      , HsVar _ loc <- unLoc (stripParensLHsExpr rhs)
+      , let target = unLocWithUserRdr loc
+      , Just target_module <- nameModule_maybe target
+      = do { env <- getGblEnv
+           ; if target_module == tcg_mod env
+             then pure False
+             else do { mb_id <- tcLookupIdMaybe target
+                     ; pure $ case mb_id of
+                         Just ident
+                           | let ty = idType ident
+                           , noFreeVarsOfType ty
+                           , (_, [], rho) <- tcSplitSigmaTy ty
+                           , DepFunTy DepFunVisible _ _ <- coreFullView rho -> True
+                         _ -> False } }
+      | otherwise = pure False
+
     manyIfPat (L _ (PatBind{pat_lhs=(L _ (VarPat{}))}))
       = return ()
     manyIfPat (L _ (PatBind {pat_ext=XPatBindTc {patBindMult=mult}}))
@@ -1486,8 +1508,8 @@ data MonoBindInfo = MBI { mbi_poly_name :: Name
 
 -- | Check inferred retained types before ordinary binding inference.
 -- See Note [Inference of retained types].
-checkInferredRetainedTypes :: (TcType -> Bool) -> [MonoBindInfo] -> TcM ()
-checkInferredRetainedTypes local_value infos
+checkInferredRetainedTypes :: (TcType -> Bool) -> TcM Bool -> [MonoBindInfo] -> TcM ()
+checkInferredRetainedTypes local_value check_alias infos
   | all has_complete_sig infos = return ()
   | otherwise = do
       enabled <- xoptM LangExt.DependentTypes
@@ -1506,9 +1528,15 @@ checkInferredRetainedTypes local_value infos
                    else pure raw_ty
            ; when (hasNativeDependentExpr (Type ty) && not (closed_package ty)
                    && not (package_result ty)) $
-               if local_value ty && isNothing (mbi_sig info) && scoped_type ty
-               then checkValidType (InfSigCtxt name) ty
-               else failWithTc $ TcRnRetainedQuantificationError (RetainedInference ty) }
+               case mbi_sig info of
+                 Nothing
+                   | local_value ty && scoped_type ty -> checkValidType (InfSigCtxt name) ty
+                   | otherwise -> do { is_alias <- check_alias
+                                     ; unless is_alias $ require_signature ty }
+                 Just _ -> require_signature ty }
+      where
+        require_signature ty =
+          failWithTc $ TcRnRetainedQuantificationError (RetainedInference ty)
 
     closed_package ty
       | ExistsTy _ binder body <- coreFullView ty
@@ -1542,9 +1570,12 @@ checkInferredRetainedTypes local_value infos
 {- Note [Inference of retained types]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 An unsigned binding can infer a retained type without assigning a metavariable.
-For example, alias = keep copies the type of a retained function directly into
-an InferResult. The ordinary metavariable escape checks do not reject it.
-Ordinary generalisation does not support retained types.
+For example, alias = keep can copy the type of a retained function directly
+into an InferResult. The ordinary metavariable escape checks do not reject it.
+Allow a variable RHS that names an imported function with a closed,
+context-free retained telescope. The target's checked type supplies the
+retained binders. Infer the alias's type variables in the usual way and
+validate the inferred type before exporting it.
 
 Check inferred binder types after tcMonoBinds, before ordinary inference.
 Zonk first to expose native syntax behind filled metavariables. Check NoGen

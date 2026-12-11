@@ -25,6 +25,9 @@ forwardEx5 b y = ex5 b y
 forwardIdDep :: foreach (b :: Type) -> foreach (y :: b) -> b
 forwardIdDep b y = idDep b y
 
+-- Infer the binders from the imported function's checked type.
+retainedAlias = idDep
+
 checkR04 :: Int
 checkR04 =
   let idFn :: Term (TArr TUnit TUnit)
@@ -108,7 +111,7 @@ main = do
       e3 = ex5 (type Int) 7
       e4 = ex5Annot Int 19
       e5 = ex5Maybe Char 'm'
-      d1 = idDep Nat (Succ Zero)
+      d1 = retainedAlias Nat (Succ Zero)
       it1 = implType @Int 12
       fw1 = forwardEx5 Bool True
       fw2 = forwardIdDep Nat Zero
