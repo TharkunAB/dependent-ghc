@@ -401,6 +401,14 @@ already available. Then walk back from the requested functions to collect
 their prerequisites. Keep the original SCCs for typechecking. The typed
 producer checks the callee's identity and the decrease of each self call.
 
+A constructor result can follow a local let. For example, the result of
+@build l r = let out = index l r in Both out (inner out)@ has the same
+constructor head as the direct expression. Look through eligible let
+bindings when finding that head so both forms get an early table name.
+This only schedules the binding. The Core checker checks the bindings
+and the constructor fields before it emits an equation. In particular,
+it follows a lifted, non-recursive let at each use of the bound variable.
+
 Exclude bindings that contain an expression hole. A binding with a hole
 cannot certify a source table, and leaving it in its value binding group
 keeps peer signatures in scope at the hole.
@@ -813,6 +821,7 @@ localSourceTableBinders tycl_decls binds sigs = do
           ExplicitList{} -> True
           HsApp _ f _ -> expr_builds_con f
           HsAppType _ f _ -> expr_builds_con f
+          HsLet _ (L _ locals) body | eligible_local_binds locals -> expr_builds_con body
           OpApp _ _ (L _ (HsVar _ (L _ rdr))) _ -> isRdrDataCon rdr
           _ -> False
     row_builds_con _ = False

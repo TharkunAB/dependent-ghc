@@ -987,6 +987,11 @@ test('UnShUnKleisliEarlyTable',
      [only_ways(['normal']),
       extra_files(['UnShUnKleisliEarlyTableLib.hs', 'UnShUnKleisliEarlyTable.hs'])],
      multimod_compile, ['UnShUnKleisliEarlyTable', '-v0 -dcore-lint'])
+test('PairBuilderLet', [only_ways(['normal']), extra_files(['PairBuilderLetLib.hs'])],
+     multimod_compile, ['PairBuilderLet', '-v0 -O0 -dcore-lint -dstg-lint'])
+test('PairBuilderLetO2',
+     [only_ways(['normal']), extra_files(['PairBuilderLetLib.hs', 'PairBuilderLet.hs'])],
+     multimod_compile, ['PairBuilderLet', '-v0 -O2 -dcore-lint -dstg-lint'])
 test('NonRecGuardSourceTable',
      [only_ways(['normal']),
       extra_files(['NonRecGuardSourceTableLib.hs', 'NonRecGuardSourceTable.hs'])],
