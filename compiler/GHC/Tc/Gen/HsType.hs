@@ -200,7 +200,7 @@ import GHC.Types.Literal.Floating (LitFloatingType(..), litFloatingToHostDouble,
 import GHC.Platform (platformInIntRange)
 import GHC.Float (castDoubleToWord64, castFloatToWord32)
 import GHC.Types.Id ( idDetails, idName, isClassOpId_maybe, isRecordSelector, isWithheldBodyId, mkLocalId, mkSysLocalM, setInlinePragma, sourceTableId_maybe, sourceTableKeepsExecutable )
-import GHC.Types.Id.Info ( IdDetails(SourceTableId, WithheldBodyId) )
+import GHC.Types.Id.Info ( IdDetails(SourceTableId, CheckedClosureSourceTableId, WithheldBodyId) )
 import GHC.Types.InlinePragma ( InlineSpec(NoInline), neverInlinePragma, setInlinePragmaSpec )
 import GHC.Types.Name.Env
 import GHC.Types.Name.Reader
@@ -4923,7 +4923,17 @@ tcTermAppInType mode rn_ty exp_kind
                | isInternalName (idName head_id)
                , SourceTableId owner family _ <- idDetails fun
                , owner == idName head_id ->
-                   checkLocalTable family opaque
+                   checkLocalTable family (mkTyConTy family) opaque
+               | isInternalName (idName head_id)
+               , CheckedClosureSourceTableId owner family [captured] <- idDetails fun
+               , owner == idName head_id -> do
+                   level <- getThLevel
+                   found <- tcLookupLcl_maybe captured
+                   case (level, found) of
+                     (Comp, Just ATcId { tct_id = index })
+                       | idName index == captured, varTermMode index == LogicalMode ->
+                           checkLocalTable family (mkTyConApp family [TermVarTy index]) opaque
+                     _ -> opaque
              _ -> opaque
       | L _ (HsTyVar _ NotPromoted (L loc (WithUserRdr rdr name))) <- hs_fun_ty
       = do env <- getGblEnv
@@ -4950,10 +4960,10 @@ tcTermAppInType mode rn_ty exp_kind
       | otherwise = tc_app_ty_generic mode rn_ty exp_kind
 
     -- See Note [Closed local functions in types] in GHC.Tc.Gen.Bind.
-    checkLocalTable family opaque = do
+    checkLocalTable family head_ty opaque = do
       mb_result <- tryTcDiscardingErrs (pure Nothing) $ do
         (app, _) <- solveEqualities "checkLocalTable" $
-          tcInferTyApps mode hs_fun_ty (mkTyConTy family) hs_args
+          tcInferTyApps mode hs_fun_ty head_ty hs_args
         checked <- zonkTcTypeIfNeeded app
         fam_envs <- tcGetFamInstEnvs
         limit <- reductionDepth <$> getDynFlags

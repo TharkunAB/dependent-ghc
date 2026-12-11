@@ -1,6 +1,7 @@
-{-# LANGUAGE DataKinds, DependentTypes, GADTs, ScopedTypeVariables #-}
+{-# LANGUAGE DataKinds, DependentTypes, GADTs, LogicalTypes, ScopedTypeVariables #-}
 module LargeElimLocalsTerm where
 
+import Data.Proxy (Proxy(..))
 import Data.Type.Equality ((:~:)(Refl))
 
 whereTerm :: False :~: False
@@ -20,3 +21,16 @@ letTerm =
       pf :: negateBit False :~: True
       pf = Refl
   in pf
+
+-- The local table abstracts the retained index as an operand.
+data Nat = Z | S Nat
+
+whereCapture :: foreach (n %L :: Nat) -> Proxy (S n)
+whereCapture n = case step of Refl -> Proxy
+  where
+    outputLength :: Bool -> Nat
+    outputLength False = n
+    outputLength True = S n
+
+    step :: outputLength True :~: S n
+    step = Refl

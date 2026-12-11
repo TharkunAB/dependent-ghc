@@ -4,7 +4,7 @@
 --
 -- See Note [Certifying source equations from Core].
 module GHC.Tc.Gen.SourceTable
-  ( recordSourceUses, recordUnfoldedSourceUses, sourceTableTyCons, certifyClosedLocalSourceTable, sourceCaseTables, uninterpEquationTables
+  ( recordSourceUses, recordUnfoldedSourceUses, sourceTableTyCons, certifyLocalSourceTable, sourceCaseTables, uninterpEquationTables
   , clearCheckedSourceUseCache
   , CaseTableScope(..), caseTablesFromCore
   , sourceMapperType, sourceMapperTable, sourceCharacterTables, sourceRetainedWitnessTables
@@ -7703,20 +7703,20 @@ eliminations].
 readEmbSpec :: HsBind GhcTc -> Maybe EmbSpec
 readEmbSpec binding = sourceMatches binding >>= readEmbMatches
 
--- | Certify the clauses of a closed lexical binding.
+-- | Certify a lexical binding, with an explicit parameter for its capture.
 -- See Note [Closed local functions in types] in GHC.Tc.Gen.Bind.
-certifyClosedLocalSourceTable :: LHsBind GhcTc -> TcM (Maybe (Id, TyCon))
-certifyClosedLocalSourceTable located@(L _ binding)
+certifyLocalSourceTable :: Maybe Id -> LHsBind GhcTc -> TcM (Maybe (Id, TyCon))
+certifyLocalSourceTable capture located@(L _ binding)
   | Just matches@(fun, _, [], evs, _) <- checkedSourceMatches False binding
   , noFreeVarsOfType (varType fun)
   , not (hasPendingTypedSplice binding || hasExprHole binding)
   = do env <- getGblEnv
-       case readEmbMatches matches of
-         Just emb -> do
+       case (capture, readEmbMatches matches) of
+         (Nothing, Just emb) -> do
            fam_envs <- tcGetFamInstEnvs
            certifyEmbSpec fam_envs False False env (const (pure Nothing)) [] emb
-         Nothing
-           | isJust (splitCoreSignature (varType fun)) -> do
+         _ | Just (tele, _, _) <- splitCoreSignature (varType fun)
+           , isNothing capture || null tele -> do
                clean <- allM emptyEvidence evs
                if not clean then pure Nothing else do
                  dflags <- getDynFlags
@@ -7729,11 +7729,24 @@ certifyClosedLocalSourceTable located@(L _ binding)
                        { ccs_check_kind_public = False, ccs_allow_top_apply = True
                        , ccs_allow_tail_self = True
                        , ccs_helper = \callee -> sourceTableOccurrence env callee >>= sourceTableId_maybe }
-                     compile rhs = compileCoreEquations spec fun (safeSimpleOptExpr (initSimpleOpts dflags) rhs)
-                                   >>= checkNominalCoreShapeWithOpts False True False
-                 case mb_rhs >>= compile of
-                   Just cct -> do
-                     published <- publishCompiledWithGuard fun cct
+                     compile (owner, rhs) = (owner,) <$> (
+                       compileCoreEquations spec owner (safeSimpleOptExpr (initSimpleOpts dflags) rhs)
+                       >>= checkNominalCoreShapeWithOpts False True False)
+                 worker <- case (capture, mb_rhs) of
+                   (Nothing, _) -> pure ((fun,) <$> mb_rhs)
+                   (Just index, Just rhs)
+                     | let free = exprsFreeVars [rhs]
+                     , index `elemVarSet` free, not (fun `elemVarSet` free) -> do
+                         argument_name <- newSysName (mkVarOcc "$local_index")
+                         let argument = mkLocalId argument_name ManyTy (varType index)
+                             scope = mkInScopeSet (extendVarSet free argument)
+                             subst = CoreSubst.mkOpenSubst scope [(index, Core.Var argument)]
+                             abstracted = Core.Lam argument (CoreSubst.substExpr subst rhs)
+                         pure (Just (setIdType fun (exprType abstracted), abstracted))
+                   _ -> pure Nothing
+                 case worker >>= compile of
+                   Just (owner, cct) -> do
+                     published <- publishCompiledWithGuard owner cct
                      pure $ do
                        (table, []) <- published
                        pure (fun, table)
