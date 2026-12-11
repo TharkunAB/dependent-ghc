@@ -56,7 +56,7 @@ import GHC.Tc.Gen.Totality
   )
 
 import GHC.Core.Type
-import GHC.Core.Termination (checkLogicalDefinitionBinds, isFiniteLogicalArgument)
+import GHC.Core.Termination (checkLogicalDefinitionBindsWithBreakpoints, isFiniteLogicalArgument)
 import GHC.Core.TyCo.Compare( eqType )
 import GHC.Core.TyCon       ( tyConDataCons )
 import GHC.Core
@@ -432,7 +432,7 @@ checkLogicalModuleBinds hsc env binds = do
         Just group -> collectHsValBinders CollNoDictBinders (hs_valds group)
         Nothing    -> pprPanic "Missing renamed declarations in a logical module" (ppr mod)
       selected = mkNameSet (filter (not . (`elemNameSet` programmatic)) definitions)
-      checked = checkLogicalDefinitionBinds selected
+      checked = checkLogicalDefinitionBindsWithBreakpoints (breakpointsAllowed (hsc_dflags hsc)) selected
                     (trusted_tcs `unionNameSet` programmatic) has_rule binds
       checked_names = mkNameSet
         (map idName (nonDetEltsUniqSet checked) ++
