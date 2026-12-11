@@ -12,3 +12,8 @@ class HasType a where
 instance forall a. HasType (Box a) where
   result Empty = Bool
   result (Full _) = Proxy a
+
+data Wrapped a = Wrap a
+
+instance forall a. Show a => HasType (Wrapped a) where
+  result (Wrap _) = Proxy a

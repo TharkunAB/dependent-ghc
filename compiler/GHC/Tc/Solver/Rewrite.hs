@@ -62,7 +62,7 @@ import GHC.Tc.Zonk.TcType (zonkId)
 import GHC.Tc.Gen.OpenTypeEval (tryTypeEvalPlugin)
 import GHC.Tc.Gen.SourceTable
   ( SourceMethodPlan(..), isSourceFilterGuard, lookupSourceSubDFunTreeForSuper
-  , recordSourceDFunUses, recordSourceMethodUse, sourceTableFamilyAppUse )
+  , recordSourceDFunUses, recordSourceMethodPlan, sourceTableFamilyAppUse )
 import GHC.Utils.Outputable
 import GHC.Utils.Panic
 import GHC.Tc.Solver.Monad as TcS
@@ -1175,7 +1175,7 @@ rewrite_one ty@ClassAppTy{}
                                 Just (expected_tree, extra_rule_ids)
                                   | let fam_ty = mkTyConApp (smp_table plan) (smp_prefix plan ++ [op'])
                                   , Just co_method <- proveClassAppMethod lhs_ty fam_ty -> do
-                                      liftTcS (wrapTcS (mapM_ (\(df, s, w) -> recordSourceMethodUse df s w) (smp_uses plan)))
+                                      liftTcS (wrapTcS (recordSourceMethodPlan plan))
                                       liftTcS (wrapTcS (recordSourceDFunUses extra_rule_ids))
                                       liftTcS (emitDelayedErrorTcS (DE_SourceMethod dict_l expected_tree (idName sel) (re_loc env)))
                                       Reduction fam_co fam_nf <- bumpReductionDepthRM lhs_ty (rewrite_one fam_ty)

@@ -33,7 +33,7 @@ module GHC.Tc.Gen.SourceTable
   , lookupSourceSubDFunTreeForSuper
   , lookupSourceGroundDFun, lookupSourceCheckedMapMethod, publishListFoldMethods, publishListFoldMethodsWith
   , keepCheckedMapWorkers, publishCheckedMapMethods, publishCheckedMapMethodsWith, addSourceMethods, certifyLocalInstanceMethods, sourceRuleOwnersAt
-  , recordSourceMethodUse, recordSourceDFunUses, recordSourceLiteralUse, sourceLiteralWorkers
+  , recordSourceMethodUse, recordSourceMethodPlan, recordSourceDFunUses, recordSourceLiteralUse, sourceLiteralWorkers
   , isBootModuleReady, lookupBootModuleIdMaybe, currentImportedId, canHaveImportedSourceTable, isEligibleSourceDFun, isSourceFilterGuard
   , OptionalSourceUses, optionalSourceUses, registerOptionalSourceUses
   , commitOptionalSourceUses, checkOptionalSourceUses, checkSourceMethodUses
@@ -78,6 +78,7 @@ import GHC.Core.Multiplicity (scaledThing)
 import GHC.Core.OpenWhnf (appliedKind, boxedFloatingLiteralType, dataConSourceTelescope, openDataConFieldTypes, openExprEqM)
 import GHC.Core.Predicate
   (classMethodInstTy, classOpPredicateArgs, classOpSelectorArgs, getClassPredTys_maybe,
+   isCTupleClass, isEqualityClass,
    getEqPredTys, isPredTy, isUnaryClass, mkClassPred, scopedSort)
 import GHC.Core.Reduction (reductionCoercion, reductionReducedType)
 import GHC.Core.RoughMap (RoughMatchTc(RM_KnownTc))
@@ -2447,6 +2448,16 @@ data SourceMethodPlan = SourceMethodPlan
   , smp_prefix     :: [Type]
   }
 
+-- | Record the methods and additional dictionary functions used by a plan.
+recordSourceMethodPlan :: SourceMethodPlan -> TcM ()
+recordSourceMethodPlan plan = do
+  forM_ (smp_uses plan) $ \(dfun, selector, target) -> recordSourceMethodUse dfun selector target
+  let recorded = mkNameSet [idName dfun | (dfun, _, _) <- smp_uses plan]
+      ExpectedSourceDFun _ context = smp_expected plan
+      additional (ExpectedSourceDFun dfun subs) =
+        [dfun | not (idName dfun `elemNameSet` recorded)] ++ concatMap additional subs
+  recordSourceDFunUses (concatMap additional context)
+
 -- | Canonical method selector for a constraint in a certified constrained
 -- instance: the same method for the same class, or the unique method of a
 -- single-method class.
@@ -2487,25 +2498,42 @@ lookupSourceClassMethod = resolve_method 16
                             Just worker
                               | Just table <- sourceTableId_maybe worker -> do
                                   let sub_preds = map (substTyWith dfun_tvs inst_ty_args) dfun_theta
-                                  mb_subs <- sequence <$> forM sub_preds (\sub_pred ->
-                                    case getClassPredTys_maybe sub_pred of
-                                      Just (sub_cls, sub_args)
-                                        | Just sub_sel <- canonicalSubMethod cls selector sub_cls ->
-                                            resolve_method (depth - 1) sub_sel sub_args
-                                      _ -> pure Nothing)
-                                  pure $ do
-                                    sub_plans <- mb_subs
-                                    let cb_tys = [ mkTyConApp (smp_table sp) (smp_prefix sp) | sp <- sub_plans ]
-                                        prefix = inst_ty_args ++ cb_tys
-                                    guard (tyConArity table > length prefix)
-                                    guard (piResultTys (tyConKind table) prefix `eqType` classMethodInstTy selector pred_args)
-                                    pure SourceMethodPlan
-                                      { smp_expected   = ExpectedSourceDFun dfun (map smp_expected sub_plans)
-                                      , smp_predicate  = predicate
-                                      , smp_predicates = predicate : concatMap smp_predicates sub_plans
-                                      , smp_uses       = (dfun, selector, worker) : concatMap smp_uses sub_plans
-                                      , smp_table      = table
-                                      , smp_prefix     = prefix }
+                                      method_ty = classMethodInstTy selector pred_args
+                                      matches prefix = tyConArity table > length prefix
+                                        && piResultTys (tyConKind table) prefix `eqType` method_ty
+                                      plan expected preds uses prefix = SourceMethodPlan
+                                        { smp_expected   = ExpectedSourceDFun dfun expected
+                                        , smp_predicate  = predicate
+                                        , smp_predicates = predicate : preds
+                                        , smp_uses       = (dfun, selector, worker) : uses
+                                        , smp_table      = table
+                                        , smp_prefix     = prefix }
+                                      (_, _, result) = splitPiTys method_ty
+                                  -- See Note [Type-valued instance methods].
+                                  if not (null sub_preds) && matches inst_ty_args && tcIsLiftedTypeKind result
+                                    then do
+                                      subs <- sequence <$> forM sub_preds (\pred_ty ->
+                                        case getClassPredTys_maybe pred_ty of
+                                          Just (sub_cls, sub_args) -> resolveSourceDFun (depth - 1) sub_cls sub_args
+                                          Nothing -> pure Nothing)
+                                      pure $ do
+                                        resolved <- subs
+                                        preds <- concat <$> traverse resolvedSourcePredicates resolved
+                                        pure (plan (map toExpectedSourceDFun resolved) preds [] inst_ty_args)
+                                    else do
+                                      mb_subs <- sequence <$> forM sub_preds (\sub_pred ->
+                                        case getClassPredTys_maybe sub_pred of
+                                          Just (sub_cls, sub_args)
+                                            | Just sub_sel <- canonicalSubMethod cls selector sub_cls ->
+                                                resolve_method (depth - 1) sub_sel sub_args
+                                          _ -> pure Nothing)
+                                      pure $ do
+                                        sub_plans <- mb_subs
+                                        let cb_tys = [ mkTyConApp (smp_table sp) (smp_prefix sp) | sp <- sub_plans ]
+                                            prefix = inst_ty_args ++ cb_tys
+                                        guard (matches prefix)
+                                        pure (plan (map smp_expected sub_plans) (concatMap smp_predicates sub_plans)
+                                                   (concatMap smp_uses sub_plans) prefix)
                             _ -> pure Nothing
                     _ -> pure Nothing
             _ -> pure Nothing
@@ -2530,6 +2558,14 @@ eqExpectedSourceDFun (ExpectedSourceDFun d1 as1) (ExpectedSourceDFun d2 as2)
 collectResolvedDFuns :: ResolvedSourceDFun -> [Id]
 collectResolvedDFuns (ResolvedSourceDFun dfun _ args)
   = dfun : concatMap collectResolvedDFuns args
+
+-- | Collect the instantiated predicates of a resolved dictionary tree.
+resolvedSourcePredicates :: ResolvedSourceDFun -> Maybe [PredType]
+resolvedSourcePredicates (ResolvedSourceDFun dfun inst_args subs) = do
+  (tvs, _, cls, args) <- splitSourceDFunTy (varType dfun)
+  guard (equalLength tvs inst_args)
+  rest <- concat <$> traverse resolvedSourcePredicates subs
+  pure (mkClassPred cls (substTyWith tvs inst_args <$> args) : rest)
 
 -- | Recursively resolve a ground class predicate to its 'ResolvedSourceDFun'.
 resolveSourceDFun :: Int -> Class -> [Type] -> TcM (Maybe ResolvedSourceDFun)
@@ -8368,10 +8404,10 @@ checkedSourceMatches :: Bool -> HsBind GhcTc -> Maybe SourceMatches
 checkedSourceMatches nested binding = do
     (fun, mono, body_tvs, MG { mg_ext = MatchGroupTc { mg_origin = FromSource }, mg_alts = L _ matches }, evidence) <-
       case binding of
-        XHsBindsLR (AbsBinds { abs_tvs = outer_tvs, abs_ev_vars = [], abs_ev_binds = evs
+        XHsBindsLR (AbsBinds { abs_tvs = outer_tvs, abs_ev_vars = givens, abs_ev_binds = evs
                              , abs_exports = [ABE { abe_poly = fun, abe_mono = mono, abe_wrap = WpHole }]
                              , abs_binds = body_binds, abs_sig = has_sig })
-          | nested || null outer_tvs -> do
+          | if nested then sourceEmbContext (map varType givens) else null outer_tvs && null givens -> do
               (bound, body_tvs, wrap_evs, matches) <- listToMaybe
                 [ fb | L _ b <- body_binds, Just fb@(f, _, _, _) <- [innerBind b], f == mono ]
               let tvs = outer_tvs ++ body_tvs
@@ -9385,17 +9421,30 @@ isSimpleNominalTable owner table
 {- Note [Type-valued instance methods]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 A method that returns Type needs the checked source clauses. Desugaring
-replaces a Type expression with an error term. For an instance without a
-context, 'certifyLocalInstanceMethods' reads the checked binding of the
-verified dictionary field. The outer AbsBinds supplies the instance type
-variables. The inner binding supplies the user's clauses and any method
-variables. The table keeps these variables in the method's binder order.
+replaces a Type expression with an error term. 'certifyLocalInstanceMethods'
+reads the checked binding of the verified dictionary field. The outer
+AbsBinds supplies the instance type variables. The inner binding supplies
+the user's clauses and any method variables. The table keeps these
+variables in the method's binder order.
+
+An instance context can contain ordinary classes without superclasses.
+The equation checker rejects uses of the given evidence. The table has no
+arguments for this evidence. A caller still resolves the entire ground
+dictionary tree, verifies that the solver selected that tree, and records
+the dictionary functions as dependencies.
 
 As for term-valued methods, a private external Id owns the table and the
 DFun links the selector to that Id. A use checks dictionary selection before
 applying the family. The method table cannot depend on a local source family:
 the method alias alone does not ensure that the interface publishes it.
 -}
+
+-- | Allow ordinary context dictionaries that supply no superclass evidence.
+-- See Note [Type-valued instance methods].
+sourceEmbContext :: [PredType] -> Bool
+sourceEmbContext = all $ \pred_ty -> case getClassPredTys_maybe pred_ty of
+  Just (cls, _) -> null (classSCTheta cls) && not (isEqualityClass cls || isCTupleClass cls)
+  Nothing -> False
 
 -- | Certify local instance methods. Type-valued methods use their checked
 -- source clauses. Other methods use the desugared instance bindings.
@@ -9472,8 +9521,8 @@ certifyLocalInstanceMethods env0 checked_binds pairs
                               _ -> pure Nothing
                             case mb_cct of
                               Nothing
-                                | dep_types, null dfun_theta ->
-                                    certify_emb fam_envs strict env dfun cls sel dfun_tvs pred_args meth_id
+                                | dep_types, sourceEmbContext dfun_theta ->
+                                    certify_emb fam_envs strict env dfun cls sel dfun_tvs dfun_theta pred_args meth_id
                                 | otherwise -> pure Nothing
                               Just cct -> do
                                 (target_id, mb_bind) <- if isExternalName (idName meth_id) && null dfun_theta
@@ -9525,18 +9574,24 @@ certifyLocalInstanceMethods env0 checked_binds pairs
       , InstMethId{} <- [idDetails owner]
       , Just (fun, mono, tvs, evs, matches) <- [checkedSourceMatches True b] ]
 
-    certify_emb fam_envs strict env dfun cls sel dfun_tvs pred_args meth_id =
+    certify_emb fam_envs strict env dfun cls sel dfun_tvs dfun_theta pred_args meth_id =
       case lookupNameEnv checked_methods (idName meth_id) of
         Nothing -> pure Nothing
         Just (mono, tvs, evs, matches) -> do
-          (target, bind) <- methodTableOwner dfun cls sel meth_id dfun_tvs [] pred_args
-          case readEmbMatches (target, mono, tvs, evs, matches) of
+          (target, bind) <- methodTableOwner dfun cls sel meth_id dfun_tvs dfun_theta pred_args
+          let clause_owner
+                | null dfun_theta = target
+                | otherwise = setIdType target
+                    (mkForAllTys (map (\v -> (unmatchableDataConTy, Bndr v (Invisible InferredSpec))) dfun_tvs)
+                                 (classMethodInstTy sel pred_args))
+          case readEmbMatches (clause_owner, mono, tvs, evs, matches) of
             Just emb -> do
               checked <- certifyEmbSpec fam_envs strict False env (const (pure Nothing)) [] emb
               pure $ do
                 (owner, table) <- checked
                 guard (null (unexportedLargeElimCallees env emptyNameSet table))
-                let target_id = setIdDetails owner (SourceTableId (idName owner) table NominalSourceTable)
+                let method_owner = if null dfun_theta then owner else target
+                    target_id = setIdDetails method_owner (SourceTableId (idName owner) table NominalSourceTable)
                 pure (sel, target_id, table, Just bind)
             Nothing -> pure Nothing
 

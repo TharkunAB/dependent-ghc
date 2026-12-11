@@ -129,7 +129,7 @@ import GHC.Tc.Gen.SourceTable (recordUnfoldedSourceUses, sourceTableFamilyUse, s
                               sourceCaseKindUse, sourceTableOccurrence, sourceTableReferenceUse, indexedProjectionSource, isSourceConstructorCase, monomorphicEnumCaseArity, sourceCaseVisibleArity, sourceTableOwner, sourcePairBuilderField,
                               isFinalCoreIdentity, isFinalCoreReverseWrapper, isFinalStructuralSource,
                               isLargeElimResultKind, toKindMatchableArrows,
-                              SourceMethodPlan(..), lookupSourceClassMethod, lookupSourceDFunTree, dictionarySlotsMulti,
+                              SourceMethodPlan(..), recordSourceMethodPlan, lookupSourceClassMethod, lookupSourceDFunTree, dictionarySlotsMulti,
                               lookupSourceUnaryMethod, lookupSourceBinaryMethod, sourceMapSelector, lookupSourceContainerMethod,
                               lookupSourceGroundDFun, lookupSourceCheckedMapMethod,
                               recordSourceUses, sourceTableDependencies, recordSourceDFunUses, recordSourceMethodUse, recordSourceProofAliasUse,
@@ -5621,7 +5621,7 @@ tcTermAppInType mode rn_ty exp_kind
                                                  (\(WithUserRdr _ n) -> isDataConName n)
 
     checkMethodPlan fun val_hs_args plan = do
-      mapM_ (\(df, s, w) -> recordSourceMethodUse df s w) (smp_uses plan)
+      recordSourceMethodPlan plan
       checkSourceMethodSelection mode (smp_expected plan) (smp_predicate plan) (idName fun)
       let head_ty = mkTyConApp (smp_table plan) (smp_prefix plan)
       (ty, kind) <- tcInferTyApps mode hs_fun_ty head_ty val_hs_args
