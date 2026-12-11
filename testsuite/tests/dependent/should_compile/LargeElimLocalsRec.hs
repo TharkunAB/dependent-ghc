@@ -33,3 +33,14 @@ termRecursive = proof
 
     proof :: go (S (S Z)) :~: S Z
     proof = Refl
+
+
+data Chain = End | Next Bool Chain
+
+constructorRecursive :: Next True (Next True End) :~: Next True (Next True End)
+constructorRecursive =
+  let go :: Nat -> Chain
+      go Z = End
+      go (S n) = Next True (go n)
+  in case (Refl :: go (S (S Z)) :~: Next True (Next True End)) of
+       Refl -> Refl

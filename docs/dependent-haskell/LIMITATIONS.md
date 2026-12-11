@@ -576,8 +576,9 @@ decisions. Entry E3 there (syntactic unification) also has status Partial.
     local name, or has an enclosing Given. A closed function in `let` or
     `where` can use a checked table for a call that reduces while checking
     its type. A signed function that recurses on a field can also reduce a
-    tail call if the remaining arguments select an equation and the result
-    contains no local table. A group that contains a signature depending on
+    head call or a single recursive path under promoted constructors. The
+    remaining arguments must select an equation, and the result must contain
+    no local table. A group that contains a signature depending on
     a sibling must contain only singleton function groups and plain
     single-name signatures. `Strict` does not use this path
     (`LargeElimLocals`, `LargeElimLocalsTerm`, `LargeElimLocalsRec`,

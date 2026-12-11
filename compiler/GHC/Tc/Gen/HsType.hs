@@ -4955,16 +4955,21 @@ tcTermAppInType mode rn_ty exp_kind
         fam_envs <- tcGetFamInstEnvs
         limit <- reductionDepth <$> getDynFlags
         let arity = tyConArity family
+            mentions_table ty = family `elementOfUniqSet` tyConsOfType ty
             reduce depth ty
               | not (intGtLimit depth limit)
               , Just (tc, args) <- splitTyConApp_maybe ty, tc == family
               , let (inputs, extra) = splitAt arity args
               , lengthIs inputs arity
               , Just (Reduction _ rhs) <- reduceTyFamApp_maybe fam_envs Nominal family inputs
-              = let result = mkAppTys rhs extra
-                in if family `elementOfUniqSet` tyConsOfType result
-                     then reduce (depth + 1) result
-                     else Just result
+              = reduce (depth + 1) (mkAppTys rhs extra)
+              | not (mentions_table ty) = Just ty
+              | Just (tc, args) <- splitTyConApp_maybe ty
+              , isJust (isPromotedDataCon_maybe tc)
+              , (before, child : after) <- break mentions_table args
+              , not (any mentions_table after)
+              = do reduced <- reduce depth child
+                   pure (mkTyConApp tc (before ++ (reduced : after)))
               | otherwise = Nothing
         case reduce 1 checked of
           Just result -> fmap (result,) <$> sourceTableDependencies family

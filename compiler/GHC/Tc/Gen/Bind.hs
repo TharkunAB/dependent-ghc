@@ -279,10 +279,10 @@ no free type variables and no surrounding givens. The checked clauses use
 the same source-table compiler as a top-level binding. It checks that a
 recursive call uses a field of the matched argument. The table is
 available only while checking the later bindings and the body. The local
-term Id still has its ordinary binding. Follow
-recursive calls at the head of the result within the reduction depth.
-Keep a reduced result only if it does not mention the local table. No local
-table or axiom enters the interface.
+term Id still has its ordinary binding. Follow recursive calls at the head
+or under promoted constructors. Follow only one field at each constructor,
+within the same reduction depth. Keep a reduced result only if it does not
+mention the local table. No local table or axiom enters the interface.
 -}
 
 -- | Check local signatures that depend on earlier closed functions.
