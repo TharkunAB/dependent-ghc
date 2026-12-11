@@ -2548,12 +2548,13 @@ the variable, the solver uses the default of its level: U in a type, M in a
 kind. A family pattern and a type application keep their own paths for a
 specified modifier.
 
-The inference of a synonym kind or a family kind (mode_synonym_metadata)
-keeps the earlier rule: it defers only an inferred modifier that is the
-arrow of a supplied argument kind. That inference generalises a deferred
-modifier, so type SynT op = S op would get a new inferred binder, and a
-use of SynT would not instantiate it with the U of S. Tests:
-DatatypeKindMatchability and SynonymSpecifiedMatchability.
+Synonym and family kind inference can defer an inferred modifier when a
+supplied argument kind mentions it, including under a type constructor.
+This extension uses the unsaturated type families flag. Only the inferred
+binder can be generalised by this path. For example, type SynT op = S op
+retains the default U for the specified binder of S. An implicit inferred
+modifier at a synonym use defaults at the level of that use under the
+same flag. Tests: DatatypeKindMatchability and SynonymSpecifiedMatchability.
 
 Every constructor check solves its kinds with pushLevelAndSolveKindArrowsX,
 also for a constructor with a retained binder or a retained record field
@@ -7895,11 +7896,17 @@ tcInferTyApps_nosat index_level expected_kind mode0 orig_hs_ty fun orig_hs_args
           , tyVarKind tv `tcEqType` matchabilityTy
           , Just (tc, _) <- tcSplitTyConApp_maybe fun
           , TypeSynonymFlavour <- tyConFlavour tc
-          , any (synonymCallbackIndex tv) (take supplied_args (visible_domains inner_ki))
-          = do { owner <- tcl_kind_arrow_defaults <$> getLclEnv
-               ; case owner of
-                   Just (defaults, _) -> bind <$> fresh_kind_arrow KindLevel defaults
-                   Nothing -> fresh }
+          , let domains = take supplied_args (visible_domains inner_ki)
+          , any (uses_index tv) domains
+          = do { opted_in <- unsaturatedTypeFamiliesEnabled
+               ; if opted_in || any (synonymCallbackIndex tv) domains
+                 then do { owner <- tcl_kind_arrow_defaults <$> getLclEnv
+                         ; let level | opted_in, isNothing (mode_synonym_metadata mode) = mode_tyki mode
+                                     | otherwise = KindLevel
+                         ; case owner of
+                             Just (defaults, _) -> bind <$> fresh_kind_arrow level defaults
+                             Nothing -> fresh }
+                 else default_binder tv }
           -- See Note [Inferred datatype callback arrows].
           | let in_synonym = isJust (mode_synonym_metadata mode)
           , case flag of
@@ -7912,16 +7919,18 @@ tcInferTyApps_nosat index_level expected_kind mode0 orig_hs_ty fun orig_hs_args
               DataTypeFlavour -> True
               NewtypeFlavour -> True
               _ -> False
-          , any (if in_synonym then callback_arrow tv else uses_index tv)
-                (take supplied_args (visible_domains inner_ki))
-          = case (flag, mode_callback_arrow mode) of
-              (Inferred, InferUnsignedFamilyArrows) -> fresh
-              (Inferred, InferDatatypeArrows {}) -> fresh
-              _ -> do { defaults <- tcl_kind_arrow_defaults <$> getLclEnv
-                      ; case defaults of
-                          Just (owner, _) ->
-                            bind <$> fresh_kind_arrow (mode_tyki mode) owner
-                          Nothing -> default_binder tv }
+          , let domains = take supplied_args (visible_domains inner_ki)
+          , any (uses_index tv) domains
+          = do { defer <- pure (not in_synonym || any (callback_arrow tv) domains)
+                            <||> unsaturatedTypeFamiliesEnabled
+               ; if not defer then default_binder tv else
+                   case (flag, mode_callback_arrow mode) of
+                     (Inferred, InferUnsignedFamilyArrows) -> fresh
+                     (Inferred, InferDatatypeArrows {}) -> fresh
+                     _ -> do { defaults <- tcl_kind_arrow_defaults <$> getLclEnv
+                             ; case defaults of
+                                 Just (owner, _) -> bind <$> fresh_kind_arrow (mode_tyki mode) owner
+                                 Nothing -> default_binder tv } }
           -- See Note [Inferred predicate kinds in source applications].
           | Inferred <- flag
           , TypeLevel <- mode_tyki mode

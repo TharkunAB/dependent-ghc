@@ -1250,6 +1250,8 @@ test('TotalityLogicalCertifyDag',
 test('LargeElimLeftToRight', normal, compile, ['-dcore-lint'])
 test('LargeElimCaseOf', normal, compile, ['-dcore-lint'])
 test('SynonymSpecifiedMatchability', normal, compile, ['-dcore-lint'])
+test('SynonymInferredMatchability', normal, compile, ['-dcore-lint'])
+test('FamilyResultMatchability', normal, compile, ['-dcore-lint'])
 test('DataFamLocalClassInstance', normal, compile, ['-dcore-lint'])
 test('DataFamLocalFieldInstance', normal, compile, ['-dcore-lint'])
 test('DataFamLocalStandaloneDeriving', normal, compile, ['-dcore-lint'])
