@@ -8,6 +8,7 @@ module GHC.Tc.Gen.Totality
   , enableSharedPmcFlags
   , filterUserDsMessages
   , checkModuleTotality
+  , ordinaryTotalityRequested
   , setTotalityVerdicts
   , copyTotalityVerdicts
   ) where
@@ -31,7 +32,7 @@ import GHC.Data.Maybe (MaybeErr (..))
 import GHC.Driver.Config (initSimpleOpts)
 import GHC.Driver.Config.Diagnostic (initDiagOpts)
 import GHC.Driver.DynFlags
-  ( DumpFlag (Opt_D_dump_totality), GeneralFlag (Opt_WriteTotality), WarningFlag (..)
+  ( DumpFlag (Opt_D_dump_totality), GeneralFlag (Opt_LogicalTotalityScope, Opt_WriteTotality), WarningFlag (..)
   , ghcMode, gopt, initPromotionTickContext, isOneShot, targetPlatform, wopt )
 import GHC.Driver.Env
   ( HscEnv (..), hscEPS, hscUpdateFlags, hsc_HUG, hsc_all_home_unit_ids
@@ -155,6 +156,16 @@ These opt-in controls drive checkModuleTotality (none enabled by -Wall or
      pragmas.
   6. Per-binding {-# TOTAL f #-} and {-# PARTIAL f #-} pragmas; see
      Note [The TOTAL and PARTIAL pragmas].
+
+With -ftotality-scope=logical, the global binding verdict flags do not
+request this analysis. Datatype positivity warnings still run. An explicit
+TOTAL pragma or a transitive assumption audit still uses the whole-module
+analysis. Dictionary, rewrite rule and boot-interface dependencies are
+resolved before classification. A scoped build records ordinary verdicts
+only for the explicit TOTAL targets.
+
+The logical declaration check runs separately. Its result evidence describes
+the premises declared by the signature and is independent of this scan.
 
 None of these flags alter Core conversion, simplifier rules, or .hi files.
 -fwrite-totality records the verdicts in the interface; see
@@ -313,6 +324,19 @@ and unsets overlap and redundant-bang warnings), preserving exact verdicts and
 diagnostics while skipping duplicate desugaring and PMC for the common case.
 -}
 
+-- | Whether ordinary binding analysis is needed for flags alone. Explicit
+-- TOTAL pragmas can also require the analysis. See Note [Advisory totality report].
+ordinaryTotalityRequested :: HscEnv -> Bool
+ordinaryTotalityRequested hsc =
+  wopt Opt_WarnTerminatingPragmas dflags
+  || wopt Opt_WarnTrustedPragmas dflags
+  || (not (gopt Opt_LogicalTotalityScope dflags)
+      && (logHasDumpFlag (hsc_logger hsc) Opt_D_dump_totality
+          || wopt Opt_WarnNonTotalBindings dflags
+          || gopt Opt_WriteTotality dflags))
+  where
+    dflags = hsc_dflags hsc
+
 -- | Analyze local datatypes and zonked top-level bindings, dumping totality
 -- output when @-ddump-totality@ is set, and return any requested
 -- @-Wnon-positive-datatypes@, @-Wnon-total-bindings@, or
@@ -331,12 +355,13 @@ checkModuleTotality hsc_env tcg_env mb_shared = do
       ptc              = initPromotionTickContext dflags
       name_ppr_ctx     = mkNamePprCtx ptc (hsc_unit_env hsc_env) (tcg_rdr_env tcg_env)
       diag_opts        = initDiagOpts dflags
-      want_dump        = logHasDumpFlag logger Opt_D_dump_totality
+      all_scope        = not (gopt Opt_LogicalTotalityScope dflags)
+      want_dump        = all_scope && logHasDumpFlag logger Opt_D_dump_totality
       want_non_pos     = wopt Opt_WarnNonPositiveDatatypes dflags
-      want_non_total   = wopt Opt_WarnNonTotalBindings dflags
+      want_non_total   = all_scope && wopt Opt_WarnNonTotalBindings dflags
       want_terminating = wopt Opt_WarnTerminatingPragmas dflags
       want_trusted     = wopt Opt_WarnTrustedPragmas dflags
-      want_record      = gopt Opt_WriteTotality dflags
+      record_all       = all_scope && gopt Opt_WriteTotality dflags
       mod_trusted_span = tcg_module_trusted tcg_env
       mod_trusted      = isJust mod_trusted_span
 
@@ -347,8 +372,6 @@ checkModuleTotality hsc_env tcg_env mb_shared = do
   trusted <- readIORef (tcg_trusted tcg_env)
   explicit_trusted_tcs <- readIORef (tcg_trusted_tcs tcg_env)
   let want_total_pragmas = not (isEmptyNameSet required_total)
-  home_rules <- hugRulesBelow hsc_env (homeUnitId (hsc_home_unit hsc_env))
-                  (GWIB (moduleName (tcg_mod tcg_env)) NotBoot)
   let units         = hsc_units hsc_env
       fam_envs      = (eps_fam_inst_env eps, tcg_fam_inst_env tcg_env)
       is_source_imp = sourceImported tcg_env
@@ -375,8 +398,10 @@ checkModuleTotality hsc_env tcg_env mb_shared = do
         ]
 
   (all_results, verdicts) <-
-    if want_non_total || want_terminating || want_trusted || want_dump || want_record || want_total_pragmas
+    if ordinaryTotalityRequested hsc_env || want_total_pragmas
       then do
+        home_rules <- hugRulesBelow hsc_env (homeUnitId (hsc_home_unit hsc_env))
+                        (GWIB (moduleName (tcg_mod tcg_env)) NotBoot)
         let tops           = sortBy compareTopBinding (collectTopBindings this_mod (tcg_binds tcg_env))
             pmc_hsc_env    = hscUpdateFlags enablePmcFlags hsc_env
             pmc_dflags     = hsc_dflags pmc_hsc_env
@@ -560,16 +585,16 @@ checkModuleTotality hsc_env tcg_env mb_shared = do
         -- -fwrite-totality or TOTAL pragmas (never for warning flags such as
         -- -Wnon-total-bindings or -Wterminating-pragmas, or dump flags such as
         -- -ddump-totality), so warning and dump flags never alter code
-        -- generation. Without -fwrite-totality, attach verdicts only to
-        -- bindings explicitly marked with a TOTAL pragma. Interface files only
+        -- generation. Attach only the verdicts requested by a TOTAL pragma
+        -- when -fwrite-totality is off or the scope is logical. Interface files only
         -- serialize verdicts when -fwrite-totality is enabled.
         -- An internal failure must not stop the compilation: the module then
         -- records no verdicts. See Note [Totality verdicts in interfaces] and
         -- Note [Erasing proven-total zero-payload proofs] in GHC.CoreToStg.
-        let attach_verdicts = want_record || want_total_pragmas
+        let attach_verdicts = record_all || want_total_pragmas
             should_attach tb =
               recordsVerdict (tbPolyId tb)
-              && (want_record || tbName tb `elemNameSet` required_total)
+              && (record_all || tbName tb `elemNameSet` required_total)
         verdicts' <-
           if attach_verdicts && not (null results)
             then evaluate (forceVerdicts (mkNameEnv

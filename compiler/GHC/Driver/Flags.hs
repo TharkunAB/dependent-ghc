@@ -928,6 +928,7 @@ data GeneralFlag
    | Opt_WriteTotality
    | Opt_EraseTotalProofs
    | Opt_CheckedNativeNatTransport
+   | Opt_LogicalTotalityScope
    deriving (Eq, Show, Enum)
 
 -- | The set of flags which affect optimisation for the purposes of

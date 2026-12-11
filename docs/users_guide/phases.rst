@@ -795,8 +795,41 @@ Options affecting code generation
     ``-hidir`` and ``-odir`` paths are supported. Each output path must have
     one writer during the build, as in ordinary GHC compilation.
 
+.. ghc-flag:: -ftotality-scope=⟨scope⟩
+    :shortdesc: Select whole-module or logical scope for totality reports.
+    :type: dynamic
+    :default: all
+    :since: 10.2
+
+    Use ``all`` to keep the ordinary totality scan when a flag or pragma
+    requests it. This is the default.
+    Use ``logical`` to disable the ordinary binding scan requested by
+    :ghc-flag:`-fwrite-totality`, :ghc-flag:`-ddump-totality`, and
+    :ghc-flag:`-Wnon-total-bindings`.
+    These options can be set on the command line or in an ``OPTIONS_GHC``
+    pragma. The last scope setting wins. A module pragma can override the
+    command-line setting for that module.
+
+    In logical scope, ``-ddump-totality`` reports checked logical definitions
+    under their declared premises. It also reports whether GHC skipped the
+    ordinary binding scan. A skipped binding has no ordinary verdict.
+    Logical argument checks, :extension:`Logical` definition checks, and
+    :extension:`LogicalData` datatype checks retain their normal obligations.
+    :ghc-flag:`-Wnon-positive-datatypes` also keeps its own analysis.
+    The finite-input result certification used by :extension:`LogicalTypes`
+    still checks definitions under its existing rules. Importers rely on
+    these certificates for logical use.
+
+    An explicit ``TOTAL`` pragma or a transitive assumption audit
+    (:ghc-flag:`-Wterminating-pragmas` or :ghc-flag:`-Wtrusted-pragmas`)
+    still runs the whole-module binding analysis, including unrelated
+    bindings. With ``-fwrite-totality``, GHC writes the verdicts for the
+    explicit ``TOTAL`` targets in logical scope.
+    :ghc-flag:`-fchecked-native-nat-transport` still checks the totality of
+    its retained proof before erasure.
+
 .. ghc-flag:: -fwrite-totality
-    :shortdesc: Write the totality verdict of each binding to the interface.
+    :shortdesc: Write totality verdicts to the interface.
     :type: dynamic
     :reverse: -fno-write-totality
     :default: off
@@ -804,8 +837,9 @@ Options affecting code generation
 
     Write the verdict of the totality check
     (see :ghc-flag:`-Wnon-total-bindings`) for each binding to the module
-    interface, so that importing modules can use it. GHC runs the check for
-    this flag also when no totality warning is enabled. A verdict holds
+    interface, so that importing modules can use it. In the default
+    :ghc-flag:`-ftotality-scope=⟨scope⟩`, GHC runs the check for this flag
+    also when no totality warning is enabled. A verdict holds
     only the kind of the reason and the name of the function or type that
     it names, so moving code does not change the interface.
 

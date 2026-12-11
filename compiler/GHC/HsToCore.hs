@@ -51,6 +51,7 @@ import GHC.Tc.Gen.Totality
   , checkModuleTotality
   , enableSharedPmcFlags
   , filterUserDsMessages
+  , ordinaryTotalityRequested
   , setTotalityVerdicts
   )
 
@@ -113,7 +114,7 @@ import GHC.Types.SourceFile
 import GHC.Types.TypeEnv
 import GHC.Types.Name
 import GHC.Types.Name.Set
-import GHC.Types.Name.Env (emptyNameEnv, isEmptyNameEnv, mkNameEnv)
+import GHC.Types.Name.Env (emptyNameEnv, isEmptyNameEnv, mkNameEnv, plusNameEnv)
 import GHC.Types.Totality ( TotalityInfo(TotalityFun), TotalityVerdict(VerdictTotalAssuming)
                           , terminatingAssumptions, trustedAssumptions )
 import GHC.Types.Name.Ppr
@@ -212,13 +213,10 @@ deSugar hsc_env
             _ -> pure $ emptyHpcInfo
 
         ; total_pragmas <- readIORef (tcg_total tcg_env)
-        ; let want_binding_totality =
+        ; let scoped_totality = gopt Opt_LogicalTotalityScope dflags
+              want_binding_totality =
                 not (isHsBootOrSig hsc_src)
-                && (logHasDumpFlag logger Opt_D_dump_totality
-                    || wopt Opt_WarnNonTotalBindings dflags
-                    || wopt Opt_WarnTerminatingPragmas dflags
-                    || wopt Opt_WarnTrustedPragmas dflags
-                    || gopt Opt_WriteTotality dflags
+                && (ordinaryTotalityRequested hsc_env
                     || not (isEmptyNameSet total_pragmas))
               want_totality =
                 want_binding_totality
@@ -299,7 +297,7 @@ deSugar hsc_env
         -- provider did not pass -fwrite-totality.
         -- See Note [Logical sorts and universe stratification] in GHC.Core.Termination.
         ; verdicts <-
-            if isEmptyNameEnv raw_verdicts
+            if scoped_totality || isEmptyNameEnv raw_verdicts
               then do
                 terminating_pragmas <- readIORef (tcg_terminating tcg_env)
                 trusted_pragmas     <- readIORef (tcg_trusted tcg_env)
@@ -308,7 +306,7 @@ deSugar hsc_env
                 if not mod_trusted
                    && isEmptyNameSet terminating_pragmas
                    && isEmptyNameSet trusted_pragmas
-                  then return emptyNameEnv
+                  then return raw_verdicts
                   else do
                     let bind_names = [idName b | (b, _) <- flattenBinds ds_binds]
                         entries =
@@ -323,7 +321,7 @@ deSugar hsc_env
                           , not (mod_trusted || n `elemNameSet` trusted_pragmas)
                           , n `elemNameSet` terminating_pragmas
                           ]
-                    return (mkNameEnv entries)
+                    return (mkNameEnv entries `plusNameEnv` raw_verdicts)
               else return raw_verdicts
 
         ; let pluginModules = map lpModule (loadedPlugins (hsc_plugins hsc_env))
@@ -352,6 +350,20 @@ deSugar hsc_env
             if xopt LangExt.Logical dflags
               then checkLogicalModuleBinds hsc_env tcg_env ds_binds
               else pure (ds_binds, emptyMessages)
+
+        ; when ((scoped_totality || xopt LangExt.Logical dflags)
+                && logHasDumpFlag logger Opt_D_dump_totality) $
+            putDumpFileMaybe' logger name_ppr_ctx Opt_D_dump_totality "Logical totality"
+              FormatText $ vcat $
+                [ if want_binding_totality
+                    then text "Ordinary advisory binding scan: whole module (TOTAL or transitive assumption audit)"
+                    else text "Ordinary advisory binding scan: skipped"
+                | scoped_totality
+                ] ++
+                [ ppr (getOccName (idName b)) <> colon <+> text "checked under declared premises"
+                | b <- bindersOfBinds checked_binds
+                , hasDeclaredLogicalResult (idInfo b)
+                ]
         ; let mod_guts = ModGuts {
                 mg_module       = mod,
                 mg_hsc_src      = hsc_src,
