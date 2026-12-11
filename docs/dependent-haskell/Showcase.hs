@@ -244,6 +244,7 @@ import qualified ParameterizedIndexLibrary as Parameterized
 import qualified PackedProjection
 import qualified PackageEquality
 import AppendLengthClient (appendTwoAndOne)
+import qualified LogicalConjunctionProof
 import qualified LogicalVectorProof
 import PackedVecLibrary
 import OrdinaryZipRows (headerCountReport, zipReport)
@@ -1366,6 +1367,13 @@ transportPointwise :: foreach (n %L :: Nat) -> Vec a (previous (S n)) -> Vec a n
 transportPointwise n values = case LogicalVectorProof.projectPredecessor n of
     Refl -> values
 
+-- | Use each equality to identify its Boolean index as 'True'.
+readConjuncts :: forall (a :: Bool) (b :: Bool). (a :~: True, b :~: True) -> (Bool, Bool)
+readConjuncts (Refl, Refl) = (readTrue (Proxy @a), readTrue (Proxy @b))
+  where
+    readTrue :: Proxy True -> Bool
+    readTrue _ = True
+
 -- | Match the proof to bring its nominal equality into scope for reflectEq.
 reflectLength :: forall a n. (Add n 'Z :~: n) -> Vec a n -> Vec a (Add n 'Z)
 reflectLength proof values = case proof of
@@ -1416,6 +1424,8 @@ main = do
     observe "pass matched aliases to a Logical module and transport a vector using funext"
         (map checkMatchedOrder [LT, EQ, GT],
          toList (transportPointwise (S (S Z)) (VCons True (VCons False VNil))))
+    observe "recover both True inputs from a checked conjunction"
+        (readConjuncts (LogicalConjunctionProof.andBoolSound True True Refl))
     observe "reflect the equality checked in a GADT branch"
         (toList (reflectLength (rightZero (S Z)) (VCons True VNil)))
     observe "supply a structural natural as an erased logical argument"
