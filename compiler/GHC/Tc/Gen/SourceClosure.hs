@@ -2586,7 +2586,10 @@ compileIndexedCore allow_ordinary bindings resolveTable mb_case_names mb_expecte
       | Just (in_tc, _) <- splitTyConApp_maybe (varType input)
       , [pack] <- tyConDataCons in_tc
       , (_, exs@(_ : _), [], [], _, _) <- DC.dataConFullSig pack
-      , Just [(pack', alt_bs, nested)] <- caseOn input body, pack' == pack = do
+      , Just [(pack', alt_bs, nested)] <- caseOn input body, pack' == pack
+      -- A direct constructor belongs to the ordinary decision tree.
+      -- Its result kind can mention type parameters absent from the input.
+      , isNothing (constructorCall nested) = do
           (outer_pat, []) <- MaybeT (pure (indexedAlt input pack alt_bs))
           let (existentials, fields) = splitAt (length exs) alt_bs
               tys = prenex_tvs ++ existentials
