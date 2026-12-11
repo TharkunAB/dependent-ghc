@@ -1,0 +1,12 @@
+<interactive>:10:30: error: [GHC-83605]
+    • The binding ‘count’ comes from an earlier GHCi command.
+      Bind the runtime index locally in the expression that uses it.
+    • In the first argument of ‘toListVec’, namely
+        ‘(vreplicate count 'q')’
+      In the first argument of ‘print’, namely
+        ‘(toListVec (vreplicate count 'q'))’
+      In the expression: print (toListVec (vreplicate count 'q'))
+
+<interactive>:16:5: error: [GHC-83605]
+    This inferred retained type requires an explicit signature:
+    Vec Char _
