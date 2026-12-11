@@ -3193,9 +3193,28 @@ sigdecl :: { LHsDecl GhcPs }
         -- See Note [Declaration/signature overlap] for why we need infixexp here
           infixexp     '::' sigtype
                         {% mkValSigDecl False $1 $2 [] $3 }
-        | infixexp     '::' modifiers1 sigtype
-                        {% mkValSigDecl False $1 $2 (reverse (unLoc $3)) $4 }
+        | sigdecl_mode  { $1 }
         | sigdecl_rest  { $1 }
+
+-- Declaration modes apply to value definitions. Class signatures use
+-- sigdecl_cls, which has no declaration-mode prefix.
+sigdecl_mode :: { LHsDecl GhcPs }
+        : infixexp     '::' modifiers1 sigtype
+                        {% mkValSigDecl False $1 $2 (reverse (unLoc $3)) $4 }
+        | infixexp     '::' modifiers1 sigtype tdecl_block
+                        {% do { $1 <- runPV (unECP $1)
+                              ; v <- checkValSigLhs $1
+                              ; amsA' (sLL $1 $5 $ SigD noExtField $
+                                  TypeSig (AnnSig (epUniTok $2) Nothing Nothing, reverse (unLoc $3)) [] [v]
+                                    (mkHsWildCardBndrs (whereSigType (unLoc $5) $4)))} }
+
+        | var ',' sig_vars '::' modifiers1 sigtype
+           {% do { v <- addTrailingCommaN $1 (gl $2)
+                 ; let sig = TypeSig (AnnSig (epUniTok $4) Nothing Nothing, reverse (unLoc $5))
+                                      []
+                                      (v : reverse (unLoc $3))
+                                      (mkHsWildCardBndrs $6)
+                 ; amsA' (sLL $1 $> $ SigD noExtField sig ) }}
 
 sigdecl_cls :: { LHsDecl GhcPs }
         :
@@ -3214,27 +3233,12 @@ sigdecl_rest :: { LHsDecl GhcPs }
                                   TypeSig (AnnSig (epUniTok $2) Nothing Nothing, []) [] [v]
                                     (mkHsWildCardBndrs (whereSigType (unLoc $4) $3)))} }
 
-        | infixexp     '::' modifiers1 sigtype tdecl_block
-                        {% do { $1 <- runPV (unECP $1)
-                              ; v <- checkValSigLhs $1
-                              ; amsA' (sLL $1 $5 $ SigD noExtField $
-                                  TypeSig (AnnSig (epUniTok $2) Nothing Nothing, reverse (unLoc $3)) [] [v]
-                                    (mkHsWildCardBndrs (whereSigType (unLoc $5) $4)))} }
-
         | var ',' sig_vars '::' sigtype
            {% do { v <- addTrailingCommaN $1 (gl $2)
                  ; let sig = TypeSig (AnnSig (epUniTok $4) Nothing Nothing, [])
                                       []
                                       (v : reverse (unLoc $3))
                                       (mkHsWildCardBndrs $5)
-                 ; amsA' (sLL $1 $> $ SigD noExtField sig ) }}
-
-        | var ',' sig_vars '::' modifiers1 sigtype
-           {% do { v <- addTrailingCommaN $1 (gl $2)
-                 ; let sig = TypeSig (AnnSig (epUniTok $4) Nothing Nothing, reverse (unLoc $5))
-                                      []
-                                      (v : reverse (unLoc $3))
-                                      (mkHsWildCardBndrs $6)
                  ; amsA' (sLL $1 $> $ SigD noExtField sig ) }}
 
         | infix prec namespace_spec ops
