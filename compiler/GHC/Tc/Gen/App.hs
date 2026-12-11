@@ -111,7 +111,9 @@ import GHC.Types.TypeEnv ( lookupTypeEnv )
 import GHC.Types.Var
 import GHC.Types.Id ( idDetails, idInfo, idInlinePragma, idName, idType, isDataConWorkId, isDataConWorkId_maybe, isDataConWrapId, isDataConWrapId_maybe, isFCallId, isPrimOpId, isRecordSelector, isWithheldBodyId, mkLocalId, isClassOpId_maybe, isDFunId, realIdUnfolding, recordSelectorTyCon_maybe, setInlinePragma, sourceTableId_maybe, sourceMethodTarget_maybe, sourceLiteralCons_maybe )
 import GHC.Types.InlinePragma ( isNeverActive, isOpaquePragma, neverInlinePragma )
-import GHC.Types.Id.Info ( IdDetails(UninterpTableId, VanillaId, WithheldBodyId), RecSelParent(RecSelData), hasDeclaredLogicalResult, logicalResultInfo, totalityInfo )
+import GHC.Types.Id.Info ( IdDetails(UninterpTableId, VanillaId, WithheldBodyId)
+                         , LogicalResultStatus(FiniteArgumentsResult), RecSelParent(RecSelData)
+                         , hasDeclaredLogicalResult, logicalResultInfo, logicalResultStatus, totalityInfo )
 import GHC.Types.FieldLabel ( FieldLabel(flSelector) )
 import GHC.Types.Var.Set ( VarSet, IdSet, elemVarSet, emptyVarSet, extendVarSet, intersectVarSet, isEmptyVarSet, lookupVarSet, mkVarSet, nonDetVarSetElems, sizeVarSet, unionVarSet, unitVarSet
                          , emptyDVarSet, isEmptyDVarSet, elemDVarSet, unionDVarSet, dVarSetElems )
@@ -9682,7 +9684,7 @@ tcLogicalErasedTypeApp fun source arg@(HsWC { hswc_ext = wildcards, hswc_body = 
                 | not (isWithheldBodyId owner)
                 , not (isOpaquePragma (idInlinePragma owner))
                 , not (totalityInfoAssumesPragmas (totalityInfo (idInfo owner)))
-                , logicalResultInfo (idInfo owner) = do
+                , logicalResultStatus (idInfo owner) == FiniteArgumentsResult = do
                     when (rewriting && bad_rule owner) $
                       setSrcSpan call_loc $
                         failWithTc (TcRnRetainedQuantificationError (RetainedSourceRule (idName owner)))
@@ -9784,6 +9786,12 @@ tcLogicalErasedTypeApp fun source arg@(HsWC { hswc_ext = wildcards, hswc_body = 
 
 {- Note [Explicit erased logical arguments]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+Source families and reduced CAFs in erased indices use the certificate
+for finite arguments. The declared-premises certificate applies to term
+calls. An erased use would also need a checked correspondence between
+those premises and the source representation. Until that check exists,
+keep the declared-premises certificate out of the family and owner checks.
+
 A type checker metavariable is not a logical premise. Check the written
 argument before substituting it into the result or refining it from scoped
 dictionary constraints. Compare each checked constructor with the name

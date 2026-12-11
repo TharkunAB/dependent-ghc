@@ -550,12 +550,13 @@ tidyProgram opts (ModGuts { mg_module           = mod
                    , not (isWiredIn id)
                    ]   -- See Note [Drop wired-in things]
 
+      -- See Note [Explicit erased logical arguments] in GHC.Tc.Gen.App.
       certified_fam_names
         | isEmptyVarSet certified_lr = emptyNameSet
         | otherwise = mkNameSet
             [ tyConName tc
             | id <- final_ids
-            , logicalResultInfo (idInfo id)
+            , logicalResultStatus (idInfo id) == FiniteArgumentsResult
             , tc <- case sourceTableId_maybe id of
                       Just t  -> [t]
                       Nothing -> maybe [] (:[]) (uninterpTableId_maybe id)

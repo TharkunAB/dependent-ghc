@@ -131,7 +131,8 @@ import GHC.Types.Basic (isOneShotInfo)
 import GHC.Types.Id (Id, idCoreRules, idInfo, idInlinePragma, idMult, idName, idOneShotInfo,
                      isDataConWorkId, isDataConWorkId_maybe, isDataConWrapId, isExportedId,
                      isGlobalId, isJoinId, isPrimOpId_maybe, isWithheldBodyId, mkSysLocal)
-import GHC.Types.Id.Info (hasDeclaredLogicalResult, logicalResultInfo, totalityInfo)
+import GHC.Types.Id.Info (LogicalResultStatus(FiniteArgumentsResult), hasDeclaredLogicalResult,
+                          logicalResultInfo, logicalResultStatus, totalityInfo)
 import GHC.Types.InlinePragma (isNeverActive, isOpaquePragma)
 import GHC.Types.Name (Name)
 import GHC.Types.Name.Env (NameEnv, emptyNameEnv, extendNameEnv, extendNameEnvList,
@@ -1551,8 +1552,7 @@ isFiniteLogicalIndex in_scope domain index =
       , not (isWithheldBodyId v)
       , not (isOpaquePragma (idInlinePragma v))
       , not (totalityInfoAssumesPragmas (totalityInfo (idInfo v)))
-      , logicalResultInfo (idInfo v)
-      , not (hasDeclaredLogicalResult (idInfo v))
+      , logicalResultStatus (idInfo v) == FiniteArgumentsResult
       = varType v `eqType` expected
       | otherwise = False
     check expected (TyConApp tc args)
