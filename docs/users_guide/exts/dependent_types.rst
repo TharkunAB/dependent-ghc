@@ -65,8 +65,9 @@ Dependent types
 
     This implementation checks signed, first-order definitions over closed
     structural types. It supports nonrecursive dependencies with checked
-    logical results. Recursive logical definitions and signatures with
-    ``forall`` or ``foreach`` are outside the current fragment.
+    logical results. This fragment excludes recursive logical definitions
+    and logical definitions with ``forall`` or ``foreach`` signatures.
+    Programmatic declarations can use these signatures.
 
 .. _GHC Proposal #267: https://github.com/ghc-proposals/ghc-proposals/pull/267
 .. _GHC Proposal #378: https://github.com/ghc-proposals/ghc-proposals/blob/master/proposals/0378-dependent-type-design.rst
