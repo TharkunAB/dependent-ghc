@@ -972,3 +972,6 @@ test('LogicalModuleContracts',
      [only_ways(['normal']),
       extra_files(['LogicalModuleContracts.sh'])],
      run_command, ['bash LogicalModuleContracts.sh "{compiler}" "{libdir}"'])
+
+test('NativeCseLambdaBinderMode', [only_ways(['normal'])], compile_and_run,
+     ['-O2 -dcore-lint'])
