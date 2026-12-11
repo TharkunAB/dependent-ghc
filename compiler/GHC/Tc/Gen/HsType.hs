@@ -11628,12 +11628,12 @@ tc_lhs_pred mode pred@(L loc _)
        ; let exp_pred_kind | is_size_pred = zeroBitConstraintKind
                            | otherwise    = constraintKind
        ; pred_ty <- tc_check_lhs_type mode pred exp_pred_kind
-       ; unless (isEmptyNameEnv (mode_indices mode)) $
-         do { pred_ty <- liftZonkM $ zonkTcType pred_ty
-            ; unless (supported_predicate pred_ty) $
-                failWithTc $ TcRnRetainedQuantificationError
-                             (RetainedConstraintType pred_ty) }
-       ; pure pred_ty }
+       ; if isEmptyNameEnv (mode_indices mode)
+         then return pred_ty
+         else do { zonked <- liftZonkM $ zonkTcType pred_ty
+                 ; if supported_predicate zonked
+                   then return pred_ty
+                   else check_family_predicate zonked } }
   where
     -- Recognise unboxed zero-bit size predicates (<#), (<=#), SizeSub#, and
     -- type synonyms expanding to them, without admitting (~#) in source types.
@@ -11660,6 +11660,17 @@ tc_lhs_pred mode pred@(L loc _)
                   -> pure (isSizeEvidencePredTy rhs)
                 _ -> pure False
       _ -> pure False
+    check_family_predicate :: PredType -> TcM PredType
+    check_family_predicate ty = do
+      reduced <- case tcSplitTyConApp_maybe ty of
+        Just (tc, _) | isTypeFamilyTyCon tc -> do
+          norm_loc <- getCtLocM AnnOrigin (Just TypeLevel)
+          reductionReducedType <$> tcRewriteFamilyAxioms norm_loc ty
+        _ -> return ty
+      if isJust (getClassPredTys_maybe reduced) && supported_predicate reduced
+        then return reduced
+        else failWithTc $ TcRnRetainedQuantificationError (RetainedConstraintType ty)
+
     -- Check native components hidden by constraint-tuple synonyms too.
     supported_predicate :: PredType -> Bool
     supported_predicate ty
@@ -11672,9 +11683,12 @@ tc_lhs_pred mode pred@(L loc _)
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 Check each predicate in the registered runtime-index environment. Ordinary
 class and equality predicates introduce Given dictionaries below the runtime
-binders, while native quantified or irreducible predicates remain gated at
-their source span (GHC Proposal #378; see Note [Retained application evidence]
-in "GHC.Tc.Gen.App").
+binders. Use the bounded family-only rewrite when the predicate has a family
+head. The axiom must expose a supported class predicate at the symbolic
+index. This test uses no local Given or plugin evidence, so the checked
+signature records the class predicate directly. Native quantified or
+irreducible predicates remain gated at their source span (GHC Proposal
+#378; see Note [Retained application evidence] in "GHC.Tc.Gen.App").
 -}
 
 tcTyVar :: TcTyMode -> Name -> TcM (TcType, TcKind)

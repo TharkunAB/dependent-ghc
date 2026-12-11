@@ -375,9 +375,9 @@ decisions. Entry E3 there (syntactic unification) also has status Partial.
   - the inferred type of a binding without a signature, for example `h = f`;
   - a higher-rank `forall` under a `foreach` binder in a quantified
     constraint;
-  - a type family constraint on a `foreach` index, for example
-    `h :: foreach (n :: Nat) -> C n => Int`, and a constrained family whose
-    class domain cannot be abstracted over the index;
+  - a type family constraint on a `foreach` index if the family does not
+    reduce to a supported class predicate at that index, and a constrained
+    family whose class domain cannot be abstracted over the index;
   - a dependent sum whose captured variables include a coercion variable, a
     duplicate name, or a binder of a non-lifted or leaked kind
     (`RetainedSumContext`; not currently reproduced).
