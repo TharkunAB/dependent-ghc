@@ -4787,13 +4787,27 @@ runSourceRejectChecks = do
             , "entry :: Int"
             , "entry = keepInferred True 21 + keepWildcard False 21"
             ]
+    void $ sourceEntry "NativeSourceLazyRetainedBinders" $
+        unlines $
+            [ "{-# LANGUAGE DataKinds, DependentTypes, ListTuplePuns, GADTs, TypeFamilies #-}"
+            , "module NativeSourceLazyRetainedBinders where"
+            , "type family Select (b :: Bool) where"
+            , "  Select True = Int"
+            , "  Select False = Bool"
+            ]
+                ++ local [] selection
+                    [ "keep ~_ x = x"
+                    , "keepScoped :: " ++ selection
+                    , "keepScoped ~(chosen) value = let typed :: Select chosen; typed = value in typed"
+                    ]
+                    "keep True (keepScoped True 42)"
     mapM_
         check
         [ ("unsupported newtype domain", 83605, "not a supported domain for this retained binder", [],
            ["newtype Wrapped = Wrapped Int"] ++ local [] "foreach (b :: Wrapped) -> Int -> Int" identity "42")
         , ("partial retained signature", 83605, "complete type signature", ["PartialTypeSignatures", "NamedWildCards"], local [] "foreach (b :: Bool) -> _a -> _a" identity "42")
         , ("result mismatch under an inner erased forall", 25897, "In the expression: x", ["RankNTypes"], local [] "foreach (b :: Bool) -> forall a. a -> Select b" ["keep b x = x"] "42")
-        , ("lazy retained pattern", 83605, "bare variable pattern", [], local [] selection ["keep ~_ x = x"] "42")
+        , ("lazy retained constructor pattern", 83605, "bare variable pattern", [], local [] selection ["keep ~True x = x"] "42")
         , ("multiple variable equations", 83605, "requires unguarded equations", [], local [] selection (identity ++ identity) "42")
         , ("uncertified producer expression", 83865, "Select (partial 'False)", [],
            ["partial :: Bool -> Bool", "partial flag = if flag then False else error \"undefined index\""]

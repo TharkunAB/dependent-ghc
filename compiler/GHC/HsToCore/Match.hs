@@ -586,8 +586,13 @@ tidyLPat v (L loc (LazyPat _ lpat))
           diagnosticDs (DsLazyPatCantBindVarsOfUnliftedType unlifted_bndrs)
 
         ; (_,sel_prs) <- mkSelectorBinds [] lpat LazyPatCtx (matchIdExpr v)
-        ; let sel_binds =  [NonRec b rhs | (b,rhs) <- sel_prs]
+        ; let sel_binds = [NonRec b rhs | (b, rhs) <- sel_prs, not (same_match_var b rhs)]
         ; return (mkCoreLets sel_binds, L loc (WildPat (matchIdType v))) }
+  where
+    -- A lazy variable selector can already be the match binder. A second
+    -- binding of that Id would shadow the runtime index in dependent types.
+    same_match_var b (Var scrut) = b == scrut && scrut == matchId v
+    same_match_var _ _ = False
 
 tidyLPat _ (L _ (ListPat ty pats))
   = return (idDsWrapper, list_ConPat)
