@@ -13,7 +13,7 @@ import GHC.Prelude
 import GHC.Tc.Utils.TcType   ( exactTyCoVarsOfType )
 
 import GHC.Core.TyCo.Rep
-import GHC.Core.TyCo.FVs( mkUnivCoDeps, mapUnivCoDeps, unionUnivCoDeps, addUnivCoTypeDeps
+import GHC.Core.TyCo.FVs( anyFreeVarsOfCo, mkUnivCoDeps, mapUnivCoDeps, unionUnivCoDeps, addUnivCoTypeDeps
                         , addUnivCoDep, univCoDepsDeepCoVars, univCoDepsDeepHoles
                         , coHolesOfCo, coHolesOfTypes )
 import GHC.Core.TyCo.Subst
@@ -31,6 +31,7 @@ import GHC.Types.Var.Set
 import GHC.Types.Var.Env
 
 import GHC.Data.Bag ( isEmptyBag, bagToList )
+import GHC.Data.Maybe (fromMaybe)
 import GHC.Data.Pair
 
 import GHC.Utils.Outputable
@@ -1274,6 +1275,15 @@ Wrinkle [Core Lint and propagated zappedness]
   what we are about to discard while we still have it in hand, essentially
   replicating what Core Lint would check if we didn't zap.
   See 'lintZappedTransCo' for the precise checks we run.
+
+Wrinkle [Logical premises and propagated zappedness]
+
+A proof can use a logical variable as a finite index. A proof can also
+use a term variable whose binding supplies a finite value.
+Standalone coercion lint has the in-scope variables but lacks these
+lexical premises. Keep the discarded proof in the composition if it
+can use such a premise. Core Lint can then check it in its binding scope.
+Apply this rule even when the optional standalone check is disabled.
 -}
 
 -- | Collapse a transitive composition in which exactly one of the two coercions
@@ -1287,15 +1297,22 @@ zapTransCo :: HasDebugCallStack
 zapTransCo mb_lint_cfg is co1 co2
   | UnivCo { uco_prov = ZappedProv, uco_role = r, uco_deps = deps
            , uco_lty = lty, uco_rty = mid } <- co1
+  , not (mayUseLogicalPremise co2)
   = Just $ lint_it r (Pair mid (coercionLKind co2)) co2
          $ zap_it r deps lty (coercionRKind co2) co2
   | UnivCo { uco_prov = ZappedProv, uco_role = r, uco_deps = deps
            , uco_lty = mid, uco_rty = rty } <- co2
+  , not (mayUseLogicalPremise co1)
   = Just $ lint_it r (Pair (coercionRKind co1) mid) co1
          $ zap_it r deps (coercionLKind co1) rty co1
   | otherwise
   = Nothing
   where
+    -- See Wrinkle [Logical premises and propagated zappedness].
+    mayUseLogicalPremise = anyFreeVarsOfCo $ \v ->
+      let bndr = fromMaybe v (lookupInScope is v)
+      in isNonCoVarId bndr || varTermMode bndr == LogicalMode
+
     zap_it r deps lty rty discarded_co
       = mkUnivCoAddTypeDeps ZappedProv deps' r lty rty
       where
