@@ -1,0 +1,25 @@
+{-# LANGUAGE DependentTypes #-}
+module NativeExistentialCallCaseProv
+  ( Nat(..), Member(..), Choice(..), Package(..), seal (..), advance (..) ) where
+
+import Data.Proxy (Proxy(..))
+
+data Nat = Z | S Nat
+
+data Member (x :: Nat) (xs :: [Nat]) where
+  Here :: Member x (x : xs)
+  There :: Member x xs -> Member x (y : xs)
+
+data Choice (xs :: [Nat]) where
+  First :: Bool -> Choice (x : xs)
+  Next :: Choice xs -> Choice (x : xs)
+
+data Package (xs :: [Nat]) where
+  Box :: Member x xs -> Bool -> Package xs
+
+seal :: Choice xs -> Package xs
+seal (First b) = Box Here b
+seal (Next c) = case seal c of Box p b -> Box (There p) b
+
+advance :: Proxy x -> Package xs -> Package (x : xs)
+advance _ (Box p b) = Box (There p) b
