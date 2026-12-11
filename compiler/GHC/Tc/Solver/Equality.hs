@@ -952,9 +952,13 @@ can_eq_nc_post_miller _ _rdr_env _envs ev eq_rel ty1 ps_ty1 ty2 ps_ty2
   = do { traceTcS "can_eq_nc catch-all case" (ppr ps_ty1 $$ ppr ps_ty2)
        ; case eq_rel of -- See Note [Unsolved equalities]
             ReprEq -> finishCanWithIrred ReprEqReason ev
-            NomEq | isOpaqueIndexEquality (isGiven ev) ty1 ty2
-                  -> finishCanWithIrred IrredShapeReason ev
-                  | otherwise -> finishCanWithIrred ShapeMismatchReason ev }
+            NomEq ->
+              do { mode <- getTcSMode
+                 ; let reason
+                         | isOpaqueIndexEquality (isGiven ev || tcsmResumable mode) ty1 ty2
+                         = IrredShapeReason
+                         | otherwise = ShapeMismatchReason
+                 ; finishCanWithIrred reason ev } }
           -- No need to call canEqSoftFailure/canEqHardFailure because they
           -- rewrite, and the types involved here are already rewritten
 
@@ -1081,6 +1085,12 @@ two Givens does not affect reachability. A package payload can have a
 generated family application as its declared type. Check the eligibility of
 this term occurrence even when its declaration is not a foreach binder.
 This check supplies no coercion.
+
+The pattern-match checker uses family improvement to look for insoluble
+Givens. The improvement can generate a Wanted that compares a runtime index
+with a constructor at a domain with fresh metavariables. In resumable
+solver mode, apply the same apartness check to these Wanteds as to Givens.
+An unresolved domain equality alone does not establish a contradiction.
 
 If the value Given already has a kind cast on one endpoint, keep that
 homogeneous Given. Removing the cast would bind a mixed-kind CoVar.
