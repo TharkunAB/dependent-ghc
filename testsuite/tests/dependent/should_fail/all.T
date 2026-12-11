@@ -961,6 +961,8 @@ test('NativeLinearRetainedPackageFallthroughReject', extra_files(['../should_run
 test('NativeLinearRetainedPackageEvidenceReject', extra_files(['../should_run/NativeLinearRetainedPackageProvider.hs']), multimod_compile_fail, ['NativeLinearRetainedPackageEvidenceReject', '-v0 -Werror=incomplete-patterns'])
 test('NativeNamedSplitScope', extra_files(['../should_run/PackedVecLibrary.hs', '../should_run/NativeNamedSplitOpaque.hs']), multimod_compile_fail, ['NativeNamedSplitScope', '-v0'])
 test('NativeNamedSplitIncompletePlan', extra_files(['../should_run/PackedVecLibrary.hs', '../should_run/NativeNamedSplitOpaque.hs']), multimod_compile_fail, ['NativeNamedSplitIncompletePlan', '-v0'])
+test('NativeIndexedClauseCoverage', normal, compile_fail,
+     ['-Werror=incomplete-patterns -Werror=overlapping-patterns -Werror=inaccessible-code'])
 test('NativeIndexedFinMissingAndMatrix', extra_files(['../should_run/PackedVecLibrary.hs', '../should_run/ParameterizedIndexLibrary.hs', '../should_run/NativeIndexedFinGate.hs']), multimod_compile_fail, ['NativeIndexedFinMissingAndMatrix', '-v0 -fwrite-source-equations -Werror=incomplete-patterns'])
 test('NativeIndexedFinMissing', extra_files(['../should_run/PackedVecLibrary.hs', '../should_run/ParameterizedIndexLibrary.hs', '../should_run/NativeIndexedFinGate.hs']), multimod_compile_fail, ['NativeIndexedFinMissing', '-v0 -fwrite-source-equations -Werror=incomplete-patterns'])
 test('NativeIndexedFinMissingSucc', extra_files(['../should_run/PackedVecLibrary.hs', '../should_run/ParameterizedIndexLibrary.hs']), multimod_compile_fail, ['NativeIndexedFinMissingSucc', '-v0 -fwrite-source-equations -Werror=incomplete-patterns'])

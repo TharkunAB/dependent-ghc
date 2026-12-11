@@ -29,7 +29,8 @@
 --     'ldiMatch'. See Section 4.1 of the paper.
 module GHC.HsToCore.Pmc (
         -- Checking and printing
-        pmcPatBind, pmcMatches, pmcMatchesTotalityOnly, pmcGRHSs, pmcRecSel,
+        pmcPatBind, pmcMatches, pmcMatchesExhaustive, pmcMatchesTotalityOnly,
+        pmcGRHSs, pmcRecSel,
         initNablasMatches, initNablasMatchesWithPatEvs,
         isMatchContextPmChecked, isMatchContextPmChecked_SinglePat,
 
@@ -181,7 +182,21 @@ pmcMatches
   -> [LMatch GhcTc (LHsExpr GhcTc)]  -- ^ List of matches
   -> DsM [(LdiNablas, NonEmpty LdiNablas)] -- ^ One covered 'Nablas' per Match and
                                      --   GRHS, for long distance info.
-pmcMatches origin ctxt arg_tys vars matches = {-# SCC "pmcMatches" #-}
+pmcMatches = pmcMatchesWithMode ReportMatchGroup
+
+-- | Report only exhaustiveness for a case generated from source equations.
+-- See Note [Coverage of lowered foreach equations] in GHC.Tc.Gen.Match.
+pmcMatchesExhaustive
+  :: Origin -> DsMatchContext -> [Type] -> [Id]
+  -> [LMatch GhcTc (LHsExpr GhcTc)] -> DsM [(LdiNablas, NonEmpty LdiNablas)]
+pmcMatchesExhaustive = pmcMatchesWithMode ReportMatchGroupCoverage
+
+-- | Check a match group and report warnings in the requested mode.
+pmcMatchesWithMode
+  :: FormatReportWarningsMode (PmMatchGroup Post)
+  -> Origin -> DsMatchContext -> [Type] -> [Id]
+  -> [LMatch GhcTc (LHsExpr GhcTc)] -> DsM [(LdiNablas, NonEmpty LdiNablas)]
+pmcMatchesWithMode report_mode origin ctxt arg_tys vars matches = {-# SCC "pmcMatches" #-}
   whenDoingPmc (initNablasMatches NoPmc matches) $ \ !missing -> do
   -- We have to force @missing@ before printing out the trace message,
   -- otherwise we get interleaved output from the solver. This function
@@ -219,7 +234,7 @@ pmcMatches origin ctxt arg_tys vars matches = {-# SCC "pmcMatches" #-}
         result <- applyTotalArgNotBots vars result1
         tracePm "}: " (ppr (cr_uncov result))
         ({-# SCC "formatReportWarnings" #-}
-          formatReportWarnings ReportMatchGroup ctxt display_vars result)
+          formatReportWarnings report_mode ctxt display_vars result)
         return (NE.toList (ldiMatchGroup (cr_ret result)))
   where
     display_vars = zipWithEqual (\ty var -> (var, matchDisplayType ty var)) arg_tys vars
@@ -763,6 +778,7 @@ data FormatReportWarningsMode ann where
   ReportPatBind :: FormatReportWarningsMode (PmPatBind Post)
   ReportGRHSs   :: FormatReportWarningsMode (PmGRHSs Post)
   ReportMatchGroup:: FormatReportWarningsMode (PmMatchGroup Post)
+  ReportMatchGroupCoverage :: FormatReportWarningsMode (PmMatchGroup Post)
   ReportEmptyCase:: FormatReportWarningsMode PmEmptyCase
 
 deriving instance Eq (FormatReportWarningsMode ann)
@@ -773,6 +789,7 @@ collectInMode :: FormatReportWarningsMode ann -> ann -> DsM CIRB
 collectInMode ReportPatBind    = cirbsPatBind
 collectInMode ReportGRHSs      = cirbsGRHSs
 collectInMode ReportMatchGroup = cirbsMatchGroup
+collectInMode ReportMatchGroupCoverage = const (pure mempty)
 collectInMode ReportEmptyCase  = cirbsEmptyCase
 
 -- | Given a 'FormatReportWarningsMode', this function will emit warnings
