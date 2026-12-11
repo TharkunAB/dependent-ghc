@@ -28,6 +28,9 @@ forwardIdDep b y = idDep b y
 -- Infer the binders from the imported function's checked type.
 retainedAlias = idDep
 
+-- A closed retained prefix leaves the next retained binder in the type.
+retainedNatAlias = idDep Nat
+
 checkR04 :: Int
 checkR04 =
   let idFn :: Term (TArr TUnit TUnit)
@@ -114,7 +117,7 @@ main = do
       d1 = retainedAlias Nat (Succ Zero)
       it1 = implType @Int 12
       fw1 = forwardEx5 Bool True
-      fw2 = forwardIdDep Nat Zero
+      fw2 = retainedNatAlias Zero
       unit0 = unitImplicit @()
   unit0 `seq` print
     ( (toListVec v2, toListVec v1, toListVec vExp, q1, q2, sk, oi, l1, l2, l3, n7, comp)
