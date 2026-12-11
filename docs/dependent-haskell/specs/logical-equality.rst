@@ -409,10 +409,11 @@ synonyms, the result type must have a known boxed data type constructor at
 its head. This admits an observation such as ``Map.null m`` while preserving
 the container contents' laziness. An unused call stays lazy.
 
-This rule applies outside `Quick Look inference`_. With
-``ImpredicativeTypes`` enabled, Quick Look rejects the logical arrow before
-it checks the operand. For example, if ``report :: Bool %L -> Maybe Bool``,
-even ``report True`` is rejected.
+This rule applies outside `Quick Look inference`_. For example, consider
+``report :: Bool %L -> Maybe Bool`` in a module that enables ``LogicalTypes``
+alone. Enabling ``ImpredicativeTypes`` makes Quick Look reject the logical
+arrow before it checks the operand. This includes ``report True``. The
+example compiles when ``DependentTypes`` is also enabled.
 
 If an imported ``curried`` has type ``Bool %L -> Bool %P -> Bool``, the
 partial call ``curried b`` requires static evidence that ``b`` is finite.
