@@ -29,3 +29,16 @@ toggleOne = Refl
 
 toggleTwo :: toggle (S (S Z)) True :~: Int
 toggleTwo = Refl
+
+-- This table matches the Boolean first and decreases the second argument.
+count :: Bool -> Nat -> Type
+count True Z = Int
+count False Z = Bool
+count True (S n) = count False n
+count False (S n) = count True n
+
+countOne :: count True (S Z) :~: Bool
+countOne = Refl
+
+countTwo :: count True (S (S Z)) :~: Int
+countTwo = Refl

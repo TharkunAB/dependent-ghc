@@ -7567,9 +7567,11 @@ rule of the source equations at the root. So T:g Hidden reduces to Bool,
 and T:g x stays stuck for a rigid x, as the call g x does.
 
 A large elimination has no runtime value. Its family must reduce a call
-only where the term call reduces, as for every source table. A recursive
-call must pass a field of the first matched argument. Use the same column
-for every recursive call so each call decreases that argument. Under
+only where the term call reduces, as for every source table. All recursive
+calls must decrease the same matched argument. Try the matched columns in
+source order. For each column, check that each recursive call passes a
+field from that column. The checks use the same elaborated rows and do
+not change the order of the matches. Under
 -XStrict each source row must match a constructor in every column. Each
 argument is then demanded before the row can return a result.
 
@@ -7939,8 +7941,9 @@ certifyEmbSpec fam_envs strict final_exports env lookup_callee emb_callees (EmbS
               rows_ok = isJust mb_rows &&
                         not (strict && any (\(EmbClause _ _ ps _) -> any nested ps) rows) &&
                         checkExhaustiveEmbMatrix doms [ps | EmbClause _ _ ps _ <- rows]
-          -- Every recursive call must decrease this same argument.
-          let rec_col = listToMaybe (matchedColumns clauses)
+          let rec_cols = case matchedColumns clauses of
+                [] -> [Nothing]
+                cols -> map Just cols
           -- A later binder kind can mention an earlier binder, as a :: k in
           -- forall k (a :: k). So substitute the earlier binders into it.
           vars <- foldM (\acc sk -> do
@@ -7961,16 +7964,20 @@ certifyEmbSpec fam_envs strict final_exports env lookup_callee emb_callees (EmbS
           let build clause@(EmbClause _ c_evs pats _) =
                 refineEmbRow (body_tvs ++ concatMap embPatExs pats) (concatMap embPatRetained pats)
                              (concatMap embPatGivens pats) >>= \case
-                  EmbRowApart -> pure (Just Nothing)
+                  EmbRowApart -> pure (Just (const (Just Nothing)))
                   EmbRowStuck -> pure Nothing
                   EmbRow row_subst row_tvs ret_imgs -> do
                     clean_row <- allM emptyEvidence c_evs
                     if not clean_row then pure Nothing else
-                      buildEmbClause placeholder_fam res_kind doms rec_col
+                      buildEmbClause placeholder_fam res_kind doms
                                      (varName fun) resolved_callees row_subst row_tvs ret_imgs clause
           mb_builders <- traverse build rows
           case sequence mb_builders of
-            Just builders | rows_ok, let real_brs = catMaybes builders, not (null real_brs) -> do
+            Just builders
+              | rows_ok
+              , Just branches <- asum [traverse ($ col) builders | col <- rec_cols]
+              , let real_brs = catMaybes branches
+              , not (null real_brs) -> do
               table <- case if final_exports then sourceTableOccurrence env fun >>= sourceTableId_maybe else Nothing of
                 Just existing -> pure existing
                 Nothing ->
@@ -8162,7 +8169,7 @@ certifyEmbSpec fam_envs strict final_exports env lookup_callee emb_callees (EmbS
       | Just (tc, args) <- splitTyConApp_maybe ty, isPromotedDataCon tc = all (fieldKind params) args
       | otherwise = False
 
-    buildEmbClause placeholder_fam res_kind doms rec_col owner_name resolved_callees
+    buildEmbClause placeholder_fam res_kind doms owner_name resolved_callees
                    row_subst row_tvs ret_imgs (EmbClause loc _ pats emb_rhs) = do
       let inst = substTy row_subst
           fam_args = map inst (mkTyVarTys body_tvs)
@@ -8247,21 +8254,22 @@ certifyEmbSpec fam_envs strict final_exports env lookup_callee emb_callees (EmbS
           case emb_rhs of
             EmbAbsurdRhs v -> pure $ do
               tv <- lookup (Just v) fields_scope
-              Nothing <$ guard (valid && scopedKind inst fields_scope v `eqType` tyVarKind tv &&
-                                isJust (emptyCaseDatatype (tyVarKind tv)))
+              const (Just Nothing) <$ guard (valid && scopedKind inst fields_scope v `eqType` tyVarKind tv &&
+                                             isJust (emptyCaseDatatype (tyVarKind tv)))
             _ -> do
               zonked_rhs <- zonk_emb_rhs emb_rhs
               pure $ do
                 guard (valid && clean_emb_rhs zonked_rhs)
-                let rewrite fam = rewriteEmb fam row_subst binders inst fam_args fields_scope scopes as_prs zonked_rhs
-                rhs0 <- rewrite placeholder_fam
-                -- A runtime Id must not reach the axiom.
-                -- See Note [Large eliminations over indexed constructors].
-                guard (not (anyFreeVarsOfTypes (\v -> isId v && not (isCoVar v))
-                                               (rhs0 : patterns ++ map tyVarKind binders)))
-                pure $ Just $ \fam ->
-                  let rhs_t = fromMaybe (panic "certifyEmbSpec") (rewrite fam)
-                  in mkCoAxBranch binders [] [] patterns rhs_t (map (const Nominal) binders) loc
+                pure $ \rec_col -> do
+                  let rewrite fam = rewriteEmb rec_col fam row_subst binders inst fam_args fields_scope scopes as_prs zonked_rhs
+                  rhs0 <- rewrite placeholder_fam
+                  -- A runtime Id must not reach the axiom.
+                  -- See Note [Large eliminations over indexed constructors].
+                  guard (not (anyFreeVarsOfTypes (\v -> isId v && not (isCoVar v))
+                                                 (rhs0 : patterns ++ map tyVarKind binders)))
+                  pure $ Just $ \fam ->
+                    let rhs_t = fromMaybe (panic "certifyEmbSpec") (rewrite fam)
+                    in mkCoAxBranch binders [] [] patterns rhs_t (map (const Nominal) binders) loc
       where
         -- The kind of a source variable, with each field Id that the pattern
         -- binds replaced by its table variable.
@@ -8317,7 +8325,7 @@ certifyEmbSpec fam_envs strict final_exports env lookup_callee emb_callees (EmbS
           Just (FTF_T_T, _, _, dom_k, cod_k) -> typeKind a `eqType` dom_k && check_app_kinds cod_k as
           _ -> False
 
-        rewriteEmb fam row_subst binders inst fam_args fields_scope scopes as_prs root_rhs = do
+        rewriteEmb rec_col fam row_subst binders inst fam_args fields_scope scopes as_prs root_rhs = do
           let bndr_set = mkVarSet binders
               is_self t = nameModule_maybe (tyConName t) == nameModule_maybe owner_name &&
                           nameOccName (tyConName t) == mkSourceTableOcc (nameOccName owner_name)
