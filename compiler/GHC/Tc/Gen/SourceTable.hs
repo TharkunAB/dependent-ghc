@@ -4,7 +4,7 @@
 --
 -- See Note [Certifying source equations from Core].
 module GHC.Tc.Gen.SourceTable
-  ( recordSourceUses, recordUnfoldedSourceUses, sourceTableTyCons, sourceCaseTables, uninterpEquationTables
+  ( recordSourceUses, recordUnfoldedSourceUses, sourceTableTyCons, certifyClosedLocalSourceTable, sourceCaseTables, uninterpEquationTables
   , clearCheckedSourceUseCache
   , CaseTableScope(..), caseTablesFromCore
   , sourceMapperType, sourceMapperTable, sourceCharacterTables, sourceRetainedWitnessTables
@@ -5817,8 +5817,11 @@ makeSourceFamily = makeSourceFamilyWithOcc mkSourceTableOcc
 makeSourceFamilyWithOcc :: (OccName -> OccName) -> Name -> [TyConBinder] -> Kind
                         -> [TyCon -> CoAxBranch] -> TcM TyCon
 makeSourceFamilyWithOcc mk_occ fun binders res_kind branches = do
-    name <- newImplicitBinder fun mk_occ
-    ax_name <- newImplicitBinder name mkInstTyCoOcc
+    let derived parent occ
+          | isExternalName parent = newImplicitBinder parent occ
+          | otherwise = newSysName (occ (nameOccName parent))
+    name <- derived fun mk_occ
+    ax_name <- derived name mkInstTyCoOcc
     pure (buildSourceFamily name ax_name binders res_kind branches)
 
 -- | Publish checked equations on the opaque @M.U:f@ family for a function
@@ -7638,6 +7641,43 @@ eliminations].
 
 readEmbSpec :: HsBind GhcTc -> Maybe EmbSpec
 readEmbSpec binding = sourceMatches binding >>= readEmbMatches
+
+-- | Certify the clauses of a closed lexical binding.
+-- See Note [Closed local functions in types] in GHC.Tc.Gen.Bind.
+certifyClosedLocalSourceTable :: LHsBind GhcTc -> TcM (Maybe (Id, TyCon))
+certifyClosedLocalSourceTable located@(L _ binding)
+  | Just matches@(fun, _, [], evs, _) <- checkedSourceMatches False binding
+  , noFreeVarsOfType (varType fun)
+  , not (hasPendingTypedSplice binding || hasExprHole binding)
+  = do env <- getGblEnv
+       case readEmbMatches matches of
+         Just emb -> do
+           fam_envs <- tcGetFamInstEnvs
+           certifyEmbSpec fam_envs False False env (const (pure Nothing)) [] emb
+         Nothing
+           | isJust (splitCoreSignature (varType fun)) -> do
+               clean <- allM emptyEvidence evs
+               if not clean then pure Nothing else do
+                 dflags <- getDynFlags
+                 (_, _, checked, _, _, _, _) <-
+                   withReadOnlyFinalZonk (zonkTopDecls emptyBag [located] [] [] [] [])
+                 mb_rhs <- case checked of
+                   [bind] -> bindingCore bind fun
+                   _ -> pure Nothing
+                 let spec = (defaultCoreSpec (const True))
+                       { ccs_check_kind_public = False, ccs_allow_top_apply = True
+                       , ccs_helper = \callee -> sourceTableOccurrence env callee >>= sourceTableId_maybe }
+                     compile rhs = compileCoreEquations spec fun (safeSimpleOptExpr (initSimpleOpts dflags) rhs)
+                                   >>= checkNominalCoreShapeWithOpts False True False
+                 case mb_rhs >>= compile of
+                   Just cct -> do
+                     published <- publishCompiledWithGuard fun cct
+                     pure $ do
+                       (table, []) <- published
+                       pure (fun, table)
+                   Nothing -> pure Nothing
+           | otherwise -> pure Nothing
+  | otherwise = pure Nothing
 
 readEmbMatches :: SourceMatches -> Maybe EmbSpec
 readEmbMatches (fun, mono, body_tvs, evidence, raw_matches) = do
