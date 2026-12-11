@@ -173,8 +173,8 @@ import qualified Data.List.Dependent.Properties as DepBase
     , lengthZipMap
     , lengthZipWith
     )
-import qualified Data.Nat.Dependent as DepBase (Nat (..), Size, eqSize, plus)
-import qualified Data.Nat.Dependent.Properties as DepBase (eqSizeRefl)
+import qualified Data.Nat.Dependent as DepBase (Nat (..), Size, eqNat, plus)
+import qualified Data.Nat.Dependent.Properties as DepBase (eqNatRefl)
 import qualified Data.Type.Equality.Dependent as DepBase (rewrite)
 import qualified Data.Vec.Dependent as DepBase (Vec (..), toListVec)
 import qualified BookCalculations as Book
@@ -1536,8 +1536,11 @@ main = do
     text <- newIORef " x\t" >>= readIORef
     observe "classify whitespace in a runtime string"
         [characterDecisionValue (CharacterDecision.spaceDecision c) | c <- text]
-    observe "Unicode code points from an exported toUpper equality of dependent-base"
-        (map fromEnum [UnicodeExport.p3 (Proxy @'é'), UnicodeExport.p3 (Proxy @'\x1e943')])
+    observe "Unicode code points from exported Data.Char.toUpper proofs"
+        (map fromEnum
+            [ UnicodeExport.reflectMappedChar UnicodeExport.upperLatin
+            , UnicodeExport.reflectMappedChar UnicodeExport.upperAdlam
+            ])
     observe "written character indices and a lazy later element"
         (RetainedCharacterClient.observeCharacters (error "forced the later character"))
     observe "quoted retained string with an embedded NUL"
@@ -2165,9 +2168,9 @@ main = do
     observe "subtract a runtime natural from zero"
         (BookNaturals.monus 0 count, zeroMonus count)
     observe "raise three to the fourth power and prove the successor equation"
-        (DepBase.eqSize (BookNaturals.pow count 4) 81, powSuccessor count 3)
+        (DepBase.eqNat (BookNaturals.pow count 4) 81, powSuccessor count 3)
     observe "multiply zero by an unevaluated argument and prove the open equation"
-        (DepBase.eqSize (BookNaturals.times 0 (error "forced wildcard")) 0, timesZeroLeft count)
+        (DepBase.eqNat (BookNaturals.times 0 (error "forced wildcard")) 0, timesZeroLeft count)
     observe "check powers and truncated subtraction where they are defined"
         (BookNaturals.threePowFour, BookNaturals.threeMonusTwo, BookNaturals.twoMonusThree)
     observe "lift equality under successor and partially applied addition"
@@ -2212,7 +2215,7 @@ main = do
            BookParallel.PApp (BookParallel.PLam BookParallel.PVar) (BookParallel.PLam BookParallel.PVar) -> True
            _ -> False)
     observe "sum two lists with the right-fold append proof"
-        (DepBase.eqSize (BookFoldProof.checkedSum [1, 2] [3, 4]) 10)
+        (DepBase.eqNat (BookFoldProof.checkedSum [1, 2] [3, 4]) 10)
     case BookIso.sample of
         BookIso.MkIso to from fromTo toFrom ->
             observe "convert a Boolean to a bit and check both inverse laws"
@@ -2239,7 +2242,7 @@ main = do
     let arrow = Book.Arrow Book.Bottom (error "forced the arrow output")
     observe "take the domain of a join of function values"
         (Book.dom (Book.Join arrow Book.Bottom), Book.domJoin arrow Book.Bottom)
-    observe "compare a runtime size with itself" (DepBase.eqSize prefixBound prefixBound, DepBase.eqSizeRefl prefixBound)
+    observe "compare a runtime size with itself" (DepBase.eqNat prefixBound prefixBound, DepBase.eqNatRefl prefixBound)
     let treeProof = TreeProof.Both TreeProof.Here (TreeProof.Both TreeProof.Here TreeProof.Here)
         relation = TreeProof.Branches TreeProof.Same (TreeProof.Branches TreeProof.Same TreeProof.Same)
     case TreeProof.preserve relation treeProof of
@@ -2543,15 +2546,15 @@ checkedCharacters = (charVal (Proxy @(Data.Char.toUpper 'x')), Refl)
 -- | Check the three case equations and reflect their result code points.
 certifiedCaseMappings :: [Int]
 certifiedCaseMappings =
-    case ( Refl :: UnicodeExport.Title '\x1c6' :~: '\x1c5'
+    case ( Refl :: Data.Char.toTitle '\x1c6' :~: '\x1c5'
          , Refl :: Data.Char.toUpper '\x1c6' :~: '\x1c4'
-         , Refl :: UnicodeExport.Lower '\x1c4' :~: '\x1c6'
+         , Refl :: Data.Char.toLower '\x1c4' :~: '\x1c6'
          ) of
         (Refl, Refl, Refl) ->
             map fromEnum
-                [ charVal (Proxy @(UnicodeExport.Title '\x1c6'))
+                [ charVal (Proxy @(Data.Char.toTitle '\x1c6'))
                 , charVal (Proxy @(Data.Char.toUpper '\x1c6'))
-                , charVal (Proxy @(UnicodeExport.Lower '\x1c4'))
+                , charVal (Proxy @(Data.Char.toLower '\x1c4'))
                 ]
 
 -- | Check the specialized predicate equations and show the runtime results.

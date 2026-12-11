@@ -35,7 +35,7 @@ module BookProposal378
 import Data.Kind (Type)
 import qualified Data.List.Dependent as DepList
 import qualified Data.List.Dependent.Properties as DepListProps
-import Data.Nat.Dependent (Nat (..), minSize, plus (..))
+import Data.Nat.Dependent (Nat (..), minNat, plus (..))
 import Data.Nat.Dependent.Properties (congFirst, congSucc, plusSucc, plusZero)
 import Data.Type.Equality.Dependent ((:~:) (Refl), Matchability (..), U, cong, trans)
 import GHC.Sigma (Sigma (Pair))
@@ -171,10 +171,10 @@ addUnder m n p =
 -- | Compose lengthZipWith and lengthMap using trans and congFirst.
 zipMapLaw :: forall a b c d. foreach (pre :: a -> b) -> foreach (combine :: b -> c -> d)
           -> foreach (xs :: [a]) -> foreach (ys :: [c])
-          -> DepList.size (zipWith combine (map pre xs) ys) :~: minSize (DepList.size xs) (DepList.size ys)
+          -> DepList.size (zipWith combine (map pre xs) ys) :~: minNat (DepList.size xs) (DepList.size ys)
 zipMapLaw pre combine xs ys =
   DepListProps.lengthZipWith combine (map pre xs) ys
-    `trans` congFirst @minSize @(DepList.size ys) (DepListProps.lengthMap pre xs)
+    `trans` congFirst @minNat @(DepList.size ys) (DepListProps.lengthMap pre xs)
 
 type ArrowBy (m :: Matchability) (a :: Type) (b :: Type) = a %m -> b
 
