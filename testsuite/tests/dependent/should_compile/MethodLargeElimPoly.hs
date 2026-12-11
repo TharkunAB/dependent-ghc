@@ -1,4 +1,4 @@
-{-# LANGUAGE DataKinds, DependentTypes, GADTs #-}
+{-# LANGUAGE DataKinds, DependentTypes, GADTs, TypeApplications #-}
 module MethodLargeElimPoly where
 
 import Data.Type.Equality ((:~:) (Refl))
@@ -7,6 +7,9 @@ import MethodLargeElimPolyLib
 
 empty :: result (Empty :: Box Bool) :~: Bool
 empty = Refl
+
+explicit :: result ((Empty) @Bool) :~: Bool
+explicit = Refl
 
 full :: forall (b :: Bool). result (Full b) :~: Proxy Bool
 full = Refl
