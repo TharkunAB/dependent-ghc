@@ -350,6 +350,18 @@ obligation. The caller must still check its actual arguments. This
 design requires no second totality inference pass over code already
 covered by a logical typing derivation.
 
+A client must distinguish two result guarantees. A legacy certificate
+can guarantee a finite result when every input is finite. A checked
+logical declaration can guarantee a finite result under the modes of
+its own signature. For example, a provider can prove
+``ignoreP :: %L Bool %P -> Bool`` with ``ignoreP _ = True``. An
+importing logical definition may call it with an arbitrary programmatic
+Boolean. In contrast, the legacy certificate for ``idP x = x`` permits
+a logical use of ``idP True`` and supplies no evidence for
+``idP undefined``. Preserve the distinction across a source-hidden
+interface. A change to the result guarantee must invalidate dependent
+clients even when the ordinary type stays the same.
+
 The defaults are module-local. Specify how they apply to inferred bindings
 and lambdas, instance methods and dictionaries, ``deriving``, and Template
 Haskell quotes and splices before admitting those forms. A generated body
