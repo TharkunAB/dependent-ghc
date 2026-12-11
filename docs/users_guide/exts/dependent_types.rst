@@ -101,6 +101,38 @@ Dependent types
     logical results. Programmatic declarations can use general ``forall``
     and ``foreach`` signatures.
 
+    A checked proof can take retained indices over closed enumerations and an
+    equality witness. For example, suppose a module exports these equations
+    with ``andBool (..)``::
+
+        andBool :: Bool -> Bool -> Bool
+        andBool True b  = b
+        andBool False _ = False
+
+    In a module with :extension:`Logical`, :extension:`DependentTypes` and
+    :extension:`EmptyCase`, import ``andBool (..)``, ``(:~:)(Refl)`` from
+    ``Data.Type.Equality`, and ``Tuple2`` from ``GHC.Tuple``. The following
+    proof recovers both operands from a true conjunction::
+
+        andBoolSound :: %L foreach (a %L :: Bool) (b %L :: Bool)
+                     -> (andBool a b :~: True) %L -> Tuple2 (a :~: True) (b :~: True)
+        andBoolSound True  True  _  = (Refl, Refl)
+        andBoolSound True  False eq = case eq of {}
+        andBoolSound False _     eq = case eq of {}
+
+    On either false branch, the type of ``eq`` reduces to ``False :~: True``.
+    No constructor has that type. The empty case evaluates its scrutinee,
+    so GHC also requires a logical witness. This requirement applies to a
+    call at ``True True`` even though that equation ignores the witness.
+
+    GHC checks both fields of the result. A separately compiled logical
+    caller can use both equalities when the provider hides the proof body.
+    For example, it can match the pair and then match each field on ``Refl``.
+    A provider that exports only an ordinary totality verdict cannot supply
+    this checked result. An equality argument can be ``Refl`` or a variable
+    bound by a logical arrow. To pass a returned equality to another proof,
+    match the witness on ``Refl`` and pass ``Refl`` inside that branch.
+
     A signed logical declaration can also return a pointwise equality at
     a retained logical index. For example, suppose ``plus`` recurses on
     its first argument. With :extension:`DependentTypes`, import ``funext``

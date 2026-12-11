@@ -653,6 +653,15 @@ boxed equality keeps its normal evaluation behavior. Only an explicit
 `reflectEq` can request checked reflection. The native producer also
 requires `-fchecked-native-nat-transport`.
 
+With `Logical`, a checked proof can take retained logical arguments over
+closed enumerations, then a logical lifted equality witness. It returns a
+lifted equality or a boxed pair of equalities. The checker verifies each
+field under the declared premises. A client can use the proof contract
+when its interface hides the source body. The equations used in its
+indices must be available to clients that reduce those indices.
+See Note [Logical equality premises] in `GHC.Core.Termination` and the
+[logical declaration examples](../users_guide/exts/dependent_types.rst).
+
 **Status.** Experimental. System DE is the target calculus. The proposal
 lists the remaining logical judgments and the evidence required to use a
 verified logical result in the totality checker. See the [typing rules and supported fragment](SYSTEM-DE-MODALITY.md).
