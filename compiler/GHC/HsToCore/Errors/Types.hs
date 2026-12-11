@@ -221,6 +221,7 @@ data ThRejectionReason
   | ThPartialPragmas
   | ThCoinductivePragmas
   | ThTrustedPragmas
+  | ThProgrammaticPragmas
   | ThNoUserInline
   | ThExoticFormOfType !(HsType GhcRn)
   | ThAmbiguousRecordSelectors !(HsExpr GhcRn)

@@ -453,6 +453,12 @@ data Sig pass
         -- assumption, and {-# TOTAL #-} rejects any dependency on it.
   | TrustedSig (XTrustedSig pass)
                (LIdP pass)        -- Function or type constructor name
+       -- | Exempt a declaration from logical admission. Its signature keeps
+       -- the module's binder defaults and the usual type formation checks.
+       --
+       -- > {-# PROGRAMMATIC name #-}
+  | ProgrammaticSig (XProgrammaticSig pass)
+                    (LIdP pass)
        -- | A complete match pragma
        --
        -- > {-# COMPLETE C, D [:: T] #-}
@@ -502,6 +508,7 @@ isPragLSig (unXRec @p -> TotalSig {}) = True
 isPragLSig (unXRec @p -> PartialSig {}) = True
 isPragLSig (unXRec @p -> CoinductiveSig {}) = True
 isPragLSig (unXRec @p -> TrustedSig {}) = True
+isPragLSig (unXRec @p -> ProgrammaticSig {}) = True
 isPragLSig (unXRec @p -> CompleteMatchSig {}) = True
 isPragLSig _                    = False
 

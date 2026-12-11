@@ -212,6 +212,8 @@ extensionName = \case
   LangExt.DependentTypes -> "DependentTypes"
   LangExt.SizedTypes -> "SizedTypes"
   LangExt.LogicalTypes -> "LogicalTypes"
+  LangExt.LogicalData -> "LogicalData"
+  LangExt.Logical -> "Logical"
   LangExt.StandaloneDeriving -> "StandaloneDeriving"
   LangExt.DeriveDataTypeable -> "DeriveDataTypeable"
   LangExt.AutoDeriveTypeable -> "AutoDeriveTypeable"       -- Automatic derivation of Typeable
@@ -399,6 +401,8 @@ impliedXFlags
     , (LangExt.DependentTypes, On LangExt.RequiredTypeArguments)
     , (LangExt.DependentTypes, On LangExt.ExplicitNamespaces)
     , (LangExt.LogicalTypes, On LangExt.Modifiers)
+    , (LangExt.LogicalData, On LangExt.LogicalTypes)
+    , (LangExt.Logical, On LangExt.LogicalData)
     , (LangExt.ClassMethodHeaders, On LangExt.RequiredTypeArguments)
   ]
 

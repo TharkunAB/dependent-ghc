@@ -850,6 +850,9 @@ data TcGblEnv
           -- ^ The functions of this module with a PARTIAL pragma.
           -- See Note [The TOTAL and PARTIAL pragmas] in GHC.Tc.Gen.Totality.
 
+        tcg_programmatic :: !(TcRef NameSet),
+          -- ^ The values and datatypes of this module with a PROGRAMMATIC pragma.
+
         tcg_coinductive :: !(TcRef (NameEnv (Name, SrcSpan))),
           -- ^ Local type constructors carrying a COINDUCTIVE pragma and its span.
           -- See Note [Coinductive datatypes and future SizedTypes] in GHC.Tc.Gen.Totality.

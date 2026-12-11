@@ -862,6 +862,7 @@ data Token
   | ITpartial_prag      SourceText
   | ITcoinductive_prag  SourceText
   | ITtrusted_prag      SourceText
+  | ITprogrammatic_prag SourceText
   | ITunpack_prag       SourceText
   | ITnounpack_prag     SourceText
   | ITann_prag          SourceText
@@ -3564,6 +3565,7 @@ oneWordPrags = Map.fromList [
      ("incoherent", fstrtoken (\s -> ITincoherent_prag (SourceText s))),
      ("ctype", fstrtoken (\s -> ITctype (SourceText s))),
      ("complete", fstrtoken (\s -> ITcomplete_prag (SourceText s))),
+     ("programmatic", fstrtoken (\s -> ITprogrammatic_prag (SourceText s))),
      ("column", columnPrag)
      ]
 

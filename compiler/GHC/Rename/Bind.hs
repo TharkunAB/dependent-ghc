@@ -67,7 +67,7 @@ import GHC.Types.Name.Set
 import GHC.Types.Name.Reader
 import GHC.Types.SourceFile
 import GHC.Types.SrcLoc as SrcLoc
-import GHC.Types.Basic         ( RecFlag(..), TypeOrKind(..), VisArity )
+import GHC.Types.Basic         ( RecFlag(..), TyConFlavour(..), TypeOrKind(..), VisArity )
 import GHC.Types.Unique        ( getUnique )
 import GHC.Types.Var           ( isInvisibleDepFunFlag, Specificity(..) )
 
@@ -1768,6 +1768,32 @@ renameSig ctxt sig@(TrustedSig (_, st) nm)
               updTcRef (tcg_trusted env) (`extendNameSet` unLoc new_v)
               return (TrustedSig (noAnn, st) new_v, emptyFNs) }
 
+renameSig ctxt sig@(ProgrammaticSig (_, st) target)
+  = do  { env <- getGblEnv
+        ; let rdr = unLoc target
+              is_tycon = isTcClsNameSpace (rdrNameSpace rdr)
+              required_ext = if is_tycon then LangExt.LogicalData else LangExt.Logical
+              target_ctxt = case ctxt of
+                TopSigCtxt _ | is_tycon ->
+                  TopSigCtxt $ mkNameSet
+                    [ greName gre
+                    | gre <- lookupGRE (tcg_rdr_env env)
+                        (LookupOccName (rdrNameOcc rdr) (RelevantGREsFOS WantNormal))
+                    , isLocalGRE gre
+                    , IAmTyCon flavour <- [greInfo gre]
+                    , flavour == DataTypeFlavour || flavour == NewtypeFlavour
+                    ]
+                _ -> ctxt
+        ; enabled <- xoptM required_ext
+        ; unless enabled $
+            addErrAt (getLocA target) (TcRnProgrammaticPragmaRequiresExtension required_ext)
+        ; name <- lookupSigOccRn target_ctxt sig target
+        ; case ctxt of
+            TopSigCtxt _ | enabled, not (isUnboundName (unLoc name)) ->
+              updTcRef (tcg_programmatic env) (`extendNameSet` unLoc name)
+            _ -> pure ()
+        ; return (ProgrammaticSig (noAnn, st) name, emptyFNs) }
+
 -- COMPLETE Sigs can refer to imported IDs which is why we use
 -- lookupLocatedOccRn rather than lookupSigOccRn
 renameSig _ctxt (CompleteMatchSig (_, s) bf mty)
@@ -1867,6 +1893,9 @@ okHsSig ctxt (L _ sig)
      (TrustedSig {}, TopSigCtxt {})     -> True
      (TrustedSig {}, _)                 -> False
 
+     (ProgrammaticSig {}, TopSigCtxt {}) -> True
+     (ProgrammaticSig {}, _)             -> False
+
      (CompleteMatchSig {}, TopSigCtxt {} ) -> True
      (CompleteMatchSig {}, _)              -> False
 
@@ -1906,6 +1935,7 @@ findDupSigs sigs
     expand_sig sig@(PartialSig _ n)                 = [(n,sig)]
     expand_sig sig@(CoinductiveSig _ n)             = [(n,sig)]
     expand_sig sig@(TrustedSig _ n)                 = [(n,sig)]
+    expand_sig sig@(ProgrammaticSig _ n)            = [(n,sig)]
     expand_sig _ = []
 
     matching_sig :: (LocatedN RdrName, Sig GhcPs) -> (LocatedN RdrName, Sig GhcPs) -> Bool --AZ
@@ -1921,6 +1951,7 @@ findDupSigs sigs
     mtch (PartialSig{})        (PartialSig{})      = True
     mtch (CoinductiveSig{})    (CoinductiveSig{})  = True
     mtch (TrustedSig{})        (TrustedSig{})      = True
+    mtch (ProgrammaticSig{})   (ProgrammaticSig{}) = True
     mtch _ _ = False
 
 -- Warn about multiple MINIMAL signatures
