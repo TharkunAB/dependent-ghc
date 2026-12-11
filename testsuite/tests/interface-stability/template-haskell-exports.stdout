@@ -278,6 +278,8 @@ module Language.Haskell.TH where
     | ClassMethodHeaders
     | SizedTypes
     | LogicalTypes
+    | LogicalData
+    | Logical
   type FamilyResultSig :: *
   data FamilyResultSig = NoSig | KindSig Kind | TyVarSig (TyVarBndr ())
   type FamilyResultSigQ :: *
@@ -952,6 +954,8 @@ module Language.Haskell.TH.LanguageExtensions where
     | ClassMethodHeaders
     | SizedTypes
     | LogicalTypes
+    | LogicalData
+    | Logical
 
 module Language.Haskell.TH.Lib where
   -- Safety: Safe
@@ -1726,6 +1730,8 @@ module Language.Haskell.TH.Syntax where
     | ClassMethodHeaders
     | SizedTypes
     | LogicalTypes
+    | LogicalData
+    | Logical
   type FamilyResultSig :: *
   data FamilyResultSig = NoSig | KindSig Kind | TyVarSig (TyVarBndr ())
   type FieldExp :: *
