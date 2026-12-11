@@ -4343,7 +4343,7 @@ pprRetainedQuantificationError reason = case reason of
     vcat [ text "A class method in the remaining type uses this argument as its receiver."
          , text "Bind the argument to a local variable and pass that variable." ]
   RetainedIndexLambdaStrict ->
-    text "Immediate lambda applications used as retained arguments are not supported with Strict."
+    text "An immediate lambda application used as a retained argument with Strict needs a lazy variable or wildcard pattern."
   RetainedLocalSignatureIndex ->
     text "A retained local signature index must refer to an already-bound unrestricted local value of a supported index domain."
   RetainedTypeArgumentIndex ->
