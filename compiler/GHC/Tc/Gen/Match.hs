@@ -4558,11 +4558,17 @@ withEvaluatedEnumerationAlias _ _ inside = inside
 
 {- Note [Evaluated enumeration aliases]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-In a source case alternative, an as-pattern x@C on a closed enumeration
-names a value. The match has already evaluated the scrutinee, and the
-constructor has no fields. Give the branch's local type environment a
-logical view of the existing Id. This keeps the identity of the index in
-dependent uses.
+See Chris Casinghino, Vilhelm Sjöberg and Stephanie Weirich,
+"Combining Proofs and Programs in a Dependently Typed Language"
+(POPL 2014), §3.3, rule TMVAL, and Lemma 6.
+https://doi.org/10.1145/2535838.2535883
+
+Zombie uses call-by-value evaluation. TMVAL admits programmatic values of
+mobile types to the logical fragment. In lazy Haskell, a variable can name
+a thunk. A successful match on a nullary constructor of a closed
+enumeration establishes the value of the alias x in x@C for that branch.
+Give the branch's local type environment a logical view of the existing
+Id. This keeps the identity of the index in dependent uses.
 
 The desugarer binds the same Id to the constructor inside the branch.
 See Note [Desugaring evaluated enumeration aliases] in GHC.HsToCore.Match.

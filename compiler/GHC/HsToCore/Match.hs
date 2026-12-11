@@ -1101,6 +1101,7 @@ uses. In particular, both occurrences of b in
 refer to the same binding. Float-out can move uses of the constructor
 binding without treating the original programmatic input as finite.
 The case still forces the original scrutinee.
+See Note [Evaluated enumeration aliases] in GHC.Tc.Gen.Match.
 -}
 
 -- | True if a pattern covers every WHNF value of its type without refuting
