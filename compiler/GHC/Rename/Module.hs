@@ -887,10 +887,11 @@ localSourceTableBinders tycl_decls binds sigs = do
 -- 'TableInType' carries a predicate validating external 'TyCon' names and
 -- a set of external names whose definitions transitively mention a family
 -- with a local instance in the current declaration group. It also carries
--- the names whose early data family instances were checked in earlier batches.
+-- the names whose early data family instances were checked in earlier batches,
+-- and whether the solver can stage value functions over those families.
 -- See Note [Ordering local source tables].
 data SourceTableUse
-  = TableInType (Name -> Bool) (NameEnv NameSet) NameSet
+  = TableInType (Name -> Bool) (NameEnv NameSet) NameSet Bool
   | TableInTerm
 
 -- | Collect the family heads of all standalone and associated type or data
@@ -1054,15 +1055,16 @@ body needs Functor (Vec n), so B0 must contain the head of that instance.
   The source-table certificate of B0 can then match its constructors
   (Note [Data family instance domains in tables] in GHC.Tc.Gen.SourceTable).
 
-  Only a function with a syntactic Type result can move earlier because of
-  this rule. A value function over DF Bool can need a B1 dictionary for a
-  type unrelated to DF. For example, an unrelated standalone deriving
-  declaration can supply Show T to a call to show in the function body.
-  Value functions and B0 class instances keep the rule for all local
-  family instances ('triggers_any_local_fam'). Keep the family heads and
-  instance binders from completed batches. Also keep the names of types
-  that moved with those instances. A later batch must still apply the
-  same rule to those names.
+  A value function over DF Bool can need a B1 dictionary for a type
+  unrelated to DF. For example, a standalone deriving declaration can
+  supply Show T to a call to show in the function body. Move such a function
+  only when its closure takes every remaining instance into B0 and no local
+  defaults or deriving clauses remain. This case uses the ordinary solver
+  and excludes deferred deriving from previous batches. Functions with a
+  syntactic Type result retain their existing staging rule. B0 class
+  instances keep the rule for all local family instances
+  ('triggers_any_local_fam'). Keep the family heads and instance binders
+  from completed batches, and the names of types that moved with them.
 
 * B0 derives the attached deriving clauses of its types when the clauses
   are ready. See Note [Deriving for early source tables] in GHC.Tc.Module.
@@ -1538,7 +1540,7 @@ splitLocalSourceTables use dus group@HsGroup{hs_valds = vals@(XValBindsLR (HsVBG
 
     ext_fam_map :: NameEnv NameSet
     ext_fam_map = case use of
-      TableInType _ ext_map _ -> ext_map
+      TableInType _ ext_map _ _ -> ext_map
       TableInTerm           -> emptyNameEnv
 
     -- Unfiltered RHS free variables per local binder from the renamer's DefUses.
@@ -1569,15 +1571,30 @@ splitLocalSourceTables use dus group@HsGroup{hs_valds = vals@(XValBindsLR (HsVBG
       triggers_in (const True) refs || intersectsNameSet moved_family_deps refs
 
     moved_family_deps = case use of
-      TableInType _ _ deps -> deps
+      TableInType _ _ deps _ -> deps
       TableInTerm         -> emptyNameSet
 
+    -- Each of these heads must be pulled into B0 by the owner's dependency
+    -- closure. A class instance or type family equation stays in B1.
     -- See Note [Instances in early source-table batches].
+    complete_instance_heads :: Maybe [Name]
+    complete_instance_heads
+      | TableInType _ _ _ True <- use
+      , null (hs_defds group)
+      , null (hs_derivds group)
+      , and [ null (dd_derivs defn)
+            | tg <- tycls, L _ DataDecl{tcdDataDefn = defn} <- group_tyclds tg ]
+      = traverse data_inst_head (concatMap group_instds tycls)
+      | otherwise = Nothing
+
     blocks_owner :: Name -> NameSet -> Bool
     blocks_owner owner refs =
       triggers_local_fam refs ||
-      (triggers_any_local_fam refs && not type_result)
+      (triggers_any_local_fam refs && not (type_result || complete_instance_scope))
       where
+        complete_instance_scope = case complete_instance_heads of
+          Just heads -> all (\fam -> fam `elemNameSet` refs && isJust (movable_inst_group fam)) heads
+          Nothing -> False
         type_result = case lookupNameEnv sig_env owner of
           Just [sig] -> go False (sig_body (unLoc (dropWildCards sig)))
           _          -> False
@@ -1639,7 +1656,7 @@ splitLocalSourceTables use dus group@HsGroup{hs_valds = vals@(XValBindsLR (HsVBG
       where
         ext_tycons_ok refs = case use of
           TableInTerm -> True
-          TableInType ok_ext _ deps ->
+          TableInType ok_ext _ deps _ ->
             all (\nm -> nm `elemNameSet` deps || ok_ext nm)
               [ nm | nm <- nameSetElemsStable refs
                             , isTyConName nm
@@ -1700,7 +1717,7 @@ splitLocalSourceTables use dus group@HsGroup{hs_valds = vals@(XValBindsLR (HsVBG
               closed_refs = expand_ext (unionNameSets [all_refs, tg_refs, body_uses])
           guard (not (triggers_local_fam closed_refs))
           pure (needed_tcs, closed_refs)
-        TableInType ok_ext _ deps -> do
+        TableInType ok_ext _ deps _ -> do
           guard (not (any is_source_table_nm sig_nms))
           guard (not (nameSetAny bad_rhs_tbl non_val_fvs))
           let ext_sig_tcs = [ nm | nm <- sig_nms

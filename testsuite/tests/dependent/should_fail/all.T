@@ -398,6 +398,7 @@ test('DataFamLargeElimFail',
 test('DataFamTermTableFail',
      [extra_files(['../should_compile/DataFamTermTableLib.hs'])],
      multimod_compile_fail, ['DataFamTermTableFail', '-v0 -dcore-lint -dstg-lint'])
+test('DataFamTermTableLocalFail', normal, compile_fail, ['-dcore-lint -dstg-lint'])
 test('DataFamLargeElimConflict', normal, compile_fail, ['-dcore-lint'])
 test('DataFamLargeElimLocalFail', normal, compile_fail, ['-dcore-lint'])
 test('IndexedLargeElimExpandLimit', normal, compile_fail, [''])

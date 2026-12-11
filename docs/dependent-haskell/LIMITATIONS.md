@@ -558,7 +558,9 @@ decisions. Entry E3 there (syntactic unification) also has status Partial.
   - a large elimination whose catch-all rows need more than 256 rows after
     the expansion (`IndexedLargeElimExpandLimit`);
   - use of a term table in the module that defines the value function and
-    declares the data family instance that it matches;
+    declares the data family instance that it matches, when the early batch
+    cannot check all remaining instances. A pending deriving clause or default
+    declaration also keeps the function in the later batch;
   - a same-module large elimination over a data family when an instance
     belongs to a class, has no constructors, has a context or CTYPE pragma,
     or uses a splice. A class instance or deriving declaration that depends
@@ -626,7 +628,10 @@ decisions. Entry E3 there (syntactic unification) also has status Partial.
   `DF Bool` and `DP (Maybe b)` can each have an instance that determines
   the constructors of the argument (`DataFamTermTable`). When the
   instance is imported, the term table can also reduce within the module
-  that defines the function (`DataFamTermTableImportedInstance`).
+  that defines the function (`DataFamTermTableImportedInstance`). A local
+  instance also works when the early batch can check all remaining instances
+  and has no pending deriving or default declarations
+  (`DataFamTermTableLocal`).
   Polymorphic instantiation at a closed existential
   package whose payload mentions a stuck type family (for example
   `type HiddenH = exists (b :: Nat) | Flag (H b)`) is accepted without

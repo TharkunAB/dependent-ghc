@@ -3070,7 +3070,14 @@ tcTopSrcTablesContWith group_names early_fam_deps has_open_demands prev_deriv pr
                          then externalNamesMentioningFamilies env
                                 (localFamInstHeads (hs_tyclds group) `unionNameSet` early_fam_deps)
                          else pure emptyNameEnv
+    stage_family_values <- if enabled && null prev_deriv && not (strict_mode || hpc_mode || defer_on)
+      then do
+        plugins <- readTcRef (tcg_plugins env)
+        pure (null (solverTcMPlugins plugins) && null (defaultingTcMPlugins plugins)
+              && isNullUFM (rewriterTcMPlugins plugins))
+      else pure False
     let use = TableInType (sourceTableExternalTyConOk env) blocked_fam_ext early_fam_deps
+                          stage_family_values
         finish = finish_cont prev_deriv prev_methods []
         specialised_in grp = mkNameSet
           [ b
