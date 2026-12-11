@@ -8,6 +8,7 @@ work=$PWD
 variant=$3
 provider=LocalProviderDirect
 if [[ $variant == alias ]]; then provider=LocalProvider; fi
+if [[ $variant == inline ]]; then provider=LocalProviderInline; fi
 context_diagnostic='funext requires a signed logical declaration.'
 flags=(-B"$libdir" -v0 -fforce-recomp -package-env - -no-user-package-db
        -fdiagnostics-color=never -dcore-lint -dstg-lint)
@@ -61,6 +62,11 @@ for opt in O0 O1 O2; do
         timeout 30 ./release-consumer +RTS -M1G -RTS | tee Consumer.stdout
         printf '(1,2)\n(1,2)\nTrue\n' | diff -u - Consumer.stdout
         if [[ $variant == alias ]]; then exit 0; fi
+        if [[ $variant == inline ]]; then
+            cp "$src/ProgrammaticEndpointKind.hs" .
+            expect_rejection ProgrammaticEndpointKind '[GHC-83865]' '%L ->'
+            exit 0
+        fi
 
         cp "$src"/{EndpointControls,DefinedEndpoint,PartialEndpoint}.hs .
         "$ghc" "${flags[@]}" -ftotality-scope=all -fwrite-totality -"$opt" -c EndpointControls.hs
