@@ -317,12 +317,38 @@ body can ignore a programmatic argument or use it where the rules permit a
 programmatic term. To obtain a logical value from it requires a logical
 derivation. The body and result still need checking at logical mode.
 
-A programmatic body in the same module requires an explicit declaration
-opt-out. The opt-out selects programmatic checking for the body. The
-signature still records its binder modes, including the module defaults
-where the signature has no explicit modifiers. The source spelling of the
-opt-out remains open. A failed logical obligation is an error at the
-definition or use. GHC never silently changes the declaration's mode.
+A signed value declaration can specify its mode immediately after
+``::``. The marker governs the definition. Each binder in the signature
+keeps its own mode. For example, in a ``Logical`` module::
+
+    loop :: %P Bool
+    loop = loop
+
+    ignore :: %L Bool %P -> Bool
+    ignore _ = True
+
+The outer ``%P`` permits ordinary programmatic checking of ``loop``.
+The outer ``%L`` on ``ignore`` states the module default explicitly.
+The inner ``%P`` lets the caller supply a programmatic argument.
+Under ordinary lazy evaluation, ``ignore loop`` returns ``True``.
+Liu and Weirich use the same distinction in the signature of
+``appendNilEq`` in `System DE §2.2`_. A declaration without a value
+signature can use ``{-# PROGRAMMATIC name #-}`` to select programmatic
+checking. A failed logical obligation is an error at the definition or use.
+
+A successful logical typing derivation establishes totality under the
+declared premises. Composition uses the checked contracts of callees.
+When a case demands its scrutinee, the derivation must justify that demand.
+The alternatives must cover it and produce a logical result in each
+reachable branch.
+For recursion, the type checker must also justify termination of each
+recursive cycle, for example by structural descent on finite inductive
+data or by a checked decrease in a well-founded size order. Exhaustive
+equations such as ``spin True = spin False`` and ``spin False = spin True``
+supply no decrease. An imported certificate can discharge a callee's
+obligation. The caller must still check its actual arguments. This
+design requires no second totality inference pass over code already
+covered by a logical typing derivation.
 
 The defaults are module-local. Specify how they apply to inferred bindings
 and lambdas, instance methods and dictionaries, ``deriving``, and Template
@@ -486,10 +512,10 @@ The same module could define a search with no empty-list case::
     searchTrue (True  : _)  = True
     searchTrue (False : bs) = searchTrue bs
 
-As written, ``-XLogical`` must reject this definition. With an explicit
-programmatic declaration opt-out it must accept the body for ordinary
-use. An unchecked result such as ``searchTrue []`` still fails in a
-logical position.
+As written, ``-XLogical`` must reject this definition because the empty
+list has no equation. Writing ``searchTrue :: %P [Bool] %P -> Bool``
+selects programmatic checking for this body. An unchecked result such as
+``searchTrue []`` still fails in a logical position.
 
 Target example: zero-bounds-check, zero-copy mutable arrays
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -799,6 +825,7 @@ References
   from a requirement to demonstrate termination for ordinary programs.
 
 .. _Liu and Weirich's System DE: https://electriclam.com/papers/systemde.pdf
+.. _System DE §2.2: https://electriclam.com/papers/systemde.pdf#page=5
 .. _authors' mechanization: https://github.com/yiyunliu/LogicProgram/tree/ad37a65ffac3822040ea8a6094b86f16e62bf2c7/coq
 .. _System DE §5.4: https://electriclam.com/papers/systemde.pdf#page=24
 .. _Combining Proofs and Programs: https://www.seas.upenn.edu/~sweirich/papers/popl14-trellys.pdf
