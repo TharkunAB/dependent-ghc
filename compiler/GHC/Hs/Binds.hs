@@ -753,7 +753,9 @@ data ClassOpSigAnn p
 instance NoAnn (ClassOpSigAnn p) where
   noAnn = ClassOpSigAnn noAnn Nothing
 
-type instance XTypeSig          (GhcPass p) = AnnSig
+-- Keep declaration modes as written for printing. They are checked by the
+-- renamer and do not form part of the type.
+type instance XTypeSig          (GhcPass p) = (AnnSig, [LHsModifier GhcPs])
 type instance XPatSynSig        (GhcPass p) = AnnSig
 type instance XClassOpSig       (GhcPass p) = ClassOpSigAnn p
 type instance XFixSig           (GhcPass p) = ((EpaLocation, Maybe EpaLocation), SourceText)
@@ -882,8 +884,8 @@ instance OutputableBndrId p => Outputable (Sig (GhcPass p)) where
 
 ppr_sig :: forall p. (IsPass p, OutputableBndrId p)
         => Sig (GhcPass p) -> SDoc
-ppr_sig (TypeSig _ mods vars ty) =
-  pprLHsModifiers mods $$ pprVarSig (map unLoc vars) (ppr ty)
+ppr_sig (TypeSig (_, modes) mods vars ty) =
+  pprLHsModifiers mods $$ pprVarSig (map unLoc vars) (pprLHsModifiers modes <+> ppr ty)
 ppr_sig (ClassOpSig (ClassOpSigAnn _ mb_hdr) is_deflt vars ty)
   | is_deflt                 = text "default" <+> pp_op
   | otherwise                = pp_op

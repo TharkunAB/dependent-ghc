@@ -1820,7 +1820,12 @@ varsym opws@OpWsPrefix = sym $ \span exts s ->
      | s == fsLit "%" ->
          if xtest ModifiersBit exts || xtest LinearTypesBit exts
          then return ITpercent
-         else warnExtConflict OperatorWhitespaceSymbol_PrefixPercent
+         else do
+           lastTk <- getLastTk
+           -- The renamer checks Logical on declaration signatures.
+           case lastTk of
+             Strict.Just (L _ ITdcolon{}) -> return ITpercent
+             _ -> warnExtConflict OperatorWhitespaceSymbol_PrefixPercent
      | s == fsLit "$" ->
          if xtest ThQuotesBit exts
          then return ITdollar
