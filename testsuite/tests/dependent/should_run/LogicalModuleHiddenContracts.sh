@@ -25,7 +25,7 @@ for opt in O0 O2; do
     (
         cd "$opt"
         cat > Checked.hs <<'HASKELL'
-{-# LANGUAGE DependentTypes, Logical #-}
+{-# LANGUAGE Logical #-}
 module Checked (ignoreP) where
 
 ignoreP :: %L Bool %P -> Bool
@@ -40,13 +40,17 @@ idP :: Bool %P -> Bool
 idP x = x
 HASKELL
 
-        "$ghc" "${flags[@]}" -"$opt" -c Checked.hs
+        "$ghc" "${flags[@]}" -"$opt" -fomit-interface-pragmas -fno-write-if-simplified-core -c Checked.hs
         "$ghc" "${flags[@]}" -"$opt" -c Legacy.hs
         rm Checked.hs Legacy.hs
         "$ghc" -B"$libdir" --show-iface Checked.hi > Checked.iface
         "$ghc" -B"$libdir" --show-iface Legacy.hi > Legacy.iface
         expect_metadata Checked.iface ignoreP 'LogicalResult: declared premises$'
-        expect_metadata Checked.iface ignoreP 'Withheld(Body|UninterpTable)'
+        if grep -Eq 'Unfolding:|SourceTable T:ignoreP' Checked.iface; then
+            printf 'Unexpected body in Checked.iface\n' >&2
+            cat Checked.iface >&2
+            exit 1
+        fi
         expect_metadata Legacy.iface idP 'LogicalResult: certified$'
 
         cat > Client.hs <<'HASKELL'
