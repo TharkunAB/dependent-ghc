@@ -26,3 +26,20 @@ complete :: foreach (d :: Nat) (e :: Expr (Bounds (Succ d) Zero)) -> e :~: e
 complete _ One = Refl
 complete _ Two = Refl
 complete _ (Add _ _) = Refl
+
+data Choice = A | B
+
+type Wrapped :: Scope -> Type
+data Wrapped s where
+  Wrap :: Choice -> Wrapped (Bounds d n)
+  OnlyZero :: Wrapped (Bounds Zero n)
+  Other :: Wrapped (Bounds d n)
+
+nestedMissing :: foreach (d :: Nat) (e :: Wrapped (Bounds (Succ d) Zero)) -> e :~: e
+nestedMissing _ (Wrap A) = Refl
+nestedMissing _ (Wrap _) = Refl
+
+nestedComplete :: foreach (d :: Nat) (e :: Wrapped (Bounds (Succ d) Zero)) -> e :~: e
+nestedComplete _ (Wrap A) = Refl
+nestedComplete _ (Wrap _) = Refl
+nestedComplete _ Other = Refl

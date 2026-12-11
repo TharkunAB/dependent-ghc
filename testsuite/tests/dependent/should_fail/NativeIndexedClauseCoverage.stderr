@@ -7,3 +7,9 @@ NativeIndexedClauseCoverage.hs:22:1: error: [GHC-62161] [-Wincomplete-patterns (
     Pattern match(es) are non-exhaustive
     In an equation for ‘trailing’:
         Patterns of type ‘Expr (Bounds (Succ _) Zero)’ not matched: Add _ _
+
+NativeIndexedClauseCoverage.hs:39:1: error: [GHC-62161] [-Wincomplete-patterns (in -Wextra), Werror=incomplete-patterns]
+    Pattern match(es) are non-exhaustive
+    In an equation for ‘nestedMissing’:
+        Patterns of type ‘Wrapped (Bounds (Succ _) Zero)’ not matched:
+            Other

@@ -4275,19 +4275,20 @@ desugarDepCaseAlts scrut_id raw_alts = do
 
 {- Note [Coverage of lowered foreach equations]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-A source function can match an indexed GADT in one column and use only
-variables or wildcards in the other columns. When the source equations have
-flat constructor patterns and no guards, the outer generated case makes
-exactly the same coverage choices as those equations. Give this case the original function
-context and span. In matchWrapper, the generated match with a scrutinee
-and a function context reports only exhaustiveness. The runtime match
-still uses case context.
+An unguarded source function can match an indexed GADT in one column and
+use only variables or wildcards in the other columns. With flat constructor
+patterns, the generated case makes the same coverage choices as the source
+equations. For the last column, compileDepClauseCols also keeps nested
+constructor patterns in that same case.
 
-A case that specializes more than one column, or that matches nested
-constructor fields, can have a failure in an inner branch. Checking the
-outer case cannot describe coverage of those equations. Keep the existing
-origin on those trees until the checker can report on the full source
-matrix.
+Give the case the original function context and span. In matchWrapper, the
+generated match with a scrutinee and a function context reports only
+exhaustiveness. The runtime match still uses case context.
+
+With nested patterns before the last column, or with more than one
+constructor column, lowering can put a failure in an inner case. Keep the
+existing origin on those trees until the checker can report coverage of
+the full source matrix.
 -}
 
 -- | Desugar nested constructor patterns in @foreach@ function equations or
@@ -4331,7 +4332,11 @@ desugarDepClauseTree mctxt arity gadt_cols ty group@(MG { mg_alts = L loc rows }
           checked_body
             | FromSource <- fst (mg_ext group), FunRhs{} <- mctxt
             , [(col, pats)] <- filter (any (not . isRetainedVarPat) . snd) (zip [0..] col_pats_by_c)
-            , col `elem` gadt_cols, all flat_pat pats
+            , col `elem` gadt_cols
+            , let supported_pat
+                    | col == arity - 1 = isValidDepSubPat . retainedConPat
+                    | otherwise        = flat_pat
+            , all supported_pat pats
             , L _ (HsCase CaseAlt scrut alts) <- body
             = L (noAnnSrcSpan (locA loc)) (HsCase mctxt scrut
                 (alts { mg_ext = (Generated OtherExpansion DoPmc, snd (mg_ext alts)) }))
