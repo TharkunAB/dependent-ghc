@@ -16,6 +16,9 @@ pVC = Refl
 pRec :: bigV (VC True (VC False VN)) :~: Maybe (Maybe Int)
 pRec = Refl
 
+pRecNamed :: bigV namedV :~: Maybe (Maybe Int)
+pRecNamed = Refl
+
 pUZ :: uniformZ (RUNode RULeaf) :~: Bool
 pUZ = Refl
 

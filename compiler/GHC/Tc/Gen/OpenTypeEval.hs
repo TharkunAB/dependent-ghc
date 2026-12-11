@@ -6,7 +6,7 @@ module GHC.Tc.Gen.OpenTypeEval
   , tryTypeEvalPlugin
   , instantiateOpenTypeFunction
   , openTypeFunctionSignature
-  , openTypeConstantSignature
+  , openTypeConstantSignature, isOpenIndexedConstantKind
   , instantiateOpenMethod
   , instantiateOpenDictMethod
   , readOpenMethodWorker
@@ -35,7 +35,8 @@ import GHC.Core.DataCon
 import GHC.Core.InstEnv (instanceDFunId, isIncoherent, lookupUniqueInstEnv)
 import GHC.Core.Lint (validateTypeEvalPluginRewrite)
 import GHC.Core.TyCon
-  ( closedFamilyTyConCoAxiom_maybe, isNewTyCon, newTyConCo_maybe, tyConArity, tyConDataCons, tyConName )
+  ( closedFamilyTyConCoAxiom_maybe, isBoxedDataTyCon, isNewTyCon, newTyConCo_maybe
+  , tyConArity, tyConDataCons, tyConName )
 import GHC.Core.Predicate (classMethodInstTy, getClassPredTys_maybe, isUnaryClass)
 import GHC.Core.TyCo.FVs (anyFreeVarsOfType, tyCoVarsOfType, tyCoVarsOfTypeList)
 import GHC.Core.TyCo.Rep (Coercion, Scaled(..), scaledThing, Type(AppTy, CastTy, TermAppTy, TermVarTy, TyVarTy))
@@ -550,7 +551,7 @@ openTypeSignature allow_nullary local_families function
       | Just (con, parameters) <- splitTyConApp_maybe ty
       , isLiftedDataOrNewTyCon con
       , tyConArity con == length parameters
-      , all (\dc -> isVanillaDataCon dc || dataConHasPromotedRetained dc) (tyConDataCons con)
+      , all openDataCon (tyConDataCons con)
       = mkTyConApp con <$> traverse paramKind parameters
       | otherwise = Nothing
     paramKind p
@@ -569,11 +570,29 @@ openTypeSignature allow_nullary local_families function
           input <- domainKind domain
           (inputs, output) <- termKinds result
           pure (input : inputs, output)
+      -- A bare constant can use indexed constructor readback.
+      -- See Note [Observing indexed constructor cases] in GHC.Core.OpenWhnf.
+      | allow_nullary
+      , isOpenIndexedConstantKind ty
+      , Just (con, parameters) <- splitTyConApp_maybe ty
+      = ([],) . mkTyConApp con <$> traverse paramKind parameters
       -- See Note [Open primitive literal results] in GHC.Core.OpenWhnf.
       | not allow_nullary
       , isOpenPrimitiveResultKind ty
       = Just ([], ty)
       | otherwise = ([],) <$> domainKind ty
+
+-- | Check for a saturated boxed kind that needs indexed constructor readback.
+isOpenIndexedConstantKind :: Kind -> Bool
+isOpenIndexedConstantKind ty
+  | Just (con, args) <- splitTyConApp_maybe ty
+  = isBoxedDataTyCon con && tyConArity con == length args
+    && any (not . openDataCon) (tyConDataCons con)
+  | otherwise = False
+
+-- | Check whether the ordinary open signature admits the constructor.
+openDataCon :: DataCon -> Bool
+openDataCon con = isVanillaDataCon con || dataConHasPromotedRetained con
 
 -- | Instantiate the type binders at 'Type' (or 'Any' at their instantiated kind) and recover the checked input and result kinds.
 instantiateOpenTypeFunction :: Bool -> Id -> Maybe (CoreExpr, [Kind], Kind)

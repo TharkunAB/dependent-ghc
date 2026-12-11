@@ -122,7 +122,8 @@ import GHC.Tc.Validity
 import GHC.Core.OpenWhnf (EvalFailure(Exhausted, UnsupportedCore), openDataConFieldTypes)
 import GHC.Tc.Gen.OpenTypeEval (OpenTypeFailure(CannotReduce, HiddenConstructor, InvalidInput, UnavailableDefinition, UnexpectedNeutral),
                                DefinitionFailure(MissingTemplate), instantiateOpenDictMethod, instantiateOpenMethod,
-                               openTypeConstantSignature, openTypeFunctionSignature, observeOpenTypeWith,
+                               isOpenIndexedConstantKind, openTypeConstantSignature,
+                               openTypeFunctionSignature, observeOpenTypeWith,
                                openTypeFailureReason, readOpenDefinition, readOpenMethodWorker)
 import GHC.Tc.Gen.SourceTable (recordUnfoldedSourceUses, sourceTableFamilyUse, sourceTableTypeUses, isImportedTableWithoutEquations,
                               sourceCaseKindUse, sourceTableOccurrence, sourceTableReferenceUse, indexedProjectionSource, isSourceConstructorCase, monomorphicEnumCaseArity, sourceCaseVisibleArity, sourceTableOwner, sourcePairBuilderField,
@@ -5070,6 +5071,12 @@ tcTermAppInType mode rn_ty exp_kind
               -> do outcome <- tcTryOpenTypeCall mode name fun (tvs, [], res_k, wrap) exp_ty_args []
                     case outcome of
                       Right (result, result_kind) -> checkExpKind mode rn_ty result result_kind exp_kind
+                      -- An indexed constant needs a constructor that passes readback.
+                      -- Keep the previous fallback when observation cannot produce one.
+                      Left _ | isOpenIndexedConstantKind res_k ->
+                        if not is_local && null exp_ty_args && isNativeNamedOpaqueValueId fun
+                          then checkExpKind mode rn_ty (TermVarTy fun) (varType fun) exp_kind
+                          else stage4_uninterp fun (unsupported name)
                       Left err
                         | null exp_ty_args
                         , is_closed_const_fallback err
@@ -6041,7 +6048,8 @@ tcTryOpenTypeCall mode name fun (tvs, domains, result_tpl, wrap) exp_ty_args arg
     then pure (Left InvalidInput)
     else do
       let applied = wrap (foldl' Core.App (Core.Var fun) (map Core.Type ty_args))
-          needs_indexed = any tyHasRetainedCon (result_kind : map typeKind operands)
+          needs_indexed = (null args && isOpenIndexedConstantKind result_kind)
+                          || any tyHasRetainedCon (result_kind : map typeKind operands)
       checked <- zipWithM reflect_callback args operands
       fmap (, result_kind) <$>
         tcObserveOpenTypeCallWith local needs_indexed applied result_kind checked

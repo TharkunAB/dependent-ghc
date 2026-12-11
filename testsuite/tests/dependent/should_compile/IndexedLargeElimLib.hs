@@ -4,7 +4,7 @@
 -- IndexedLargeElim.
 module IndexedLargeElimLib
   ( Nat (..), KA (..), V (..), RU (..)
-  , fixed (..), big (..), bigV (..), uniformZ (..), g (..)
+  , fixed (..), big (..), bigV (..), namedV (..), uniformZ (..), g (..)
   , TK (..), kindFixed (..), W (..), sibling (..), Ty (..), E (..), fixedField (..)
   , RK (..), retained (..)
   ) where
@@ -35,6 +35,9 @@ big (VC _ _) = Bool
 bigV :: forall (n :: Nat). V n -> Type
 bigV VN = Int
 bigV (VC _ v) = Maybe (bigV v)
+
+namedV :: V (S (S Z))
+namedV = VC True (VC False VN)
 
 -- A closed index.
 data RU (m :: Nat) where
