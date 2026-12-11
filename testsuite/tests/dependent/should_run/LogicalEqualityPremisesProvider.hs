@@ -1,6 +1,6 @@
 {-# LANGUAGE DependentTypes, EmptyCase, Logical, NoListTuplePuns #-}
 
-module LogicalEqualityPremisesProvider (andBoolSound, lampSound) where
+module LogicalEqualityPremisesProvider (andBoolSound, lampSound, reuse) where
 
 import Data.Type.Equality ((:~:)(Refl))
 import GHC.Tuple (Tuple2)
@@ -19,3 +19,6 @@ lampSound :: %L foreach (a %L :: Lamp) (b %L :: Lamp)
 lampSound Off _ eq = case eq of {}
 lampSound On Off eq = case eq of {}
 lampSound On On _ = (Refl, Refl)
+
+reuse :: %L foreach (a %L :: Bool) -> (a :~: True) %L -> a :~: True
+reuse a eq = eq

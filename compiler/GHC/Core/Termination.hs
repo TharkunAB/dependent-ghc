@@ -159,7 +159,7 @@ import GHC.Types.Totality (TotalityInfo(..), TotalityProvenance(..), TotalityVer
                            isEmptyTotalityAssumptions, isPluginTotalityProv)
 import GHC.Types.Unique (hasKey, mkUniqueGrimilyWithTag)
 import GHC.Types.Unique.Set (UniqSet, nonDetEltsUniqSet)
-import GHC.Types.Var (Var, VarBndr(..), DepFunTyFlag(VisibleDepFun),
+import GHC.Types.Var (CoVar, Var, VarBndr(..), DepFunTyFlag(VisibleDepFun),
                       FunTyFlag(FTF_Logical), TerminationMode(LogicalMode),
                       binderType, isCoVar, isFUNArg, isLocalId, isNonCoVarId,
                       isTyVar, tyVarKind, varTermMode, varType)
@@ -1296,7 +1296,7 @@ logicalProofValue certified values0 expr0 = prove values0 emptyVarSet expr0
       | otherwise = False
 
     proof values _ _ (Var v) = fromMaybe False (lookupVarEnv values v)
-    proof values covars _ (Cast e co) = proofCast covars co && prove values covars e
+    proof values covars _ (Cast e co) = proofCast (knownGiven values covars) co && prove values covars e
     proof values covars _ (Case scrut b _ alts)
       | isNonCoVarId b, not (isJoinId b), value values covars scrut
       = let ty = varType b
@@ -1334,7 +1334,7 @@ logicalProofValue certified values0 expr0 = prove values0 emptyVarSet expr0
                                                            && prove values covars e)
                                                    fields [left, right])
                      _ -> False
-              else all (proofArg covars) args
+              else all (proofArg values covars) args
         | certified fun, logicalProofSignature (const True) (varType fun) ->
             provesApplication values covars ty (varType fun) args
       _ -> False
@@ -1380,33 +1380,36 @@ logicalProofValue certified values0 expr0 = prove values0 emptyVarSet expr0
     coversEnum _ (Alt DEFAULT _ _ : _) = True
     coversEnum tc alts = map DataAlt (tyConDataCons tc) == [con | Alt con _ _ <- alts]
 
-    proofArg _ Type{} = True
-    proofArg covars (Coercion co) = proofCoercion covars co
-    proofArg _ _ = False
+    proofArg _ _ Type{} = True
+    proofArg values covars (Coercion co) = proofCoercion (knownGiven values covars) co
+    proofArg _ _ _ = False
+
+    knownGiven values covars v =
+      v `elemVarSet` covars || fromMaybe False (lookupVarEnv values v)
 
 stripProofTicks :: CoreExpr -> CoreExpr
 stripProofTicks (Tick tick body) | not (tickishCounts tick) = stripProofTicks body
 stripProofTicks expr = expr
 
-proofCast :: VarSet -> Coercion -> Bool
-proofCast covars co =
+proofCast :: (CoVar -> Bool) -> Coercion -> Bool
+proofCast known_given co =
   let Pair lhs rhs = coercionKind co
   in coercionRole co == Representational
      && isLogicalProofResultType lhs && isLogicalProofResultType rhs
-     && proofCoercion covars co
+     && proofCoercion known_given co
 
--- A proof cast can carry constructor Givens from checked scrutinees and
--- ordinary closed-family reductions. The callers start with no Givens.
--- Reject opaque coercions and source proofs that depend on rules.
-proofCoercion :: VarSet -> Coercion -> Bool
-proofCoercion covars = go
+-- A proof cast can carry nominal constructor Givens in scope and ordinary
+-- closed-family reductions. Reject opaque coercions and source proofs that
+-- depend on rules.
+proofCoercion :: (CoVar -> Bool) -> Coercion -> Bool
+proofCoercion known_given = go
   where
     go Refl{} = True
     go (GRefl _ _ MRefl) = True
     go (GRefl _ _ (MCo co)) = go co
     go (TyConAppCo _ _ cos) = all go cos
     go (AppCo fun arg) = go fun && go arg
-    go (CoVarCo v) = v `elemVarSet` covars
+    go c@(CoVarCo v) = coercionRole c == Nominal && known_given v
     go (AxiomCo ax@BranchedAxiom{} cos) =
       null (sourceProofAxiomRules ax) && all go cos
     go (SymCo co) = go co
@@ -1430,7 +1433,12 @@ those premises.
 Check the body under its original lambda modes. The interface uses the
 existing DeclaredPremisesResult status and the type gives its exact premises.
 On a saturated call, substitute each index before checking the equality
-operand. An ordinary totality verdict and a legacy structural certificate
+operand. Lint and the interface reader record nominal constructor Givens in
+the lexical environment after checking the pattern. The Given certifies the
+nominal equality in the reached branch. Finiteness of the scrutinee and its
+fields needs its own evidence.
+
+An ordinary totality verdict and a legacy structural certificate
 supply no proof premise. The programmatic proof and the one-index
 funextAt projection have their own rules.
 -}
