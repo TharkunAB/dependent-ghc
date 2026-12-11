@@ -16,7 +16,7 @@
 --
 -- https://gitlab.haskell.org/ghc/ghc/wikis/commentary/compiler/type-checker
 module GHC.Tc.Module (
-        tcRnStmt, tcRnExpr, TcRnExprMode(..),
+        tcRnStmt, tcRnStmtWithAliases, tcRnExpr, TcRnExprMode(..),
         tcRnType, tcRnTypeSkolemising,
         tcRnImportDecls,
         tcRnLookupRdrName,
@@ -5553,18 +5553,28 @@ the internal Ids. Two ways to remove the limit:
 -- TODO: See Note [Large eliminations in GHCi let statements].
 tcRnStmt :: HscEnv -> GhciLStmt GhcPs
          -> IO (Messages TcRnMessage, Maybe ([Id], LHsExpr GhcTc, FixityEnv))
-tcRnStmt hsc_env rdr_stmt
+tcRnStmt hsc_env rdr_stmt =
+  fmap (fmap (fmap bind_aliases)) (tcRnStmtWithAliases hsc_env rdr_stmt)
+  where
+    bind_aliases (ids, aliases, expr, fix_env) =
+      (ids, bindGhciPromptAliases aliases expr, fix_env)
+
+-- | Return the selected plan's zonked aliases separately for desugaring.
+tcRnStmtWithAliases :: HscEnv -> GhciLStmt GhcPs
+                    -> IO (Messages TcRnMessage,
+                           Maybe ([Id], [(Id, Id)], LHsExpr GhcTc, FixityEnv))
+tcRnStmtWithAliases hsc_env rdr_stmt
   = runTcInteractive StartAndStopTcMPlugins hsc_env $ do {
     -- Don't bother to keep TcM plugins running, as the consumer of
     -- the output of 'tcRnStmt' is 'deSugarExpr' which has no need to
     -- invoke 'TcM' plugins, unlike Note [Stop TcM plugins after desugaring] in GHC.Driver.Main.
 
     -- The real work is done here
-    ((bound_ids, tc_expr), fix_env) <- tcUserStmt rdr_stmt ;
+    ((bound_ids, aliases, tc_expr), fix_env) <- tcUserStmt rdr_stmt ;
     _ <- drainForgetMTyCons =<< getModule ;
     _ <- drainSynthesizedSourceFuns =<< getModule ;
     _ <- drainUninterpRetainedOwners =<< getModule ;
-    zonked_expr <- zonkTopLExpr tc_expr ;
+    (zonked_aliases, zonked_expr) <- zonkTopGhciExpr aliases tc_expr ;
     zonked_ids  <- zonkTopBndrs bound_ids ;
     env <- getGblEnv ;
     checkOptionalSourceUses env ;
@@ -5585,9 +5595,9 @@ tcRnStmt hsc_env rdr_stmt
 
     traceOptTcRn Opt_D_dump_tc
         (vcat [text "Bound Ids" <+> pprWithCommas ppr global_ids,
-               text "Typechecked expr" <+> ppr zonked_expr]) ;
+               text "Typechecked expr" <+> ppr (bindGhciPromptAliases zonked_aliases zonked_expr)]) ;
 
-    return (global_ids, zonked_expr, fix_env)
+    return (global_ids, zonked_aliases, zonked_expr, fix_env)
     }
 
 {-
@@ -5615,7 +5625,7 @@ Here is the grand plan, implemented in tcUserStmt
 -}
 
 -- | A plan is an attempt to lift some code into the IO monad.
-type PlanResult = ([Id], LHsExpr GhcTc)
+type PlanResult = ([Id], [(Id, Id)], LHsExpr GhcTc)
 type Plan = TcM PlanResult
 
 -- | Try the plans in order. If one fails (by raising an exn), try the next.
@@ -5698,7 +5708,7 @@ tcUserStmt (L loc (BodyStmt _ expr _ _))
 
               it_plans =
                     -- Plan A
-                    do { stuff@([it_id], _) <- tcGhciStmts aliases [bind_stmt, print_it]
+                    do { stuff@([it_id], _, _) <- tcGhciStmts aliases [bind_stmt, print_it]
                        ; it_ty <- liftZonkM $ zonkTcType (idType it_id)
                        ; when (isUnitTy it_ty) failM
                        ; return stuff } :|
@@ -5814,7 +5824,7 @@ tcUserStmt rdr_stmt@(L loc _)
                      = rn_stmt
 
              mk_print_result_plan stmt v
-               = do { stuff@([v_id], _) <- tcGhciStmts aliases [stmt, mk_print v]
+               = do { stuff@([v_id], _, _) <- tcGhciStmts aliases [stmt, mk_print v]
                     ; v_ty <- liftZonkM $ zonkTcType (idType v_id)
                     ; when (isUnitTy v_ty || not (isTauTy v_ty)) failM
                     ; return stuff }
@@ -5895,9 +5905,14 @@ bindGhciPromptAliases aliases body =
 A previous command's value has an external Name so the bytecode compiler
 can find the existing closure. Look up the global Id in ordinary
 expressions. Retained operands use a fresh local Id and the usual
-lexical scope rules. An explicit lazy pattern binds it to the global Id,
-including under Strict. Repeated occurrences share one alias. Rebinding
+lexical scope rules. Repeated occurrences share one alias. Rebinding
 the same spelling resolves to a different global Name.
+
+The normal driver passes the aliases to the desugarer. A lazy Core let
+binds each alias that occurs in the Core expression, including in its
+types and coercions. The 'tcRnStmt' API returns a self-contained
+expression. It binds the aliases with explicit lazy patterns. Both forms
+stay lazy under Strict.
 
 The aliases live only in the statements and expressions of this command.
 After solving its constraints, check the exported result types with
@@ -5974,8 +5989,7 @@ tcGhciStmts aliases stmts
                                           `nlHsApp` nlHsVar id
             stmts = tc_stmts ++ [noLocA (mkLastStmt ret_expr)]
 
-      ; return (exposed, bindGhciPromptAliases aliases $
-                 mkHsDictLet (EvBinds const_binds) $
+      ; return (exposed, aliases, mkHsDictLet (EvBinds const_binds) $
                  noLocA (HsDo io_ret_ty GhciStmtCtxt (noLocA stmts)))
     }
 

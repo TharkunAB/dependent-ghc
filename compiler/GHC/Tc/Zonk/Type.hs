@@ -13,7 +13,7 @@ module GHC.Tc.Zonk.Type (
         -- | For a description of "zonking", see Note [What is zonking?].
         ZonkTcM,
         withReadOnlyFinalZonk,
-        zonkTopDecls, zonkTopExpr, zonkTopLExpr,
+        zonkTopDecls, zonkTopExpr, zonkTopGhciExpr, zonkTopLExpr,
         zonkTopBndrs,
         zonkTyVarBindersX, zonkTyVarBinderX,
         zonkTyBndrX, zonkTyBndrsX,
@@ -693,6 +693,14 @@ zonkTopExpr e = initZonkEnv DefaultFlexi $ zonkExpr e
 
 zonkTopLExpr :: LHsExpr GhcTc -> TcM (LHsExpr GhcTc)
 zonkTopLExpr e = initZonkEnv DefaultFlexi $ zonkLExpr e
+
+-- | Zonk the prompt aliases as binders over the checked expression.
+zonkTopGhciExpr :: [(Id, Id)] -> LHsExpr GhcTc -> TcM ([(Id, Id)], LHsExpr GhcTc)
+zonkTopGhciExpr aliases expr =
+  initZonkEnv DefaultFlexi $
+    runZonkBndrT (traverse zonkIdBndrX (map fst aliases)) $ \aliases' -> do
+      expr' <- zonkLExpr expr
+      return (zip aliases' (map snd aliases), expr')
 
 zonkTopDecls :: Bag EvBind
              -> LHsBinds GhcTc

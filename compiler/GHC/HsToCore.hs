@@ -13,7 +13,7 @@ The Desugarer: turning HsSyn into Core.
 
 module GHC.HsToCore (
     -- * Desugaring operations
-    deSugar, deSugarExpr
+    deSugar, deSugarExpr, deSugarExprWithAliases
     ) where
 
 import GHC.Prelude
@@ -61,7 +61,7 @@ import GHC.Core.TyCo.Compare( eqType )
 import GHC.Core.TyCon       ( tyConDataCons )
 import GHC.Core
 import GHC.Core.Dependent ( hasExistentialExpr, hasNativeDependentExpr )
-import GHC.Core.FVs       ( exprsSomeFreeVarsList, exprFreeVars, exprsFreeVars )
+import GHC.Core.FVs       ( exprSomeFreeVars, exprsSomeFreeVarsList, exprFreeVars, exprsFreeVars )
 import GHC.Core.SimpleOpt ( simpleOptExpr, simpleOptNativeExpr )
 import GHC.Core.Subst     ( extendIdSubst, substExpr )
 import GHC.Core.Utils
@@ -543,7 +543,12 @@ and Rec the rest.
 -}
 
 deSugarExpr :: HscEnv -> LHsExpr GhcTc -> IO (Messages DsMessage, Maybe CoreExpr)
-deSugarExpr hsc_env tc_expr = do
+deSugarExpr hsc_env = deSugarExprWithAliases hsc_env []
+
+-- | Desugar a prompt expression with its zonked aliases.
+deSugarExprWithAliases :: HscEnv -> [(Id, Id)] -> LHsExpr GhcTc
+                       -> IO (Messages DsMessage, Maybe CoreExpr)
+deSugarExprWithAliases hsc_env aliases tc_expr = do
     let logger = hsc_logger hsc_env
 
     showPass logger "Desugar"
@@ -557,7 +562,8 @@ deSugarExpr hsc_env tc_expr = do
 
       -- mb_result is Nothing only when a failure happens in the type-checker,
       -- but mb_core_expr is Nothing when a failure happens in the desugarer
-    let (ds_msgs, mb_core_expr) = expectJust mb_result
+    let (ds_msgs, mb_body) = expectJust mb_result
+        mb_core_expr = fmap (bindGhciAliases aliases) mb_body
 
     case mb_core_expr of
        Nothing   -> return ()
@@ -570,6 +576,18 @@ deSugarExpr hsc_env tc_expr = do
                   | otherwise           = mb_core_expr
 
     return (ds_msgs, final_res)
+
+-- | Bind only aliases used in Core terms, types or coercions.
+-- See Note [Runtime indices from earlier GHCi commands] in GHC.Tc.Module.
+bindGhciAliases :: [(Id, Id)] -> CoreExpr -> CoreExpr
+bindGhciAliases [] body = body
+bindGhciAliases aliases body = foldr bind body aliases
+  where
+    alias_ids = mkVarSet (map fst aliases)
+    used = exprSomeFreeVars (`elemVarSet` alias_ids) body
+    bind (alias, rhs) rest
+      | alias `elemVarSet` used = Let (NonRec alias (Var rhs)) rest
+      | otherwise = rest
 
 {-
 ************************************************************************
