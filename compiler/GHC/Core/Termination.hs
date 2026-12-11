@@ -1373,9 +1373,12 @@ logicalProofValue certified values0 expr0 = prove values0 emptyVarSet expr0
          && all (\v -> not (isJoinId v)) ids
          && prove (extendVarEnvList values [(v, True) | v <- ids]) co_scope rhs
 
-    coversEnum tc alts =
-      any (\(Alt con _ _) -> con == DEFAULT) alts ||
-      all (\dc -> any (\(Alt con _ _) -> con == DataAlt dc) alts) (tyConDataCons tc)
+    -- Core lists DEFAULT first and constructor alternatives in tag order.
+    -- TyCon stores constructors in that same order.
+    -- See Note [Case expression invariants] in GHC.Core and
+    -- Note [Constructor tag allocation] in GHC.Core.TyCon.
+    coversEnum _ (Alt DEFAULT _ _ : _) = True
+    coversEnum tc alts = map DataAlt (tyConDataCons tc) == [con | Alt con _ _ <- alts]
 
     proofArg _ Type{} = True
     proofArg covars (Coercion co) = proofCoercion covars co

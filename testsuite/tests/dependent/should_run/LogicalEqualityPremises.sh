@@ -143,6 +143,18 @@ HASKELL
             reject GHC-77138 "$variant" "$ghc" "${flags[@]}" -"$opt" -fno-code -c BadProvider.hs
         done
 
+        sed '/^andBoolSound False _ eq = /d' "$root/LogicalEqualityPremisesProvider.hs" > PartialEnum.hs
+        reject GHC-83605 partial-enum "$ghc" "${flags[@]}" -"$opt" -fno-code -c PartialEnum.hs
+
+        cp "$root/LogicalEqualityPremisesProvider.hs" PartialProofCase.hs
+        cat >> PartialProofCase.hs <<'HASKELL'
+
+partialProof :: %L foreach (b %L :: Bool) -> (b :~: b) %L -> b :~: b
+partialProof b eq = let local = b in case local of
+    True -> Refl
+HASKELL
+        reject GHC-77138 partial-proof-case "$ghc" "${flags[@]}" -"$opt" -fno-code -c PartialProofCase.hs
+
         # The module, binding, argument modes and type stay the same here.
         # The programmatic declaration publishes only advisory totality.
         cp LogicalEqualityPremisesProvider.hi Checked.hi
