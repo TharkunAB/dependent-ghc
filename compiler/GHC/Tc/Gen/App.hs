@@ -53,7 +53,7 @@ import GHC.Tc.Validity ( checkConstrainedSignature )
 import GHC.Tc.Utils.Unify
 import GHC.Tc.Utils.Instantiate
 import GHC.Tc.Utils.Env ( isExistsPackOcc, isExistsPackName, tcLookupId, tcLookupIdMaybe, tcLookupConLike, tcLookupKnownOccId
-                        , tcLookup, tcLookupDataCon, tcLookupGlobal, tcLookupLcl_maybe
+                        , tcLookup, tcLookupDataCon, tcLookupGlobal, tcLookupLcl_maybe, tcLookupRetainedArgId
                         , tcExtendIdEnv, tcExtendIdEnv1, tcExtendGeneratedIdEnv
                         , tcExtendLocalTypeEnv )
 import GHC.Iface.Env ( lookupOrig )
@@ -8526,7 +8526,7 @@ tcCheckRetainedScalarArgM expected_mult0 reify domain0 arg0
                   RealDataCon dc -> constructor loc expected later dc
                   _ -> unsupported
             | otherwise -> do
-                mb_id <- tcLookupIdMaybe (unLocWithUserRdr lname)
+                mb_id <- tcLookupRetainedArgId (unLocWithUserRdr lname)
                 case mb_id of
                   Just arg_id0 -> do
                     arg_id1 <- liftZonkM (zonkId arg_id0)

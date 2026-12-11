@@ -5636,6 +5636,7 @@ tcUserStmt :: GhciLStmt GhcPs -> TcM (PlanResult, FixityEnv)
 -- An expression typed at the prompt is treated very specially
 tcUserStmt (L loc (BodyStmt _ expr _ _))
   = do  { (rn_expr, fvs) <- checkNoErrs (rnLExpr expr)
+        ; aliases <- ghciPromptAliases fvs
 
         ; dumpOptTcRn Opt_D_dump_rn_ast "Renamer" FormatHaskell
             (showAstData NoBlankSrcSpan NoBlankEpAnnotations rn_expr)
@@ -5697,29 +5698,29 @@ tcUserStmt (L loc (BodyStmt _ expr _ _))
 
               it_plans =
                     -- Plan A
-                    do { stuff@([it_id], _) <- tcGhciStmts [bind_stmt, print_it]
+                    do { stuff@([it_id], _) <- tcGhciStmts aliases [bind_stmt, print_it]
                        ; it_ty <- liftZonkM $ zonkTcType (idType it_id)
                        ; when (isUnitTy it_ty) failM
                        ; return stuff } :|
 
                         -- Plan B; a naked bind statement
-                  [ tcGhciStmts [bind_stmt]
+                  [ tcGhciStmts aliases [bind_stmt]
 
                         -- Plan C; check that the let-binding is typeable all by itself.
                         -- If not, fail; if so, try to print it.
                         -- The two-step process avoids getting two errors: one from
                         -- the expression itself, and one from the 'print it' part
                         -- This two-step story is very clunky, alas
-                  , do { _ <- checkNoErrs (discardWarnings (tcGhciStmts [let_stmt]))
+                  , do { _ <- checkNoErrs (discardWarnings (tcGhciStmts aliases [let_stmt]))
                                 --- checkNoErrs defeats the error recovery of let-bindings
                                 --- discardWarnings: warnings come from the second typecheck
-                       ; tcGhciStmts [let_stmt, print_it] } ]
+                       ; tcGhciStmts aliases [let_stmt, print_it] } ]
 
               -- Plans where we don't bind "it"
               no_it_plans =
-                tcGhciStmts [no_it_a] :|
-                tcGhciStmts [no_it_b] :
-                tcGhciStmts [no_it_c] :
+                tcGhciStmts aliases [no_it_a] :|
+                tcGhciStmts aliases [no_it_b] :
+                tcGhciStmts aliases [no_it_c] :
                 []
 
         ; generate_it <- goptM Opt_NoIt
@@ -5799,6 +5800,7 @@ tcUserStmt rdr_stmt@(L loc _)
              fix_env <- getFixityEnv
              return (fix_env, emptyFNs)
             -- Don't try to typecheck if the renamer fails!
+       ; aliases <- ghciPromptAliases fvs
        ; traceRn "tcRnStmt" (vcat [ppr rdr_stmt, ppr rn_stmt, ppr fvs])
        ; rnDump rn_stmt ;
 
@@ -5812,7 +5814,7 @@ tcUserStmt rdr_stmt@(L loc _)
                      = rn_stmt
 
              mk_print_result_plan stmt v
-               = do { stuff@([v_id], _) <- tcGhciStmts [stmt, mk_print v]
+               = do { stuff@([v_id], _) <- tcGhciStmts aliases [stmt, mk_print v]
                     ; v_ty <- liftZonkM $ zonkTcType (idType v_id)
                     ; when (isUnitTy v_ty || not (isTauTy v_ty)) failM
                     ; return stuff }
@@ -5831,7 +5833,7 @@ tcUserStmt rdr_stmt@(L loc _)
         --      [stmt; print v]         if one binder and not v::()
         --      [stmt]                  otherwise
        ; plan <- runPlans $ maybe id (NE.<|) print_result_plan $
-                 NE.singleton $ tcGhciStmts [gi_stmt]
+                 NE.singleton $ tcGhciStmts aliases [gi_stmt]
        ; return (plan, fix_env) }
 
 {-
@@ -5855,14 +5857,65 @@ The reason for -fno-it is explained in #14336. `it` can lead to the repl
 leaking memory as it is repeatedly queried.
 -}
 
+-- | Create one lazy alias per eligible earlier prompt binding. Use the
+-- renamed Name to distinguish different bindings of the same identifier.
+-- See Note [Runtime indices from earlier GHCi commands].
+ghciPromptAliases :: NameSet -> TcM [(Id, Id)]
+ghciPromptAliases names = do
+  enabled <- xoptM LangExt.DependentTypes
+  if not enabled then return [] else do
+    env <- tcg_type_env <$> getGblEnv
+    fmap catMaybes $ forM (nameSetElemsStable names) $ \name ->
+      case lookupTypeEnv env name of
+        Just (AnId rhs)
+          | Just mod <- nameModule_maybe name, isInteractiveModule mod
+          , isGlobalId rhs, isManyTy (idMult rhs), isVarOcc (nameOccName name)
+          , let ty = idType rhs
+          , isTauTy ty, not (isFunTy ty), noFreeVarsOfType ty
+          , isNativeOpaqueValueType ty -> do
+              alias_name <- newName (nameOccName name)
+              return (Just (mkLocalId alias_name ManyTy ty, rhs))
+        _ -> return Nothing
+
+bindGhciPromptAliases :: [(Id, Id)] -> LHsExpr GhcTc -> LHsExpr GhcTc
+bindGhciPromptAliases [] body = body
+bindGhciPromptAliases aliases body =
+  noLocA (HsLet noExtField (noLocA binds) body)
+  where
+    binds = HsValBinds noAnn (XValBindsLR (HsVBG
+      [(NonRecursive, [bind alias rhs]) | (alias, rhs) <- aliases] []))
+    bind alias rhs = noLocA PatBind
+      { pat_ext = XPatBindTc (idType alias) [] [] ManyTy
+      , pat_lhs = noLocA (LazyPat noExtField (noLocA (VarPat noExtField (noLocA alias))))
+      , pat_mods = []
+      , pat_rhs = unguardedGRHSs (nameSrcSpan (idName rhs)) (nlHsVar rhs) noAnn }
+
+{- Note [Runtime indices from earlier GHCi commands]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+A previous command's value has an external Name so the bytecode compiler
+can find the existing closure. Look up the global Id in ordinary
+expressions. Retained operands use a fresh local Id and the usual
+lexical scope rules. An explicit lazy pattern binds it to the global Id,
+including under Strict. Repeated occurrences share one alias. Rebinding
+the same spelling resolves to a different global Name.
+
+The aliases live only in the statements and expressions of this command.
+After solving its constraints, check the exported result types with
+`tcCloseRuntimeScope` before giving GHCi a new Id or a visible type. A
+closed result can leave. A nominal family reduction can close the type
+without changing the value passed through `Any`. An exposed type cannot
+refer to an alias. A constructor that packages the index with its value
+can leave the command because its result type binds the index internally.
+-}
+
 any_lifted :: Type
 any_lifted = anyTypeOfKind liftedTypeKind
 
 -- | Typecheck the statements given and then return the results of the
 -- statement in the form 'IO [Any]'.
-tcGhciStmts :: [GhciLStmt GhcRn] -> TcM PlanResult
-tcGhciStmts stmts
- = do { ioTyCon <- tcLookupKnownKeyTyCon ioTyConKey
+tcGhciStmts :: [(Id, Id)] -> [GhciLStmt GhcRn] -> TcM PlanResult
+tcGhciStmts aliases stmts
+ = tcExtendGhciPromptAliases aliases $ do { ioTyCon <- tcLookupKnownKeyTyCon ioTyConKey
       ; ret_id  <- tcLookupKnownOccId returnIOIdOcc             -- return @ IO
       ; let ret_ty      = mkListTy any_lifted
             io_ret_ty   = mkTyConApp ioTyCon [ret_ty]
@@ -5883,6 +5936,12 @@ tcGhciStmts stmts
       ; const_binds <- checkNoErrs (simplifyInteractive lie)
                 -- checkNoErrs ensures that the plan fails if context redn fails
 
+
+      ; exposed <- forM ids $ \ident -> do
+          Reduction _ ty <- setSrcSpan (nameSrcSpan (idName ident)) $
+            tcCloseRuntimeScope (map (idName . fst) aliases)
+              (OccurrenceOf (idName ident)) (idType ident)
+          return (setIdType ident ty)
 
       ; traceTc "GHC.Tc.Module.tcGhciStmts: done" empty
 
@@ -5915,8 +5974,9 @@ tcGhciStmts stmts
                                           `nlHsApp` nlHsVar id
             stmts = tc_stmts ++ [noLocA (mkLastStmt ret_expr)]
 
-      ; return (ids, mkHsDictLet (EvBinds const_binds) $
-                     noLocA (HsDo io_ret_ty GhciStmtCtxt (noLocA stmts)))
+      ; return (exposed, bindGhciPromptAliases aliases $
+                 mkHsDictLet (EvBinds const_binds) $
+                 noLocA (HsDo io_ret_ty GhciStmtCtxt (noLocA stmts)))
     }
 
 -- | Generate a typed ghciStepIO expression (ghciStep :: Ty a -> IO a)
@@ -5984,8 +6044,10 @@ tcRnExpr hsc_env mode rdr_expr
   = runTcInteractive StartAndStopTcMPlugins hsc_env $
     do {
 
-    (rn_expr, _fvs) <- rnLExpr rdr_expr ;
+    (rn_expr, fvs) <- rnLExpr rdr_expr ;
     failIfErrsM ;
+    aliases <- ghciPromptAliases fvs ;
+    tcExtendGhciPromptAliases aliases $ do {
 
     -- Typecheck the expression
     ((tclvl, (_tc_expr, res_ty)), lie)
@@ -6010,14 +6072,16 @@ tcRnExpr hsc_env mode rdr_expr
 
     let { all_expr_ty = mkInfForAllTys [(unmatchableDataConTy,tv) | tv <- qtvs] $
                         mkPhiTy (map idType dicts) res_ty } ;
-    ty <- liftZonkM $ zonkTcType all_expr_ty ;
+    Reduction _ closed_ty <- setSrcSpanA (getLoc rn_expr) $
+      tcCloseRuntimeScope (map (idName . fst) aliases) (lexprCtOrigin rn_expr) all_expr_ty ;
+    ty <- liftZonkM $ zonkTcType closed_ty ;
 
     -- See Note [Normalising the type in :type]
     fam_envs <- tcGetFamInstEnvs ;
     let { normalised_type = reductionReducedType $ normaliseTypeWithFuel 2000 fam_envs Nominal ty
           -- normaliseType returns a coercion which we discard, so the Role is irrelevant.
         ; final_type = if isSigmaTy res_ty then ty else normalised_type } ;
-    return final_type }
+    return final_type } }
   where
     -- Optionally instantiate the type of the expression
     -- See Note [TcRnExprMode]

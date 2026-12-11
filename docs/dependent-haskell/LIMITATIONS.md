@@ -707,8 +707,9 @@ decisions. Entry E3 there (syntactic unification) also has status Partial.
 
 ## L16. Retained arguments
 
-- **Limit:** a binding from an earlier GHCi command cannot be a retained
-  argument. Under `Strict`, an immediate lambda application needs an
+- **Limit:** The type of a GHCi result cannot carry a runtime index
+  from an earlier prompt binding out of the current command. Under
+  `Strict`, an immediate lambda application needs an
   explicitly lazy variable or wildcard pattern to be a retained argument.
   A function-valued retained argument must be an
   unrestricted local function or a named unary function with checked
@@ -736,23 +737,24 @@ decisions. Entry E3 there (syntactic unification) also has status Partial.
   single-constructor existential. This form has a boxed data result and
   uses the call's equality in the branch without transporting dependent
   captures or assumptions.
-- **Workaround:** bind the index in a module or give its value a local name
-  in the command that uses it. For example, with
-  `vreplicate :: foreach (n :: Nat) -> a -> Vec a n`, use
-  `let n = count in toListVec (vreplicate n 'x')` to consume the vector.
-  To keep the vector for another command, use a constructor that stores
-  both the index and the vector:
+- With `DependentTypes`, a GHCi command can pass a value from an earlier
+  prompt as a retained argument. For example, with
+  `vreplicate :: foreach (n :: Nat) -> a -> Vec a n`, enter
+  `print (toListVec (vreplicate count 'x'))` to consume the vector.
+  To keep the vector for another command, define a constructor that stores
+  both the index and the vector.
 
   ```haskell
   data Saved where
     Saved :: foreach (n :: Nat) -> Vec Char n -> Saved
   ```
 
-  Enter `let saved = let n = count in Saved n (vreplicate n 'x')` in
-  GHCi. In a later command, `case saved of Saved n xs -> ...` brings both
-  fields into scope. The type `Saved` hides `n` and allows the result to
-  leave the command. A bare vector with type `Vec Char n` would take `n`
-  out of its scope.
+  Enter `let saved = Saved count (vreplicate count 'x')` in GHCi. In a
+  later command, `case saved of Saved n xs -> ...` brings both fields
+  into scope. The type `Saved` hides `n` and allows the result to leave
+  the command. GHCi rejects `let xs = vreplicate count 'x'` and
+  `:type (vreplicate count 'x')` because the result type would refer to
+  the index outside its scope. See test `NativeGhciLaterCommand`.
 - **Status:** Open (remaining shapes above).
 
 ## L17. Compiler options and backends

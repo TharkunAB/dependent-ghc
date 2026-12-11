@@ -39,11 +39,12 @@ module GHC.Tc.Utils.Env(
         tcExtendTyVarEnv, tcExtendNameTyVarEnv,
         tcExtendLetEnv, tcExtendSigIds, tcExtendRecIds,
         tcExtendIdEnv, tcExtendIdEnv1, tcExtendIdEnv2, tcExtendGeneratedIdEnv,
+        tcExtendGhciPromptAliases,
         tcExtendBinderStack, tcExtendLocalTypeEnv,
         isTypeClosedLetBndr,
 
         tcLookup, tcLookupLocated, tcLookupLocalIds,
-        tcLookupId, tcLookupIdMaybe, tcLookupTyVar,
+        tcLookupId, tcLookupIdMaybe, tcLookupRetainedArgId, tcLookupTyVar,
         tcLookupTcTyCon,
         tcLookupLcl_maybe,
         getInLocalScope,
@@ -109,6 +110,7 @@ import GHC.Core.TyCo.Rep
 import GHC.Core.Type
 import GHC.Core.Coercion.Axiom
 import GHC.Core.Class
+import GHC.Core.UsageEnv ( popUE )
 
 
 import GHC.Unit.Module
@@ -786,15 +788,41 @@ tcLookupLocated :: LocatedA Name -> TcM TcTyThing
 tcLookupLocated = addLocM tcLookup
 
 tcLookupLcl_maybe :: Name -> TcM (Maybe TcTyThing)
-tcLookupLcl_maybe name
+tcLookupLcl_maybe name = do
+  local_env <- getLclTypeEnv
+  return $ case lookupNameEnv local_env name of
+    Just thing | Just _ <- ghciPromptAlias_maybe name thing -> Nothing
+    thing -> thing
+
+-- | Look up a retained argument. An earlier GHCi binding can supply a lazy
+-- alias in the current command. Normal lookup uses the original global Id.
+-- See Note [Runtime indices from earlier GHCi commands] in GHC.Tc.Module.
+tcLookupRetainedArgId :: Name -> TcM (Maybe Id)
+tcLookupRetainedArgId name
+  | Just mod <- nameModule_maybe name, isInteractiveModule mod
   = do { local_env <- getLclTypeEnv
-       ; return (lookupNameEnv local_env name) }
+       ; level <- getThLevel
+       ; case (level, lookupNameEnv local_env name) of
+           (Comp, Just thing)
+             | Just alias <- ghciPromptAlias_maybe name thing -> return (Just alias)
+           _ -> tcLookupIdMaybe name }
+  | otherwise = tcLookupIdMaybe name
+
+-- Only the entry under the original Name has this shape. The local Id
+-- also has its own entry, which normal lexical scope checks can look up.
+ghciPromptAlias_maybe :: Name -> TcTyThing -> Maybe Id
+ghciPromptAlias_maybe name ATcId { tct_id = alias, tct_info = LetBound True }
+  | Just mod <- nameModule_maybe name, isInteractiveModule mod
+  , isInternalName (idName alias)
+  , nameOccName (idName alias) == nameOccName name
+  = Just alias
+ghciPromptAlias_maybe _ _ = Nothing
 
 tcLookup :: Name -> TcM TcTyThing
 tcLookup name = do
-    local_env <- getLclTypeEnv
-    case lookupNameEnv local_env name of
-        Just thing -> return thing
+    thing <- tcLookupLcl_maybe name
+    case thing of
+        Just local -> return local
         Nothing    -> AGlobal <$> tcLookupGlobal name
 
 tcLookupTyVar :: Name -> TcM TcTyVar
@@ -963,6 +991,21 @@ tcExtendIdEnv2 names_w_ids thing_inside
 -- | Add a generated binder to lookup and staging. Keep it out of diagnostics.
 tcExtendGeneratedIdEnv :: TcId -> TcM a -> TcM a
 tcExtendGeneratedIdEnv id = tc_extend_id_env [(idName id, id)]
+
+-- | Scope the local Ids used for earlier GHCi values in retained arguments.
+-- Keep the earlier Names out of the Template Haskell staging environment.
+tcExtendGhciPromptAliases :: [(Id, Id)] -> TcM a -> TcM a
+tcExtendGhciPromptAliases [] inside = inside
+tcExtendGhciPromptAliases aliases inside = do
+  (usage, result) <- tcCollectingUsage $
+    foldr (tcExtendGeneratedIdEnv . fst)
+          (updLclCtxt (tcExtendLocalTypeEnv entries) inside) aliases
+  tcEmitBindingUsage (foldr (\(alias, _) ue -> snd (popUE ue alias)) usage aliases)
+  return result
+  where
+    -- Preserve the closedness of the original Names for generalisation.
+    entries = [(idName rhs, ATcId { tct_id = alias, tct_info = LetBound True })
+              | (alias, rhs) <- aliases]
 
 tc_extend_id_env :: [(Name, TcId)] -> TcM a -> TcM a
 tc_extend_id_env names_w_ids thing_inside
