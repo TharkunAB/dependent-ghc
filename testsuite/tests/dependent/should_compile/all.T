@@ -661,6 +661,7 @@ test('MethodLargeElim', normal, compile, ['-dcore-lint'])
 test('MethodLargeElimImport',
      extra_files(['MethodLargeElimLib.hs']),
      multimod_compile, ['MethodLargeElimImport', '-v0 -O1 -dcore-lint'])
+test('LargeElimColumns', normal, compile, ['-dcore-lint'])
 test('IndexedLargeElimGadt', normal, compile, ['-dcore-lint'])
 test('IndexedLargeElimExist', normal, compile, ['-dcore-lint'])
 test('IndexedLargeElimDomain', normal, compile, ['-dcore-lint -Wno-inaccessible-code -Wno-overlapping-patterns'])
