@@ -19,6 +19,12 @@ pRec = Refl
 pRecNamed :: bigV namedV :~: Maybe (Maybe Int)
 pRecNamed = Refl
 
+useNamedV :: foreach (v :: V (S (S Z))) -> v :~: namedV -> Int
+useNamedV _ Refl = 1
+
+pUseNamed :: Int
+pUseNamed = useNamedV namedV Refl
+
 pUZ :: uniformZ (RUNode RULeaf) :~: Bool
 pUZ = Refl
 

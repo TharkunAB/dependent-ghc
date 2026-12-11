@@ -33,7 +33,8 @@ import GHC.Tc.Gen.Head
 import GHC.Tc.Gen.Match ( tcCloseRuntimeScope )
 import {-# SOURCE #-} GHC.Tc.Gen.ClosedEval
   ( tcHasClosedCallExecutable, tcPrepareClosedApplication, tcPrepareClosedResult )
-import GHC.Tc.Gen.OpenTypeEval ( OpenTypeFailure(..), observeOpenType, openTypeConstantSignature )
+import GHC.Tc.Gen.OpenTypeEval
+  ( OpenTypeFailure(..), isOpenIndexedConstantKind, observeOpenType, openTypeConstantSignature )
 import GHC.Core.OpenWhnf ( EvalFailure(UnsupportedCore) )
 import GHC.Float ( castWord32ToFloat, castWord64ToDouble )
 import GHC.Builtin.WiredIn.Types ( integerINDataCon, integerIPDataCon, integerISDataCon, listTyCon, naturalTy )
@@ -10534,7 +10535,7 @@ demoteOpenConstant loc arg_id expected = do
         Just (ty_args, res_k, wrap) -> do
           let applied = wrap (foldl' Core.App (Core.Var arg_id) (map Core.Type ty_args))
           mb_res <- tryTcDiscardingErrs (pure Nothing) $ Just <$>
-            observeOpenType is_local False applied res_k []
+            observeOpenType is_local (isOpenIndexedConstantKind res_k) applied res_k []
           case mb_res of
             Just (Right (ty, used, constructors)) -> do
               platform <- getPlatform
