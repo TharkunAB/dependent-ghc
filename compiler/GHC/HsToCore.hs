@@ -128,6 +128,7 @@ import GHC.Unit.Module.ModIface
 import GHC.Unit.Module.Deps
 import GHC.Unit.External (eps_rule_base)
 
+import Control.Monad (when)
 import Data.List (partition)
 import Data.IORef
 import Data.Maybe (isJust)
