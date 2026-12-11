@@ -1789,6 +1789,10 @@ dynamic_flags_deps = [
       (intSuffix (\n d -> d { maxUncoveredPatterns = n }))
   , make_ord_flag defFlag "fmax-pmcheck-models"
       (intSuffix (\n d -> d { maxPmCheckModels = n }))
+  , make_ord_flag defFlag "ftotality-scope=logical"
+      (NoArg (setGeneralFlag Opt_LogicalTotalityScope))
+  , make_ord_flag defFlag "ftotality-scope=all"
+      (NoArg (unSetGeneralFlag Opt_LogicalTotalityScope))
   , make_ord_flag defFlag "fsimplifier-phases"
       (intSuffix (\n d -> d { simplPhases = n }))
   , make_ord_flag defFlag "fmax-simplifier-iterations"

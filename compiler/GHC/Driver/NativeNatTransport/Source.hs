@@ -26,7 +26,7 @@ import GHC.Driver.NativeNatTransport.Proof (CheckedBoxedProof, branchingInductio
                                            explicitBinderNames, proofApplication, splitLogicalIndices)
 import GHC.Driver.Plugins (Plugin(..), PluginWithArgs(..), Plugins(..), StaticPlugin(..),
                            defaultPlugin, hasNonHoleFitPlugins)
-import GHC.Driver.Session (GeneralFlag(..), gopt, gopt_set, xopt)
+import GHC.Driver.Session (GeneralFlag(..), gopt, gopt_set, gopt_unset, xopt)
 import GHC.Hs
 import qualified GHC.LanguageExtensions as LangExt
 import GHC.Tc.Gen.Head (isReflectEqName)
@@ -140,7 +140,8 @@ checkNativeDefinition env summary = do
       -- Require strictly assumption-free unconditional built-in totality for
       -- the retained induction proof (and branching auxiliary helpers) before
       -- erasure. See Note [Logical sorts and universe stratification] in GHC.Core.Termination.
-      let totality_env = hscSetFlags (gopt_set flags Opt_WriteTotality) source_env
+      let proof_flags = gopt_set (gopt_unset flags Opt_LogicalTotalityScope) Opt_WriteTotality
+          totality_env = hscSetFlags proof_flags source_env
       (_, verdicts) <- checkModuleTotality totality_env tc Nothing
       let total n = case lookupNameEnv verdicts n of
             Just (TotalityFun (VerdictTotal CoreTotalityProv)) -> True

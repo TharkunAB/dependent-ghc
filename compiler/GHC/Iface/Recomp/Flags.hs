@@ -141,12 +141,16 @@ fingerprintDynFlags hsc_env this_mod nameio =
           | gopt Opt_WriteTotality dflags =
               computeFingerprint nameio (unsat_fp, "write-totality-v1" :: String)
           | otherwise = unsat_fp
+        scope_fp
+          | gopt Opt_LogicalTotalityScope dflags =
+              computeFingerprint nameio (totality_fp, "totality-scope-logical-v1" :: String)
+          | otherwise = totality_fp
 
         -- The native entry has an opaque interface and no ordinary Core body.
         -- Force a producer recheck when the user changes compilation routes.
         fp | gopt Opt_CheckedNativeNatTransport dflags =
-               computeFingerprint nameio (totality_fp, "checked-native-nat-transport-v1" :: String)
-           | otherwise = totality_fp
+               computeFingerprint nameio (scope_fp, "checked-native-nat-transport-v1" :: String)
+           | otherwise = scope_fp
     in (fp, f)
 
 {- Note [Fingerprinting UnsaturatedTypeFamilies]
