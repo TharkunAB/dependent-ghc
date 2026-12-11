@@ -999,3 +999,6 @@ test('NativeCseLambdaBinderMode', [only_ways(['normal'])], compile_and_run,
 
 test('NativePmcRetainedRefinement', normal, compile_and_run,
      ['-Werror=overlapping-patterns -Werror=incomplete-patterns'])
+
+test('LogicalJoinErasedDemand', [only_ways(['normal'])], compile_and_run,
+     ['-O2 -dcore-lint -dstg-lint'])

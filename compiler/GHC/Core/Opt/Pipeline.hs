@@ -55,7 +55,7 @@ import GHC.Core.Dependent
 import GHC.Core.Lint ( EndPassConfig(..), endDetectedScopesPassIO, endPassDumpFlag, withLintLogicalBodies, withLogicalBodies )
 import GHC.Core.Map.Expr ( eqCoreExpr )
 import GHC.Core.SimpleOpt (simpleOptNativeProgram, simpleOptPgm)
-import GHC.Core.Opt.CSE  ( cseProgramWithMode )
+import GHC.Core.Opt.CSE  ( cseProgramWithMode, cseLogicalProgramWithMode )
 import GHC.Core.Rules   ( RuleBase, ruleCheckProgram, getRules )
 import GHC.Core.Ppr     ( pprCoreBindings, pprRules )
 import GHC.Core.Utils   ( dumpIdInfoOfProgram, diffBinds, exprType, stripTicksE )
@@ -764,7 +764,10 @@ doCorePassFor mb_mut_ref core_mode pass guts = do
                                  in liftIOWithCount $ simplifyPgm logger (hsc_unit_env hsc_env) name_ppr_ctx opts' guts
 
     CoreCSE                   -> {-# SCC "CommonSubExpr" #-}
-                                 updateBinds (cseProgramWithMode core_mode)
+                                 updateBinds $
+                                   if mg_has_logical_constructs guts
+                                   then cseLogicalProgramWithMode core_mode
+                                   else cseProgramWithMode core_mode
 
     CoreDoEraseTotalProofs    -> {-# SCC "EraseTotalProofs" #-}
                                  updateBinds (\bs -> fromMaybe bs (eraseTotalProofsProgram bs))
