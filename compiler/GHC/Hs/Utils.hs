@@ -849,8 +849,8 @@ mkClassOpSigs :: [LSig GhcPs] -> [LSig GhcPs]
 mkClassOpSigs = map mkClassOpSig
 
 mkClassOpSig :: LSig GhcPs -> LSig GhcPs
-mkClassOpSig (L loc (TypeSig anns _ nms ty))
-  -- This drops modifiers, but they can't be parsed here anyway.
+mkClassOpSig (L loc (TypeSig (anns, []) _ nms ty))
+  -- Class signatures have no declaration-mode prefix.
   = L loc (ClassOpSig (ClassOpSigAnn anns Nothing) False nms (dropWildCards ty))
 mkClassOpSig sig = sig
 
