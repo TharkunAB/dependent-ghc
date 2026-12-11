@@ -1,5 +1,6 @@
 module Main (main) where
 
+import Control.Monad (forM_)
 import GHC (getSessionDynFlags, runGhc)
 import GHC.Builtin.WiredIn.Types (
     boolTy,
@@ -70,9 +71,11 @@ main = do
                             | rhs == expectedRhs bit -> pure ()
                         _ -> fail (label ++ " rewrote the constructor binding incorrectly")
                 _ -> fail (label ++ " produced an unexpected binding shape")
-    checkCase "ordinary" (cseProgramWithMode OrdinaryCore) id (input FTF_T_T)
-    checkCase
-        "logical"
-        (cseLogicalProgramWithMode OrdinaryCore)
-        (const (dataConWorkId trueDataCon))
-        (input FTF_Logical)
+    let modes = [("ordinary", OrdinaryCore), ("retained", RetainedCore)]
+    forM_ modes $ \(label, mode) -> do
+        checkCase (label ++ " programmatic") (cseProgramWithMode mode) id (input FTF_T_T)
+        checkCase
+            (label ++ " logical")
+            (cseLogicalProgramWithMode mode)
+            (const (dataConWorkId trueDataCon))
+            (input FTF_Logical)
