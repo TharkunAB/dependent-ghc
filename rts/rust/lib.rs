@@ -105,6 +105,8 @@ mod rts_messages;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 mod rts_utils;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+mod run_queue;
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 mod stats;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 mod stm_lookup;

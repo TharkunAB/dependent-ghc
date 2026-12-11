@@ -64,6 +64,11 @@
 #include <stdlib.h>
 #include <stdarg.h>
 
+#if defined(USE_RUST_RTS) && defined(linux_HOST_OS) && \
+    defined(x86_64_HOST_ARCH) && !defined(PROFILING) && !defined(TSAN_ENABLED)
+#define GHC_RUST_RUN_QUEUE 1
+#endif
+
 #if defined(HAVE_ERRNO_H)
 #include <errno.h>
 #endif
@@ -2881,10 +2886,45 @@ deleteThread_(StgTSO *tso)
  * Run queue manipulation
  */
 
+#if defined(GHC_RUST_RUN_QUEUE)
+typedef struct {
+    size_t head_offset;
+    size_t tail_offset;
+    size_t count_offset;
+    size_t prev_offset;
+    StgTSO *end;
+} RunQueueLayout;
+
+RTS_PRIVATE void ghc_rust_append_run_queue(Capability *cap, StgTSO *tso,
+                                           const RunQueueLayout *layout);
+RTS_PRIVATE void ghc_rust_push_run_queue(Capability *cap, StgTSO *tso,
+                                         const RunQueueLayout *layout);
+
+/* Note [Rust run queue insertion]
+ * ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+ * The task that owns a capability has exclusive access to its run queue.
+ * Rust updates the queue fields and calls setTSOLink and setTSOPrev for
+ * TSO writes that need GC barriers. C supplies offsets for each RTS way.
+ */
+static const RunQueueLayout run_queue_layout = {
+    offsetof(Capability, run_queue_hd),
+    offsetof(Capability, run_queue_tl),
+    offsetof(Capability, n_run_queue),
+    offsetof(StgTSO, block_info.prev),
+    END_TSO_QUEUE
+};
+
+GHC_STATIC_ASSERT(sizeof(((Capability *)0)->n_run_queue) == sizeof(uint32_t),
+                  "Rust run queue count size");
+#endif
+
 void
 appendToRunQueue (Capability *cap, StgTSO *tso)
 {
     ASSERT(tso->_link == END_TSO_QUEUE);
+#if defined(GHC_RUST_RUN_QUEUE)
+    ghc_rust_append_run_queue(cap, tso, &run_queue_layout);
+#else
     if (cap->run_queue_hd == END_TSO_QUEUE) {
         cap->run_queue_hd = tso;
         tso->block_info.prev = END_TSO_QUEUE;
@@ -2894,11 +2934,15 @@ appendToRunQueue (Capability *cap, StgTSO *tso)
     }
     cap->run_queue_tl = tso;
     cap->n_run_queue++;
+#endif
 }
 
 void
 pushOnRunQueue (Capability *cap, StgTSO *tso)
 {
+#if defined(GHC_RUST_RUN_QUEUE)
+    ghc_rust_push_run_queue(cap, tso, &run_queue_layout);
+#else
     setTSOLink(cap, tso, cap->run_queue_hd);
     tso->block_info.prev = END_TSO_QUEUE;
     if (cap->run_queue_hd != END_TSO_QUEUE) {
@@ -2909,6 +2953,7 @@ pushOnRunQueue (Capability *cap, StgTSO *tso)
         cap->run_queue_tl = tso;
     }
     cap->n_run_queue++;
+#endif
 }
 
 static StgTSO *popRunQueue (Capability *cap)

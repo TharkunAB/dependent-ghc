@@ -90,6 +90,7 @@ rtsRules = priority 3 $ do
                 , "rts/rust/rts_startup.rs"
                 , "rts/rust/rts_messages.rs"
                 , "rts/rust/rts_symbols.rs"
+                , "rts/rust/run_queue.rs"
                 , "rts/rust/pool.rs"
                 , "rts/rust/posix_time.rs"
                 , "rts/rust/posix_signals.rs"
