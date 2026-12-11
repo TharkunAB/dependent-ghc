@@ -32,7 +32,7 @@ import GHC.Rename.Bind ( rejectBootDecls )
 
 import GHC.Tc.Errors.Types
 import GHC.Tc.Gen.Sig
-import GHC.Tc.Gen.SourceTable ( certifyClosedLocalSourceTable )
+import GHC.Tc.Gen.SourceTable ( certifyLocalSourceTable )
 import GHC.Tc.Utils.Concrete ( hasFixedRuntimeRep_syntactic )
 import GHC.Tc.Utils.Monad
 import GHC.Tc.Types.LclEnv ( TcLclCtxt(tcl_funext_host), getLclEnvDotLetRhss )
@@ -59,7 +59,7 @@ import GHC.Core.Multiplicity
 import GHC.Core.FamInstEnv( normaliseTypeWithFuel )
 import GHC.Core.Class   ( Class )
 import GHC.Core.Coercion( hasCoercionHole, mkSymCo )
-import GHC.Core.Type (anyFreeVarsOfType, mkStrLitTy, mkCastTy, coreFullView, isFamFreeTy)
+import GHC.Core.Type (anyFreeVarsOfType, mkStrLitTy, mkCastTy, coreFullView, isFamFreeTy, isNativeIndexId, isManyTy)
 import GHC.Core.TyCon ( tyConName )
 import GHC.Core.TyCo.Rep (Type(DepFunTy, ExistsTy, TyConApp))
 import GHC.Core.TyCo.Ppr( pprTyVars )
@@ -70,7 +70,7 @@ import GHC.Builtin.WiredIn.Prim
 import GHC.Unit.Module
 
 import GHC.Types.Id
-import GHC.Types.Id.Info ( IdDetails(SourceTableId) )
+import GHC.Types.Id.Info ( IdDetails(SourceTableId, CheckedClosureSourceTableId) )
 import GHC.Types.TypeEnv ( extendTypeEnvWithIds )
 import GHC.Types.Var as Var
 import GHC.Types.Var.Set
@@ -283,6 +283,14 @@ term Id still has its ordinary binding. Follow recursive calls at the head
 or under promoted constructors. Follow only one field at each constructor,
 within the same reduction depth. Keep a reduced result only if it does not
 mention the local table. No local table or axiom enters the interface.
+
+A nonrecursive, monomorphic function can also capture one local logical
+index. Check the Core body with the capture abstracted as the first
+parameter. The ordinary equation checker must validate that body for all
+inputs. Use CheckedClosureSourceTableId with an internal owner to identify
+this lexical table and its captured Name. At the call, apply the table to
+the same in-scope index before checking the written operands. The term's
+binding retains its original body and demand.
 -}
 
 -- | Check local signatures that depend on earlier closed functions.
@@ -455,27 +463,42 @@ tcNonRecValBind top_lvl sig_fn prag_fn lbind inside
        ; dot_rhss <- extractDotLetRhss top_lvl sig_fn [lbind]
        ; tcExtendLetEnv top_lvl sig_fn closed ids $
          tcExtendDotLetRhss dot_rhss $
-           withClosedLocalTable top_lvl sig_fn lbind binds (inside binds) }
+           withLocalSourceTable top_lvl sig_fn lbind binds (inside binds) }
 
--- | Make a checked, closed function's equations available in its lexical scope.
-withClosedLocalTable :: TopLevelFlag -> TcSigFun -> LHsBind GhcRn -> LHsBinds GhcTc -> TcM a -> TcM a
-withClosedLocalTable NotTopLevel sig_fn (L _ FunBind{fun_id = L _ name, fun_ext = fvs}) [checked] inside
-  | hasCompleteSig sig_fn name
-  , not (nameSetAny (\fv -> fv /= name && not (isExternalName fv)) fvs) = do
+-- | Make checked equations available in the function's lexical scope.
+withLocalSourceTable :: TopLevelFlag -> TcSigFun -> LHsBind GhcRn -> LHsBinds GhcTc -> TcM a -> TcM a
+withLocalSourceTable NotTopLevel sig_fn (L _ FunBind{fun_id = L _ name, fun_ext = fvs}) [checked] inside
+  | hasCompleteSig sig_fn name = do
       enabled <- xoptM LangExt.DependentTypes
       strict <- xoptM LangExt.Strict
       given <- getLexicalGivens
       partial <- getPartialSigPredicates
       if enabled && not strict && null given && null partial
-        then do
-          table <- certifyClosedLocalSourceTable checked
-          case table of
-            Just (owner, fam) ->
-              let v = setIdDetails owner (SourceTableId name fam NominalSourceTable)
-              in updGblEnv (\env -> env { tcg_type_env = extendTypeEnvWithIds (tcg_type_env env) [v] }) inside
-            Nothing -> inside
+        then case filter (\fv -> fv /= name && not (isExternalName fv)) (nameSetElemsStable fvs) of
+          [] -> certify Nothing
+          [captured] | not (name `elemNameSet` fvs) -> do
+            scope <- getThLevel
+            found <- tcLookupLcl_maybe captured
+            case (scope, found) of
+              (Comp, Just ATcId { tct_id = index, tct_info = NotLetBound })
+                | idName index == captured, varTermMode index == LogicalMode
+                , isNativeIndexId index, isManyTy (idMult index)
+                , noFreeVarsOfType (varType index) -> certify (Just index)
+              _ -> inside
+          _ -> inside
         else inside
-withClosedLocalTable _ _ _ _ inside = inside
+  where
+    certify capture = do
+      table <- certifyLocalSourceTable capture checked
+      case table of
+        Just (owner, fam) ->
+          let details = case capture of
+                Nothing -> SourceTableId name fam NominalSourceTable
+                Just index -> CheckedClosureSourceTableId name fam [idName index]
+              v = setIdDetails owner details
+          in updGblEnv (\env -> env { tcg_type_env = extendTypeEnvWithIds (tcg_type_env env) [v] }) inside
+        Nothing -> inside
+withLocalSourceTable _ _ _ _ inside = inside
 
 -- | Extract unsigned local dot-projection bindings (@let i = b.inner@ or
 -- @let i = b.a.b@) so dependent @OverloadedRecordDot@ resolution can inspect
@@ -560,7 +583,7 @@ tc_rec_group top_lvl sig_fn prag_fn binds thing_inside
                    -- (the ids added to the environment here are
                    --  the name of the recursive definitions)
                   ; let with_table = case binds of
-                          [bind] -> withClosedLocalTable top_lvl sig_fn bind binds1
+                          [bind] -> withLocalSourceTable top_lvl sig_fn bind binds1
                           _      -> id
                   ; (binds2, thing) <- tcExtendLetEnv top_lvl sig_fn closed ids1 $
                                        tcExtendDotLetRhss dot_rhss $
