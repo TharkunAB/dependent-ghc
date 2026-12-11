@@ -359,6 +359,7 @@ import GHC.Driver.Config.Parser (initParserOpts)
 import GHC.Driver.Config.Logger (initLogFlags)
 import GHC.Driver.Config.Diagnostic
 import GHC.Driver.Main
+import GHC.Driver.Main.Passes (hscTypecheckRenameAndDesugar)
 import GHC.Driver.Make
 import GHC.Driver.Hooks
 import GHC.Driver.Monad
@@ -1373,7 +1374,7 @@ typecheckModule :: GhcMonad m => TcMPluginHandling -> ParsedModule -> m Typechec
 typecheckModule tcm_plugin_handling pmod = do
  hsc_env <- getSession
 
- liftIO $ do
+ liftIO $ MC.mask $ \restore -> do
    let ms          = modSummary pmod
    let lcl_dflags  = ms_hspp_opts ms -- take into account pragmas (OPTIONS_GHC, etc.)
    let lcl_hsc_env =
@@ -1381,27 +1382,33 @@ typecheckModule tcm_plugin_handling pmod = do
           hscSetActiveUnitId (toUnitId $ moduleUnit $ ms_mod ms) hsc_env
    let lcl_logger  = hsc_logger lcl_hsc_env
    (tc_gbl_env, rn_info) <-
-     hscTypecheckRename lcl_hsc_env ms tcm_plugin_handling $
+     restore $ hscTypecheckRename lcl_hsc_env ms tcm_plugin_handling $
         HsParsedModule { hpm_module = parsedSource pmod
                        , hpm_src_files = pm_extra_src_files pmod }
-   details <- makeSimpleDetails lcl_logger tc_gbl_env
-   safe    <- finalSafeMode lcl_dflags tc_gbl_env
+   let stopOnFailure
+         | StartAndKeepRunningTcMPlugins <- tcm_plugin_handling
+         = shutdownTcMPluginsIO (tcg_plugins tc_gbl_env)
+         | otherwise = pure ()
+   restore (do
+     details <- makeSimpleDetails lcl_logger tc_gbl_env
+     safe    <- finalSafeMode lcl_dflags tc_gbl_env
 
-   return $
-     TypecheckedModule {
-       tm_internals_          = (tc_gbl_env, details),
-       tm_parsed_module       = pmod,
-       tm_renamed_source      = rn_info,
-       tm_typechecked_source  = tcg_binds tc_gbl_env,
-       tm_checked_module_info =
-         ModuleInfo {
-           minf_type_env  = md_types details,
-           minf_exports   = md_exports details,
-           minf_instances = fixSafeInstances safe $ instEnvElts $ md_insts details,
-           minf_iface     = Nothing,
-           minf_safe      = safe,
-           minf_modBreaks = Nothing
-         }}
+     return $
+       TypecheckedModule {
+         tm_internals_          = (tc_gbl_env, details),
+         tm_parsed_module       = pmod,
+         tm_renamed_source      = rn_info,
+         tm_typechecked_source  = tcg_binds tc_gbl_env,
+         tm_checked_module_info =
+           ModuleInfo {
+             minf_type_env  = md_types details,
+             minf_exports   = md_exports details,
+             minf_instances = fixSafeInstances safe $ instEnvElts $ md_insts details,
+             minf_iface     = Nothing,
+             minf_safe      = safe,
+             minf_modBreaks = Nothing
+           }}
+     ) `MC.onException` stopOnFailure
 
 -- | Desugar a typechecked module.
 desugarModule :: GhcMonad m => TypecheckedModule -> m DesugaredModule
@@ -1471,25 +1478,18 @@ compileCore simplify fn = do
    modGraph <- depanal [] True
    case find ((== fn) . msHsFilePath) (mgModSummaries modGraph) of
      Just modSummary -> do
-       -- Now we have the module name;
-       -- parse, typecheck and desugar the module
-       (tcg, mod_guts) <- -- TODO: space leaky: call hsc* directly?
-         MC.mask $ \ restore ->
-           do pm <- restore $ parseModule modSummary
-              tm <- restore $ typecheckModule StartAndKeepRunningTcMPlugins pm
-              let tcg = fst (tm_internals tm)
-              (,) tcg . coreModule <$> restore (desugarModule tm)
+       pm <- parseModule modSummary
+       hsc_env <- getSession
+       let lcl_hsc_env =
+             hscSetFlags (ms_hspp_opts modSummary) $
+             hscSetActiveUnitId (toUnitId $ moduleUnit $ ms_mod modSummary) hsc_env
+       (tcg, mod_guts) <- liftIO $
+         hscTypecheckRenameAndDesugar lcl_hsc_env modSummary $
+           HsParsedModule { hpm_module = parsedSource pm
+                          , hpm_src_files = pm_extra_src_files pm }
        liftM (gutsToCoreModule (mg_safe_haskell mod_guts)) $
          if simplify
           then do
-             -- If simplify is true: simplify (hscSimplify), then tidy
-             -- (hscTidy) with the module's own flags from modSummary
-             -- (including LANGUAGE and OPTIONS_GHC pragmas), matching
-             -- parseModule, typecheckModule, and desugarModule.
-             hsc_env <- getSession
-             let lcl_hsc_env =
-                   hscSetFlags (ms_hspp_opts modSummary) $
-                   hscSetActiveUnitId (toUnitId $ moduleUnit $ ms_mod modSummary) hsc_env
              simpl_guts <- liftIO $ do
                plugins <- readIORef (tcg_th_coreplugins tcg)
                hscSimplify lcl_hsc_env plugins mod_guts

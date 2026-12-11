@@ -14,3 +14,8 @@ test('ScopedLogicalFunextInline',
 test('ScopedLogicalFunextBool',
      [only_ways(['normal']), extra_files(['ScopedLogicalFunextBool.sh', 'fixtures/'])],
      run_command, ['bash ScopedLogicalFunextBool.sh "{compiler}" "{libdir}"'])
+
+test('LogicalApiLifecycle',
+     [req_host_target_ghc, only_ways(['normal']), extra_files(['fixtures/']),
+      extra_run_opts(f'"{config.libdir}"')],
+     compile_and_run, ['-package ghc'])
