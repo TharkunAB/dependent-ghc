@@ -551,27 +551,23 @@ localSourceTableBinders tycl_decls binds sigs = do
   mapM (\n -> (n,) <$> lookupOrig (nameModule n) (mkSourceTableOcc (nameOccName n)))
        (fun_names ++ rec_witness_names)
   where
-    shared_rec_witness (L _ con0 : rest_cons) = do
-      first0 <- rec_witness_field con0
-      others <- traverse (rec_witness_field . unLoc) rest_cons
-      if all (\r -> rdrNameOcc (unLoc r) == rdrNameOcc (unLoc first0)) others
-        then Just first0
-        else Nothing
-    shared_rec_witness [] = Nothing
+    shared_rec_witness cons = do
+      fields@((first0, _) : others) <- traverse (rec_witness_field . unLoc) cons
+      guard (any snd fields && all (\(r, _) -> rdrNameOcc (unLoc r) == rdrNameOcc (unLoc first0)) others)
+      pure first0
 
     rec_witness_field con_decl = do
       (first_rdr, first_spec, rest) <- rec_con_fields con_decl
       let witness_tv = mkRdrUnqual (setOccNameSpace tvName (rdrNameOcc (unLoc first_rdr)))
-      if plain_rec_spec first_spec
-         && all (payload_rec_spec . cdrf_spec . unLoc) rest
-         && any (rec_uses_witness witness_tv) rest
-        then Just first_rdr
-        else Nothing
+          retained = any (rec_uses_witness witness_tv) rest
+      guard (plain_rec_spec first_spec && (null rest || retained)
+             && all (payload_rec_spec . cdrf_spec . unLoc) rest)
+      pure (first_rdr, retained)
 
     rec_con_fields ConDeclH98{con_telescope = [], con_modifiers = [],
-                              con_args = RecCon _ (L _ (L _ (HsConDeclRecField _ [L _ (FieldOcc _ first_rdr)] first_spec) : rest@(_ : _)))}
+                              con_args = RecCon _ (L _ (L _ (HsConDeclRecField _ [L _ (FieldOcc _ first_rdr)] first_spec) : rest))}
       = Just (first_rdr, first_spec, rest)
-    rec_con_fields ConDeclGADT{con_g_args = RecConGADT _ (L _ (L _ (HsConDeclRecField _ [L _ (FieldOcc _ first_rdr)] first_spec) : rest@(_ : _)))}
+    rec_con_fields ConDeclGADT{con_g_args = RecConGADT _ (L _ (L _ (HsConDeclRecField _ [L _ (FieldOcc _ first_rdr)] first_spec) : rest))}
       = Just (first_rdr, first_spec, rest)
     rec_con_fields _ = Nothing
 
