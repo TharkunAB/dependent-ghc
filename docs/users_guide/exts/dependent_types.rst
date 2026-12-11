@@ -693,9 +693,9 @@ shared-type binder groups, and dot or bar delimiters:
   ``let`` right-hand sides, function equations, and lambdas without forcing
   unused parameters. For example, ``let Render (x, render) = packaged in render x``
   opens a package using a single ordinary constructor and a nested boxed tuple.
-  The pattern can use variables, wildcards, or smaller ordinary product patterns.
-  The witness stays within the ``let`` and the
-  source pattern determines demand. Use ``withEvidence``, ``discardEvidence``,
+  The pattern can also use record syntax for an ordinary product constructor.
+  Its fields can be variables, wildcards, or smaller ordinary product patterns.
+  The witness stays within the ``let`` and the source pattern determines demand. Use ``withEvidence``, ``discardEvidence``,
   or a match on ``MkCPair`` when explicit unpacking is needed.
 - A binding without a signature can infer a function type whose result is an
   implicit existential. For example, ``f xs = fromList xs`` infers
