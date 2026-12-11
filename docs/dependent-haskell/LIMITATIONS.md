@@ -163,9 +163,10 @@ decisions. Entry E3 there (syntactic unification) also has status Partial.
   verified superclass dictionary projections. A checked method equation can
   return the boxed machine integer from an `I#` literal. Its interface
   preserves the integer and the selected instance method. A checked unary
-  call reduces when exact known instance evidence is available. A
-  caller-supplied rigid dictionary stays abstract, and curried and
-  method-polymorphic indices remain abstract.
+  call reduces when exact known instance evidence is available. Visible
+  type application on a nullary constructor can fix the receiver type,
+  as in `result (Empty @Bool)`. A caller-supplied rigid dictionary stays
+  abstract. Curried and method-polymorphic indices remain abstract.
 - **Same-module instances:** A closed call can inspect a checked class
   dictionary with superclass fields. `LocalOrdDefaults` checks stock
   `compare`, inherited `min`, and an overridden `max`.

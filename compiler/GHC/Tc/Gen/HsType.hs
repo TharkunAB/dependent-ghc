@@ -5586,7 +5586,17 @@ tcTermAppInType mode rn_ty exp_kind
              Just domain -> pure (Just domain)
              Nothing
                | open_mapping_operand arg || isClosedConTypeOperand arg ->
-                   tryTcDiscardingErrs (pure Nothing) (Just . snd <$> tc_infer_lhs_type mode arg)
+                   tryTcDiscardingErrs (pure Nothing) infer_domain
+               | (L _ (HsTyVar _ _ (L _ (WithUserRdr _ name))), args)
+                   <- splitHsAppTys (unLoc (indexed_operand arg))
+               , isDataConName name
+               , Just (_:_, []) <- splitLeadingTypeArgs args ->
+                   tryTcDiscardingErrs (pure Nothing) $ do
+                     thing <- tcLookup name
+                     case thing of
+                       AGlobal (AConLike (RealDataCon con))
+                         | dataConSourceArity con == 0 -> infer_domain
+                       _ -> pure Nothing
                | otherwise -> pure Nothing
            case mb_dom of
              Just domain -> do
@@ -5598,6 +5608,8 @@ tcTermAppInType mode rn_ty exp_kind
                  Just plan -> pure (Just (checkMethodPlan fun hs_args plan))
                  Nothing   -> fmap (checkTableMethod fun) <$> lookupSourceUnaryMethod fun actual
              Nothing -> pure Nothing
+      where
+        infer_domain = Just . snd <$> tc_infer_lhs_type mode arg
     checkedClassMethod _ _ = pure Nothing
 
     checkedExplicitClassMethod cls fun header_args arg = do
