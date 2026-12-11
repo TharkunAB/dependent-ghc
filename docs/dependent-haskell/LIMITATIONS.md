@@ -444,9 +444,8 @@ decisions. Entry E3 there (syntactic unification) also has status Partial.
     branch cannot reach, when a Given mentions a family call such as
     `plus n m` (`Note [Kind-dependent variables of a dependent case]` in
     `GHC.Tc.Gen.Match`; not currently reproduced).
-  - A record update is rejected for a field that a retained constructor and
-    an ordinary constructor share (`RetainedRecordUpdate`). Not reproduced:
-    GHC rejects the declaration of such a record first (see L10).
+  - A record update of the shared witness in a mixed retained record is
+    rejected (`RetainedRecordUpdate`). See L10 for the supported declarations.
   - Under `-XOverloadedLists`, GHC rejects list patterns such as `[]` and
     list literals such as `[1, 2]` on a `foreach (xs :: [a])` parameter
     (`GHC-83605`, test `DependentOverloadedListsForeachFail`). Because
