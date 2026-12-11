@@ -7564,10 +7564,15 @@ and T:g x stays stuck for a rigid x, as the call g x does.
 
 A large elimination has no runtime value. Its family must reduce a call
 only where the term call reduces, as for every source table. A recursive
-call must pass a field of the only matched argument. 'rewriteEmb' refuses
-recursive calls when the rows match more than one argument.
-Under -XStrict only one argument is supported, and the rows must still
-match constructors.
+call must pass a field of the first matched argument. Use the same column
+for every recursive call so each call decreases that argument. Under
+-XStrict each source row must match a constructor in every column. Each
+argument is then demanded before the row can return a result.
+
+With more than one matched column, an explicit empty case can occur after
+all productive rows. The table drops that row after checking its empty
+scrutinee. Dropping an earlier row could skip a match on a rigid argument
+before reaching a later productive row.
 
 A catch-all row after a row with a fixed index needs more care. For
 
@@ -7866,6 +7871,10 @@ readEmbMatches (fun, mono, body_tvs, evidence, raw_matches) = do
           Just (EmbTypeRhs t)
         go_arg (HsVar _ (L _ v))
           | v `elementOfUniqSet` scope = Just (EmbTypeRhs (TermVarTy v))
+        go_arg (XExpr (ConLikeTc (RealDataCon con)))
+          | isVanillaDataCon con, isEnumerationTyCon (dataConTyCon con)
+          , tyConArity (promoteDataCon con) == 0
+          = Just (EmbTypeRhs (mkPromotedDataConApp con []))
         go_arg e = parse_call e
 
         parse_call e = do
@@ -7926,9 +7935,8 @@ certifyEmbSpec fam_envs strict final_exports env lookup_callee emb_callees (EmbS
               rows_ok = isJust mb_rows &&
                         not (strict && any (\(EmbClause _ _ ps _) -> any nested ps) rows) &&
                         checkExhaustiveEmbMatrix doms [ps | EmbClause _ _ ps _ <- rows]
-          -- Only a function with one matched argument can recurse. The
-          -- recursive argument must be a field of that pattern.
-          let rec_col = case matchedColumns clauses of { [i] -> Just i; _ -> Nothing }
+          -- Every recursive call must decrease this same argument.
+          let rec_col = listToMaybe (matchedColumns clauses)
           -- A later binder kind can mention an earlier binder, as a :: k in
           -- forall k (a :: k). So substitute the earlier binders into it.
           vars <- foldM (\acc sk -> do
@@ -8065,8 +8073,9 @@ certifyEmbSpec fam_envs strict final_exports env lookup_callee emb_callees (EmbS
           hasAbsurd (EmbClause _ _ _ EmbAbsurdRhs{}) = True
           hasAbsurd _ = False
       guard (not (null matched) || lengthIs clauses 1)
-      guard (single_match || not (any hasAbsurd clauses))
-      guard (isLargeElimResultKind raw_res_ty && (not strict || arity == 1 && not (null matched)))
+      guard (single_match || all hasAbsurd (dropWhile (not . hasAbsurd) clauses))
+      guard (isLargeElimResultKind raw_res_ty &&
+             (not strict || all (\(EmbClause _ _ pats _) -> all hasConstructor pats) clauses))
       doms' <- forM (zip [0 ..] doms) $ \(i, domain) ->
         if i `elem` matched
           then checkMatchedDom tvs lhs_fvs inst_body domain
