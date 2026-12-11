@@ -3183,11 +3183,11 @@ kcTyClDecl (DataDecl { tcdLName    = (L _ _name)
        ; _ <- tcHsContext ctxt
        ; enabled <- unsaturatedTypeFamiliesEnabled
        ; poly_kinds <- xoptM LangExt.PolyKinds
-       ; let check_field
+       ; let callback_params
                | enabled && poly_kinds =
-                   tcCheckDatatypeField (mkNameSet (map fst (tcTyConScopedTyVars tycon)))
-               | otherwise = tcCheckLHsTypeInContext
-       ; kcConDeclsWith check_field (tyConResKind tycon) cons
+                   Just (mkNameSet (map fst (tcTyConScopedTyVars tycon)))
+               | otherwise = Nothing
+       ; kcConDeclsWith callback_params (tyConResKind tycon) cons
        }
 
 kcTyClDecl (SynDecl { tcdLName = L _ _name, tcdRhs = rhs }) tycon
@@ -3254,12 +3254,11 @@ kcConDecls :: TcKind  -- Result kind of tycon
                       -- Used only in H98 case
            -> DataDefnCons (LConDecl GhcRn) -> TcM ()
 -- See Note [kcConDecls: kind-checking data type decls]
-kcConDecls = kcConDeclsWith tcCheckLHsTypeInContext
+kcConDecls = kcConDeclsWith Nothing
 
-kcConDeclsWith :: (LHsType GhcRn -> ContextKind -> TcM TcType)
-               -> TcKind -> DataDefnCons (LConDecl GhcRn) -> TcM ()
-kcConDeclsWith check_field tc_res_kind cons
-  = traverse_ (wrapLocMA_ (kcConDecl check_field new_or_data tc_res_kind)) cons
+kcConDeclsWith :: Maybe NameSet -> TcKind -> DataDefnCons (LConDecl GhcRn) -> TcM ()
+kcConDeclsWith callback_params tc_res_kind cons
+  = traverse_ (wrapLocMA_ (kcConDecl callback_params new_or_data tc_res_kind)) cons
   where
     new_or_data = dataDefnConsNewOrData cons
 
@@ -3268,13 +3267,13 @@ kcConDeclsWith check_field tc_res_kind cons
 -- declared with data or newtype, and we need to know the result kind of
 -- this type. See Note [Implementation of UnliftedNewtypes] for why
 -- we need the first two arguments.
-kcConDecl :: (LHsType GhcRn -> ContextKind -> TcM TcType)
-          -> NewOrData -> TcKind -> ConDecl GhcRn -> TcM ()
-kcConDecl _ _ _ (ConDeclH98 { con_name = name, con_ext = Just sig })
+kcConDecl :: Maybe NameSet -> NewOrData -> TcKind -> ConDecl GhcRn -> TcM ()
+kcConDecl callback_params _ _ (ConDeclH98 { con_name = name, con_ext = Just sig })
   = addErrCtxt (DataConDefCtxt (NE.singleton name)) $
-    void (tcCheckRetainedConType False False False (tcDataConMult IsNotPrefixConGADT) sig)
+    void (tcCheckRetainedConType callback_params False False False
+          (tcDataConMult IsNotPrefixConGADT) sig)
 
-kcConDecl check_field new_or_data tc_res_kind
+kcConDecl callback_params new_or_data tc_res_kind
           (ConDeclH98 { con_name = name, con_telescope = teles
                       , con_args = args })
   = addErrCtxt (DataConDefCtxt (NE.singleton name)) $
@@ -3283,6 +3282,7 @@ kcConDecl check_field new_or_data tc_res_kind
              -- getArgExpKind: for newtypes, check that the argument kind
              -- is the same as the tc_res_kind.  See (KCD1)
              -- in Note [kcConDecls: kind-checking data type decls]
+       ; let check_field = maybe tcCheckLHsTypeInContext tcCheckDatatypeField callback_params
        ; kcConH98Args check_field arg_exp_kind args
          -- We don't need to check the telescope here,
          -- because that's done in tcConDecl
@@ -3301,7 +3301,7 @@ kcConDecl _ new_or_data _
        ; case args of
            PrefixConGADT _ _ -> do
              { _ <- kcConGADTArgs (TheKind liftedTypeKind) args
-             ; _ <- tcCheckRetainedConType False
+             ; _ <- tcCheckRetainedConType Nothing False
                       (retainedResultAllowed outer_bndrs inner_bndrs args) True
                       (tcDataConMult IsPrefixConGADT) res_ty
              ; return () }
@@ -5884,7 +5884,7 @@ tcConDecl _ dd_info rep_tycon tc_bndrs _ tag_map
        ; (tclvl, wanted, (retained, bangs, full_ty)) <-
            -- See Note [Inferred datatype callback arrows] in GHC.Tc.Gen.HsType.
            pushLevelAndSolveKindArrowsX "tcConDecl:retained record" $
-             tcCheckRetainedConType True False False (tcDataConMult IsNotPrefixConGADT) sig
+             tcCheckRetainedConType Nothing True False False (tcDataConMult IsNotPrefixConGADT) sig
        ; reportUnsolvedEqualities skol_info (binderVars tc_bndrs) tclvl wanted
        ; (parameters, zonked) <- initZonkEnv NoFlexi $
            runZonkBndrT (zonkTyVarBindersX tc_bndrs) $ \parameters ->
@@ -6023,7 +6023,7 @@ tcConDecl new_or_data dd_info rep_tycon tc_bndrs _ tag_map
            tcConDeclTelescope skol_info inner_bndrs $
            do { prefix <- tcConGADTArgs (TheKind liftedTypeKind) args
               ; (retained, suffix_bangs, suffix_ty) <-
-                  tcCheckRetainedConType True
+                  tcCheckRetainedConType Nothing True
                     (retainedResultAllowed outer_bndrs inner_bndrs args) True
                     (tcDataConMult IsPrefixConGADT) hs_res_ty
               ; let -- The result still mentions the TcTyCon here, so this walk is safe.

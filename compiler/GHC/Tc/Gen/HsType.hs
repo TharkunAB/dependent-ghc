@@ -1530,14 +1530,17 @@ definitional equality between distinct runtime indices.
 -- The Boolean selects final domain validation. Kind inference checks only
 -- domain kinds because the datatype constructor knots are not yet available.
 -- Return explicit metadata too: mkDepFunTy can erase a vacuous binder.
-tcCheckRetainedConType :: Bool
+tcCheckRetainedConType :: Maybe NameSet -- ^ Infer callback kinds for these datatype parameters
+                      -> Bool -- ^ Validate field domains
                       -> Bool -- ^ Permit retained fields to determine the result indices
                       -> Bool -- ^ Permit an equality context after the last field
                       -> (HsModifiedFunArr GhcRn -> TcM Mult)
                       -> LHsType GhcRn -> TcM ([Maybe Id], [HsSrcBang], TcType)
-tcCheckRetainedConType validate_domain allow_result allow_context tc_field_mult
-  = go allow_result emptyNameSet typeLevelMode
+tcCheckRetainedConType callback_params validate_domain allow_result allow_context tc_field_mult
+  = go allow_result emptyNameSet initial_mode
   where
+    initial_mode = typeLevelMode { mode_callback_arrow =
+      maybe OrdinaryArrowChecking InferDatatypeArrows callback_params }
     unbanged = HsSrcBang NoSourceText NoSrcUnpack NoSrcStrict
     valid_field_domain ty = not validate_domain || Core.isNativeRetainedGadtFieldType ty
     go allow late_names mode (L _ (HsParTy _ body)) = go allow late_names mode body
@@ -2527,6 +2530,8 @@ tcCheckDatatypeField parameters field exp_kind = addTypeCtxt field $
 In an unsigned Haskell 98 declaration such as data Box f = Box (f Bool),
 the kind inference pass gives the application of a datatype parameter
 a fresh arrow modifier. The kind of Box can quantify that modifier.
+Use the same mode for a retained record during kind inference. The
+datatype parameters keep their Names in its rewritten constructor type.
 A locally bound existential has a different Name and keeps the usual
 checking rules.
 

@@ -865,7 +865,8 @@ children. The check rejects partial families and cycles.
   uses the default of its level: `U` in a type, `M` in a kind. An unsigned
   datatype quantifies over the matchability of a nested arrow, as for an
   arrow at the top: `data Box p = Box (P p)` gets
-  `Box :: forall {m :: Matchability}. Proxy (Bool %m -> Bool) -> Type`. A
+  `Box :: forall {m :: Matchability}. Proxy (Bool %m -> Bool) -> Type`. An
+  unsigned retained record uses the same inference for its fields. A
   type synonym and the kind of a type family keep the earlier rule:
   `type SynT op = S op` keeps `U`, because the inference of a synonym kind
   generalises a deferred matchability.

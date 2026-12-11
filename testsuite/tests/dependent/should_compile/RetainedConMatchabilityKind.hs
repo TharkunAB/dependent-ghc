@@ -58,3 +58,9 @@ data RetainedR op = MkRetainedR { rLen :: Bool, rWit :: Len rLen, rP :: Retained
 
 unRetainedR :: forall {m :: Matchability} (op :: Proxy (Bool %m -> Bool)). RetainedR op -> Bool
 unRetainedR r = r.rLen
+
+-- Infer the same parameter kind through the fields of an unsigned retained record.
+data RetainedRN op = MkRetainedRN { rnLen :: Bool, rnWit :: Len rnLen, rnP :: RetainedP op }
+
+unRetainedRN :: forall {m :: Matchability} (op :: Proxy (Bool %m -> Bool)). RetainedRN op -> Bool
+unRetainedRN r = r.rnLen
