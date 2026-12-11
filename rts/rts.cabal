@@ -48,6 +48,7 @@ extra-source-files:
     rust/lib.rs
     rust/incall.rs
     rust/liveness.rs
+    rust/linker_objects.rs
     rust/mark_count.rs
     rust/mark_slop.rs
     rust/mark_weak.rs

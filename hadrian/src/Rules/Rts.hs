@@ -74,6 +74,7 @@ rtsRules = priority 3 $ do
                 , "rts/rust/runtime_options.rs"
                 , "rts/rust/incall.rs"
                 , "rts/rust/liveness.rs"
+                , "rts/rust/linker_objects.rs"
                 , "rts/rust/mark_count.rs"
                 , "rts/rust/mark_slop.rs"
                 , "rts/rust/mark_weak.rs"

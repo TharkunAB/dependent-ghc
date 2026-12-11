@@ -81,6 +81,17 @@
 #include <sys/tls.h>
 #endif
 
+#if defined(USE_RUST_RTS) && !defined(TSAN_ENABLED) && \
+    defined(linux_HOST_OS) && defined(x86_64_HOST_ARCH) && \
+    !defined(PROFILING)
+#define GHC_RUST_LINKER_OBJECTS 1
+GHC_STATIC_ASSERT(sizeof(OStatus) == sizeof(int), "Rust object status size");
+RTS_PRIVATE ObjectCode *ghc_rust_find_object_by_path(
+    ObjectCode *head, const pathchar *path, size_t next_offset,
+    size_t name_offset, size_t status_offset, bool skip_unloaded,
+    int unloaded_status);
+#endif
+
 #define UNUSED(x) (void)(x)
 
 /*
@@ -1350,6 +1361,12 @@ mkOc( ObjectType type, pathchar *path, char *image, int imageSize,
 HsInt
 isAlreadyLoaded( pathchar *path )
 {
+#if defined(GHC_RUST_LINKER_OBJECTS)
+    return ghc_rust_find_object_by_path(
+        objects, path, offsetof(ObjectCode, next),
+        offsetof(ObjectCode, fileName), offsetof(ObjectCode, status),
+        true, OBJECT_UNLOADED) != NULL;
+#else
     for (ObjectCode *o = objects; o; o = o->next) {
        if (0 == pathcmp(o->fileName, path)
            && o->status != OBJECT_UNLOADED) {
@@ -1357,6 +1374,7 @@ isAlreadyLoaded( pathchar *path )
        }
     }
     return 0; /* not loaded yet */
+#endif
 }
 
 //
@@ -1836,12 +1854,19 @@ HsInt purgeObj (pathchar *path)
 }
 
 ObjectCode *lookupObjectByPath(pathchar *path) {
+#if defined(GHC_RUST_LINKER_OBJECTS)
+  return ghc_rust_find_object_by_path(
+      objects, path, offsetof(ObjectCode, next),
+      offsetof(ObjectCode, fileName), offsetof(ObjectCode, status),
+      false, OBJECT_UNLOADED);
+#else
   for (ObjectCode *o = objects; o; o = o->next) {
      if (0 == pathcmp(o->fileName, path)) {
          return o;
      }
   }
   return NULL;
+#endif
 }
 
 OStatus getObjectLoadStatus_ (pathchar *path)

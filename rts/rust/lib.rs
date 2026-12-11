@@ -61,6 +61,8 @@ mod incall;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 mod init_fini;
 mod liveness;
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+mod linker_objects;
 mod mark_count;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 mod mark_slop;
