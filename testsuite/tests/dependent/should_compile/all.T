@@ -664,6 +664,7 @@ test('MethodLargeElimImport',
 test('LargeElimColumns', normal, compile, ['-dcore-lint'])
 test('LargeElimLocals', normal, compile, ['-dcore-lint'])
 test('LargeElimLocalsTerm', normal, compile, ['-dcore-lint'])
+test('LargeElimLocalsRec', normal, compile, ['-dcore-lint -dstg-lint'])
 test('IndexedLargeElimGadt', normal, compile, ['-dcore-lint'])
 test('IndexedLargeElimExist', normal, compile, ['-dcore-lint'])
 test('IndexedLargeElimDomain', normal, compile, ['-dcore-lint -Wno-inaccessible-code -Wno-overlapping-patterns'])

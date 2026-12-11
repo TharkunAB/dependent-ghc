@@ -270,17 +270,19 @@ tcLocalBinds (HsIPBinds x (IPBinds _ ip_binds)) thing_inside
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 A signature in a let or where group can call an earlier closed function.
 The renamer includes references from local signatures when it sorts the
-binding groups. For singleton nonrecursive function groups with ordinary
-signatures, check each binding with its signature before checking the
-remaining groups and the body.
+binding groups. For singleton function groups with ordinary signatures,
+check each binding with its signature before checking the remaining groups
+and the body.
 
-Certify only a signed function with no free local names,
-type variables or surrounding givens. The checked clauses use the same
-source-table compiler as a top-level binding. The table is
-available only while checking the remaining groups and the body. The
-local term Id still has its ordinary binding. The type checker uses a
-separate Id entry to find the table, and keeps only a reduced result
-that does not mention that table. No table or axiom enters the interface.
+Certify only a signed function with no free local names other than itself,
+no free type variables and no surrounding givens. The checked clauses use
+the same source-table compiler as a top-level binding. It checks that a
+recursive call uses a field of the matched argument. The table is
+available only while checking the later bindings and the body. The local
+term Id still has its ordinary binding. Follow
+recursive calls at the head of the result within the reduction depth.
+Keep a reduced result only if it does not mention the local table. No local
+table or axiom enters the interface.
 -}
 
 -- | Check local signatures that depend on earlier closed functions.
@@ -292,24 +294,23 @@ tcLocalValBinds groups sigs inside = do
   if enabled && not strict && not (null sigs) && all simple_sig sigs
     then case traverse singleton_function groups of
            Just binds
-             | let names = mkNameSet (map fst binds)
+             | let names = mkNameSet [n | (n, _, _) <- binds]
              , any (mentionsLocalName names) sigs -> foldr check (([],) <$> inside) binds
            _ -> regular
     else regular
   where
     regular = tcValBinds NotTopLevel groups sigs inside
 
-    singleton_function (NonRecursive, [b@(L _ FunBind{fun_id = L _ n})]) = Just (n, b)
+    singleton_function (rec, [b@(L _ FunBind{fun_id = L _ n})]) = Just (n, rec, b)
     singleton_function _ = Nothing
 
     simple_sig (L _ (TypeSig _ [] [_] _)) = True
     simple_sig _ = False
 
-    check (n, b) rest =
-      tcNonRecLets [b] [s | s@(L _ (TypeSig _ _ [L _ target] _)) <- sigs, n == target]
-        (\checked next -> do
-          (bs, result) <- next
-          pure ((NonRecursive, checked) : bs, result)) rest
+    check (n, rec, b) rest = do
+      (checked, (bs, result)) <- tcValBinds NotTopLevel [(rec, [b])]
+        [s | s@(L _ (TypeSig _ _ [L _ target] _)) <- sigs, n == target] rest
+      pure (checked ++ bs, result)
 
     mentionsLocalName :: Data t => NameSet -> t -> Bool
     mentionsLocalName bound node
@@ -460,7 +461,7 @@ tcNonRecValBind top_lvl sig_fn prag_fn lbind inside
 withClosedLocalTable :: TopLevelFlag -> TcSigFun -> LHsBind GhcRn -> LHsBinds GhcTc -> TcM a -> TcM a
 withClosedLocalTable NotTopLevel sig_fn (L _ FunBind{fun_id = L _ name, fun_ext = fvs}) [checked] inside
   | hasCompleteSig sig_fn name
-  , not (nameSetAny (not . isExternalName) fvs) = do
+  , not (nameSetAny (\fv -> fv /= name && not (isExternalName fv)) fvs) = do
       enabled <- xoptM LangExt.DependentTypes
       strict <- xoptM LangExt.Strict
       given <- getLexicalGivens
@@ -558,9 +559,12 @@ tc_rec_group top_lvl sig_fn prag_fn binds thing_inside
                    -- recursive bindings must be unrestricted
                    -- (the ids added to the environment here are
                    --  the name of the recursive definitions)
+                  ; let with_table = case binds of
+                          [bind] -> withClosedLocalTable top_lvl sig_fn bind binds1
+                          _      -> id
                   ; (binds2, thing) <- tcExtendLetEnv top_lvl sig_fn closed ids1 $
                                        tcExtendDotLetRhss dot_rhss $
-                                       go closed sccs
+                                       with_table (go closed sccs)
                   ; return (binds1 ++ binds2, thing) }
     go _ [] = do  { thing <- thing_inside; return ([], thing) }
 
