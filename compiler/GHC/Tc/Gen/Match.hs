@@ -101,7 +101,7 @@ import GHC.Core.Coercion ( CoercionR, MCoercion(MRefl, MCo), mkCoVarCo, mkCoCast
 import GHC.Core.TyCo.FVs ( tyCoVarsOfCoList )
 import GHC.Core.DataCon ( DataCon, dataConCannotMatch, dataConFieldLabels, dataConInStrictRetainedRecord
                         , dataConName, dataConSourceArity, dataConTyCon, dataConUnivTyVars, dataConWorkId
-                        , dataConRepArgBinders, isNativeOpaquePlainCon
+                        , dataConRepArgBinders, dataConWrapId_maybe, isNativeOpaquePlainCon
                         , isNativeIndexedRetainedCon, isVanillaDataCon )
 import GHC.Types.FieldLabel ( flSelector )
 import GHC.Types.Var ( TerminationMode(..), setVarName, setVarTermMode, tyVarKind, varTermMode )
@@ -4558,7 +4558,8 @@ withEvaluatedConstructorAlias CaseAlt [pat] inside
                    , pat_args = PrefixCon _ fields } <- strip_parens p
       = do con_like <- tcLookupConLike con_name
            case con_like of
-             RealDataCon con | isVanillaDataCon con -> do
+             RealDataCon con
+               | isVanillaDataCon con, Nothing <- dataConWrapId_maybe con -> do
                fields_matched <- traverse evaluated_con fields
                pure (con <$ sequence fields_matched)
              _ -> pure Nothing
