@@ -65,9 +65,27 @@ Dependent types
 
     This implementation checks signed, first-order definitions over closed
     structural types. It supports nonrecursive dependencies with checked
-    logical results. This fragment excludes recursive logical definitions
-    and logical definitions with ``forall`` or ``foreach`` signatures.
-    Programmatic declarations can use these signatures.
+    logical results. Programmatic declarations can use general ``forall``
+    and ``foreach`` signatures.
+
+    A signed logical declaration can also return a pointwise equality at
+    a retained logical index. For example, suppose ``plus`` recurses on
+    its first argument. With :extension:`DependentTypes`, import ``funext``
+    and ``funextAt`` from ``GHC.TerminationMode`` and write::
+
+        project :: %L foreach (n %L :: Nat) -> plus n Z :~: n
+        project n =
+          funext @(\n -> plus n Z) @(\n -> n)
+            (let prove :: foreach (m %L :: Nat) -> plus m Z :~: m
+                 prove Z     = Refl
+                 prove (S m) = case prove m of Refl -> Refl
+             in prove)
+            (\w -> funextAt w n)
+
+    Both type lambdas have the expected logical arrow kind. Here the type of
+    ``plus`` fixes that kind to ``Nat %L -> Nat``. A named endpoint can
+    declare the same kind explicitly. An ordinary client can use the
+    exported ``project`` at any checked logical ``Nat``.
 
 .. _GHC Proposal #267: https://github.com/ghc-proposals/ghc-proposals/pull/267
 .. _GHC Proposal #378: https://github.com/ghc-proposals/ghc-proposals/blob/master/proposals/0378-dependent-type-design.rst
