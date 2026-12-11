@@ -64,7 +64,7 @@ module GHC.Core.Type (
         mkPiTy, mkPiTys, DepFunTyFlag(..), mkDepFunTy, mkDepFunTyWithVis, isBoolIndexId,
         mkPiTysM, mkPiTysU,
         isNativeIndexId, isNativeIndexType, isNativeClosedIndexType, nativeIndexDataConTyArgs,
-        nativeMachineFieldRep_maybe,
+        nativeMachineFieldRep_maybe, nativeLiftedNewtypeField_maybe,
         isNativeIndexGenericTyCon,
         isNativeIndexTyConUncached, isNativeClosedIndexTyConUncached,
         isNativeIndexGenericTyConUncached,
@@ -2588,6 +2588,21 @@ nativeMachineFieldRep_maybe = go []
         -> go (tc : seen) (newTyConInstRhs tc [])
       _ -> Nothing
 
+-- | Read one transparent lifted newtype field. The caller checks the
+-- closed structural representation and the evidence for the actual value.
+nativeLiftedNewtypeField_maybe :: Type -> Maybe (Type, CoAxiom Unbranched)
+nativeLiftedNewtypeField_maybe ty
+  | TyConApp tc args <- coreFullView ty
+  , isVanillaAlgTyCon tc, not (isAssumedTrustedTyCon tc)
+  , tyConArity tc == length args
+  , Just axiom <- newTyConCo_maybe tc
+  , let field = coreFullView (newTyConInstRhs tc args)
+  , TyConApp field_tc _ <- field
+  , isBoxedDataTyCon field_tc, not (isNewTyCon field_tc)
+  , tcIsLiftedTypeKind (typeKind field)
+  = Just (field, axiom)
+  | otherwise = Nothing
+
 -- | Test whether an algebraic 'TyCon' applied to its own universal type
 -- variables has a supported index schema.
 -- See Note [Cached native index domain checks].
@@ -2675,6 +2690,9 @@ nativeIndexTypeWith use_cache structural_fields root_ty =
     go is_root param_path !seen ty
       | not structural_fields, not is_root, isJust (nativeMachineFieldRep_maybe ty)
       = (True, seen)
+      | not structural_fields, not is_root
+      , Just (field, _) <- nativeLiftedNewtypeField_maybe ty
+      = go False param_path seen field
       | TyConApp tc [] <- coreFullView ty
       , not is_root
       , tc `elementOfUniqSet` seen
