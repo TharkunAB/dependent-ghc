@@ -1062,10 +1062,11 @@ decisions. Entry E3 there (syntactic unification) also has status Partial.
   `type S :: forall (m :: Matchability). (Bool %m -> Bool) -> Type` or
   `type P :: forall {m :: Matchability}. Proxy (Bool %m -> Bool) -> Type`.
   This also holds for a constructor with a `foreach` binder (tests
-  `RetainedConMatchabilityKind`, `DatatypeKindMatchability`). Open: the
-  inferred kind of an unsigned datatype with a retained constructor or a
-  retained record uses `Unmatchable` for such a matchability. Give the
-  datatype a kind signature.
+  `RetainedConMatchabilityKind`, `DatatypeKindMatchability`). An unsigned
+  retained record can infer a higher-order parameter kind from its fields
+  and quantify over the matchability. An unannotated parameter in a
+  retained GADT constructor can still default the arrow matchability.
+  A datatype kind signature makes that choice explicit.
 - **Matchability in a partial synonym application:** A higher-order
   argument's expected kind can fix an inferred matchability in a
   remaining parameter kind. This uses the unsaturated type families
