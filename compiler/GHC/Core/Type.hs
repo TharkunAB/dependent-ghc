@@ -64,6 +64,7 @@ module GHC.Core.Type (
         mkPiTy, mkPiTys, DepFunTyFlag(..), mkDepFunTy, mkDepFunTyWithVis, isBoolIndexId,
         mkPiTysM, mkPiTysU,
         isNativeIndexId, isNativeIndexType, isNativeClosedIndexType, nativeIndexDataConTyArgs,
+        isNativeIntFieldType,
         isNativeIndexGenericTyCon,
         isNativeIndexTyConUncached, isNativeClosedIndexTyConUncached,
         isNativeIndexGenericTyConUncached,
@@ -2573,6 +2574,18 @@ isNativeClosedIndexType ty = case coreFullView ty of
     | Just r <- tyConNativeClosedIndex_maybe tc -> r
   _ -> nativeIndexTypeWith True False ty
 
+-- | Recognize a boxed machine integer field, including a nullary newtype
+-- with the same representation. This does not admit a logical domain.
+isNativeIntFieldType :: Type -> Bool
+isNativeIntFieldType = go []
+  where
+    go seen ty
+      | TyConApp tc [] <- coreFullView ty
+      = tc `hasKey` intTyConKey
+        || (isNewTyCon tc && isVanillaAlgTyCon tc && not (isAssumedTrustedTyCon tc)
+            && tc `notElem` seen && go (tc : seen) (newTyConInstRhs tc []))
+      | otherwise = False
+
 -- | Test whether an algebraic 'TyCon' applied to its own universal type
 -- variables has a supported index schema.
 -- See Note [Cached native index domain checks].
@@ -2658,7 +2671,7 @@ nativeIndexTypeWith use_cache structural_fields root_ty =
   where
     go :: Bool -> [(TyCon, [Type])] -> UniqSet TyCon -> Type -> (Bool, UniqSet TyCon)
     go is_root param_path !seen ty
-      | not structural_fields, not is_root, boxed_int ty
+      | not structural_fields, not is_root, isNativeIntFieldType ty
       = (True, seen)
       | TyConApp tc [] <- coreFullView ty
       , not is_root
@@ -2798,15 +2811,11 @@ nativeIndexTypeWith use_cache structural_fields root_ty =
         || (not structural_fields && unpacked_int source worker)
       | otherwise = False
 
-    -- An Int field can contain a finite boxed machine integer. In the closed
-    -- walk, accept this field even when the constructor stores it unboxed.
-    -- The structural walk still rejects the wrapper for branch evidence.
-    boxed_int ty = case coreFullView ty of
-      TyConApp tc [] -> tc `hasKey` intTyConKey
-      _              -> False
-
+    -- The closed walk admits a boxed machine integer when its worker field
+    -- stores exactly the primitive representation. The structural walk
+    -- keeps its policy for constructor branch evidence.
     unpacked_int (Scaled source_mult source) (Scaled worker_mult worker) =
-      boxed_int source && worker `eqType` intPrimTy && source_mult `eqType` worker_mult
+      isNativeIntFieldType source && worker `eqType` intPrimTy && source_mult `eqType` worker_mult
 
     closed_mult ty = case coreFullView ty of
       OneTy -> True

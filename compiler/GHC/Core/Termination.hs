@@ -64,7 +64,7 @@ import GHC.Builtin.WiredIn.Types (intDataCon, manyDataConTy, unboxedUnitDataCon,
 import GHC.Core (Alt(..), AltCon(..), Bind(..), CoreExpr, CoreProgram, CoreRule(..),
                  Expr(..), collectArgs, collectArgsTicks, collectBinders, flattenBinds, isAutoRule,
                  isTypeArg, ltAlt, mkApps, ruleActivation)
-import GHC.Core.Coercion (Role(Nominal), coercionKind, isReflCo)
+import GHC.Core.Coercion (Role(Nominal, Representational), coercionKind, coercionRole, isReflCo)
 import GHC.Core.Coercion.Axiom (Branched, ClosedTyFam(..), CoAxiom, coAxBranchRHS,
                                 coAxBranchTyVars, coAxiomBranches, fromBranches)
 import GHC.Core.DataCon (DataCon, dataConEqSpecPreds, dataConExTyCoVars, dataConFullSig,
@@ -121,7 +121,7 @@ import GHC.Core.TyCon (TyCon, closedTypeFamily_maybe,
                        isTypeFamilyTyCon, isTypeSynonymTyCon, newTyConRhs, tyConArity,
                        tyConBinders, tyConDataCons, tyConName, tyConResKind, tyConTyVars)
 import GHC.Core.Type (coreFullView, coreView,
-                      isManyTy, isNativeClosedIndexType, isOneTy, mkAppTys,
+                      isManyTy, isNativeClosedIndexType, isNativeIntFieldType, isOneTy, mkAppTys,
                       mkVisFunTyManyU, splitAppTys,
                       splitFunTy_maybe, splitTyConApp_maybe, substTy, substTyWith)
 import GHC.Core.Utils (applyTypeToArgs_maybe, exprType)
@@ -231,6 +231,14 @@ finiteLogicalArgument domain_check is_declared is_certified lookup_fn in_scope e
         , exprType field `eqType` intPrimTy
         , domain_ok (dataConOrigResTy intDataCon)
         -> check locals field
+      (Var worker, [field], _)
+        | Just con <- isDataConWrapId_maybe worker
+        , isNewTyCon (dataConTyCon con), dataConWorkId con == worker
+        , let result = dataConOrigResTy con
+        , isNativeIntFieldType result, domain_ok result
+        , [field_ty] <- dataConOrigArgTys con
+        , fieldType field field_ty
+        -> check locals field
       (Var constructor, args, _)
         | let is_worker = isDataConWorkId constructor
         , Just con <- if is_worker then isDataConWorkId_maybe constructor
@@ -286,6 +294,12 @@ finiteLogicalArgument domain_check is_declared is_certified lookup_fn in_scope e
            && exprType scrut `eqType` varType b
            && all (checkAlt tc actuals (extendVarEnv locals b FiniteValue) result) alts
       (Cast body co, [], _) | isReflCo co -> check locals body
+      (Cast body co, [], _)
+        | coercionRole co == Representational
+        , Pair source target <- coercionKind co
+        , isNativeIntFieldType source, isNativeIntFieldType target
+        , domain_ok target
+        -> check locals body
       (Cast head_expr co, args@(_:_), _)
         | isMultiplicityWeakeningCo co
         -> check locals (mkApps head_expr args)
@@ -1597,10 +1611,16 @@ isFiniteLogicalIndex in_scope domain index =
 {- Note [Finite constructor arguments]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 An Int# literal and a local Int# value binder hold a machine integer.
-Boxing such a value with I# produces a finite Int field. This check also
-accepts a saturated GHC constructor wrapper for an admitted closed domain.
-Check the wrapper's source fields and the worker's representation fields.
-The wrapper only evaluates or unpacks fields already checked as finite.
+Boxing such a value with I# produces a finite Int field. An ordinary
+constructor may store that field in a nullary newtype. Check the actual
+newtype worker and its field. A representational cast between these Int
+layouts preserves finiteness. The logical arrow still uses the closed
+data constructor domain.
+
+This check also accepts a saturated GHC constructor wrapper for an
+admitted closed domain. Check the wrapper's source fields and the worker's
+representation fields. The wrapper only evaluates or unpacks fields
+already checked as finite.
 
 To admit a closed logical natural number, check each field of the
 constructor tree. Seeing the outer successor is sufficient for a Haskell
@@ -1616,8 +1636,8 @@ For a nonrecursive let inside the argument, check the RHS in the outer
 scope and use the result only if the body refers to the binder. This
 preserves sharing and replaces any outer fact for a shadowed name.
 Look through non-counting ticks and syntactically reflexive casts. This
-does not remove ticks or coercions from Core. Do not look through
-representation changes. The desugarer can wrap a strict source binding
+does not remove ticks or coercions from Core. The machine-field cast above
+preserves the same checked representation. The desugarer can wrap a strict source binding
 as `letrec v = rhs in v` even when the RHS has no recursive occurrence.
 For that shape, check the RHS with the recursive binder unavailable. An
 occurrence of the binder cannot establish finiteness of its own value.
