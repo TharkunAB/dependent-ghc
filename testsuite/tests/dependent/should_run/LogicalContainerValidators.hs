@@ -1,5 +1,5 @@
 {-# LANGUAGE LogicalTypes, MagicHash #-}
-module LogicalContainerValidators (validateMap, validateSet, validateIntMap, validateIntSet) where
+module LogicalContainerValidators (validateBits, validateMap, validateSet, validateIntMap, validateIntSet) where
 
 import qualified Data.IntMap.Internal as IntMap
 import qualified Data.IntSet.Internal as IntSet

@@ -573,6 +573,11 @@ test('LogicalRetainedEnum',
       extra_files(['LogicalRetainedEnum.sh', 'LogicalRetainedEnum.hs', 'LogicalRetainedEnumProvider.hs'])],
      run_command, ['bash LogicalRetainedEnum.sh "{compiler}" "{libdir}"'])
 
+test('LogicalNewtypeField',
+     [only_ways(['normal']),
+      extra_files(['LogicalNewtypeField.sh', 'LogicalNewtypeField.hs',
+                   'LogicalNewtypeFieldProvider.hs', 'LogicalContainerValidators.hs'])],
+     run_command, ['bash LogicalNewtypeField.sh "{compiler}" "{libdir}"'])
 test('LogicalContainers',
      [only_ways(['normal']),
       extra_files(['LogicalContainers.sh', 'LogicalContainers.hs',
