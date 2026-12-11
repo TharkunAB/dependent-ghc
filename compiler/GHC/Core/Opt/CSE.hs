@@ -24,7 +24,7 @@ import GHC.Core.Utils   ( applyTypeToArgs, exprType, mkAltExpr
                         , stripTicksE, stripTicksT, mkTicks )
 import GHC.Core.FVs     ( exprFreeVars )
 import GHC.Core.Type    ( coreFullView, tyConAppArgs, isNativeOpaqueValueId, isNativeClassDictionaryId
-                        , isNativeIndexFunctionId )
+                        , isNativeClosedIndexType, isNativeIndexFunctionId )
 import GHC.Core
 import GHC.Utils.Outputable
 import GHC.Types.Basic
@@ -390,24 +390,24 @@ body/rest of the module.
 ************************************************************************
 -}
 
--- | Eliminate common subexpressions in a program that may contain retained indices.
+-- | Eliminate common subexpressions in Core that may have retained or logical arguments.
 cseProgram :: CoreProgram -> CoreProgram
-cseProgram = cseProgramWithMode RetainedCore
+cseProgram = cseLogicalProgramWithMode RetainedCore
 
--- | Use the pipeline's Core mode to avoid inspecting application types in ordinary modules.
+-- | Use the pipeline's Core mode when the module has no logical constructs.
 cseProgramWithMode :: SimplCoreMode -> CoreProgram -> CoreProgram
-cseProgramWithMode mode = cseProgramWithArgProtection mode (mode == RetainedCore)
+cseProgramWithMode mode = cseProgramWithLogicalProtection mode False
 
 -- | Protect logical operands even when the program uses 'OrdinaryCore'.
 cseLogicalProgramWithMode :: SimplCoreMode -> CoreProgram -> CoreProgram
-cseLogicalProgramWithMode mode = cseProgramWithArgProtection mode True
+cseLogicalProgramWithMode mode = cseProgramWithLogicalProtection mode True
 
--- | Configure whether application arguments need the type-aware traversal.
-cseProgramWithArgProtection :: SimplCoreMode -> Bool -> CoreProgram -> CoreProgram
-cseProgramWithArgProtection mode protect_args binds
+-- | Configure whether CSE needs to preserve logical facts across bindings.
+cseProgramWithLogicalProtection :: SimplCoreMode -> Bool -> CoreProgram -> CoreProgram
+cseProgramWithLogicalProtection mode protect_logical binds
   = snd (mapAccumL (cseBind TopLevel) init_env binds)
   where
-    init_env  = emptyCSEnv mode protect_args
+    init_env  = emptyCSEnv mode protect_logical
                   (mode == RetainedCore && hasScopedDictionaryProgram binds) $
                 mkInScopeSetList (bindersOfBinds binds)
                 -- Put all top-level binders into scope; it is possible to have
@@ -850,12 +850,17 @@ cseCase env scrut bndr ty alts
     arg_tys :: [OutType]
     arg_tys = tyConAppArgs (idType bndr3)
 
+    protect_case = cs_protect_logical env && isNativeClosedIndexType (idType bndr3)
+      -- See Note [CSE for retained operands and case evidence].
+
     -- See Note [CSE for case alternatives]
     cse_alt (Alt (DataAlt con) args rhs)
         = Alt (DataAlt con) args' (tryForCSE new_env rhs)
         where
           (env', args') = addBinders alt_env args
-          new_env       = extendCSEnv env' con_expr con_target
+          new_env
+            | protect_case = env'
+            | otherwise = extendCSEnv env' con_expr con_target
           con_expr      = mkAltExpr (DataAlt con) args' arg_tys
 
     cse_alt alt = cse_rhs alt_env alt
@@ -879,6 +884,14 @@ constructor to the scrutinee. That map does not prove that the scrutinee
 is finite. Apply only the current substitution to the logical operand.
 Use the module's logical marker to do this in OrdinaryCore as well as in
 RetainedCore.
+
+The constructor can also supply finiteness through a binding. In
+`case b of { True -> let x = True in k x; ... }`, rewriting the RHS of
+`x` to `b` loses that fact before CSE reaches the logical argument of `k`.
+When protecting logical operands, omit the reverse entry from a matched
+constructor of a closed structural type to the scrutinee. Keep the entry
+for the scrutinee expression itself, which has the same finite-value fact
+as its case binder.
 
 The forward substitution must also preserve an index. For example, given
 let pair = importedPair in second pair, the local pair can occur in the
@@ -1016,6 +1029,7 @@ the case binder is alive; see Note [DataAlt occ info] in GHC.Core.Opt.Simplify.
 data CSEnv
   = CS { cs_mode :: !SimplCoreMode
        , cs_protect_args :: !Bool
+       , cs_protect_logical :: !Bool
        , cs_scoped_dicts :: Bool
        , cs_subst :: Subst  -- Maps InBndrs to OutExprs
             -- The substitution variables to
@@ -1033,9 +1047,10 @@ data CSEnv
        }
 
 emptyCSEnv :: SimplCoreMode -> Bool -> Bool -> InScopeSet -> CSEnv
-emptyCSEnv mode protect_args scoped_dicts in_scope
+emptyCSEnv mode protect_logical scoped_dicts in_scope
     = CS { cs_mode    = mode
-         , cs_protect_args = protect_args
+         , cs_protect_args = protect_logical || mode == RetainedCore
+         , cs_protect_logical = protect_logical
          , cs_scoped_dicts = scoped_dicts
          , cs_map     = emptyCoreMap
          , cs_rec_map = emptyCoreMap
