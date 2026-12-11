@@ -43,3 +43,7 @@ nestedComplete :: foreach (d :: Nat) (e :: Wrapped (Bounds (Succ d) Zero)) -> e 
 nestedComplete _ (Wrap A) = Refl
 nestedComplete _ (Wrap _) = Refl
 nestedComplete _ Other = Refl
+
+nestedTrailing :: foreach (d :: Nat) (e :: Wrapped (Bounds (Succ d) Zero)) -> Bool -> e :~: e
+nestedTrailing _ (Wrap A) flag = flag `seq` Refl
+nestedTrailing _ (Wrap _) _ = Refl
