@@ -30,6 +30,7 @@ done
 
 mkdir diagnostics
 cd diagnostics
+bool_operand_message='A logical argument of type Bool needs evidence that its value is finite.'
 reject() {
     local name=$1 message=$2 status=0
     shift 2
@@ -61,7 +62,7 @@ bad :: Bool
 bad = Paint.isRed Crimson
 HASKELL
 # The two-argument spine of id leaves the underlying static check in use.
-reject computed-operand 'A logical argument must be True, False' <<'HASKELL'
+reject computed-operand "$bool_operand_message" <<'HASKELL'
 bad :: Bool
 bad = (id Paint.acceptsBool) (Paint.isRed Paint.Red)
 HASKELL
@@ -109,7 +110,7 @@ reject programmatic-structural-result 'A logical argument must be a finite const
 bad :: Bool
 bad = Paint.acceptsPacket (Paint.partialPacket True)
 HASKELL
-reject nested-retained-argument 'A logical argument must be True, False' <<'HASKELL'
+reject nested-retained-argument "$bool_operand_message" <<'HASKELL'
 import Data.Proxy (Proxy(..))
 
 witness :: foreach (b :: Bool) -> Proxy b
@@ -138,15 +139,15 @@ reject bottom-in-list-tail 'A logical argument must be a finite constructor tree
 bad :: Bool
 bad = Paint.listFlag ((:) True (error "unused tail"))
 HASKELL
-reject case-programmatic-list 'A logical argument must be True, False' <<'HASKELL'
+reject case-programmatic-list "$bool_operand_message" <<'HASKELL'
 bad :: [Bool] -> Bool
 bad xs = (id Paint.acceptsBool) (case xs of [] -> False; x : _ -> x)
 HASKELL
-reject case-missing-maybe 'A logical argument must be True, False' <<'HASKELL'
+reject case-missing-maybe "$bool_operand_message" <<'HASKELL'
 bad :: Maybe Bool %L -> Bool
 bad x = (id Paint.acceptsBool) (case x of Just b -> b)
 HASKELL
-reject case-partial-arm 'A logical argument must be True, False' <<'HASKELL'
+reject case-partial-arm "$bool_operand_message" <<'HASKELL'
 bad :: Bool -> Maybe Bool %L -> Bool
 bad p x = (id Paint.acceptsBool) (case x of Nothing -> p; Just b -> b)
 HASKELL

@@ -2426,7 +2426,7 @@ instance Diagnostic TcRnMessage where
       LogicalArrowBinder ->
         text "A logical arrow requires a variable parameter."
       LogicalArrowOperand ->
-        text "A logical argument must be True, False, a variable bound by a logical arrow, or a conditional with a logical guard and branches."
+        text "A logical argument of type Bool needs evidence that its value is finite."
       LogicalArrowEnumOperand ->
         text "A logical argument must be a nullary constructor of the expected enumeration type, a variable bound by a logical arrow, or a conditional with a logical guard and branches."
       LogicalArrowStructuralOperand ->
