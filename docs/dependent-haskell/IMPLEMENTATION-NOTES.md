@@ -638,6 +638,14 @@ logical arguments from programmatic
 arguments in [System DE](https://doi.org/10.1145/3607852). Proposal #378
 describes dependent types. It leaves equality reflection open.
 
+The conjunction example uses the forward directions of two Agda
+equivalences. `T-∧` yields one truth witness for each operand.
+`T-≡` converts each witness to equality with `true`.
+The impossible branches use an absurd pattern. In Haskell an empty
+case evaluates its scrutinee, so the checked proof also needs a logical
+witness. [Agda standard library](https://github.com/agda/agda-stdlib/blob/ca2376dac96c33b52533c5a5b604b4432cb4f662/src/Data/Bool/Properties.agda#L852-L864)
+and [Agda's absurd-pattern rule](https://agda.readthedocs.io/en/v2.8.0/language/function-definitions.html#absurd-patterns).
+
 **Resolution.** Enable `LogicalTypes` to write a termination mode or to
 call `GHC.TerminationMode.reflectEq`. The extension implies `Modifiers`.
 An ordinary arrow such as `Bool %L -> Bool` can use this extension alone.
