@@ -766,6 +766,15 @@ a logical derivation for that witness. If an ordinary caller can supply
 a partial computation of the evidence type, its type alone cannot
 justify erasing the demand for evidence.
 
+For example, let ``q`` prove ``f x :~: g x`` for every logical ``x``.
+Given logical indices ``n`` and ``m`` and a value
+``pair :: Pair (f n) (f m)``, the following expression has type
+``Pair (g n) (g m)``::
+
+    case q n of
+      Refl -> case q m of
+        Refl -> pair
+
 The initial rule must not yield an ordinary function equality
 ``f :~: g``. Such a value allows a client to match on ``Refl`` in any
 context. A transport polymorphic in an arbitrary carrier ``c`` at the
@@ -786,12 +795,13 @@ A proof by cases can show that their results agree at every logical
 undefined`` returns ``True`` and ``matchTrue undefined`` diverges. Checking
 the proof at introduction is insufficient if later congruence, type
 reduction, or optimization can apply the functions at a partial argument.
-Before admitting the rule, establish and enforce the logical argument
-restriction throughout the fragment. Validate all uses of the evidence,
-including substitution, coercion projection, apartness, imported
-interfaces, and transformations before erasure. Keep the rule disabled
-until the model proves consistency and the compiler-to-model
-correspondence covers those uses.
+For the initial rule, elaborate each projection to an application of
+the checked pointwise proof at its logical argument. Use the resulting
+Core to check the model correspondence, including demand across a
+module interface. A future rule that yields nominal equality of the
+functions would also have to justify substitution, coercion projection,
+apartness and erasure in every context that can consume that equality.
+The initial implementation does not need such a coercion.
 
 Unresolved Questions
 --------------------
