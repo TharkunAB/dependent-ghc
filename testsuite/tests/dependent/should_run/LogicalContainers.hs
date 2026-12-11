@@ -38,6 +38,9 @@ matchNested value = case value of
 observeVariable :: Bool -> Maybe Bool
 observeVariable value = observe value
 
+accepts :: Bool %L -> Bool
+accepts b = not b
+
 whole :: Bool -> Bool
 whole p = accepts (case p of {False -> False; True -> True})
 
