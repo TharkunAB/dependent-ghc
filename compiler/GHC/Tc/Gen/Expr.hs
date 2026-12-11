@@ -1841,10 +1841,7 @@ tcLexicalExistsLet original (L bind_loc (HsValBinds ann (XValBindsLR (HsVBG grou
     plain_product (L _ (AsPat _ _ nested)) = plain_product nested
     plain_product (L _ (TuplePat _ fields Boxed)) = product_fields fields
     plain_product (L _ ConPat { pat_con = L _ name, pat_args = args }) = do
-      fields_ok <- case args of
-        PrefixCon _ fields -> product_fields fields
-        RecCon _ fields -> product_fields (map (hfbRHS . unLoc) (rec_flds fields))
-        _ -> Nothing
+      fields_ok <- product_fields (hsConPatArgs args)
       return $ do
         con_like <- tcLookupConLike name
         case con_like of
@@ -1916,8 +1913,9 @@ the usage environment before leaving the opening.
 
 Restrict this entry to an unsigned singleton nonrecursive binding with
 an unguarded RHS. A lazy pattern is a boxed tuple or a single vanilla
-constructor. Its fields can be variables, wildcards, or smaller patterns
-of the same form. Check each constructor for the absence of local evidence.
+constructor. Check the fields of prefix, infix, and record patterns in the
+same way. Each field can be a variable, wildcard, or smaller product pattern.
+Check each constructor for the absence of local evidence.
 Open a qualified pair
 only when the pattern selects its payload. The Given scopes over this
 binding and its body. Draft proposal #473's IGiven rule has a wider scope.
