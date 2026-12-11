@@ -78,7 +78,7 @@ import qualified GHC.Tc.Zonk.Type as FinalZonk
 import GHC.Types.Basic (TypeOrKind (TypeLevel))
 import GHC.Types.Basic (LeftOrRight (..), OccInfo (..), PromotionFlag (IsPromoted, NotPromoted), TailCallInfo (..))
 import GHC.Types.Id
-import GHC.Types.Id.Info (IdDetails (VanillaId), RuleInfo (..))
+import GHC.Types.Id.Info (IdDetails (VanillaId), LogicalResultStatus (NoLogicalResult), RuleInfo (..))
 import GHC.Types.Id.Make (mkDataConWorkId)
 import GHC.Types.RepType (countConRepArgs, countFunRepArgs)
 import GHC.Types.InlinePragma (ActivationX (AlwaysActive), neverInlinePragma)
@@ -2114,7 +2114,7 @@ runIfaceChecks libdir = runGhc (Just libdir) $ do
             importTemplate :: HscEnv -> IfaceType -> IfaceExpr -> IO CoreExpr
             importTemplate importEnv declared body = do
                 let name = mkExternalName (unique 330) ifaceModule (mkVarOcc "native_unfolding") noSrcSpan
-                    declaration = IfaceId name declared IfVanillaId [HsUnfold False (IfCoreUnfold VanillaSrc cache (IfWhen 0 False False) body)] [] TotalityUnchecked False
+                    declaration = IfaceId name declared IfVanillaId [HsUnfold False (IfCoreUnfold VanillaSrc cache (IfWhen 0 False False) body)] [] TotalityUnchecked NoLogicalResult
                 thing <-
                     initIfaceLoad importEnv
                         $ initIfaceLcl ifaceModule (text "native unfolding test") NotBoot
@@ -3273,7 +3273,7 @@ runIfaceChecks libdir = runGhc (Just libdir) $ do
             let name = mkExternalName (unique 337) ifaceModule (mkVarOcc "native_dictionary") noSrcSpan
                 dfunType = mkTyConApp eqTyCon [liftedTypeKind, original, original]
                 operators = map toIfaceExpr [Type liftedTypeKind, Type original, Type original, Coercion (mkNomReflCo original)]
-                declaration = IfaceId name (toIfaceType dfunType) IfDFunId [HsUnfold False (IfDFunUnfold [] operators)] [] TotalityUnchecked False
+                declaration = IfaceId name (toIfaceType dfunType) IfDFunId [HsUnfold False (IfDFunUnfold [] operators)] [] TotalityUnchecked NoLogicalResult
             thing <-
                 initIfaceLoad importEnv
                     $ initIfaceLcl ifaceModule (text "native dictionary test") NotBoot
@@ -3548,7 +3548,7 @@ runIfaceChecks libdir = runGhc (Just libdir) $ do
             hiddenTypes =
                 map (tidyTopType . mkDepFunTyWithVis DepFunInvisible b) [intTy, keepResult (TermVarTy b)]
             hiddenDecl (u, ty) =
-                (fingerprint0, IfaceId name (toIfaceType ty) IfVanillaId [] [] TotalityUnchecked False)
+                (fingerprint0, IfaceId name (toIfaceType ty) IfVanillaId [] [] TotalityUnchecked NoLogicalResult)
               where
                 name = mkExternalName (unique u) hiddenModule (mkVarOcc ("hidden" ++ show u)) noSrcSpan
             hiddenIface = set_mi_decls (map hiddenDecl (zip [17206, 17207] hiddenTypes)) (emptyFullModIface hiddenModule)
