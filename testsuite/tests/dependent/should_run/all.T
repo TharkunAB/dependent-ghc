@@ -589,6 +589,11 @@ test('LogicalNewtypeField',
       extra_files(['LogicalNewtypeField.sh', 'LogicalNewtypeField.hs',
                    'LogicalNewtypeFieldProvider.hs', 'LogicalContainerValidators.hs'])],
      run_command, ['bash LogicalNewtypeField.sh "{compiler}" "{libdir}"'])
+test('LogicalBoolObservation',
+     [only_ways(['normal']),
+      extra_files(['LogicalBoolObservation.sh', 'LogicalBoolObservation.hs',
+                   'LogicalBoolObservationProvider.hs', 'LogicalBoolObservationTypes.hs'])],
+     run_command, ['bash LogicalBoolObservation.sh "{compiler}" "{libdir}"'])
 test('LogicalContainers',
      [only_ways(['normal']),
       extra_files(['LogicalContainers.sh', 'LogicalContainers.hs',
