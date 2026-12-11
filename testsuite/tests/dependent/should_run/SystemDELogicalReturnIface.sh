@@ -396,7 +396,8 @@ for opt in O0 O2; do
     for form in exhaustive partial function-bottom; do
         dir="$scratch/retained-match-$opt-$form"
         mkdir -p "$dir/provider" "$dir/client"
-        cat > "$dir/provider/RetainedMatch.hs" <<'HASKELL'
+        {
+            cat <<'HASKELL'
 {-# LANGUAGE DependentTypes #-}
 module RetainedMatch (Small(..), choose (..)) where
 
@@ -407,18 +408,18 @@ data Small = One | Two
 choose :: Small -> Maybe Small -> Small
 choose _ (Just x) = x
 choose One Nothing = One
-choose Two Nothing = Two
+HASKELL
+            case $form in
+                exhaustive) printf '%s\n' 'choose Two Nothing = Two' ;;
+                partial) ;;
+                function-bottom) printf '%s\n' 'choose Two Nothing = seq (error "function WHNF" :: Small -> Small) Two' ;;
+            esac
+            cat <<'HASKELL'
 
 retainedEquality :: foreach (a :: Bool) -> a :~: a
 retainedEquality _a = Refl
 HASKELL
-        case $form in
-            partial)
-                sed -i '/^choose Two Nothing/d' "$dir/provider/RetainedMatch.hs" ;;
-            function-bottom)
-                sed -i 's/^choose Two Nothing = Two$/choose Two Nothing = seq (error "function WHNF" :: Small -> Small) Two/' \
-                    "$dir/provider/RetainedMatch.hs" ;;
-        esac
+        } > "$dir/provider/RetainedMatch.hs"
         cat > "$dir/client/RetainedMatchClient.hs" <<'HASKELL'
 {-# LANGUAGE LogicalTypes #-}
 module RetainedMatchClient where
