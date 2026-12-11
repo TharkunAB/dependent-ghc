@@ -22,6 +22,12 @@ catchAll _ = Bool
 pCatch :: catchAll KS :~: Bool
 pCatch = Refl
 
+named :: KA (S Z)
+named = KS
+
+pNamed :: catchAll named :~: Bool
+pNamed = Refl
+
 g :: forall (n :: Nat). KA n -> Type
 g KZ = Int
 g _ = Bool
