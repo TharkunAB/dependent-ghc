@@ -32,7 +32,7 @@ for opt in O0 O2; do
         "$ghc" "${flags[@]}" -"$opt" -c LogicalEqualityPremisesClient.hs
         for binding in Provider Client; do
             "$ghc" -B"$libdir" --show-iface "LogicalEqualityPremises$binding.hi" > "$binding.iface"
-            [[ $(grep -Fc 'LogicalResult: declared premises' "$binding.iface") == 2 ]]
+            [[ $(grep -Fc 'LogicalResult: declared premises' "$binding.iface") == 3 ]]
         done
 
         cat > Main.hs <<'HASKELL'
@@ -41,12 +41,13 @@ module Main where
 
 import Data.Type.Equality ((:~:)(Refl))
 import LogicalEqualityPremisesBasis (Lamp(On))
-import LogicalEqualityPremisesClient (compose, composeLamp)
+import LogicalEqualityPremisesClient (compose, composeLamp, matched)
 
 main :: IO ()
 main = case compose True True Refl of
     (Refl, Refl) -> case composeLamp On On Refl of
-        (Refl, Refl) -> print (True, True)
+        (Refl, Refl) -> case matched True Refl of
+            Refl -> print (True, True)
 HASKELL
         "$ghc" "${flags[@]}" -"$opt" -c Main.hs
         "$ghc" "${flags[@]}" LogicalEqualityPremises{Basis,Provider,Client}.o Main.o -rtsopts -o client
@@ -154,6 +155,14 @@ partialProof b eq = let local = b in case local of
     True -> Refl
 HASKELL
         reject GHC-77138 partial-proof-case "$ghc" "${flags[@]}" -"$opt" -fno-code -c PartialProofCase.hs
+
+        sed 's/case reuse a eq of/case (error "proof scrutinee" :: a :~: True) of/' \
+            LogicalEqualityPremisesClient.hs > BottomScrutinee.hs
+        reject GHC-77138 bottom-scrutinee "$ghc" "${flags[@]}" -"$opt" -fno-code -c BottomScrutinee.hs
+
+        sed 's/case reuse a eq of/case (Refl :: True :~: True) of/' \
+            LogicalEqualityPremisesClient.hs > UnrelatedGiven.hs
+        reject GHC-83865 unrelated-given "$ghc" "${flags[@]}" -"$opt" -fno-code -c UnrelatedGiven.hs
 
         # The module, binding, argument modes and type stay the same here.
         # The programmatic declaration publishes only advisory totality.

@@ -1869,7 +1869,9 @@ lintAltBinders pat_loc scrut_finite case_bndr scrut_ty con_ty fields lint_rhs
     in_pat m = allowDeadOccs (addLoc pat_loc m)
     go ty [] check_usage
       = do { in_pat (ensureEqTys ty scrut_ty (mkBadPatMsg ty scrut_ty))
-           ; ue <- lint_rhs
+           ; ue <- case logicalProofEqualityKind_maybe scrut_ty of
+               Just{} -> foldr (withLogicalGiven . snd) lint_rhs fields
+               Nothing -> lint_rhs
            ; in_pat (check_usage ue) }
     go ty ((var_w, bndr):bndrs) check_usage
       = lintBinder CasePatBind bndr $
@@ -2373,7 +2375,10 @@ lintCoreAlt scrut_index scrut_finite case_bndr scrut_ty _scrut_mult alt_ty alt@(
       ; let expected = mkNomEqPred index (mkPromotedDataConApp con (ty_args ++ indices))
       ; ensureEqTys (varType cv) expected
           (text "Invalid nominal index branch evidence:" <+> ppr cv <+> dcolon <+> ppr (varType cv))
-      ; lintBinder CasePatBind cv (fmap (`deleteUE` cv) (lintAltExpr rhs alt_ty)) }
+      ; let lint_rhs
+              | isEnumerationTyCon (dataConTyCon con) = withLogicalGiven cv (lintAltExpr rhs alt_ty)
+              | otherwise = lintAltExpr rhs alt_ty
+      ; lintBinder CasePatBind cv (fmap (`deleteUE` cv) lint_rhs) }
     ; return (deleteUE rhs_ue case_bndr)
     }
     -- See Note [Native algebraic branch evidence].
@@ -4812,6 +4817,14 @@ withLogicalValue :: Id -> Bool -> LintM a -> LintM a
 withLogicalValue v finite body
   | isNonCoVarId v, not (isJoinId v) = LintM $ \env errs ->
       unLintM body (env { le_logical_values = extendVarEnv (le_logical_values env) v finite }) errs
+  | otherwise = body
+
+-- | Record a CoVar from a checked case alternative. See Note [Logical
+-- equality premises] in GHC.Core.Termination.
+withLogicalGiven :: Var -> LintM a -> LintM a
+withLogicalGiven v body
+  | isCoVar v = LintM $ \env errs ->
+      unLintM body (env { le_logical_values = extendVarEnv (le_logical_values env) v True }) errs
   | otherwise = body
 
 -- | The finite-argument check is evaluated only if its result is needed.

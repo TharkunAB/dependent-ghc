@@ -3544,7 +3544,10 @@ tcIfaceAlt scrut scrut_index case_bndr (tycon, inst_tys) (DataAlt con, names, rh
        ; fresh <- newIfaceName (mkVarOccFS (ifLclNameFS proof_name))
        ; let cv = mkCoVar fresh (mkNomEqPred index (mkPromotedDataConApp con (tys ++ indices)))
              binders = fields ++ [cv]
-       ; rhs' <- extendIfaceIdEnv binders (decode_fields fields)
+       ; let decode_rhs
+               | isEnumerationTyCon tycon = withIfaceLogicalGiven cv (decode_fields fields)
+               | otherwise = decode_fields fields
+       ; rhs' <- extendIfaceIdEnv binders decode_rhs
        ; return (Alt (DataAlt con) binders rhs') }
   | otherwise
   = do { when (debugIsOn && not (con `elem` tyConDataCons tycon))
@@ -3555,7 +3558,12 @@ tcIfaceAlt scrut scrut_index case_bndr (tycon, inst_tys) (DataAlt con, names, rh
        -- A telescope type binder is among the field binders.
        -- See Note [Constructor telescope after the fields] in GHC.Core.DataCon.
        ; let (late_tvs, ids) = partition isTyVar arg_ids
-       ; rhs' <- extendIfaceEnvs (ex_tvs ++ late_tvs) $ extendIfaceIdEnv ids $ decode_fields ids
+             decode_rhs
+               | dataConTyCon con == tycon
+               , Just{} <- logicalProofEqualityKind_maybe (idType case_bndr)
+               = foldr withIfaceLogicalGiven (decode_fields ids) (ex_tvs ++ ids)
+               | otherwise = decode_fields ids
+       ; rhs' <- extendIfaceEnvs (ex_tvs ++ late_tvs) $ extendIfaceIdEnv ids decode_rhs
        ; return (Alt (DataAlt con) (ex_tvs ++ arg_ids) rhs') }
   where
     mult = idMult case_bndr
@@ -4169,6 +4177,13 @@ withIfaceLogicalValue :: Id -> Bool -> IfL a -> IfL a
 withIfaceLogicalValue v finite inside
   | isNonCoVarId v, not (isJoinId v) = updLclEnv (\lcl -> lcl
       { if_logical_values = extendVarEnv (if_logical_values lcl) v finite }) inside
+  | otherwise = inside
+
+-- | Record a coercion introduced by the constructor in its branch only.
+withIfaceLogicalGiven :: Var -> IfL a -> IfL a
+withIfaceLogicalGiven v inside
+  | isCoVar v = updLclEnv (\lcl -> lcl
+      { if_logical_values = extendVarEnv (if_logical_values lcl) v True }) inside
   | otherwise = inside
 
 bindIfaceIds :: [IfaceIdBndr] -> ([Id] -> IfL a) -> IfL a
