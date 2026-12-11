@@ -90,6 +90,13 @@ RTS_PRIVATE ObjectCode *ghc_rust_find_object_by_path(
     ObjectCode *head, const pathchar *path, size_t next_offset,
     size_t name_offset, size_t status_offset, bool skip_unloaded,
     int unloaded_status);
+RTS_PRIVATE int ghc_rust_object_load_status(
+    ObjectCode *head, const pathchar *path, size_t next_offset,
+    size_t name_offset, size_t status_offset, int not_loaded_status);
+RTS_PRIVATE const char *ghc_rust_symbol_type_string(int type);
+GHC_STATIC_ASSERT(SYM_TYPE_CODE == 1 && SYM_TYPE_DATA == 2 &&
+                  SYM_TYPE_INDIRECT_DATA == 4,
+                  "Rust symbol type tags");
 #endif
 
 #define UNUSED(x) (void)(x)
@@ -239,12 +246,17 @@ static void ghciRemoveSymbolTable(StrHashTable *table, const SymbolName* key,
 static const char *
 symbolTypeString (SymType type)
 {
+#if defined(GHC_RUST_LINKER_OBJECTS)
+    const char *name = ghc_rust_symbol_type_string(type);
+    if (name != NULL) return name;
+#else
     if (type & SYM_TYPE_CODE)
         return "code";
     if (type & SYM_TYPE_DATA)
         return "data";
     if (type & SYM_TYPE_INDIRECT_DATA)
         return "indirect-data";
+#endif
 
     barf("symbolTypeString: unknown symbol type (%d)", type);
 }
@@ -1871,11 +1883,18 @@ ObjectCode *lookupObjectByPath(pathchar *path) {
 
 OStatus getObjectLoadStatus_ (pathchar *path)
 {
+#if defined(GHC_RUST_LINKER_OBJECTS)
+    return (OStatus)ghc_rust_object_load_status(
+        objects, path, offsetof(ObjectCode, next),
+        offsetof(ObjectCode, fileName), offsetof(ObjectCode, status),
+        OBJECT_NOT_LOADED);
+#else
     ObjectCode *oc = lookupObjectByPath(path);
     if (oc) {
       return oc->status;
     }
     return OBJECT_NOT_LOADED;
+#endif
 }
 
 OStatus getObjectLoadStatus (pathchar *path)
