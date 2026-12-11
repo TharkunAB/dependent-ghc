@@ -3945,7 +3945,8 @@ monomorphicGuardedListCaseType ty = do
 isRetainedCaseRoot :: Type -> TyCon -> Bool
 isRetainedCaseRoot domain tc
   | cons@(con0 : _) <- tyConDataCons tc
-  = all (\con -> dataConHasPromotedRetained con && isJust (nativeIndexDataConTyArgs domain con)) cons
+  = (all dataConHasPromotedRetained cons || isMixedRetainedRecordTyCon tc)
+        && all (isJust . nativeIndexDataConTyArgs domain) cons
     || (isStrictRetainedRecordTyCon tc
         && isJust (strictRetainedRecordDataConTyArgs domain con0))
   | otherwise = False
@@ -6773,6 +6774,9 @@ publishRetainedRecordWitness cons owner
                                        witness (Core.Type (TermVarTy inst_witness)))
           fields <- mapM (mkSysLocalM (fsLit "field") ManyTy . subst_witness . instantiate . scaledThing) payloads
           pure (CompiledCoreRow [PatCon con args (map PatVar (inst_witness : fields))] (RhsVar inst_witness))
+        ([], [field]) | isMixedRetainedRecordTyCon (dataConTyCon con) -> do
+          witness <- mkSysLocalM (fsLit "witness") ManyTy (scaledThing field)
+          pure (CompiledCoreRow [PatCon con args [PatVar witness]] (RhsVar witness))
         _ -> pprPanic "publishRetainedRecordWitness: invalid constructor" (ppr con)
       publishCompiledTable owner (CompiledCoreTable tele domains result rows False)
   | otherwise = pprPanic "publishRetainedRecordWitness: invalid selector" (ppr owner)

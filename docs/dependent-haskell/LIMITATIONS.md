@@ -327,11 +327,12 @@ decisions. Entry E3 there (syntactic unification) also has status Partial.
   (test `DependentStrictDataPromoteRun`), while genuine strict ordinary fields
   stay rejected (`PromotedRetainedStrictFail`) and independent retained fields
   continue to unpack (`UnpackRetainedWitness`).
-- **Retained records:** A retained record with several constructors is
-  accepted only when every constructor starts with the same retained field.
-  A field that a retained and an ordinary constructor share is rejected at
-  the declaration (GHC-83605, "A retained record must start with its only
-  retained field"). For example,
+- **Retained records:** Each constructor must start with the same witness
+  field. A lazy monomorphic record can also have an ordinary constructor
+  whose only field is that witness. The witness selector is total, and a
+  selector for a missing payload reports the usual record selector error.
+  A constructor without the shared witness makes the declaration invalid
+  (GHC-83605). For example,
   `data R = MkR { len :: Nat, vec :: Vec len Int } | MkS { other :: Int }`.
   A retained field that is not the first field of a record is also not
   available to later fields (GHC-45510). For example,

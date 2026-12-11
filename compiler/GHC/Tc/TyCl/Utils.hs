@@ -1005,7 +1005,10 @@ mkRecSelBinds tycons = concat <$> mapM make_selectors tycons
   where
     make_selectors tc
       | cons@(con0 : _) <- tyConDataCons tc
-      , Just con_infos@((_, first0, _, _, _) : _) <- traverse retained_con_info cons
+      , let retained_infos
+              | isMixedRetainedRecordTyCon tc = Just (mapMaybe retained_con_info cons)
+              | otherwise = traverse retained_con_info cons
+      , Just con_infos@((_, first0, _, _, _) : _) <- retained_infos
       , all (\(_, first_fl, _, _, _) -> flLabel first_fl == flLabel first0) con_infos
       = do { let all_cons = map RealDataCon cons
                  parent   = RecSelData tc

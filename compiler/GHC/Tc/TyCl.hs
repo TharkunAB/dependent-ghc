@@ -7262,8 +7262,8 @@ checkValidTyConWithSelectors selectors tc
                ; let ex_ok = existential_ok || gadt_ok
                      -- Data cons can have existential context
                ; mapM_ (checkValidDataCon dflags ex_ok tc) data_cons
-               -- Every constructor of a multi-constructor retained record must
-               -- carry the same first witness field so the witness equation is total.
+               -- Every constructor must carry the same first witness field.
+               -- See Note [Ordinary constructors in retained records] in GHC.Core.Type.
                ; let has_retained_rec con =
                        not (null (dataConRepArgBinders con)) && not (null (dataConFieldLabels con))
                      retained_first_label con = do
@@ -7273,9 +7273,11 @@ checkValidTyConWithSelectors selectors tc
                      shared_witness_ok = case traverse retained_first_label data_cons of
                        Just (l0 : ls) -> all (== l0) ls
                        _              -> False
+                     mixed_witness_ok = isMixedRetainedRecordTyCon tc
+                       && all (all (not . isBanged) . dataConImplBangs) data_cons
                ; when (lengthExceeds data_cons 1
                        && any has_retained_rec data_cons
-                       && not shared_witness_ok) $
+                       && not (shared_witness_ok || mixed_witness_ok)) $
                    failWithTc (TcRnRetainedQuantificationError RetainedRecordDeclaration)
                ; mapM_ (checkPartialRecordField data_cons) (tyConFieldLabels tc)
 

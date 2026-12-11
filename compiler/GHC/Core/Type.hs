@@ -69,7 +69,7 @@ module GHC.Core.Type (
         isNativeIndexTyConUncached, isNativeClosedIndexTyConUncached,
         isNativeIndexGenericTyConUncached,
         isStrictRetainedRecordType, strictRetainedRecordDataConTyArgs, isStrictRetainedRecordId,
-        isValidRetainedRecordParamKind,
+        isValidRetainedRecordParamKind, isMixedRetainedRecordTyCon,
         isLiftedDataOrNewTyCon,
         primFamilyPatFieldKind, isPrimFamilyPatBinderKind, isPrimFamilyPatBinder,
         hasConstraintPremise,
@@ -261,7 +261,7 @@ import GHC.Core.TyCon
 import {-# SOURCE #-} GHC.Core.DataCon
    ( DataCon, dataConTyCon, dataConFullSig, dataConRepArgTys, dataConStupidTheta
    , dataConWrapId_maybe, dataConRepArgBinders, dataConHasPromotedRetained
-   , isStrictRetainedRecordTyCon )
+   , dataConFieldLabels, isStrictRetainedRecordTyCon )
 import GHC.Core.Coercion.Axiom
 
 import {-# SOURCE #-} GHC.Core.Coercion
@@ -287,6 +287,7 @@ import {-# SOURCE #-} GHC.Builtin.WiredIn.Types
    , manyDataConTy, oneDataConTy, matchableDataConTy, unmatchableDataConTy
    , liftedRepTy )
 
+import GHC.Types.FieldLabel (flLabel)
 import GHC.Types.Name( Name, hasKnownKey, isVarOcc, nameModule_maybe, nameOccName )
 import GHC.Unit.Types (isInteractiveModule)
 import GHC.Builtin.KnownKeys
@@ -2721,8 +2722,7 @@ nativeIndexTypeWith use_cache structural_fields root_ty =
       , tcIsLiftedTypeKind (typeKind ty)
       , null (tyConStupidTheta tc)
       , let cons = tyConDataCons tc
-            package_root = structural_fields && is_root
-                           && not (null cons) && all dataConHasPromotedRetained cons
+            package_root = structural_fields && is_root && is_package_tc tc
       , (all (tcIsLiftedTypeKind . tyVarKind) (tyConTyVars tc) && all argument args)
          || (package_root
              && and (zipWith (package_argument (tyConTyVars tc) args) (tyConTyVars tc) args))
@@ -2738,7 +2738,7 @@ nativeIndexTypeWith use_cache structural_fields root_ty =
     is_package_tc tc =
       isVanillaAlgTyCon tc && isLiftedDataOrNewTyCon tc && not (isNewTyCon tc)
       && let cons = tyConDataCons tc
-         in not (null cons) && all dataConHasPromotedRetained cons
+         in not (null cons) && (all dataConHasPromotedRetained cons || isMixedRetainedRecordTyCon tc)
 
     -- A closed walk leaves the datatype at a parameter field.
     -- See Note [Parameter fields in closed index domains].
@@ -2906,6 +2906,49 @@ isValidRetainedRecordParamKind k0
   | otherwise = False
   where
     k = coreFullView k0
+
+-- | Check a monomorphic record with a shared first witness field. Each
+-- constructor is either a lazy retained record or an ordinary constructor
+-- with only that field. See Note [Ordinary constructors in retained records].
+isMixedRetainedRecordTyCon :: TyCon -> Bool
+isMixedRetainedRecordTyCon tc
+  | isVanillaAlgTyCon tc, isLiftedDataOrNewTyCon tc, not (isNewTyCon tc)
+  , tyConArity tc == 0, null (tyConStupidTheta tc)
+  , cons@(con0 : _) <- tyConDataCons tc
+  , fld : _ <- dataConFieldLabels con0
+  = all (compatible (flLabel fld)) cons
+    && any dataConHasPromotedRetained cons
+    && any (null . dataConRepArgBinders) cons
+  | otherwise = False
+  where
+    compatible label con
+      | fld : _ <- dataConFieldLabels con
+      , flLabel fld == label
+      , Nothing <- dataConWrapId_maybe con
+      = dataConHasPromotedRetained con || ordinary con
+      | otherwise = False
+    ordinary con
+      | null (dataConRepArgBinders con)
+      , ([], [], [], [], [Scaled mult _], res) <- dataConFullSig con
+      = (isOneTy mult || isManyTy mult) && null (dataConStupidTheta con)
+        && res `eqType` mkTyConTy tc
+      | otherwise = False
+
+{- Note [Ordinary constructors in retained records]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+A retained record can have an ordinary constructor when that constructor
+stores the shared witness in its only field. The witness selector stays
+total, so its closed family contains a constructor equation for every
+branch. The dependent payload selectors remain partial where appropriate.
+GHC.Tc.TyCl checks that the common field has the same type in all
+constructors. GHC.Tc.Gen.SourceTable checks the witness type of each
+constructor again when it validates the imported equations.
+
+The structural index walk treats the retained constructors as root
+packages and the ordinary constructors as ordinary data. A closed index
+walk still refuses the retained constructors. Strict retained-record
+branch evidence continues to require the existing all-retained shape.
+-}
 
 -- | Test whether a lifted algebraic type is a strict or unpacked retained
 -- record domain.
