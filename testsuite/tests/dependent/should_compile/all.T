@@ -702,6 +702,7 @@ test('DataFamTermTableImportedInstance',
      multimod_compile, ['DataFamTermTableImportedInstance', '-v0 -dcore-lint -dstg-lint'])
 test('DataFamTermTableLocal', normal, compile, ['-dcore-lint -dstg-lint'])
 test('DataFamTermTableStockDeriving', normal, compile, ['-dcore-lint -dstg-lint'])
+test('DataFamTermTableStandaloneStock', normal, compile, ['-dcore-lint -dstg-lint'])
 test('DataFamLargeElimLocal', normal, compile, ['-dcore-lint'])
 test('DataFamLargeElimHead',
      [extra_files(['DataFamLargeElimHeadLib.hs'])],

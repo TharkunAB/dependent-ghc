@@ -562,9 +562,8 @@ decisions. Entry E3 there (syntactic unification) also has status Partial.
     the expansion (`IndexedLargeElimExpandLimit`);
   - use of a term table in the module that defines the value function and
     declares the data family instance that it matches, when the early batch
-    cannot check all remaining instances. A pending default, standalone
-    deriving declaration, or attached deriving outside the stock Eq/Show
-    enumeration case keeps the function in the later batch;
+    cannot check all remaining instances. A pending default or unsupported
+    deriving declaration keeps the function in the later batch;
   - a same-module large elimination over a data family when an instance
     belongs to a class, has no constructors, has a context or CTYPE pragma,
     or uses a splice. A class instance or deriving declaration that depends
@@ -645,7 +644,11 @@ decisions. Entry E3 there (syntactic unification) also has status Partial.
   instance also works when the early batch can check all remaining instances
   and has no pending defaults. The batch can include attached stock `Eq` and
   `Show` for ordinary monomorphic enumeration datatypes
-  (`DataFamTermTableLocal`, `DataFamTermTableStockDeriving`).
+  (`DataFamTermTableLocal`, `DataFamTermTableStockDeriving`). After the family
+  instances have been checked, a later batch can also include explicit
+  standalone stock `Eq` and `Show` for those datatypes. The owner must be in
+  the remaining group. The standalone instance cannot have a context or an
+  overlap annotation (`DataFamTermTableStandaloneStock`).
   Polymorphic instantiation at a closed existential
   package whose payload mentions a stuck type family (for example
   `type HiddenH = exists (b :: Nat) | Flag (H b)`) is accepted without

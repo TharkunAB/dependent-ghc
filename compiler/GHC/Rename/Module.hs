@@ -1055,12 +1055,17 @@ body needs Functor (Vec n), so B0 must contain the head of that instance.
   unrelated to DF. For example, a standalone deriving declaration can
   supply Show T to a call to show in the function body. Move such a function
   only when its closure takes every remaining instance into B0 and no local
-  defaults or standalone deriving clauses remain. If the group has attached
-  deriving, move all its owners into B0 too. This is safe for stock Eq and
-  Show on ordinary monomorphic enumeration datatypes. Those instances need
-  no additional field or superclass instances. The ordinary deriving pass
-  installs the dictionaries before checking the value. The source-table
-  checker still checks the value's actual Core for dictionary uses.
+  defaults remain. Move the owners of attached stock Eq and Show into B0
+  too when they are ordinary monomorphic enumeration datatypes. These
+  instances need no additional field or superclass instances.
+
+  A later batch can also move explicit standalone stock Eq and Show for
+  those datatypes. The owner must still be in the remaining group, and
+  the declaration must have no context or overlap annotation. This case
+  requires an earlier batch to have checked the value's family instances
+  and no other instances to remain. The ordinary deriving pass installs
+  the dictionaries before checking the value. The source-table checker
+  still checks the value's actual Core for dictionary uses.
   This case uses the ordinary solver and excludes deferred deriving from
   previous batches. Functions with a syntactic Type result retain their
   existing staging rule. B0 class
@@ -1280,8 +1285,16 @@ splitLocalSourceTables use dus group@HsGroup{hs_valds = vals@(XValBindsLR (HsVBG
           | null (late_instds tg) = Nothing
           | otherwise = Just tg { group_tyclds = [], group_kisigs = [], group_roles = []
                                 , group_instds = late_instds tg }
-        first_grp = emptyRnGroup { hs_valds = XValBindsLR (HsVBG first_binds first_sigs), hs_tyclds = first_tys }
-        rest_grp  = group { hs_valds = XValBindsLR (HsVBG rest_binds rest_sigs), hs_tyclds = rest_tys }
+        stage_standalone (b, _, _, _, _, _, refs) =
+          b `elemNameSet` early_names && not (type_result b)
+          && intersectsNameSet moved_family_deps refs && complete_instance_scope refs
+        (first_derivs, rest_derivs)
+          | not (null (hs_derivds group)), any stage_standalone candidates = (hs_derivds group, [])
+          | otherwise = ([], hs_derivds group)
+        first_grp = emptyRnGroup { hs_valds = XValBindsLR (HsVBG first_binds first_sigs)
+                                 , hs_tyclds = first_tys, hs_derivds = first_derivs }
+        rest_grp  = group { hs_valds = XValBindsLR (HsVBG rest_binds rest_sigs)
+                          , hs_tyclds = rest_tys, hs_derivds = rest_derivs }
     in case use of
          TableInTerm | null first_binds -> Nothing
          _ -> Just (wanted, first_grp, rest_grp)
@@ -1583,16 +1596,18 @@ splitLocalSourceTables use dus group@HsGroup{hs_valds = vals@(XValBindsLR (HsVBG
     complete_instance_heads
       | TableInType _ _ _ True <- use
       , null (hs_defds group)
-      , null (hs_derivds group)
       , isJust early_deriving_types
       = traverse data_inst_head (concatMap group_instds tycls)
       | otherwise = Nothing
 
     early_deriving_types = do
-      owners <- traverse stock_enum
-        [ d | tg <- tycls, L _ d@DataDecl{tcdDataDefn = HsDataDefn{dd_derivs = _ : _}}
-                         <- group_tyclds tg ]
-      indices <- traverse (lookupNameEnv binder_to_tg) owners
+      let decls = map unLoc (concatMap group_tyclds tycls)
+      attached <- traverse stock_enum
+        [ d | d@DataDecl{tcdDataDefn = HsDataDefn{dd_derivs = _ : _}} <- decls ]
+      standalone <- traverse standalone_stock_enum (hs_derivds group)
+      let enums = mkNameSet (mapMaybe stock_enum decls)
+      guard (all (`elemNameSet` enums) standalone)
+      indices <- traverse (lookupNameEnv binder_to_tg) (attached ++ standalone)
       (tcs, _, refs) <- close_movable_tgs indices
       pure (tcs, refs)
       where
@@ -1615,7 +1630,19 @@ splitLocalSourceTables use dus group@HsGroup{hs_valds = vals@(XValBindsLR (HsVBG
         stock_strategy StockStrategy{} = True
         stock_strategy _ = False
 
-        stock_class sig = case unLoc (getLHsInstDeclHead sig) of
+        standalone_stock_enum (L _ DerivDecl
+          { deriv_strategy = Just (L _ StockStrategy{}), deriv_overlap_mode = Nothing
+          , deriv_type = HsWC [] (L _ HsSig{sig_bndrs = HsOuterImplicit{hso_ximplicit = []},
+                                             sig_body = body}) })
+          | HsAppTy _ cls arg <- unLoc (ignoreParens body)
+          , stock_head cls
+          , HsTyVar _ NotPromoted (L _ (WithUserRdr _ owner)) <- unLoc (ignoreParens arg)
+          = Just owner
+        standalone_stock_enum _ = Nothing
+
+        stock_class = stock_head . getLHsInstDeclHead
+
+        stock_head ty = case unLoc (ignoreParens ty) of
           HsTyVar _ NotPromoted (L _ (WithUserRdr _ name)) ->
             name `hasKey` eqClassKey || name `hasKey` showClassKey
           _ -> False
@@ -1626,7 +1653,9 @@ splitLocalSourceTables use dus group@HsGroup{hs_valds = vals@(XValBindsLR (HsVBG
       (triggers_any_local_fam refs && not (type_result owner || complete_instance_scope refs))
 
     complete_instance_scope refs = case complete_instance_heads of
-      Just heads -> all (\fam -> fam `elemNameSet` refs && isJust (movable_inst_group fam)) heads
+      Just heads ->
+        all (\fam -> fam `elemNameSet` refs && isJust (movable_inst_group fam)) heads
+        && (null (hs_derivds group) || (null heads && intersectsNameSet moved_family_deps refs))
       Nothing -> False
 
     type_result owner = case lookupNameEnv sig_env owner of
