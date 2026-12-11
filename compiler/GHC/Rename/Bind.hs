@@ -549,7 +549,7 @@ splitLocalTySynVb
   -> Either (SrcSpanAnnA, LexicalFixity, LocatedN RdrName, [LHsTyVarBndr Specificity GhcPs], LHsType GhcPs)
             (ValBind GhcPs GhcPs)
 splitLocalTySynVb
-  (VbSig (L loc (TypeSig ann [] [tc]
+  (VbSig (L loc (TypeSig (ann, []) [] [tc]
                   (HsWC _ (L _ (HsSig _ (HsOuterExplicit { hso_bndrs = tvbs }) rhs))))))
   | isTcClsNameSpace (rdrNameSpace (unLoc tc)) || isTvNameSpace (rdrNameSpace (unLoc tc))
   = let fixity = if isJust (asPattern ann) then Infix else Prefix
@@ -1585,14 +1585,42 @@ renameSigsWith rename_sig ctxt sigs
 
         ; let (good_sigs, bad_sigs) = partition (okHsSig ctxt) sigs'
         ; mapM_ misplacedSigErr bad_sigs                 -- Misplaced
+        ; mapM_ (checkDeclarationMode ctxt) good_sigs
 
         ; return (good_sigs, sig_fvs) }
+
+-- | Check a declaration mode after resolving the owners of its signature
+-- and all PROGRAMMATIC pragmas in the group. A marker applies to every name.
+checkDeclarationMode :: HsSigCtxt -> LSig GhcRn -> RnM ()
+checkDeclarationMode ctxt (L _ (TypeSig (_, mode:rest) _ names _))
+  = setSrcSpanA (getLoc mode) $ do
+      unlessXOptM LangExt.Logical $
+        failWithTc (TcRnInvalidDeclarationMode DeclarationModeRequiresLogical)
+      case ctxt of
+        TopSigCtxt{} -> pure ()
+        _ -> failWithTc (TcRnInvalidDeclarationMode DeclarationModeNotTopLevel)
+      case rest of
+        extra:_ -> setSrcSpanA (getLoc extra) $
+          failWithTc (TcRnInvalidDeclarationMode DuplicateDeclarationMode)
+        [] -> pure ()
+      env <- getGblEnv
+      case unLoc mode of
+        HsModifier _ (L _ (HsTyVar _ NotPromoted (L _ (Unqual occ))))
+          | occNameFS occ == fsLit "P" ->
+              updTcRef (tcg_programmatic env) $
+                unionNameSet (mkNameSet (map unLoc names))
+          | occNameFS occ == fsLit "L" -> do
+              programmatic <- readTcRef (tcg_programmatic env)
+              when (any ((`elemNameSet` programmatic) . unLoc) names) $
+                failWithTc (TcRnInvalidDeclarationMode ConflictingDeclarationMode)
+        _ -> failWithTc (TcRnInvalidDeclarationMode UnknownDeclarationMode)
+checkDeclarationMode _ _ = pure ()
 
 -- | Check a value signature with the supplied type renamer.
 renameValueSig
   :: (HsDocContext -> LHsSigWcType GhcPs -> RnM (LHsSigWcType GhcRn, FreeNames))
   -> HsSigCtxt -> Sig GhcPs -> RnM (Sig GhcRn, FreeNames)
-renameValueSig rename_type ctxt sig@(TypeSig _ mods vs ty)
+renameValueSig rename_type ctxt sig@(TypeSig (_, modes) mods vs ty)
   = do  { new_vs <- mapM (lookupSigOccRn ctxt sig) vs
         ; let doc = TypeSigCtx vs
         ; retained <- xoptM LangExt.DependentTypes
@@ -1605,7 +1633,7 @@ renameValueSig rename_type ctxt sig@(TypeSig _ mods vs ty)
               in rnLocalHsSigWcType excluded doc ty
             _ -> rename_type doc ty
         ; (mods', mods_fvs) <- rnModifiersContext doc mods
-        ; return (TypeSig noAnn mods' new_vs new_ty, fvs `plusFN` mods_fvs) }
+        ; return (TypeSig (noAnn, modes) mods' new_vs new_ty, fvs `plusFN` mods_fvs) }
 renameValueSig _ ctxt sig = renameSig ctxt sig
 
 ----------------------

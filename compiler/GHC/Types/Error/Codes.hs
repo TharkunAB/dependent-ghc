@@ -774,6 +774,7 @@ type family GhcDiagnosticCode c = n | n -> c where
   GhcDiagnosticCode "TcRnLogicalModifierUnavailable"                = 43986
   GhcDiagnosticCode "TcRnErasedLogicalModifierUnavailable"          = 43987
   GhcDiagnosticCode "TcRnUnexpectedErasedBinderModifier"            = 43988
+  GhcDiagnosticCode "TcRnInvalidDeclarationMode"                  = 66594
   GhcDiagnosticCode "TcRnTerminationModifierRequiresLogicalTypes" = 57429
   GhcDiagnosticCode "TcRnProgrammaticPragmaRequiresExtension"     = 13957
   GhcDiagnosticCode "TcRnLogicalArrowRestriction"                   = 89317

@@ -2385,6 +2385,17 @@ instance Diagnostic TcRnMessage where
       text "Termination modifiers require LogicalTypes."
     TcRnProgrammaticPragmaRequiresExtension ext -> mkSimpleDecorated $
       text "This PROGRAMMATIC pragma requires" <+> text (extensionName ext) <> dot
+    TcRnInvalidDeclarationMode problem -> mkSimpleDecorated $ case problem of
+      DeclarationModeRequiresLogical ->
+        text "Declaration modes require Logical."
+      DeclarationModeNotTopLevel ->
+        text "Declaration modes require a top-level value signature."
+      DuplicateDeclarationMode ->
+        text "A signature can have only one declaration mode."
+      ConflictingDeclarationMode ->
+        text "The %L declaration mode conflicts with a PROGRAMMATIC pragma for this signature."
+      UnknownDeclarationMode ->
+        text "A declaration mode must be %L or %P."
     TcRnLogicalModifierUnavailable -> mkSimpleDecorated $
       text "This binder does not support that termination modifier."
     TcRnErasedLogicalModifierUnavailable problem -> mkSimpleDecorated $ case problem of
@@ -3196,6 +3207,8 @@ instance Diagnostic TcRnMessage where
     TcRnTerminationModifierRequiresLogicalTypes{}
       -> ErrorWithoutFlag
     TcRnProgrammaticPragmaRequiresExtension{}
+      -> ErrorWithoutFlag
+    TcRnInvalidDeclarationMode{}
       -> ErrorWithoutFlag
     TcRnLogicalModifierUnavailable{}
       -> ErrorWithoutFlag
@@ -4058,6 +4071,10 @@ instance Diagnostic TcRnMessage where
       -> [suggestExtension LangExt.LogicalTypes]
     TcRnProgrammaticPragmaRequiresExtension ext
       -> [suggestExtension ext]
+    TcRnInvalidDeclarationMode DeclarationModeRequiresLogical
+      -> [suggestExtension LangExt.Logical]
+    TcRnInvalidDeclarationMode{}
+      -> noHints
     TcRnLogicalModifierUnavailable{}
       -> noHints
     TcRnErasedLogicalModifierUnavailable{}

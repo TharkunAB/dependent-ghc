@@ -2715,10 +2715,13 @@ instance ExactPrint (Sig GhcPs) where
   getAnnotationEntry _ = NoEntryVal
   setAnnotationAnchor a _ _ _ = a
 
-  exact (TypeSig (AnnSig dc mp md) mods vars ty)  = do
+  exact (TypeSig (AnnSig dc mp md, modes) mods vars ty) = do
     mods' <- mapM markAnnotated mods
-    (dc', vars', ty') <- exactVarSig dc vars ty
-    return (TypeSig (AnnSig dc' mp md) mods' vars' ty')
+    vars' <- mapM markAnnotated vars
+    dc' <- markEpUniToken dc
+    modes' <- mapM markAnnotated modes
+    ty' <- markAnnotated ty
+    return (TypeSig (AnnSig dc' mp md, modes') mods' vars' ty')
 
   exact (PatSynSig (AnnSig dc mp md) lns typ) = do
     mp' <- mapM markEpToken mp

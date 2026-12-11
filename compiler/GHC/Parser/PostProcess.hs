@@ -635,7 +635,7 @@ wrapValBindPs (L l (TyClD _ (SynDecl { tcdLName = tc
                                      , tcdTyVars = HsQTvs _ tvbs
                                      , tcdFixity = fixity
                                      , tcdRhs = rhs })))
-  = VbSig $ L l $ TypeSig (AnnSig noAnn fixity_tag Nothing) [] [tc]
+  = VbSig $ L l $ TypeSig (AnnSig noAnn fixity_tag Nothing, []) [] [tc]
       (mkHsWildCardBndrs (L l (mkHsExplicitSigType noAnn spec_tvbs rhs)))
   where
     fixity_tag = case fixity of

@@ -3192,14 +3192,16 @@ sigdecl :: { LHsDecl GhcPs }
         :
         -- See Note [Declaration/signature overlap] for why we need infixexp here
           infixexp     '::' sigtype
-                        {% mkValSigDecl False $1 $2 $3 }
+                        {% mkValSigDecl False $1 $2 [] $3 }
+        | infixexp     '::' modifiers1 sigtype
+                        {% mkValSigDecl False $1 $2 (reverse (unLoc $3)) $4 }
         | sigdecl_rest  { $1 }
 
 sigdecl_cls :: { LHsDecl GhcPs }
         :
         -- See Note [Declaration/signature overlap] for why we need infixexp here
           infixexp     '::' sigtype
-                        {% mkValSigDecl True $1 $2 $3 }
+                        {% mkValSigDecl True $1 $2 [] $3 }
         | sigdecl_rest  { $1 }
 
 sigdecl_rest :: { LHsDecl GhcPs }
@@ -3209,15 +3211,30 @@ sigdecl_rest :: { LHsDecl GhcPs }
                         {% do { $1 <- runPV (unECP $1)
                               ; v <- checkValSigLhs $1
                               ; amsA' (sLL $1 $4 $ SigD noExtField $
-                                  TypeSig (AnnSig (epUniTok $2) Nothing Nothing) [] [v]
+                                  TypeSig (AnnSig (epUniTok $2) Nothing Nothing, []) [] [v]
                                     (mkHsWildCardBndrs (whereSigType (unLoc $4) $3)))} }
+
+        | infixexp     '::' modifiers1 sigtype tdecl_block
+                        {% do { $1 <- runPV (unECP $1)
+                              ; v <- checkValSigLhs $1
+                              ; amsA' (sLL $1 $5 $ SigD noExtField $
+                                  TypeSig (AnnSig (epUniTok $2) Nothing Nothing, reverse (unLoc $3)) [] [v]
+                                    (mkHsWildCardBndrs (whereSigType (unLoc $5) $4)))} }
 
         | var ',' sig_vars '::' sigtype
            {% do { v <- addTrailingCommaN $1 (gl $2)
-                 ; let sig = TypeSig (AnnSig (epUniTok $4) Nothing Nothing)
+                 ; let sig = TypeSig (AnnSig (epUniTok $4) Nothing Nothing, [])
                                       []
                                       (v : reverse (unLoc $3))
                                       (mkHsWildCardBndrs $5)
+                 ; amsA' (sLL $1 $> $ SigD noExtField sig ) }}
+
+        | var ',' sig_vars '::' modifiers1 sigtype
+           {% do { v <- addTrailingCommaN $1 (gl $2)
+                 ; let sig = TypeSig (AnnSig (epUniTok $4) Nothing Nothing, reverse (unLoc $5))
+                                      []
+                                      (v : reverse (unLoc $3))
+                                      (mkHsWildCardBndrs $6)
                  ; amsA' (sLL $1 $> $ SigD noExtField sig ) }}
 
         | infix prec namespace_spec ops
@@ -5529,15 +5546,16 @@ mkValDefDecl lhs_ecp opt_sig rhs = do
 mkValSigDecl :: Bool
              -> ECP
              -> Located Token
+             -> [LHsModifier GhcPs]
              -> LHsSigType GhcPs
              -> P (LHsDecl GhcPs)
-mkValSigDecl in_cls lhs_ecp dcolon_tok sig_ty = do
+mkValSigDecl in_cls lhs_ecp dcolon_tok mode sig_ty = do
   lhs <- runPV (unECP lhs_ecp)
   (v, mb_hdr) <- checkValSigLhsWithHeader in_cls lhs
   let ann = AnnSig (epUniTok dcolon_tok) Nothing Nothing
   case mb_hdr of
     Nothing -> amsA' (sLL lhs sig_ty $ SigD noExtField $
-      TypeSig ann [] [v] (mkHsWildCardBndrs sig_ty))
+      TypeSig (ann, mode) [] [v] (mkHsWildCardBndrs sig_ty))
     Just hdr -> amsA' (sLL lhs sig_ty $ SigD noExtField $
       ClassOpSig (ClassOpSigAnn ann (Just hdr)) False [v] sig_ty)
 

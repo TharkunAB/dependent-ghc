@@ -7,6 +7,7 @@ module GHC.Tc.Errors.Types (
   , RetainedQuantificationError(..)
   , LogicalArrowRestriction(..)
   , ErasedLogicalProblem(..)
+  , DeclarationModeProblem(..)
   , ReflectEqProblem(..)
   , RetainedRecordClause(..)
   , ExistsPackProblem(..)
@@ -4807,6 +4808,9 @@ data TcRnMessage where
   -- | A PROGRAMMATIC pragma requires the corresponding logical default.
   TcRnProgrammaticPragmaRequiresExtension :: !LangExt.Extension -> TcRnMessage
 
+  -- | A declaration mode cannot apply to this signature.
+  TcRnInvalidDeclarationMode :: !DeclarationModeProblem -> TcRnMessage
+
   -- | A logical modifier requires the logical argument checking rules.
   TcRnLogicalModifierUnavailable :: TcRnMessage
 
@@ -5647,6 +5651,14 @@ data ErasedLogicalProblem
   | ErasedLogicalQuotation
   | ErasedLogicalDeferredErrors
   | ErasedLogicalSoundness !LogicalSoundnessFailure
+
+-- | The reason a mode on a declaration signature is invalid.
+data DeclarationModeProblem
+  = DeclarationModeRequiresLogical
+  | DeclarationModeNotTopLevel
+  | DuplicateDeclarationMode
+  | ConflictingDeclarationMode
+  | UnknownDeclarationMode
 
 -- | The premise that prevented a checked source reflection.
 data ReflectEqProblem
