@@ -13,7 +13,8 @@ Main pass of renamer
 -}
 
 module GHC.Rename.Module (
-        rnSrcDecls, SourceTableUse(..), localFamInstHeads, splitLocalSourceTables, addTcgDUs, findSplice, rnWarningTxt, rnLWarningTxt
+        rnSrcDecls, SourceTableUse(..), localFamInstHeads, splitLocalSourceTables,
+        earlyDataFamilyDependencies, addTcgDUs, findSplice, rnWarningTxt, rnLWarningTxt
     ) where
 
 import GHC.Prelude hiding ( head )
@@ -84,6 +85,7 @@ import qualified GHC.LanguageExtensions as LangExt
 import Control.Monad
 import Data.Bifunctor ( first )
 import Data.Foldable ( toList, for_ )
+import qualified Data.IntMap.Lazy as IntMap
 import Data.List ( nub, partition )
 import Data.List.NonEmpty ( NonEmpty(..), head, nonEmpty )
 import Data.Data ( Data, cast, gmapQ, gmapQr, gmapT, typeOf, typeRepTyCon )
@@ -884,10 +886,11 @@ localSourceTableBinders tycl_decls binds sigs = do
 -- | Context in which local source-table candidates are scheduled.
 -- 'TableInType' carries a predicate validating external 'TyCon' names and
 -- a set of external names whose definitions transitively mention a family
--- with a local instance in the current declaration group.
+-- with a local instance in the current declaration group. It also carries
+-- the names whose early data family instances were checked in earlier batches.
 -- See Note [Ordering local source tables].
 data SourceTableUse
-  = TableInType (Name -> Bool) (NameEnv NameSet)
+  = TableInType (Name -> Bool) (NameEnv NameSet) NameSet
   | TableInTerm
 
 -- | Collect the family heads of all standalone and associated type or data
@@ -1016,7 +1019,7 @@ body needs Functor (Vec n), so B0 must contain the head of that instance.
   instance stays in B1 when the declaration group has a FromNatural
   equation.
 
-* Type and data family instances stay in B1 (standalone or associated). A B0
+* Type family instances and associated instances stay in B1. A B0
   declaration, source-table candidate, or class instance cannot see those local
   equations. When a local family instance requires one or more local datatype
   constructors in its visible LHS patterns, that equation cannot fire unless
@@ -1027,6 +1030,40 @@ body needs Functor (Vec n), so B0 must contain the head of that instance.
   referenced. When a local family instance has no local datatype constructor on
   its LHS, any item that mentions the family head stays in B1.
 
+* A standalone data family instance can go into B0. It must have
+  constructors, and no context, CTYPE pragma or splice. A large
+  elimination over the instance needs its constructors before the uses
+  of its table:
+
+    data family DF a
+    data instance DF Bool = DT | DU Bool
+    g :: DF Bool -> Type
+    g DT = Int
+    g (DU _) = Bool
+    pg :: g DT :~: Int
+
+  Such an instance does not block the items that mention its family head.
+  An item of B0 that mentions the head takes every such instance of the
+  head into B0 (head_insts), together with the declaration of a local
+  data family. So no item of B0 sees only some of the local instances of a
+  head. Keep all instances of the head in B1 if an instance is ineligible
+  or a class instance or deriving declaration depends on the head.
+  Follow the dependencies of local type declarations and imported names
+  to find those references. An early data instance stays at the position
+  of its group, so a later B0 type can use its promoted constructors.
+  The source-table certificate of B0 can then match its constructors
+  (Note [Data family instance domains in tables] in GHC.Tc.Gen.SourceTable).
+
+  Only a function with a syntactic Type result can move earlier because of
+  this rule. A value function over DF Bool can need a B1 dictionary for a
+  type unrelated to DF. For example, an unrelated standalone deriving
+  declaration can supply Show T to a call to show in the function body.
+  Value functions and B0 class instances keep the rule for all local
+  family instances ('triggers_any_local_fam'). Keep the family heads and
+  instance binders from completed batches. Also keep the names of types
+  that moved with those instances. A later batch must still apply the
+  same rule to those names.
+
 * B0 derives the attached deriving clauses of its types when the clauses
   are ready. See Note [Deriving for early source tables] in GHC.Tc.Module.
 
@@ -1035,8 +1072,9 @@ of instance checking.
 
 Tests: NativeTableLocalInstance, NativeTableLocalInstanceVec,
 NativeTableLocalInstanceType, NativeTableLocalInstanceOverlap,
-NativeTableLocalInstanceIncoherent, NativeTableLocalInstanceFail and
-NativeTableLocalInstanceNoDT.
+NativeTableLocalInstanceIncoherent, NativeTableLocalInstanceFail,
+NativeTableLocalInstanceNoDT, DataFamLargeElimLocal, DataFamLargeElimHead,
+DataFamLargeElimConflict and DataFamLargeElimLocalFail.
 -}
 
 -- | Return the dependencies of a class instance whose head an early
@@ -1114,7 +1152,7 @@ splitLocalSourceTables use dus group@HsGroup{hs_valds = vals@(XValBindsLR (HsVBG
               combined_ty   = unionNameSets [tys | (_, _, _, _, _, tys, _) <- entries]
               combined_knds = unionNameSets [ks | (_, _, ks, _, _, _, _) <- entries]
               combined_refs = unionNameSets [rs | (_, _, _, _, _, _, rs) <- entries]
-          guard (not (triggers_local_fam combined_refs))
+          guard (all (\(b, _, _, _, _, _, _) -> not (blocks_owner b combined_refs)) entries)
           pure [(b, scc_peers, combined_knds, combined_vals, combined_t, combined_ty, combined_refs)
                | (b, _, _, _, _, _, _) <- entries]
         candidates = concat [ cands | (_, fbs) <- binds, Just cands <- [extract_fun_scc fbs] ]
@@ -1122,7 +1160,7 @@ splitLocalSourceTables use dus group@HsGroup{hs_valds = vals@(XValBindsLR (HsVBG
         schedule (done, done_refs) (b, _, _, deps, _, _, own_refs)
           | isEmptyNameSet (deps `minusNameSet` done)
           , let trans_refs = unionNameSets (own_refs : mapMaybe (lookupNameEnv done_refs) (nameSetElemsStable deps))
-          , not (triggers_local_fam trans_refs)
+          , not (blocks_owner b trans_refs)
           = (extendNameSet done b, extendNameEnv done_refs b trans_refs)
           | otherwise = (done, done_refs)
         close_ready acc@(done, _) =
@@ -1133,7 +1171,7 @@ splitLocalSourceTables use dus group@HsGroup{hs_valds = vals@(XValBindsLR (HsVBG
           | isEmptyNameSet ty_deps
           , isEmptyNameSet (t_deps `minusNameSet` done)
           , let trans_refs = unionNameSets (own_refs : mapMaybe (lookupNameEnv done_refs) (nameSetElemsStable t_deps))
-          , not (triggers_local_fam trans_refs)
+          , not (blocks_owner b trans_refs)
           = (extendNameSet done b, extendNameEnv done_refs b trans_refs)
           | otherwise = (done, done_refs)
         close_wave acc@(done, _) =
@@ -1190,6 +1228,21 @@ splitLocalSourceTables use dus group@HsGroup{hs_valds = vals@(XValBindsLR (HsVBG
         (first_sigs, rest_sigs) = foldr split_sig ([], []) sigs
         early_ty tg = any ((`elemNameSet` early_types) . tcdName . unLoc) (group_tyclds tg)
         early_type_groups = [tg { group_instds = [] } | tg <- tycls, early_ty tg]
+        -- An early data instance stays at the position of its group, so a
+        -- later B0 type can use its constructors.
+        -- See Note [Instances in early source-table batches].
+        early_data_inst inst =
+          isJust (data_inst_head inst)
+          && nameSetAny (`elemNameSet` early_types) (data_inst_binders inst)
+        early_type_groups_with_insts = concat
+          [ case (early_ty tg, filter early_data_inst (group_instds tg)) of
+              (True, dis)  -> [tg { group_instds = dis }]
+              (False, [])  -> []
+              (False, dis) -> [ TyClGroup { group_ext = unionNameSets (map data_inst_refs dis)
+                                                        `intersectNameSet` local_binders
+                                          , group_tyclds = [], group_kisigs = [], group_roles = []
+                                          , group_instds = dis } ]
+          | tg <- tycls ]
         -- See Note [Instances in early source-table batches].
         early_inst inst
           | has_from_natural, isNumInstance inst = Nothing
@@ -1205,7 +1258,7 @@ splitLocalSourceTables use dus group@HsGroup{hs_valds = vals@(XValBindsLR (HsVBG
                   inst_tg_idxs = [ idx | nm <- nameSetElemsStable inst_refs
                                        , Just idx <- [lookupNameEnv binder_to_tg nm] ]
               (_, _, tg_refs) <- close_movable_tgs inst_tg_idxs
-              guard (not (triggers_local_fam (expand_ext (inst_refs `unionNameSet` tg_refs))))
+              guard (not (triggers_any_local_fam (expand_ext (inst_refs `unionNameSet` tg_refs))))
               pure deps
         has_from_natural = any isFromNaturalInstance [ inst | tg <- tycls, inst <- group_instds tg ]
         early_instance_groups =
@@ -1214,8 +1267,8 @@ splitLocalSourceTables use dus group@HsGroup{hs_valds = vals@(XValBindsLR (HsVBG
           | tg <- tycls, inst <- group_instds tg, Just deps <- [early_inst inst] ]
         (first_tys, rest_tys) = case use of
           TableInTerm -> partition early_ty tycls
-          TableInType{} -> (early_type_groups ++ early_instance_groups, mapMaybe rest_ty tycls)
-        late_instds tg = filter (isNothing . early_inst) (group_instds tg)
+          TableInType{} -> (early_type_groups_with_insts ++ early_instance_groups, mapMaybe rest_ty tycls)
+        late_instds tg = filter (\i -> isNothing (early_inst i) && not (early_data_inst i)) (group_instds tg)
         rest_ty tg
           | not (early_ty tg) = if null (group_tyclds tg) && null (late_instds tg)
                                   then Nothing
@@ -1391,15 +1444,101 @@ splitLocalSourceTables use dus group@HsGroup{hs_valds = vals@(XValBindsLR (HsVBG
     syn_head k (L _ (HsAppKindTy _ f _)) = syn_head k f
     syn_head k t = (t, k)
 
-    -- Local family instances stay in B1. Check whether a declaration,
-    -- candidate, or instance can trigger any local family instance.
+    -- The class instances of B0 keep the rule for every local instance.
+    all_fam_specs :: [(Name, Maybe NameSet)]
+    all_fam_specs = localFamInstSpecs tycls
+
+    -- Check eligibility only for a head reached by the scheduler.
     -- See Note [Instances in early source-table batches].
-    fam_specs :: [(Name, Maybe NameSet)]
-    fam_specs = localFamInstSpecs tycls
+    movable_insts :: NameEnv (Maybe Int)
+    movable_insts = mkNameEnv
+      [ (fam, select idx fam insts) | (idx, fam, insts) <- data_insts ]
+      where
+        select idx fam insts
+          | not (fam `elemNameSet` late_heads)
+          , not (fam `elemNameSet` instance_class_refs)
+          , all eligible insts = Just idx
+          | otherwise = Nothing
+
+        late_heads = localFamInstHeads
+          [ tg { group_instds = filter (isNothing . data_inst_head) (group_instds tg) }
+          | tg <- tycls ]
+
+        eligible (inst@(L _ DataFamInstD{dfid_inst = DataFamInstDecl{dfid_eqn = FamEqn{
+                      feqn_rhs = HsDataDefn{dd_ctxt = Nothing, dd_cType = Nothing, dd_derivs = []}}}}), bndrs, refs)
+          = not (isEmptyNameSet bndrs)
+            && not (has_rn_splice_or_qual inst)
+            && not (nameSetAny is_pending_local_table refs)
+        eligible _ = False
+
+    data_inst_head :: LInstDecl GhcRn -> Maybe Name
+    data_inst_head (L _ DataFamInstD{dfid_inst = DataFamInstDecl{dfid_eqn = FamEqn{
+                    feqn_tycon = L _ fam}}}) = Just fam
+    data_inst_head _ = Nothing
+
+    movable_inst_group :: Name -> Maybe Int
+    movable_inst_group fam = join (lookupNameEnv movable_insts fam)
+
+    -- See Note [Instances in early source-table batches].
+    instance_class_refs :: NameSet
+    instance_class_refs = expand_ext (close emptyNameSet roots)
+      where
+        roots = names_in (hs_derivds group) ++
+          concat [ names_in inst | tg <- tycls, inst <- group_instds tg
+                                  , needs_class_instance inst ] ++
+          concat [ names_in d | tg <- tycls,
+                                d@(L _ DataDecl{tcdDataDefn = HsDataDefn{dd_derivs = _ : _}})
+                                  <- group_tyclds tg ]
+        needs_class_instance (L _ ClsInstD{}) = True
+        needs_class_instance (L _ DataFamInstD{dfid_inst = DataFamInstDecl{dfid_eqn = FamEqn{
+                              feqn_rhs = HsDataDefn{dd_derivs = _ : _}}}}) = True
+        needs_class_instance _ = False
+
+        refs_of = mkNameEnv $
+          [ (b, refs)
+          | tg <- tycls
+          , let refs = nameSetElemsStable (group_ext tg) ++ names_in (group_tyclds tg, group_kisigs tg)
+          , b <- hsTyClForeignBinders [tg { group_instds = [] }] [] ] ++
+          [ (b, nameSetElemsStable refs)
+          | (_, _, insts) <- data_insts
+          , (_, bndrs, refs) <- insts
+          , b <- nameSetElemsStable bndrs ]
+        close seen [] = seen
+        close seen (n : ns)
+          | n `elemNameSet` seen = close seen ns
+          | otherwise = close (extendNameSet seen n) (fromMaybe [] (lookupNameEnv refs_of n) ++ ns)
+
+    data_inst_binders :: LInstDecl GhcRn -> NameSet
+    data_inst_binders inst = mkNameSet (hsTyClForeignBinders
+      [TyClGroup { group_ext = emptyNameSet, group_tyclds = [], group_kisigs = []
+                 , group_roles = [], group_instds = [inst] }] [])
+
+    data_inst_refs :: LInstDecl GhcRn -> NameSet
+    data_inst_refs inst = mkNameSet (names_in inst) `minusNameSet` data_inst_binders inst
+
+    -- Give all standalone instances of one family a single dependency
+    -- node. Keep refs lazy so an unused instance needs no AST walk.
+    data_insts :: [(Int, Name, [(LInstDecl GhcRn, NameSet, NameSet)])]
+    data_insts
+      | TableInType{} <- use
+      = [ (idx, fam, insts)
+        | (idx, fam) <- zip [length tycls ..] (nameSetElemsStable (mkNameSet (map fst instances)))
+        , Just insts <- [lookupNameEnv by_head fam] ]
+      | otherwise = []
+      where
+        by_head = extendNameEnvList_C (++) emptyNameEnv instances
+        instances =
+          [ (fam, [(inst, bndrs, mkNameSet (names_in inst) `minusNameSet` bndrs)])
+          | tg <- tycls, inst <- group_instds tg, Just fam <- [data_inst_head inst]
+          , let bndrs = data_inst_binders inst ]
+
+    -- The early data instances whose family heads the names mention.
+    head_insts :: NameSet -> [Int]
+    head_insts = mapMaybe movable_inst_group . nameSetElemsStable . expand_ext
 
     ext_fam_map :: NameEnv NameSet
     ext_fam_map = case use of
-      TableInType _ ext_map -> ext_map
+      TableInType _ ext_map _ -> ext_map
       TableInTerm           -> emptyNameEnv
 
     -- Unfiltered RHS free variables per local binder from the renamer's DefUses.
@@ -1423,10 +1562,40 @@ splitLocalSourceTables use dus group@HsGroup{hs_valds = vals@(XValBindsLR (HsVBG
         add_ext nm acc = maybe acc (`unionNameSet` acc) (lookupNameEnv ext_fam_map nm)
 
     triggers_local_fam :: NameSet -> Bool
-    triggers_local_fam refs = any triggered fam_specs
+    triggers_local_fam = triggers_in (isNothing . movable_inst_group)
+
+    triggers_any_local_fam :: NameSet -> Bool
+    triggers_any_local_fam refs =
+      triggers_in (const True) refs || intersectsNameSet moved_family_deps refs
+
+    moved_family_deps = case use of
+      TableInType _ _ deps -> deps
+      TableInTerm         -> emptyNameSet
+
+    -- See Note [Instances in early source-table batches].
+    blocks_owner :: Name -> NameSet -> Bool
+    blocks_owner owner refs =
+      triggers_local_fam refs ||
+      (triggers_any_local_fam refs && not type_result)
       where
-        triggered (fam, Nothing)       = fam `elemNameSet` refs
-        triggered (fam, Just req_lcls) = fam `elemNameSet` refs && nameSetAll (`elemNameSet` refs) req_lcls
+        type_result = case lookupNameEnv sig_env owner of
+          Just [sig] -> go False (sig_body (unLoc (dropWildCards sig)))
+          _          -> False
+        go seen (L _ ty) = case ty of
+          HsParTy _ body -> go seen body
+          HsForAllTy{hst_body = body} -> go seen body
+          HsFunTy _ (HsModifiedFunArr _ [] HsStandardArr{}) _ body -> go True body
+          HsStarTy{} -> seen
+          HsTyVar _ NotPromoted (L _ (WithUserRdr _ name)) ->
+            seen && name `hasKey` liftedTypeKindTyConKey
+          _ -> False
+
+    triggers_in :: (Name -> Bool) -> NameSet -> Bool
+    triggers_in blocked refs = any triggered all_fam_specs
+      where
+        triggered (fam, req_lcls) = fam `elemNameSet` refs
+          && maybe True (nameSetAll (`elemNameSet` refs)) req_lcls
+          && blocked fam
 
     -- Identify movable DataDecl / SynDecl TyClGroups and their transitive local closures.
     local_tycon_names = mkNameSet [tcdName (unLoc d) | tg <- tycls, d <- group_tyclds tg]
@@ -1437,10 +1606,12 @@ splitLocalSourceTables use dus group@HsGroup{hs_valds = vals@(XValBindsLR (HsVBG
       where
         is_data_or_syn DataDecl{tcdModifiers = [], tcdDataDefn = HsDataDefn{dd_ctxt = Nothing}} = True
         is_data_or_syn SynDecl{} = True
+        is_data_or_syn FamDecl{tcdFam = FamilyDecl{fdInfo = DataFamily{}, fdLName = L _ fam}} =
+          fam `elemNameEnv` movable_insts
         is_data_or_syn _ = False
 
     tg_info_list =
-      [ (idx, tg, tc_nms, all_bndrs, all_refs, direct_ok && ext_ok)
+      [ (idx, tc_nms, all_bndrs, all_refs, direct_ok && ext_ok)
       | (idx, tg) <- zip [0 :: Int ..] tycls
       , let decls = group_tyclds tg
             kisigs = group_kisigs tg
@@ -1455,40 +1626,54 @@ splitLocalSourceTables use dus group@HsGroup{hs_valds = vals@(XValBindsLR (HsVBG
                         && isEmptyNameSet ((all_refs `minusNameSet` all_bndrs) `intersectNameSet` non_movable_binders)
                         && not (triggers_local_fam (expand_ext all_refs))
                         && not (has_rn_splice_or_qual (decls, kisigs))
-            ext_ok = case use of
-              TableInTerm -> True
-              TableInType ok_ext _ ->
-                all ok_ext [ nm | nm <- nameSetElemsStable all_refs
-                                , isTyConName nm
-                                , not (nm `elemNameSet` local_tycon_names) ] ]
+            ext_ok = ext_tycons_ok all_refs ]
+      ++
+      [ (idx, bndrs, bndrs, refs, ok)
+      | (idx, fam, insts) <- data_insts
+      , let bndrs = unionNameSets [ bs | (_, bs, _) <- insts ]
+            refs = unionNameSets [ rs | (_, _, rs) <- insts ]
+            ok = isJust (movable_inst_group fam)
+                 && isEmptyNameSet (refs `intersectNameSet` non_movable_binders)
+                 && not (triggers_local_fam (expand_ext refs))
+                 && ext_tycons_ok refs ]
       where
+        ext_tycons_ok refs = case use of
+          TableInTerm -> True
+          TableInType ok_ext _ deps ->
+            all (\nm -> nm `elemNameSet` deps || ok_ext nm)
+              [ nm | nm <- nameSetElemsStable refs
+                            , isTyConName nm
+                            , not (nm `elemNameSet` local_tycon_names) ]
         eligible_decl DataDecl{tcdModifiers = [], tcdDataDefn = HsDataDefn{dd_ctxt = Nothing}} = True
         eligible_decl SynDecl{} = True
+        eligible_decl FamDecl{tcdFam = FamilyDecl{fdInfo = DataFamily{}, fdLName = L _ fam}} =
+          isJust (movable_inst_group fam)
         eligible_decl _ = False
 
     binder_to_tg :: NameEnv Int
     binder_to_tg = mkNameEnv
       [ (b, idx)
-      | (idx, _, _, bndrs, _, _) <- tg_info_list
+      | (idx, _, bndrs, _, _) <- tg_info_list
       , b <- nameSetElemsStable bndrs ]
 
-    tg_by_idx :: Int -> Maybe (NameSet, NameSet, NameSet, [Int], Bool)
-    tg_by_idx idx = listToMaybe
-      [ (tc_nms, bndrs, all_refs, [j | nm <- nameSetElemsStable all_refs, Just j <- [lookupNameEnv binder_to_tg nm], j /= i], ok)
-      | (i, _, tc_nms, bndrs, all_refs, ok) <- tg_info_list, i == idx ]
+    tg_by_idx :: IntMap.IntMap (NameSet, NameSet, NameSet, [Int], Bool)
+    tg_by_idx = IntMap.fromList
+      [ (idx, (tc_nms, bndrs, refs, filter (/= idx) deps, ok))
+      | (idx, tc_nms, bndrs, refs, ok) <- tg_info_list
+      , let deps = mapMaybe (lookupNameEnv binder_to_tg) (nameSetElemsStable refs) ++ head_insts refs ]
 
     close_movable_tgs :: [Int] -> Maybe (NameSet, NameSet, NameSet)
     close_movable_tgs roots = go [] roots
       where
         go seen [] = do
-          infos <- traverse tg_by_idx seen
+          infos <- traverse (`IntMap.lookup` tg_by_idx) seen
           pure ( unionNameSets [tcs  | (tcs, _, _, _, _)  <- infos]
                , unionNameSets [bs   | (_, bs, _, _, _)   <- infos]
                , unionNameSets [refs | (_, _, refs, _, _) <- infos] )
         go seen (i : rest)
           | i `elem` seen = go seen rest
           | otherwise = do
-              (_, _, _, deps, ok) <- tg_by_idx i
+              (_, _, _, deps, ok) <- IntMap.lookup i tg_by_idx
               guard ok
               go (i : seen) (deps ++ rest)
 
@@ -1515,7 +1700,7 @@ splitLocalSourceTables use dus group@HsGroup{hs_valds = vals@(XValBindsLR (HsVBG
               closed_refs = expand_ext (unionNameSets [all_refs, tg_refs, body_uses])
           guard (not (triggers_local_fam closed_refs))
           pure (needed_tcs, closed_refs)
-        TableInType ok_ext _ -> do
+        TableInType ok_ext _ deps -> do
           guard (not (any is_source_table_nm sig_nms))
           guard (not (nameSetAny bad_rhs_tbl non_val_fvs))
           let ext_sig_tcs = [ nm | nm <- sig_nms
@@ -1524,14 +1709,16 @@ splitLocalSourceTables use dus group@HsGroup{hs_valds = vals@(XValBindsLR (HsVBG
               ext_local_vals = [ nm | nm <- nameSetElemsStable non_val_fvs
                                     , isVarName nm
                                     , nameModule_maybe nm == nameModule_maybe owner ]
-          guard (all ok_ext (ext_sig_tcs ++ ext_local_vals))
-          let root_idxs = [ idx | nm <- nameSetElemsStable all_refs
+          guard (all (\nm -> nm `elemNameSet` deps || ok_ext nm) ext_sig_tcs)
+          guard (all ok_ext ext_local_vals)
+          let body_uses = fromMaybe emptyNameSet (lookupNameEnv rhs_uses_by_bndr owner)
+              root_idxs = [ idx | nm <- nameSetElemsStable all_refs
                                 , Just idx <- [lookupNameEnv binder_to_tg nm] ]
+                          ++ head_insts (all_refs `unionNameSet` body_uses)
           (needed_tcs, allowed_bndrs, tg_refs) <- close_movable_tgs root_idxs
           guard (nameSetAll (`elemNameSet` allowed_bndrs) (all_refs `intersectNameSet` local_binders))
-          let body_uses = fromMaybe emptyNameSet (lookupNameEnv rhs_uses_by_bndr owner)
-              closed_refs = expand_ext (unionNameSets [all_refs, tg_refs, body_uses])
-          guard (not (triggers_local_fam closed_refs))
+          let closed_refs = expand_ext (unionNameSets [all_refs, tg_refs, body_uses])
+          guard (not (blocks_owner owner closed_refs))
           pure (needed_tcs, closed_refs)
 
     is_source_table_nm :: Name -> Bool
@@ -1603,6 +1790,30 @@ splitLocalSourceTables use dus group@HsGroup{hs_valds = vals@(XValBindsLR (HsVBG
     spec_name (SpecSigE b _ _ _) = [b]
     spec_name _ = []
 splitLocalSourceTables _ _ _ = Nothing
+
+-- | Keep the dependencies of data family instances that an early batch
+-- checked. See Note [Instances in early source-table batches].
+earlyDataFamilyDependencies :: [TyClGroup GhcRn] -> NameSet -> NameSet
+earlyDataFamilyDependencies tycls previous
+  | isEmptyNameSet initial = initial
+  | otherwise = close initial
+  where
+    initial = unionNameSets
+      [ previous
+      , localFamInstHeads tycls
+      , mkNameSet (hsTyClForeignBinders [tg { group_tyclds = [] } | tg <- tycls] []) ]
+    dependents =
+      [ (refs, hsTyClForeignBinders [tg { group_instds = [] }] [])
+      | tg <- tycls, not (null (group_tyclds tg))
+      , let refs = group_ext tg `unionNameSet` mkNameSet (astNamesIn (group_tyclds tg, group_kisigs tg)) ]
+    add deps (refs, binders)
+      | intersectsNameSet refs deps = extendNameSetList deps binders
+      | otherwise = deps
+    close deps
+      | sizeUniqSet deps' == sizeUniqSet deps = deps
+      | otherwise = close deps'
+      where deps' = foldl' add deps dependents
+
 addTcgDUs :: TcGblEnv -> DefUses -> TcGblEnv
 -- This function could be defined lower down in the module hierarchy,
 -- but there doesn't seem anywhere very logical to put it.

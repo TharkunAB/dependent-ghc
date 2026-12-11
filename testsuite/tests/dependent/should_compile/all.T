@@ -674,6 +674,10 @@ test('DatatypeKindMatchability', normal, compile, ['-dcore-lint'])
 test('DataFamLargeElim',
      [extra_files(['DataFamLargeElimLib.hs'])],
      multimod_compile, ['DataFamLargeElim', '-v0 -dcore-lint'])
+test('DataFamLargeElimLocal', normal, compile, ['-dcore-lint'])
+test('DataFamLargeElimHead',
+     [extra_files(['DataFamLargeElimHeadLib.hs'])],
+     multimod_compile, ['DataFamLargeElimHead', '-v0 -dcore-lint'])
 test('IndexedLargeElim',
      [extra_files(['IndexedLargeElimLib.hs'])],
      multimod_compile, ['IndexedLargeElim', '-v0 -O0 -dcore-lint'])
