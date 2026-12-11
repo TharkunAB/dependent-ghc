@@ -1,4 +1,4 @@
-{-# LANGUAGE DependentTypes #-}
+{-# LANGUAGE BangPatterns, DependentTypes #-}
 module NativeIndexedClauseCoverage where
 
 import Data.Kind (Type)
@@ -47,3 +47,15 @@ nestedComplete _ Other = Refl
 nestedTrailing :: foreach (d :: Nat) (e :: Wrapped (Bounds (Succ d) Zero)) -> Bool -> e :~: e
 nestedTrailing _ (Wrap A) flag = flag `seq` Refl
 nestedTrailing _ (Wrap _) _ = Refl
+
+nestedLeading :: Bool -> foreach (d :: Nat) (e :: Wrapped (Bounds (Succ d) Zero)) -> e :~: e
+nestedLeading !flag _ (Wrap A) = Refl
+nestedLeading _ _ (Wrap _) = Refl
+
+nestedSecond :: Bool -> foreach (d :: Nat) (e :: Wrapped (Bounds (Succ d) Zero)) -> e :~: e
+nestedSecond _ _ (Wrap A) = Refl
+nestedSecond !_ _ (Wrap _) = Refl
+
+nestedWildcardComplete :: Bool -> foreach (d :: Nat) (e :: Wrapped (Bounds (Succ d) Zero)) -> e :~: e
+nestedWildcardComplete _ _ (Wrap A) = Refl
+nestedWildcardComplete !_ _ _ = Refl

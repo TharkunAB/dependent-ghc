@@ -30,6 +30,7 @@
 module GHC.HsToCore.Pmc (
         -- Checking and printing
         pmcPatBind, pmcMatches, pmcMatchesExhaustive, pmcMatchesTotalityOnly,
+        pmcClauseConstructors,
         pmcGRHSs, pmcRecSel,
         initNablasMatches, initNablasMatchesWithPatEvs,
         isMatchContextPmChecked, isMatchContextPmChecked_SinglePat,
@@ -51,6 +52,7 @@ import GHC.HsToCore.Types
 import GHC.Types.Basic (Origin(..))
 import GHC.Core
 import GHC.Core.ConLike (ConLike(..))
+import GHC.Core.DataCon (DataCon)
 import GHC.Core.TyCon
   ( closedFamilyScope_maybe, isAbstractTyCon, isAlgTyCon, isClassTyCon
   , isFamilyTyCon, isTypeDataTyCon, isTypeSynonymTyCon, tyConArity )
@@ -190,6 +192,19 @@ pmcMatchesExhaustive
   :: Origin -> DsMatchContext -> [Type] -> [Id]
   -> [LMatch GhcTc (LHsExpr GhcTc)] -> DsM [(LdiNablas, NonEmpty LdiNablas)]
 pmcMatchesExhaustive = pmcMatchesWithMode ReportMatchGroupCoverage
+
+-- | Check the outer constructors of a split source match. The entire source
+-- column supplies @constructors@, including clauses reached on fallthrough.
+pmcClauseConstructors :: DsMatchContext -> Id -> [DataCon] -> DsM ()
+pmcClauseConstructors ctx@(DsMatchContext kind _) var constructors = do
+  dflags <- getDynFlags
+  when (exhaustive dflags kind) $
+    whenDoingPmc () $ \missing -> do
+      uncovered <- addPhiCtsNablas missing $
+        listToBag (PhiNotBotCt var : map (PhiNotConCt var . PmAltConLike . RealDataCon) constructors)
+      reportWarnings dflags ReportMatchGroupCoverage ctx
+        [(var, matchDisplayType (idType var) var)]
+        CheckResult { cr_ret = mempty, cr_uncov = uncovered, cr_approx = Precise }
 
 -- | Check a match group and report warnings in the requested mode.
 pmcMatchesWithMode

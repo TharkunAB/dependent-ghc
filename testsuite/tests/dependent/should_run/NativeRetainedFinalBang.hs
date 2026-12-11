@@ -36,6 +36,20 @@ retainedWild _ (Wrap A) !_ = (Refl, Refl)
 retainedWild _ (Wrap _) _ = (Refl, Refl)
 retainedWild _ Other _ = (Refl, Refl)
 
+leadingFirst :: Bool -> foreach (d :: Nat) (e :: Wrapped (Bounds (Succ d) Zero)) -> e :~: e
+leadingFirst !flag _ (Wrap A) = Refl
+leadingFirst _ _ (Wrap _) = Refl
+leadingFirst _ _ Other = Refl
+
+retainedSecond :: foreach (d :: Nat) (flag :: Bool) (e :: Wrapped (Bounds (Succ d) Zero)) -> (e :~: e, flag :~: flag)
+retainedSecond _ _ (Wrap A) = (Refl, Refl)
+retainedSecond _ !flag (Wrap _) = (Refl, Refl)
+retainedSecond _ _ Other = (Refl, Refl)
+
+wildcardFallback :: foreach (d :: Nat) (e :: Wrapped (Bounds (Succ d) Zero)) -> Bool -> e :~: e
+wildcardFallback _ (Wrap A) _ = Refl
+wildcardFallback _ _ !_ = Refl
+
 observe :: String -> a -> IO ()
 observe tag expression = do
   result <- try (evaluate (expression `seq` ())) :: IO (Either SomeException ())
@@ -63,3 +77,11 @@ main = do
   observe "retained double bottom" (retained Zero scrutinee flag)
   observe "retained wildcard A" (retainedWild Zero (Wrap A) flag)
   observe "retained wildcard B" (retainedWild Zero (Wrap B) flag)
+  observe "leading first B" (leadingFirst flag Zero (Wrap B))
+  observe "leading first partial" (leadingFirst flag Zero)
+  observe "retained second A" (retainedSecond Zero flag (Wrap A))
+  observe "retained second B" (retainedSecond Zero flag (Wrap B))
+  observe "retained second Other" (retainedSecond Zero flag Other)
+  observe "fallback A" (wildcardFallback Zero (Wrap A) flag)
+  observe "fallback B" (wildcardFallback Zero (Wrap B) flag)
+  observe "fallback Other" (wildcardFallback Zero Other flag)
