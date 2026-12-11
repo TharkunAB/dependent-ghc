@@ -273,6 +273,9 @@ test('NativeAbsurdForEachCoverage', normal, compile_and_run, ['-Wall -Werror'])
 test('NativeDependentCaseRefutedBranch', normal, compile_and_run, [''])
 test('NativeNestedRetainedCoverage', normal, compile_and_run, [''])
 test('NativeRetainedFinalBang', normal, compile_and_run, ['-Werror=incomplete-patterns'])
+test('NativeStrictImportedIndexed',
+     extra_files(['NativeStrictImportedIndexedProvider.hs', 'NativeStrictImportedIndexedMatch.hs']),
+     multimod_compile_and_run, ['NativeStrictImportedIndexed', '-Werror=incomplete-patterns -dcore-lint -dstg-lint'])
 test('NativeLinearForEachAndExtendedLet', extra_files(['NativeLinearForEachAndExtendedLetProvider.hs', 'NativeStandaloneExtendedLet.hs']), multimod_compile_and_run, ['NativeLinearForEachAndExtendedLet', ''])
 test('NativeDependentCompose', [omit_ways(ghci_ways), extra_files(['NativeDepComposeLib.hs', 'NativeDepComposeH2010.hs', 'NativeDepComposeImpredicative.hs', 'NativeDepComposeListDefs.hs', 'NativeDepComposeSymUnsatOk.hs'])], multimod_compile_and_run, ['NativeDependentCompose', '-fobject-code'])
 test('NativeVoidAbsurdOpenEq', extra_files(['NativeVoidAbsurdOpenEqProvider.hs']), multimod_compile_and_run, ['NativeVoidAbsurdOpenEq', '-Wall -Werror'])

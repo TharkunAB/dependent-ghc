@@ -65,6 +65,7 @@ import GHC.Core.DataCon
 import GHC.Types.Var ( setVarTermMode, varTermMode )
 import GHC.Types.Var.Set ( VarSet, elemVarSet )
 import GHC.Core.PatSyn
+import GHC.Core.Predicate (isCoVarType)
 import GHC.Core.Type
 import GHC.Core.Coercion
 import GHC.Core.TyCo.Rep( Scaled(..) )
@@ -1084,6 +1085,10 @@ Specifically:
    !pat    => !pat   -- always
    pat     => !pat   -- when -XStrict
    pat     => pat    -- otherwise
+
+Retained pattern matching can generate patterns for primitive equality
+evidence. Coercions have no runtime value to force. Skip the implicit bang
+on these patterns. Boxed equality proofs still have runtime values.
 -}
 
 
@@ -1104,7 +1109,8 @@ decideBangHood dflags lpat
            ParPat x p -> L l (ParPat x (go p))
            LazyPat _ lp' -> lp'
            BangPat _ _   -> lp
-           _             -> wrapGenSpan' (locA l) (BangPat noExtField lp)
+           _ | isCoVarType (hsPatType p) -> lp
+             | otherwise -> wrapGenSpan' (locA l) (BangPat noExtField lp)
 
 isTrueLHsExpr :: LHsExpr GhcTc -> Maybe (CoreExpr -> DsM CoreExpr)
 
