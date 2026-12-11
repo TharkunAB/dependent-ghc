@@ -9286,6 +9286,8 @@ module GHC.TerminationMode where
   type P = Programmatic
   type TerminationMode :: *
   type data TerminationMode = Logical | Programmatic
+  funext :: forall {k1} {k2} (f :: k1 -> k2) (g :: k1 -> k2) w r. (forall (x :: k1). f x GHC.Internal.Data.Type.Equality.:~: g x) -> (w -> r) -> r
+  funextAt :: forall w n r. w -> n -> r
   reflectEq :: forall {k} (a :: k) (b :: k) r. (a GHC.Internal.Data.Type.Equality.:~: b) -> ((a ~ b) => r) -> r
 
 module GHC.TopHandler where
