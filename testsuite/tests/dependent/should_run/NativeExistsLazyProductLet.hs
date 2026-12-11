@@ -5,6 +5,7 @@ import Control.Exception (ErrorCall, evaluate, try)
 import GHC.Exists
 
 data Render a = Render a (a -> String)
+newtype ShowEntry a = ShowEntry (Show a /\ a)
 data Nested a = Nested { components :: (Render a, a) }
 data Product a b = a :*: b
 
@@ -36,9 +37,22 @@ unused = let ~(Render x render) = badPackage in const "unused" (render x ++ show
 forcePackage :: String
 forcePackage = let !(Render _ _) = badPackage in "forced through let"
 
+entry :: exists a. ShowEntry a
+entry = ShowEntry (MkCPair (55 :: Int))
+
+badEntry :: exists a. ShowEntry a
+badEntry = error "unused newtype package forced"
+
+newtypeRendered :: String
+newtypeRendered = let ShowEntry paired = entry in show paired
+
+newtypeUnused :: String
+newtypeUnused = let ShowEntry paired = badEntry in const "unused" (show paired)
+
 main :: IO ()
 main = do
   putStrLn (rendered ++ ":" ++ unused ++ ":" ++ nested ++ ":" ++ infixRendered)
+  putStrLn (newtypeRendered ++ ":" ++ newtypeUnused)
   forced <- try (evaluate forcePackage) :: IO (Either ErrorCall String)
   case forced of
     Left _ -> putStrLn "forced"
