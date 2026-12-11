@@ -3,3 +3,6 @@
 :break 13
 choose True
 :continue
+:load *LogicalProofBreakpoint.hs
+answer
+:load *LogicalPartialBreakpoint.hs

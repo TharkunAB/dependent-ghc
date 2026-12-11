@@ -50,7 +50,7 @@ import GHC.Core.FVs
 import GHC.Core.Utils
 import GHC.Core.Dependent (hasScopedDictionaryExpr, hasScopedDictionaryProgram)
 import GHC.Core.Termination (isFiniteLogicalArgumentForLint, isFiniteLogicalIndex,
-                             isLogicalProofArgument, isLogicalProofArrow,
+                             isLogicalProofArgumentForLint, isLogicalProofArrow,
                              isLogicalProofResultType, logicalProofEqualityKind_maybe)
 import GHC.Core.Stats ( coreBindsStats )
 import GHC.Core.Class (classMethods, classTyVars)
@@ -4835,7 +4835,7 @@ logicalArgumentFact arg = LintM $ \env errs ->
              (lookupVarEnv (le_logical_bodies env))
              (le_logical_values env)
              arg
-           || isLogicalProofArgument (le_logical_values env) arg),
+           || isLogicalProofArgumentForLint (le_logical_values env) arg),
      errs)
 
 -- | Use the original binding groups before the top-level lint scope gloms them.
@@ -4854,7 +4854,7 @@ withLogicalTopLevelBinds binds body = LintM $ \env errs ->
     add_binding bodies values (v, rhs)
       | isNonCoVarId v, not (isJoinId v)
       = extendVarEnv values v (isFiniteLogicalArgumentForLint (lookupVarEnv bodies) values rhs
-                                || isLogicalProofArgument values rhs)
+                                || isLogicalProofArgumentForLint values rhs)
       | otherwise = values
 
 {- Note [Finite values in Core Lint]

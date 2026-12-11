@@ -17,10 +17,12 @@ module GHC.Core.Termination
   , certifyLogicalResultBinds
   , certifyLogicalResultBindsWith
   , checkLogicalDefinitionBinds
+  , checkLogicalDefinitionBindsWithBreakpoints
   , logicalProofEqualityKind_maybe
   , isLogicalProofResultType
   , isLogicalProofArrow
   , isLogicalProofArgument
+  , isLogicalProofArgumentForLint
   , logicalProofSignature
   , LogicalLevel(..)
   , logicalLevel0
@@ -137,7 +139,7 @@ import GHC.Core.Type (coreFullView, coreView,
                       mkVisFunTyManyU, nativeLiftedNewtypeField_maybe, nativeMachineFieldRep_maybe,
                       splitAppTys,
                       splitFunTy_maybe, splitTyConApp_maybe, substTy, substTyWith)
-import GHC.Core.Utils (applyTypeToArgs_maybe, exprType, isEmptyTy)
+import GHC.Core.Utils (applyTypeToArgs_maybe, exprType, isEmptyTy, stripTicksE)
 import GHC.Data.FastString (fsLit)
 import GHC.Data.Pair (Pair(..))
 import GHC.Tc.Gen.Totality.PrimOps (isTotalPrimOp)
@@ -155,7 +157,7 @@ import GHC.Types.Name.Env (NameEnv, emptyNameEnv, extendNameEnv, extendNameEnvLi
 import GHC.Types.Name.Set (NameSet, delFromNameSet, delListFromNameSet, elemNameSet, emptyNameSet,
                            extendNameSet, extendNameSetList, isEmptyNameSet, mkNameSet,
                            unionNameSet, unitNameSet)
-import GHC.Types.Tickish (GenTickish(Breakpoint), tickishCounts)
+import GHC.Types.Tickish (CoreTickish, GenTickish(Breakpoint), tickishCounts)
 import GHC.Types.Totality (TotalityInfo(..), TotalityProvenance(..), TotalityVerdict(..),
                            isEmptyTotalityAssumptions, isPluginTotalityProv)
 import GHC.Types.Unique (hasKey, mkUniqueGrimilyWithTag)
@@ -226,8 +228,7 @@ finiteLogicalArgument through_breakpoints domain_check is_declared is_certified 
       && not (isOpaquePragma (idInlinePragma v))
       && not (totalityInfoAssumesPragmas (totalityInfo (idInfo v)))
 
-    skip_tick Breakpoint{} = through_breakpoints
-    skip_tick t = not (tickishCounts t)
+    skip_tick = skipLogicalTick through_breakpoints
 
     check locals value = case collectArgsTicks skip_tick value of
       (Var v, [], _)
@@ -1266,11 +1267,16 @@ checkedIndex (VisibleDepFun LogicalMode) b =
 checkedIndex _ _ = False
 
 -- | Prove a logical operand in the lexical value environment.
--- Used by Core Lint at a lifted equality premise.
+-- Used by the interface reader at a lifted equality premise.
 isLogicalProofArgument :: VarEnv Bool -> CoreExpr -> Bool
 -- The mandatory declaration checker is the only caller that can follow
 -- imported proof certificates. It checks rules at the call's module.
-isLogicalProofArgument = logicalProofValue (const False)
+isLogicalProofArgument = logicalProofValue False (const False)
+
+-- | Check a proof operand under GHCi breakpoint instrumentation.
+-- See Note [Logical declarations under breakpoints].
+isLogicalProofArgumentForLint :: VarEnv Bool -> CoreExpr -> Bool
+isLogicalProofArgumentForLint = logicalProofValue True (const False)
 
 -- | Check the original lambdas against the declared telescope before checking
 -- the result. The application step substitutes each retained value in scope.
@@ -1288,18 +1294,18 @@ checkLogicalProofBody certified ty0 body0 = go emptyVarEnv ty0 body0
           FunTy FTF_Logical ma mult dom res
             | isLogicalProofArrow dom res mult ma
             , varType b `eqType` dom, exprType body `eqType` body_ty ->
-                logicalProofValue certified (extendVarEnv values b True) body
+                logicalProofValue False certified (extendVarEnv values b True) body
           _ -> False
       | otherwise = False
 
 -- | Check a proof value without changing the general structural-index grammar.
 -- The finite premise and proof premise share a lexical environment. The type
 -- of each entry determines the proposition it supplies.
-logicalProofValue :: (Id -> Bool) -> VarEnv Bool -> CoreExpr -> Bool
-logicalProofValue certified values0 expr0 = prove values0 emptyVarSet expr0
+logicalProofValue :: Bool -> (Id -> Bool) -> VarEnv Bool -> CoreExpr -> Bool
+logicalProofValue through_breakpoints certified values0 expr0 = prove values0 emptyVarSet expr0
   where
     prove values covars (Tick tick body)
-      | not (tickishCounts tick) = prove values covars body
+      | skipLogicalTick through_breakpoints tick = prove values covars body
     prove values covars (Let (NonRec v rhs) body)
       | isNonCoVarId v, not (isJoinId v), value values covars rhs
       = prove (extendVarEnv values v True) covars body
@@ -1378,7 +1384,7 @@ logicalProofValue certified values0 expr0 = prove values0 emptyVarSet expr0
         ty = exprType e
 
     proofIndex values =
-      isFiniteLogicalArgumentCertified (const False) (const Nothing)
+      finiteLogicalArgument through_breakpoints Nothing declaredResult (const False) (const Nothing)
         (fromMaybe False . lookupVarEnv values)
 
     checkAlt values covars fields (Alt _ bs rhs) =
@@ -1401,6 +1407,16 @@ logicalProofValue certified values0 expr0 = prove values0 emptyVarSet expr0
 
     knownGiven values covars v =
       v `elemVarSet` covars || fromMaybe False (lookupVarEnv values v)
+
+-- | Select ticks that the current finite-value check can look through.
+skipLogicalTick :: Bool -> CoreTickish -> Bool
+skipLogicalTick through_breakpoints Breakpoint{} = through_breakpoints
+skipLogicalTick _ tick = not (tickishCounts tick)
+
+-- | Identify debugger instrumentation for the declaration checker.
+isDebuggerTick :: CoreTickish -> Bool
+isDebuggerTick Breakpoint{} = True
+isDebuggerTick _ = False
 
 stripProofTicks :: CoreExpr -> CoreExpr
 stripProofTicks (Tick tick body) | not (tickishCounts tick) = stripProofTicks body
@@ -1466,7 +1482,18 @@ checkLogicalDefinitionBinds :: NameSet -- ^ Selected source definitions
                             -> (Id -> Bool) -- ^ Visible rule on this head
                             -> CoreProgram
                             -> VarSet
-checkLogicalDefinitionBinds selected unchecked_tcs has_rule binds =
+checkLogicalDefinitionBinds = checkLogicalDefinitionBindsWithBreakpoints False
+
+-- | Check logical declarations when GHCi inserts breakpoints.
+-- See Note [Logical declarations under breakpoints].
+checkLogicalDefinitionBindsWithBreakpoints
+  :: Bool -- ^ GHCi breakpoint instrumentation is enabled
+  -> NameSet -- ^ Selected source definitions
+  -> NameSet -- ^ Unchecked datatype dependencies
+  -> (Id -> Bool) -- ^ Visible rule on this head
+  -> CoreProgram
+  -> VarSet
+checkLogicalDefinitionBindsWithBreakpoints through_breakpoints selected unchecked_tcs has_rule binds =
     foldl' check_component emptyVarSet components
   where
     pairs = flattenBinds binds
@@ -1488,7 +1515,7 @@ checkLogicalDefinitionBinds selected unchecked_tcs has_rule binds =
       | v `elemVarSet` local_binders = v `elemVarSet` known
       | otherwise = declaredResult v
 
-    check known (b, rhs)
+    check known (b, original_rhs)
       | has_rule b = False
       | logicalProofSignature domain_ok (varType b)
       = checkLogicalProofBody
@@ -1503,6 +1530,9 @@ checkLogicalDefinitionBinds selected unchecked_tcs has_rule binds =
         && finiteLogicalArgument False (Just domain_ok) (declared known) (certified known)
                                  (const Nothing) (const False) rhs
       | otherwise = False
+      where
+        rhs | through_breakpoints = stripTicksE isDebuggerTick original_rhs
+            | otherwise = original_rhs
 
     check_component known (AcyclicSCC pair@(b, _))
       | check known pair = extendVarSet known b
@@ -1525,6 +1555,17 @@ rejects bindings inside that operand because it has no derivation for
 their right-hand sides. The certificate survives source body withholding
 without exposing source equations. A programmatic declaration does not
 receive this certificate.
+-}
+
+{- Note [Logical declarations under breakpoints]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+GHCi inserts breakpoints before the mandatory declaration check. Check
+each selected RHS without its debugger ticks. Use the original Core for
+the dependency graph, rule checks, and code generation. Keep profiler
+and coverage ticks in the checked RHS.
+
+Core Lint checks the body of a debugger tick and verifies the tick's
+variables separately. The interface reader retains its existing check.
 -}
 
 -- | Certify top-level bindings in a module whose results are guaranteed to be
