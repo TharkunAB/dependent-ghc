@@ -2324,6 +2324,8 @@ bindRetainedWildcard name (L loc (ParPat x p))
   = L loc (ParPat x (bindRetainedWildcard name p))
 bindRetainedWildcard name (L loc (BangPat x p))
   = L loc (BangPat x (bindRetainedWildcard name p))
+bindRetainedWildcard name (L loc (LazyPat x p))
+  = L loc (LazyPat x (bindRetainedWildcard name p))
 bindRetainedWildcard name (L loc (SigPat x p s))
   = L loc (SigPat x (bindRetainedWildcard name p) s)
 bindRetainedWildcard _ pat = pat
