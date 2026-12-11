@@ -809,6 +809,7 @@ Options affecting code generation
     These options can be set on the command line or in an ``OPTIONS_GHC``
     pragma. The last scope setting wins. A module pragma can override the
     command-line setting for that module.
+    A scope change triggers recompilation.
 
     In logical scope, ``-ddump-totality`` reports checked logical definitions
     under their declared premises. It also reports whether GHC skipped the
@@ -821,7 +822,7 @@ Options affecting code generation
     these certificates for logical use.
 
     An explicit ``TOTAL`` pragma or a transitive assumption audit
-    (:ghc-flag:`-Wterminating-pragmas` or :ghc-flag:`-Wtrusted-pragmas`)
+    (:ghc-flag:`-Wterminating-pragmas` or ``-Wtrusted-pragmas``)
     still runs the whole-module binding analysis, including unrelated
     bindings. With ``-fwrite-totality``, GHC writes the verdicts for the
     explicit ``TOTAL`` targets in logical scope.
