@@ -2554,7 +2554,10 @@ This extension uses the unsaturated type families flag. Only the inferred
 binder can be generalised by this path. For example, type SynT op = S op
 retains the default U for the specified binder of S. An implicit inferred
 modifier at a synonym use defaults at the level of that use under the
-same flag. Tests: DatatypeKindMatchability and SynonymSpecifiedMatchability.
+same flag. If the synonym is partial, the expected kind can fix an
+inferred modifier in a remaining argument kind before defaulting. Tests:
+DatatypeKindMatchability, SynonymInferredMatchability and
+SynonymSpecifiedMatchability.
 
 Every constructor check solves its kinds with pushLevelAndSolveKindArrowsX,
 also for a constructor with a retained binder or a retained record field
@@ -7762,8 +7765,13 @@ tcInferTyApps_nosat index_level expected_kind mode0 orig_hs_ty fun orig_hs_args
         | isInvisibleForAllTyFlag flag
         , Just expected <- expected_kind
         , invisibleBndrCount (substTy subst fun_ki) > invisibleBndrCount expected
-        , expects_promoted_callback fun
-        -> instantiate kv flag inner_ki
+        -> do { use_expected <- case () of
+                  _ | expects_callback isPromotedDataCon fun -> pure True
+                    | expects_synonym_callback fun -> unsaturatedTypeFamiliesEnabled
+                    | otherwise -> pure False
+              ; if use_expected
+                then instantiate kv flag inner_ki
+                else return (fun, substTy subst fun_ki) }
 
       ([], _) -> return (fun, substTy subst fun_ki)
 
@@ -7913,7 +7921,9 @@ tcInferTyApps_nosat index_level expected_kind mode0 orig_hs_ty fun orig_hs_args
           , tyVarKind tv `tcEqType` matchabilityTy
           , Just (tc, _) <- tcSplitTyConApp_maybe fun
           , TypeSynonymFlavour <- tyConFlavour tc
-          , let domains = take supplied_args (visible_domains inner_ki)
+          , let visible = visible_domains inner_ki
+                domains | null all_args, expects_synonym_callback fun = visible
+                        | otherwise = take supplied_args visible
           , any (uses_index tv) domains
           = do { opted_in <- unsaturatedTypeFamiliesEnabled
                ; if opted_in || any (synonymCallbackIndex tv) domains
@@ -7965,7 +7975,7 @@ tcInferTyApps_nosat index_level expected_kind mode0 orig_hs_ty fun orig_hs_args
           , tyVarKind tv `tcEqType` matchabilityTy
           , Just (tc, _) <- tcSplitTyConApp_maybe fun
           , isPromotedDataCon tc
-          , let from_expected = supplied_args == 0 && expects_promoted_callback fun
+          , let from_expected = supplied_args == 0 && expects_callback isPromotedDataCon fun
                 visible = if from_expected
                           then length (visible_domains inner_ki)
                           else supplied_args
@@ -8012,7 +8022,7 @@ tcInferTyApps_nosat index_level expected_kind mode0 orig_hs_ty fun orig_hs_args
           , tyVarKind tv `tcEqType` matchabilityTy
           , Just (tc, _) <- tcSplitTyConApp_maybe fun
           , isPromotedDataCon tc
-          , let from_expected = null all_args && expects_promoted_callback fun
+          , let from_expected = null all_args && expects_callback isPromotedDataCon fun
                 visible = if from_expected then 1 else supplied_args
           , any (curried_callback_index tv) (take visible (visible_domains inner_ki))
           = case mode_synonym_metadata mode of
@@ -8186,14 +8196,22 @@ tcInferTyApps_nosat index_level expected_kind mode0 orig_hs_ty fun orig_hs_args
         | isPrimKindAnnotation field_kind sig -> check_prim_field level field field_kind
       _ -> tc_check_lhs_type mode arg field_kind
 
+    expects_synonym_callback ty
+      | Nothing <- mode_synonym_metadata mode = expects_callback synonym_indexed ty
+      | otherwise = False
+      where
+        synonym_indexed tc = case tyConFlavour tc of
+          TypeSynonymFlavour -> hasInferredMatchability tc
+          _ -> False
+
     -- See Note [Omitted matchability in higher-order arguments].
-    expects_promoted_callback ty
+    expects_callback accepts ty
       | TypeLevel <- mode_tyki mode
       , Nothing <- mode_holes mode
       , Just expected <- expected_kind
       , Just {} <- tcSplitFunTy_maybe (snd (tcSplitForAllInvisTyVars expected))
       , Just (tc, _) <- tcSplitTyConApp_maybe ty
-      = isPromotedDataCon tc
+      = accepts tc
       | otherwise = False
 
     check_arrows defaults (L _ (HsParTy _ arg)) expected =
