@@ -7680,6 +7680,7 @@ certifyClosedLocalSourceTable located@(L _ binding)
                    _ -> pure Nothing
                  let spec = (defaultCoreSpec (const True))
                        { ccs_check_kind_public = False, ccs_allow_top_apply = True
+                       , ccs_allow_tail_self = True
                        , ccs_helper = \callee -> sourceTableOccurrence env callee >>= sourceTableId_maybe }
                      compile rhs = compileCoreEquations spec fun (safeSimpleOptExpr (initSimpleOpts dflags) rhs)
                                    >>= checkNominalCoreShapeWithOpts False True False
@@ -7840,7 +7841,8 @@ readEmbMatches (fun, mono, body_tvs, evidence, raw_matches) = do
               let (target, inst_tys)
                     | raw_head == mono = (fun, if null ty_args then mkTyVarTys body_tvs else ty_args)
                     | otherwise        = (raw_head, ty_args)
-              guard (isExternalName (idName target) && isNothing (isDataConId_maybe target))
+              guard ((idName target == idName fun || isExternalName (idName target))
+                     && isNothing (isDataConId_maybe target))
               parsed_args <- traverse go_arg val_exprs
               pure (EmbCallRhs target inst_tys parsed_args)
 

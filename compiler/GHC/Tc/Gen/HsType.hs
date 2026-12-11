@@ -4952,16 +4952,22 @@ tcTermAppInType mode rn_ty exp_kind
           tcInferTyApps mode hs_fun_ty (mkTyConTy family) hs_args
         checked <- zonkTcTypeIfNeeded app
         fam_envs <- tcGetFamInstEnvs
+        limit <- reductionDepth <$> getDynFlags
         let arity = tyConArity family
-        case splitTyConApp_maybe checked of
-          Just (tc, args)
-            | tc == family, let (inputs, extra) = splitAt arity args
-            , lengthIs inputs arity
-            , Just (Reduction _ rhs) <- reduceTyFamApp_maybe fam_envs Nominal family inputs
-            , let result = mkAppTys rhs extra
-            , not (family `elementOfUniqSet` tyConsOfType result) ->
-                fmap (result,) <$> sourceTableDependencies family
-          _ -> pure Nothing
+            reduce depth ty
+              | not (intGtLimit depth limit)
+              , Just (tc, args) <- splitTyConApp_maybe ty, tc == family
+              , let (inputs, extra) = splitAt arity args
+              , lengthIs inputs arity
+              , Just (Reduction _ rhs) <- reduceTyFamApp_maybe fam_envs Nominal family inputs
+              = let result = mkAppTys rhs extra
+                in if family `elementOfUniqSet` tyConsOfType result
+                     then reduce (depth + 1) result
+                     else Just result
+              | otherwise = Nothing
+        case reduce 1 checked of
+          Just result -> fmap (result,) <$> sourceTableDependencies family
+          Nothing -> pure Nothing
       case mb_result of
         Just (result, dependencies) -> do
           recordSourceUses [(dependency, Nothing) | dependency <- dependencies]

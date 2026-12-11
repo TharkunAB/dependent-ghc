@@ -380,6 +380,7 @@ test('MethodLargeElimStuck',
      multimod_compile_fail, ['MethodLargeElimStuck', '-v0 -dcore-lint'])
 test('LargeElimColumnsStuck', normal, compile_fail, ['-dcore-lint'])
 test('LargeElimLocalsCaptured', normal, compile_fail, ['-dcore-lint'])
+test('LargeElimLocalsRecFail', normal, compile_fail, ['-dcore-lint -dstg-lint'])
 test('IndexedLargeElimGadtFail', normal, compile_fail, ['-dcore-lint'])
 test('IndexedLargeElimCatchAllStuck', normal, compile_fail, ['-dcore-lint'])
 test('IndexedLargeElimKindFail', normal, compile_fail, ['-dcore-lint'])
