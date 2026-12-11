@@ -70,6 +70,7 @@ import Data.Functor.Const (Const(..))
 import Data.Kind (Type)
 import Data.List (isInfixOf)
 import qualified Data.List
+import qualified Data.Map.Strict as Map
 import qualified Data.Maybe
 import Data.Proxy (Proxy(..))
 import Data.Type.Equality ((:~:) (Refl), (:~~:) (HRefl))
@@ -1398,6 +1399,10 @@ optionalFlag flag = case flag of
     Nothing -> False
     Just value -> value
 
+-- | Return the logical Boolean supplied by the caller.
+report :: Bool %L -> Maybe Bool
+report b = Just b
+
 -- | Take an ordinary argument before checking an explicit erased index.
 logicalIndexAfterFlag :: Bool -> forall (n %L :: Nat). Proxy n
 logicalIndexAfterFlag _ = Proxy
@@ -1421,6 +1426,10 @@ main = do
         (retainedOptional (Just True) :: Proxy ('Just 'True), erasedOptional @('Just 'True))
     observe "select a logical field from a computed optional flag"
         (selectedOptional True, selectedOptional False)
+    observe "pass Map.null as a logical argument without forcing the list element"
+        ( report (Map.null (Map.empty :: Map.Map Bool [Bool]))
+        , report (Map.null (Map.singleton False [error "unused element" :: Bool]))
+        )
     observe "check an erased logical index after an unused ordinary argument"
         (logicalIndexAfterFlag (error "unused flag") @('S 'Z) :: Proxy ('S 'Z))
     observe "select the second field of a promoted data family pair" secondFlag
