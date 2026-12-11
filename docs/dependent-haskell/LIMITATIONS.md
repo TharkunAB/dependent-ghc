@@ -374,11 +374,12 @@ decisions. Entry E3 there (syntactic unification) also has status Partial.
 - **Limit:** GHC rejects `foreach` in these positions:
   - a kind, for example `forall (a :: foreach (b :: Bool) -> Bool). Proxy a`
     (GHC-43582);
-  - most inferred binding types. A nonrecursive `h = f` can infer a retained
-    type when `f` is an imported function with a closed type, no outer
-    constraints, and a visible programmatic retained binder first. Inferred
-    type variables follow the usual visibility rules
-    (`NativeProposal378Quantifiers`);
+  - most inferred binding types. A nonrecursive binding can infer a retained
+    type from an imported function with a closed type and no outer
+    constraints. The RHS can supply visible programmatic retained operands
+    while another such binder remains. For a partial application, all free
+    names in the RHS must be imported. Inferred type variables follow the
+    usual visibility rules (`NativeProposal378Quantifiers`);
   - a higher-rank `forall` under a `foreach` binder in a quantified
     constraint;
   - a type family constraint on a `foreach` index if the family does not

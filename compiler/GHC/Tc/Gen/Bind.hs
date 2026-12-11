@@ -913,7 +913,7 @@ tcPolyInfer top_lvl rec_tc prag_fn tc_sig_fn bind_list
              <- pushLevelAndCaptureConstraints  $
                 tcMonoBinds rec_tc tc_sig_fn LetLclBndr bind_list
 
-       ; checkInferredRetainedTypes (const False) imported_retained_alias mono_infos
+       ; checkInferredRetainedTypes (const False) imported_retained_rhs mono_infos
        ; apply_mr <- checkMonomorphismRestriction mono_infos bind_list
 
        -- AbsBinds which are PatBinds can't be linear.
@@ -958,26 +958,35 @@ tcPolyInfer top_lvl rec_tc prag_fn tc_sig_fn bind_list
          -- poly_ids are guaranteed zonked by mkExport
   where
     -- See Note [Inference of retained types].
-    imported_retained_alias
+    imported_retained_rhs
       | NonRecursive <- rec_tc
-      , [L _ FunBind { fun_matches = MG { mg_alts = L _ [L _ Match
+      , [lbind@(L _ FunBind { fun_matches = MG { mg_alts = L _ [L _ Match
             { m_pats = L _ []
-            , m_grhss = GRHSs _ (L _ (GRHS _ [] rhs) :| []) (L _ EmptyLocalBinds{}) }] } }] <- bind_list
-      , HsVar _ loc <- unLoc (stripParensLHsExpr rhs)
-      , let target = unLocWithUserRdr loc
-      , Just target_module <- nameModule_maybe target
+            , m_grhss = GRHSs _ (L _ (GRHS _ [] rhs) :| []) (L _ EmptyLocalBinds{}) }] } })] <- bind_list
+      , Just (target, supplied) <- retained_rhs_head 0 rhs
       = do { env <- getGblEnv
-           ; if target_module == tcg_mod env
-             then pure False
-             else do { mb_id <- tcLookupIdMaybe target
+           ; let imported name = maybe False (/= tcg_mod env) (nameModule_maybe name)
+           ; if imported target && (supplied == 0 || nameSetAll imported (lHsBindFreeVars lbind))
+             then do { mb_id <- tcLookupIdMaybe target
                      ; pure $ case mb_id of
                          Just ident
                            | let ty = idType ident
                            , noFreeVarsOfType ty
-                           , (_, [], rho) <- tcSplitSigmaTy ty
-                           , DepFunTy DepFunVisible _ _ <- coreFullView rho -> True
-                         _ -> False } }
+                           , (_, [], rho) <- tcSplitSigmaTy ty -> has_retained_prefix supplied rho
+                         _ -> False }
+             else pure False }
       | otherwise = pure False
+
+    retained_rhs_head :: Int -> LHsExpr GhcRn -> Maybe (Name, Int)
+    retained_rhs_head n expr = case unLoc (stripParensLHsExpr expr) of
+      HsVar _ loc -> Just (unLocWithUserRdr loc, n)
+      HsApp _ fun _ -> retained_rhs_head (n + 1) fun
+      _ -> Nothing
+
+    has_retained_prefix n ty
+      | DepFunTy DepFunVisible _ body <- coreFullView ty
+      = n == 0 || has_retained_prefix (n - 1) body
+      | otherwise = False
 
     manyIfPat (L _ (PatBind{pat_lhs=(L _ (VarPat{}))}))
       = return ()
@@ -1573,9 +1582,11 @@ An unsigned binding can infer a retained type without assigning a metavariable.
 For example, alias = keep can copy the type of a retained function directly
 into an InferResult. The ordinary metavariable escape checks do not reject it.
 Allow a variable RHS that names an imported function with a closed,
-context-free retained telescope. The target's checked type supplies the
-retained binders. Infer the alias's type variables in the usual way and
-validate the inferred type before exporting it.
+context-free retained telescope. Its application can supply a prefix of
+visible programmatic retained operands if all free names are imported and
+such a binder remains. Application checking already verifies each operand.
+The target's checked type supplies the retained binders. Infer the type
+variables in the usual way and validate the inferred type before export.
 
 Check inferred binder types after tcMonoBinds, before ordinary inference.
 Zonk first to expose native syntax behind filled metavariables. Check NoGen
