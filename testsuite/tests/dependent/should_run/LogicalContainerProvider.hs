@@ -1,6 +1,6 @@
 {-# LANGUAGE AllowAmbiguousTypes, DataKinds, DependentTypes, GADTs, LogicalTypes #-}
 {-# LANGUAGE ScopedTypeVariables, TypeApplications #-}
-module LogicalContainerProvider (reportMap, reportSet, reportIntMap, reportIntSet, reportMaybe, observe, accepts) where
+module LogicalContainerProvider (reportMap, reportSet, reportIntMap, reportIntSet, reportMaybe, observe) where
 
 import qualified Data.IntMap.Strict as IntMap
 import qualified Data.IntSet as IntSet
@@ -53,6 +53,3 @@ reportMaybe :: Maybe Bool %L -> Bool
 reportMaybe value = case value of
   Just bit -> bit
   Nothing -> False
-
-accepts :: Bool %L -> Bool
-accepts b = not b
