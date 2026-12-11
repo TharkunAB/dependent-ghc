@@ -124,6 +124,47 @@ bad = Refl
 HASKELL
     expect_rejection '[GHC-83865]' -"$opt" -fno-code -c NoReduction.hs
 
+    cat > Exposed.hs <<'HASKELL'
+{-# LANGUAGE DependentTypes, Logical #-}
+module Exposed (box (..), boxed (..)) where
+
+box :: Bool -> Maybe Bool
+box b = Just b
+
+boxed :: Maybe Bool
+boxed = Just True
+HASKELL
+    "$ghc" "${flags[@]}" -"$opt" -c Exposed.hs
+    rm Exposed.hs
+    "$ghc" -B"$libdir" --show-iface Exposed.hi > Exposed.iface
+    # The source table is public. Its owner carries only a term certificate.
+    grep -Fq 'type family T:box' Exposed.iface
+    test "$(grep -Fc 'LogicalResult: declared premises' Exposed.iface)" -eq 2
+    if grep -Fq 'LogicalResult: certified' Exposed.iface; then
+        cat Exposed.iface
+        exit 1
+    fi
+
+    cat > Erased.hs <<'HASKELL'
+{-# LANGUAGE DataKinds, DependentTypes, LogicalTypes, TypeApplications #-}
+module Erased where
+
+import Data.Proxy (Proxy(..))
+import Exposed (box (..), boxed (..))
+
+checked :: forall (b %L :: Maybe Bool). Proxy b
+checked = Proxy
+
+fromFunction :: forall (b %L :: Bool). Proxy (box b)
+fromFunction = checked @(box b)
+
+fromCaf :: Proxy boxed
+fromCaf = checked @boxed
+HASKELL
+    expect_rejection '[GHC-43987]' -"$opt" -fno-code -c Erased.hs
+    grep -Fq 'checked @(box b)' error.txt
+    grep -Fq 'checked @boxed' error.txt
+
     write_provider > Provider.hs
     "$ghc" "${flags[@]}" -"$opt" -fno-code -fwrite-interface -c Provider.hs
     rm Provider.hs
