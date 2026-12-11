@@ -8368,12 +8368,14 @@ checkedSourceMatches :: Bool -> HsBind GhcTc -> Maybe SourceMatches
 checkedSourceMatches nested binding = do
     (fun, mono, body_tvs, MG { mg_ext = MatchGroupTc { mg_origin = FromSource }, mg_alts = L _ matches }, evidence) <-
       case binding of
-        XHsBindsLR (AbsBinds { abs_tvs = [], abs_ev_vars = [], abs_ev_binds = evs
+        XHsBindsLR (AbsBinds { abs_tvs = outer_tvs, abs_ev_vars = [], abs_ev_binds = evs
                              , abs_exports = [ABE { abe_poly = fun, abe_mono = mono, abe_wrap = WpHole }]
-                             , abs_binds = body_binds, abs_sig = has_sig }) -> do
-          (bound, body_tvs, wrap_evs, matches) <- listToMaybe
-            [ fb | L _ b <- body_binds, Just fb@(f, _, _, _) <- [innerBind b], f == mono ]
-          (fun, mono, body_tvs, matches, evs ++ wrap_evs) <$ guard (bound == mono && (null body_tvs || has_sig))
+                             , abs_binds = body_binds, abs_sig = has_sig })
+          | nested || null outer_tvs -> do
+              (bound, body_tvs, wrap_evs, matches) <- listToMaybe
+                [ fb | L _ b <- body_binds, Just fb@(f, _, _, _) <- [innerBind b], f == mono ]
+              let tvs = outer_tvs ++ body_tvs
+              (fun, mono, tvs, matches, evs ++ wrap_evs) <$ guard (bound == mono && (null tvs || has_sig))
         _ -> do
           (f, [], wrap_evs, ms) <- funBind binding
           pure (f, f, [], ms, wrap_evs)
@@ -9383,10 +9385,11 @@ isSimpleNominalTable owner table
 {- Note [Type-valued instance methods]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 A method that returns Type needs the checked source clauses. Desugaring
-replaces a Type expression with an error term. For a monomorphic instance
-without a context, 'certifyLocalInstanceMethods' reads the checked binding
-of the verified dictionary field. The checked method has an extra AbsBinds
-between the instance method binder and the user's clauses.
+replaces a Type expression with an error term. For an instance without a
+context, 'certifyLocalInstanceMethods' reads the checked binding of the
+verified dictionary field. The outer AbsBinds supplies the instance type
+variables. The inner binding supplies the user's clauses and any method
+variables. The table keeps these variables in the method's binder order.
 
 As for term-valued methods, a private external Id owns the table and the
 DFun links the selector to that Id. A use checks dictionary selection before
@@ -9469,8 +9472,8 @@ certifyLocalInstanceMethods env0 checked_binds pairs
                               _ -> pure Nothing
                             case mb_cct of
                               Nothing
-                                | dep_types, null dfun_tvs, null dfun_theta ->
-                                    certify_emb fam_envs strict env dfun cls sel pred_args meth_id
+                                | dep_types, null dfun_theta ->
+                                    certify_emb fam_envs strict env dfun cls sel dfun_tvs pred_args meth_id
                                 | otherwise -> pure Nothing
                               Just cct -> do
                                 (target_id, mb_bind) <- if isExternalName (idName meth_id) && null dfun_theta
@@ -9522,11 +9525,11 @@ certifyLocalInstanceMethods env0 checked_binds pairs
       , InstMethId{} <- [idDetails owner]
       , Just (fun, mono, tvs, evs, matches) <- [checkedSourceMatches True b] ]
 
-    certify_emb fam_envs strict env dfun cls sel pred_args meth_id =
+    certify_emb fam_envs strict env dfun cls sel dfun_tvs pred_args meth_id =
       case lookupNameEnv checked_methods (idName meth_id) of
         Nothing -> pure Nothing
         Just (mono, tvs, evs, matches) -> do
-          (target, bind) <- methodTableOwner dfun cls sel meth_id [] [] pred_args
+          (target, bind) <- methodTableOwner dfun cls sel meth_id dfun_tvs [] pred_args
           case readEmbMatches (target, mono, tvs, evs, matches) of
             Just emb -> do
               checked <- certifyEmbSpec fam_envs strict False env (const (pure Nothing)) [] emb

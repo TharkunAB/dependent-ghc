@@ -658,6 +658,9 @@ test('RetainedLargeElimO2',
      [only_ways(['normal']), extra_files(['RetainedLargeElimLib.hs', 'RetainedLargeElim.hs'])],
      multimod_compile, ['RetainedLargeElim', '-v0 -O2 -dcore-lint'])
 test('MethodLargeElim', normal, compile, ['-dcore-lint'])
+test('MethodLargeElimPoly',
+     [extra_files(['MethodLargeElimPolyLib.hs'])],
+     multimod_compile, ['MethodLargeElimPoly', '-v0 -dcore-lint -dstg-lint'])
 test('MethodLargeElimImport',
      extra_files(['MethodLargeElimLib.hs']),
      multimod_compile, ['MethodLargeElimImport', '-v0 -O1 -dcore-lint'])
