@@ -64,7 +64,7 @@ module GHC.Core.Type (
         mkPiTy, mkPiTys, DepFunTyFlag(..), mkDepFunTy, mkDepFunTyWithVis, isBoolIndexId,
         mkPiTysM, mkPiTysU,
         isNativeIndexId, isNativeIndexType, isNativeClosedIndexType, nativeIndexDataConTyArgs,
-        isNativeIntFieldType,
+        nativeMachineFieldRep_maybe,
         isNativeIndexGenericTyCon,
         isNativeIndexTyConUncached, isNativeClosedIndexTyConUncached,
         isNativeIndexGenericTyConUncached,
@@ -2574,17 +2574,19 @@ isNativeClosedIndexType ty = case coreFullView ty of
     | Just r <- tyConNativeClosedIndex_maybe tc -> r
   _ -> nativeIndexTypeWith True False ty
 
--- | Recognize a boxed machine integer field, including a nullary newtype
--- with the same representation. This does not admit a logical domain.
-isNativeIntFieldType :: Type -> Bool
-isNativeIntFieldType = go []
+-- | Return the primitive representation of a boxed Int or Word field.
+-- Follow nullary newtypes with the same representation.
+nativeMachineFieldRep_maybe :: Type -> Maybe Type
+nativeMachineFieldRep_maybe = go []
   where
-    go seen ty
-      | TyConApp tc [] <- coreFullView ty
-      = tc `hasKey` intTyConKey
-        || (isNewTyCon tc && isVanillaAlgTyCon tc && not (isAssumedTrustedTyCon tc)
-            && tc `notElem` seen && go (tc : seen) (newTyConInstRhs tc []))
-      | otherwise = False
+    go seen ty = case coreFullView ty of
+      TyConApp tc []
+        | tc `hasKey` intTyConKey -> Just intPrimTy
+        | tc `hasKey` wordTyConKey -> Just wordPrimTy
+        | isNewTyCon tc, isVanillaAlgTyCon tc, not (isAssumedTrustedTyCon tc)
+        , tc `notElem` seen
+        -> go (tc : seen) (newTyConInstRhs tc [])
+      _ -> Nothing
 
 -- | Test whether an algebraic 'TyCon' applied to its own universal type
 -- variables has a supported index schema.
@@ -2671,7 +2673,7 @@ nativeIndexTypeWith use_cache structural_fields root_ty =
   where
     go :: Bool -> [(TyCon, [Type])] -> UniqSet TyCon -> Type -> (Bool, UniqSet TyCon)
     go is_root param_path !seen ty
-      | not structural_fields, not is_root, isNativeIntFieldType ty
+      | not structural_fields, not is_root, isJust (nativeMachineFieldRep_maybe ty)
       = (True, seen)
       | TyConApp tc [] <- coreFullView ty
       , not is_root
@@ -2790,7 +2792,7 @@ nativeIndexTypeWith use_cache structural_fields root_ty =
       , orig_args `equalLength` rep_args
       , let fields = zip (instantiate orig_args) (instantiate rep_args)
       , isNothing (dataConWrapId_maybe con)
-        || (not structural_fields && any (uncurry unpacked_int) fields)
+        || (not structural_fields && any (uncurry unpacked_machine_field) fields)
       , all (uncurry same_field) fields
       = Just (if null orig_args then [] else zipWith field_origin orig_args (instantiate orig_args))
       | otherwise = Nothing
@@ -2808,14 +2810,16 @@ nativeIndexTypeWith use_cache structural_fields root_ty =
     same_field source@(Scaled orig_mult orig) worker@(Scaled rep_mult rep)
       | closed_mult orig_mult, closed_mult rep_mult
       = orig `eqType` rep
-        || (not structural_fields && unpacked_int source worker)
+        || (not structural_fields && unpacked_machine_field source worker)
       | otherwise = False
 
     -- The closed walk admits a boxed machine integer when its worker field
     -- stores exactly the primitive representation. The structural walk
     -- keeps its policy for constructor branch evidence.
-    unpacked_int (Scaled source_mult source) (Scaled worker_mult worker) =
-      isNativeIntFieldType source && worker `eqType` intPrimTy && source_mult `eqType` worker_mult
+    unpacked_machine_field (Scaled source_mult source) (Scaled worker_mult worker)
+      | Just prim <- nativeMachineFieldRep_maybe source
+      = worker `eqType` prim && source_mult `eqType` worker_mult
+      | otherwise = False
 
     closed_mult ty = case coreFullView ty of
       OneTy -> True
