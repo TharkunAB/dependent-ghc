@@ -2919,10 +2919,9 @@ checkRetainedRows (mb_motive_alias, capture_aliases) allow_linear allow_empty is
        ; strict <- xoptM LangExt.Strict
        ; grouped_written <-
            if allow_linear && any (not . isManyTy . scaledMult) (drop 1 arg_tys)
-           then do { -- Linear operands need one shared constructor branch,
-                     -- which a row with nested patterns does not have.
-                     -- See Note [Nested retained constructor patterns].
-                     when (any (has_nested . fst) written_rows) argument_error
+           then do { -- See Note [Nested retained constructor patterns].
+                     let one_row = isSingleton written_rows && null synthesized
+                   ; when (not one_row && any (has_nested . fst) written_rows) argument_error
                    ; group_linear_rows written_rows }
            else pure [(r, m, Nothing) | (r, m) <- written_rows]
        ; let all_rows = grouped_written ++ [(r, m, Just ([], [], [])) | (r, m) <- synthesized]
@@ -3504,9 +3503,12 @@ The matrix checker types such a row in place:
     constructor pattern. The branch bindings go on the pattern of the last
     proof, because all proofs are in scope only there.
 
-Linear operands after the retained column need one shared constructor
-branch ('group_linear_rows'). A row with nested patterns has no such branch,
-so the checker rejects nested patterns together with linear operands.
+With one row and no synthesized alternatives, the checker keeps the nested
+patterns in that row. The ordinary usage check verifies the later linear
+operands. Several rows with later linear operands can need one shared
+constructor branch ('group_linear_rows'). The grouping supports only flat
+retained constructor patterns, so the checker rejects nested patterns in
+this case.
 
 The pattern-match checker then sees the rows as the program writes them, and
 decides their coverage. See Note [Refuting absurd foreach branches via GADT

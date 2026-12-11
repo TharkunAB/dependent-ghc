@@ -1,6 +1,7 @@
 {-# LANGUAGE DataKinds #-}
 {-# LANGUAGE DependentTypes #-}
 {-# LANGUAGE GADTs #-}
+{-# LANGUAGE LinearTypes #-}
 {-# LANGUAGE TypeOperators #-}
 module NestedConRetainedArg where
 
@@ -58,3 +59,10 @@ nestedOrdinaryGadt ::
   foreach (x :: Int) ->
   Inspect (MkBoxG (Just (Just (Just x))))
 nestedOrdinaryGadt x = Reveal (MkBoxG (Just (Just (Just x)))) Refl
+
+data One = OneValue
+data Outer = WrapOne One
+
+-- The one row refines the equality proof and consumes it once.
+nestedBeforeLinear :: foreach (index :: Outer) -> (index :~: WrapOne OneValue) %1 -> Int
+nestedBeforeLinear (WrapOne OneValue) Refl = 7

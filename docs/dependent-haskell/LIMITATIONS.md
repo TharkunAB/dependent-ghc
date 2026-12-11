@@ -436,8 +436,10 @@ decisions. Entry E3 there (syntactic unification) also has status Partial.
     single-equation prefix. A result that needs a wrapper after the patterns
     is rejected
     (`RetainedResultWrapper`; not currently reproduced).
-  - Nested patterns on a retained field together with a later linear
-    argument are rejected (test `NativeNestedRetainedLinearFail`).
+  - A single row can use a nested retained pattern before a linear
+    argument (`NestedConRetainedArg`). With multiple rows, including
+    synthesized alternatives, this combination is rejected
+    (`NativeNestedRetainedLinearFail`).
   - A type-level `case` rejects nested patterns on constructors whose
     retained fields require post-field equality telescopes or are
     unpromotable (such as strict retained constructors).
