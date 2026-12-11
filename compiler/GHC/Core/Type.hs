@@ -253,7 +253,7 @@ import GHC.Types.Basic
 -- Many things are reexported, but not the representation!
 
 import GHC.Core.TyCo.Rep
-import GHC.Core.TyCo.Make
+import GHC.Core.TyCo.Make hiding (mkCastTy)
 import GHC.Core.TyCo.Subst
 import GHC.Core.TyCo.FVs
 import {-# SOURCE #-} GHC.Core.TyCo.Compare ( eqType, eqTypes )
@@ -2891,14 +2891,16 @@ nativeIndexDataConTyArgs domain con
   | otherwise = Nothing
 
 -- | Check whether a datatype parameter kind is allowed on a dependent record.
--- Accepts 'Type' and lifted non-arrow data kinds (such as @Nat@), while
--- rejecting unlifted, representation-polymorphic, constraint, and arrow kinds.
+-- Accepts 'Type', lifted data kinds (such as @Nat@), and the ordinary
+-- unary constructor kind @Type -> Type@.
 isValidRetainedRecordParamKind :: Kind -> Bool
 isValidRetainedRecordParamKind k0
   | k `eqType` liftedTypeKind = True
   | isTypeLikeKind k          = False
   | isConstraintLikeKind k    = False
-  | isFunTy k                 = False
+  | FunTy flag ma mult domain range <- k
+  = flag == FTF_T_T && ma `eqType` matchableDataConTy && isManyTy mult
+    && domain `eqType` liftedTypeKind && range `eqType` liftedTypeKind
   | Just (tc, _) <- splitTyConApp_maybe k
   = not (isTypeFamilyTyCon tc) && tcIsLiftedTypeKind (typeKind k)
   | otherwise = False

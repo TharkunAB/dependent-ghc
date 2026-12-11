@@ -7,6 +7,7 @@ NativeGadtRetainedSumDeclRejects.hs:16:46: error: [GHC-83605]
 NativeGadtRetainedSumDeclRejects.hs:20:3: error: [GHC-83605]
     • A retained constructor requires an ordinary data declaration (not a newtype) with a lifted result kind.
       Its erased quantifiers must name the datatype parameters first, in datatype order.
-      A record field that a later field type mentions requires datatype parameters of kind Type and no result refinement.
+      A dependent record parameter kind must be Type, a lifted data kind, or Type -> Type.
+      A dependent record cannot refine its result.
     • In the definition of data constructor ‘UnmatchedErased’
       In the data type declaration for ‘UnmatchedErased’

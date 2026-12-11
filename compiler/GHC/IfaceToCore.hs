@@ -1443,7 +1443,7 @@ tcIfaceDataCons tycon_name tycon parent if_cons
                 ; when (not (null arg_binders) && not (null lbl_names)) $
                     do { checkAcyclicIfaceTypes (ppr dc_name)
                            (map varType univ_tvs ++ map scaledThing arg_tys)
-                       ; let valid = all (\tv -> varType tv `eqType` liftedTypeKind) univ_tvs
+                       ; let valid = all (isValidRetainedRecordParamKind . varType) univ_tvs
                                   && validRetainedRecordFields retained_binders arg_tys
                        ; unless valid $
                            failIfM (text "Invalid retained record fields in interface:" <+> ppr dc_name) }
