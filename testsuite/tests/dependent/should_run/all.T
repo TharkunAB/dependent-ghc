@@ -941,6 +941,11 @@ test('DependentImpredicativeHigherRankRunO1',
       extra_files(['DependentImpredicativeHigherRankRun.hs']),
       use_specs({'stdout': 'DependentImpredicativeHigherRankRun.stdout'})],
      multimod_compile_and_run, ['DependentImpredicativeHigherRankRun', '-O1 -dcore-lint -dstg-lint'])
+test('NativeExistentialCallCase',
+     [only_ways(['normal']),
+      extra_files(['NativeExistentialCallCase.sh', 'NativeExistentialCallCase.hs',
+                   'NativeExistentialCallCaseProv.hs', 'NativeExistentialCallCaseReject.hs'])],
+     run_command, ['bash NativeExistentialCallCase.sh "{compiler}" "{libdir}"'])
 test('NativeLetIndexedCaseRun',
      normal,
      compile_and_run, ['-O0 -dcore-lint -dstg-lint'])
