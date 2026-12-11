@@ -196,6 +196,10 @@ data DsMessage
   -- A top-level binding with a TOTAL pragma could not be verified as total.
   | DsTotalPragmaFailed !Name !SDoc
 
+  -- A proof that funext uses could not be verified.
+  -- See Note [Function extensionality] in GHC.Tc.Gen.App.
+  | DsFunExtProofFailed !SDoc
+
   deriving Generic
 
 -- | Subject reported by 'DsAssumedTrusted'.

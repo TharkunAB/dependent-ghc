@@ -34,7 +34,7 @@ import GHC.Tc.Errors.Types
 import GHC.Tc.Gen.Sig
 import GHC.Tc.Utils.Concrete ( hasFixedRuntimeRep_syntactic )
 import GHC.Tc.Utils.Monad
-import GHC.Tc.Types.LclEnv ( getLclEnvDotLetRhss )
+import GHC.Tc.Types.LclEnv ( TcLclCtxt(tcl_funext_host), getLclEnvDotLetRhss )
 import GHC.Tc.Types.Origin
 import GHC.Tc.Types.ErrCtxt( ReportRedundantConstraints(..) )
 import GHC.Tc.Utils.Env
@@ -673,7 +673,8 @@ tcPolyCheck prag_fn
 
        ; mult <- newMultiplicityVar
        ; (wrap_gen, (wrap_res, matches'))
-             <- tcSkolemiseCompleteSig sig $ \invis_pat_tys rho_ty ->
+             <- withFunExtHost name $
+                tcSkolemiseCompleteSig sig $ \invis_pat_tys rho_ty ->
 
                 let mono_id = mkLocalId mono_name (idMult poly_id) rho_ty in
                 tcExtendBinderStack [TcIdBndr mono_id NotTopLevel] $
@@ -718,6 +719,21 @@ tcPolyCheck prag_fn
 
 tcPolyCheck _prag_fn sig bind
   = pprPanic "tcPolyCheck" (ppr sig $$ ppr bind)
+
+-- | Use the original name before tcPolyCheck creates the local binding.
+withFunExtHost :: Name -> TcM a -> TcM a
+withFunExtHost name thing_inside
+  | not (isExternalName name) = thing_inside
+  | otherwise = do
+      logical <- xoptM LangExt.Logical
+      if logical
+        then do
+          env <- getGblEnv
+          programmatic <- readTcRef (tcg_programmatic env)
+          let host | name `elemNameSet` programmatic = Nothing
+                   | otherwise = Just name
+          updLclCtxt (\ctxt -> ctxt { tcl_funext_host = host }) thing_inside
+        else thing_inside
 
 funBindTicks :: SrcSpan -> TcId -> Module -> [LSig GhcRn]
              -> TcM [CoreTickish]
@@ -2126,6 +2142,7 @@ isClosedBndrGroup type_env binds
           ATyVar {}  -> False  -- In-scope type variables are not closed!
           ATcTypeLet{} -> False
           ATcCaseLet{} -> False
+          AFunExtWitness{} -> False
           ATcId { tct_info = info}
             -> case info of
                    LetBound closed -> closed

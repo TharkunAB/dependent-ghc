@@ -159,6 +159,7 @@ data TcLclCtxt
         tcl_tclvl       :: TcLevel,
         tcl_term_depth  :: !TermScopeDepth,
         tcl_id_depths   :: !(VarEnv TermScopeDepth),
+        tcl_funext_host :: !(Maybe Name), -- Signed logical source declaration.
         tcl_lexical_givens :: LexicalGivens, -- Evidence parameters and written premises.
                                             -- See Note [Lexical Givens]
                                             -- in GHC.Tc.Utils.Monad.

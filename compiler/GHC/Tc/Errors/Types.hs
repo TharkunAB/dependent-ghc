@@ -9,6 +9,7 @@ module GHC.Tc.Errors.Types (
   , ErasedLogicalProblem(..)
   , DeclarationModeProblem(..)
   , ReflectEqProblem(..)
+  , FunExtProblem(..)
   , RetainedRecordClause(..)
   , ExistsPackProblem(..)
   , ClassMethodHeaderErrReason(..)
@@ -4828,6 +4829,10 @@ data TcRnMessage where
   -- | A use of the checked source reflection entry is outside its fragment.
   TcRnReflectEq :: ReflectEqProblem -> TcRnMessage
 
+  -- | A use of function extensionality is outside its fragment.
+  -- See Note [Function extensionality] in GHC.Tc.Gen.App.
+  TcRnFunExt :: FunExtProblem -> TcRnMessage
+
   -- | A type lambda appears with DependentTypes disabled.
   TcRnTypeLambdaDisabled :: TcRnMessage
 
@@ -5673,6 +5678,23 @@ data ReflectEqProblem
   | ReflectEqWitness
   | ReflectEqEndpoints !Type !Type
   | ReflectEqSoundness !LogicalSoundnessFailure
+
+-- | The premise that prevented a checked use of function extensionality.
+-- See Note [Function extensionality] in GHC.Tc.Gen.App.
+data FunExtProblem
+  = FunExtExtension
+  | FunExtLogicalDeclaration
+  | FunExtStaging
+  | FunExtSaturation
+  | FunExtDeferredErrors
+  | FunExtInteractive
+  | FunExtScope
+  | FunExtProjection
+  | FunExtWitness
+  | FunExtTcPlugin
+  | FunExtKind !Kind
+  | FunExtEndpoint !Type
+  | FunExtSoundness !LogicalSoundnessFailure
 
 data RetainedQuantificationError
   = RetainedBinderCount

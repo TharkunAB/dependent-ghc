@@ -2440,7 +2440,7 @@ instance Diagnostic TcRnMessage where
       LogicalArrowSoundness failure ->
         pprLogicalSoundnessFailure failure
       LogicalArrowKindShape ->
-        text "A logical arrow kind requires a closed structural argument kind, a closed structural result kind or Type, multiplicity Many and unmatchable matching."
+        text "A logical arrow kind requires closed structural argument and result kinds, multiplicity Many and unmatchable matching."
       LogicalArrowKindArgument arg ->
         hang (text "At a logical arrow kind, the argument must be a finite constructor index or a logical variable:")
           2 (ppr arg)
@@ -2460,6 +2460,22 @@ instance Diagnostic TcRnMessage where
           vcat [ppr lhs, ppr rhs]
       ReflectEqSoundness failure ->
         pprLogicalSoundnessFailure failure
+    TcRnFunExt problem -> mkSimpleDecorated $ case problem of
+      FunExtExtension -> text "funext requires LogicalTypes."
+      FunExtLogicalDeclaration -> text "funext requires a signed logical declaration."
+      FunExtStaging -> text "funext requires the ordinary compilation stage."
+      FunExtSaturation -> text "Use funext @f @g proof (\\w -> body)."
+      FunExtDeferredErrors -> text "funext requires immediate type errors, unbound variable errors, and typed hole errors."
+      FunExtInteractive -> text "funext is not available at the GHCi prompt. Use it in a module."
+      FunExtScope -> text "Bind the funext witness with a lambda of the form (\\w -> body)."
+      FunExtProjection -> text "Use funextAt with an in-scope funext witness and one logical index."
+      FunExtWitness -> text "Use a scoped funext witness only as the first argument of funextAt."
+      FunExtTcPlugin -> text "The logical premises of funext require checking without typechecker plugins."
+      FunExtKind kind ->
+        hang (text "funext requires a logical arrow kind k1 %L -> k2 with closed structural index types:") 2 (ppr kind)
+      FunExtEndpoint endpoint ->
+        hang (text "GHC could not verify a logical result for this funext endpoint:") 2 (ppr endpoint)
+      FunExtSoundness failure -> pprLogicalSoundnessFailure failure
 
   diagnosticReason :: TcRnMessage -> DiagnosticReason
   diagnosticReason = \case
@@ -3227,6 +3243,8 @@ instance Diagnostic TcRnMessage where
     TcRnLogicalArrowRestriction{}
       -> ErrorWithoutFlag
     TcRnReflectEq{}
+      -> ErrorWithoutFlag
+    TcRnFunExt{}
       -> ErrorWithoutFlag
 
   diagnosticHints = \case
@@ -4096,6 +4114,10 @@ instance Diagnostic TcRnMessage where
     TcRnReflectEq ReflectEqExtension
       -> [suggestExtension LangExt.LogicalTypes]
     TcRnReflectEq{}
+      -> noHints
+    TcRnFunExt FunExtExtension
+      -> [suggestExtension LangExt.LogicalTypes]
+    TcRnFunExt{}
       -> noHints
 
   diagnosticCode = constructorCode @GHC

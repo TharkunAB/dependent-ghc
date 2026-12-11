@@ -4603,7 +4603,7 @@ tcLogicalArrowKind arg res mult ma = do
     (,,,) <$> zonkTcType arg <*> zonkTcType res <*> zonkTcType mult <*> zonkTcType ma
   tcCheckLogicalDomainType (TcRnLogicalArrowRestriction . LogicalArrowSoundness) arg'
   unless (isNativeClosedIndexType arg'
-          && (isNativeClosedIndexType res' || tcIsLiftedTypeKind res')
+          && isNativeClosedIndexType res'
           && mult' `tcEqType` manyDataConTy && ma' `tcEqType` unmatchableDataConTy) $
     failWithTc (TcRnLogicalArrowRestriction LogicalArrowKindShape)
   return (FunTy FTF_Logical unmatchableDataConTy manyDataConTy arg' res')
@@ -4611,10 +4611,11 @@ tcLogicalArrowKind arg res mult ma = do
 {- Note [Logical arrow kinds]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 A logical arrow kind k1 %L -> k2 is the kind of a type-level function that
-is applied only to logical indices. The domain k1 is a closed index type.
-The result k2 is a closed index type or Type. The arrow is unmatchable and
-has multiplicity Many. Core represents the kind as FunTy FTF_Logical, the
-same arrow as a term-level logical function type.
+is applied only to logical indices. The domain k1 and the result k2 are
+closed index types. The arrow is unmatchable and has multiplicity Many.
+The result cannot be Type, because the soundness argument for function
+extensionality covers only closed index results. Core represents the kind
+as FunTy FTF_Logical, the same arrow as a term-level logical function type.
 
 Every application of a type of such a kind must take a logical index: a
 finite constructor tree, a logical variable, or a certified logical value.
@@ -4630,7 +4631,13 @@ gets a logical binder n. Its lowered family gets a logical anonymous
 TyCon binder (AnonTCBWith FTF_Logical). Thus the kind of the family keeps
 the logical arrow, also in an interface. The pattern variable of the
 family equation is a logical type variable, so the equation obeys the
-rule above.
+rule above. 'splitTyConKind' keeps the flag when it splits the standalone
+kind signature of PlusZ into TyCon binders. Thus the result kind of PlusZ,
+against which GHC checks the lambda, is also the logical arrow.
+
+GHC.TerminationMode.funext uses these arrow kinds to check the endpoints of
+a pointwise proof. A projection applies the proof only at a checked
+logical index. See Note [Function extensionality] in GHC.Tc.Gen.App.
 -}
 
 -- | A closed lifted enumeration supported by ordinary source logical arrows.
@@ -13963,10 +13970,13 @@ splitTyConKind skol_info in_scope avoid_occs kind
                     Nothing -> (reverse acc, substTy subst kind)
 
                     Just (ma, Anon arg af, kind')
-                      -> assert (af == FTF_T_T) $
+                      -> assert (af == FTF_T_T || af == FTF_Logical) $
                          go occs' uniqs' subst' ((substTy subst ma, tcb) : acc) kind'
                       where
-                        tcb    = Bndr tv AnonTCB
+                        -- A logical arrow keeps its flag.
+                        -- See Note [Logical arrow kinds].
+                        tcb | af == FTF_Logical = mkLogicalAnonTyConBinder tv
+                            | otherwise         = Bndr tv AnonTCB
                         arg'   = substTy subst (scaledThing arg)
                         name   = mkInternalName uniq occ loc
                         tv     = mkTcTyVar name arg' details

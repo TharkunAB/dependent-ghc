@@ -2047,7 +2047,8 @@ isPartialTypeFunction tc args
       | ForAllTy ma (Bndr tv _) result <- coreFullView kind
       , isTyVar tv, ma `eqType` unmatchableDataConTy =
           unmatchable (n - 1) result
-      | FunTy{ft_af = FTF_T_T, ft_ma = ma, ft_mult = mult, ft_res = result} <- coreFullView kind
+      | FunTy{ft_af = af, ft_ma = ma, ft_mult = mult, ft_res = result} <- coreFullView kind
+      , af == FTF_T_T || af == FTF_Logical
       , isManyTy mult, ma `eqType` unmatchableDataConTy =
           unmatchable (n - 1) result
       | otherwise = False
@@ -2066,7 +2067,9 @@ Check each missing binder in the instantiated kind, including its
 matchability. A partial family can retain an invisible type binder
 when its receiver already expects the entire polymorphic kind. It can
 also retain a required type binder, as in a family with kind
-forall k -> @U k %U -> Type. These binders quantify types.
+forall k -> @U k %U -> Type. These binders quantify types. A missing
+binder can also be a logical arrow k1 %L -> k2, which is unmatchable
+(see Note [Logical arrow kinds] in GHC.Tc.Gen.HsType).
 Equality of applications at U gives no inverse for the
 arguments. In particular, failure to split two partial applications
 does not establish their apartness. The source validity check controls

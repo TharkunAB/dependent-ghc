@@ -373,6 +373,7 @@ initTcGblEnv hsc_env hsc_src keep_rn_syntax mod loc =
      ; total_var            <- newIORef emptyNameSet
      ; partial_var          <- newIORef emptyNameSet
      ; programmatic_var     <- newIORef emptyNameSet
+     ; funext_var           <- newIORef []
      ; coinductive_var      <- newIORef emptyNameEnv
      ; coinductive_chk_var  <- newIORef emptyNameSet
      ; trusted_var          <- newIORef emptyNameSet
@@ -458,6 +459,7 @@ initTcGblEnv hsc_env hsc_src keep_rn_syntax mod loc =
           , tcg_total               = total_var
           , tcg_partial             = partial_var
           , tcg_programmatic        = programmatic_var
+          , tcg_funext_proofs       = funext_var
           , tcg_coinductive         = coinductive_var
           , tcg_coinductive_checked = coinductive_chk_var
           , tcg_module_trusted      = Nothing
@@ -540,7 +542,8 @@ initTcWithGbl hsc_env gbl_env loc do_this
                 tcl_motive_scrutinees = emptyVarSet,
                 tcl_tclvl      = topTcLevel,
                 tcl_term_depth = topTermScopeDepth,
-                tcl_id_depths  = emptyVarEnv
+                tcl_id_depths  = emptyVarEnv,
+                tcl_funext_host = Nothing
                 },
                 tcl_usage      = usage_var,
                 tcl_lie        = lie_var,

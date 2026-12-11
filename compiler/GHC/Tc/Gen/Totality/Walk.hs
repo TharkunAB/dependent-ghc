@@ -16,6 +16,7 @@ module GHC.Tc.Gen.Totality.Walk
   , pendingBoot
   , provOut
   , analyseUnit
+  , isLocalNode
   , walkNode
   , walkNodeWithUsage
   ) where
@@ -334,7 +335,16 @@ provOut :: TotalityProvenance -> WalkOut
 provOut CoreTotalityProv = mempty
 provOut p                = mempty { wo_prov = p }
 
--- | Classify the members of one unit. See Note [Totality of desugared Core].
+-- | Does the walker give this local binding a node of its own?
+-- See Note [Totality of desugared Core].
+isLocalNode :: Id -> CoreExpr -> Bool
+isLocalNode b rhs =
+  isJoinId b || any isId bndrs || any (isAnySizeKind . tyVarKind) (filter isTyVar bndrs)
+  where (_, bndrs, _) = splitNodeParams rhs
+
+-- | Classify the members of one unit, and the local nodes of the funext
+-- proofs in them. See Note [Totality of desugared Core] and
+-- Note [Function extensionality] in GHC.Tc.Gen.App.
 analyseUnit
   :: ClassifyCtx
   -> NameEnv TotalityStatus
@@ -359,6 +369,12 @@ analyseUnit ctx status_env dfun_summaries size_summaries members =
                    , not (tbName tb `elemNameSet` cc_declared_partial ctx) ->
                        TotalAssuming (trustedAssumptions [tbName tb])
                    | otherwise -> UnknownTotality UnsupportedBinding
+  ] ++
+  [ (idName v, status)
+  | (d, _) <- walked
+  , let v = nd_var d
+  , idName v `elemNameSet` cc_funext_proofs ctx
+  , Just status <- [lookupVarEnv node_status v]
   ]
   where
     -- The pairs of all members, once each: the members of a pattern
@@ -1406,9 +1422,7 @@ walkNodeWithUsage ctx status_env dfun_summaries size_summaries top_shapes mb_usa
     sizeGivensOfIdsLocal ids =
       [ ord | v <- ids, Just ord <- [splitSizeOrdPred_maybe (idType v)] ]
 
-    isNodeRhs b rhs = isJoinId b || ownArity b rhs > 0 || not (null (ownSizePositions rhs))
-    ownArity _ rhs = let (_, bndrs, _) = splitNodeParams rhs in length (filter isId bndrs)
-    ownSizePositions rhs = let (_, bndrs, _) = splitNodeParams rhs in sizePositionsLocal bndrs
+    isNodeRhs = isLocalNode
 
     -- A local node: its lifted parameters are the current parameters of the
     -- enclosing node, then its own. See Note [Totality of desugared Core].

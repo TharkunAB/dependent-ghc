@@ -28,7 +28,7 @@ import {-# SOURCE #-} GHC.Tc.Gen.Expr( tcCheckMonoExpr, tcCheckPolyExpr, tcPolyE
 import GHC.Hs
 
 import GHC.Rename.Env ( addUsedGRE, DeprecationWarnings(AllDeprecationWarnings, NoDeprecationWarnings) )
-import GHC.Rename.Utils ( genHsApps, genLHsVar, mkExpandedExprTc, mkExpandedLExpr, wrapGenSpan )
+import GHC.Rename.Utils ( genHsApps, genLHsVar, genVarPat, mkExpandedExprTc, mkExpandedLExpr, wrapGenSpan )
 import GHC.Tc.Gen.Head
 import GHC.Tc.Gen.Match ( tcCloseRuntimeScope )
 import {-# SOURCE #-} GHC.Tc.Gen.ClosedEval
@@ -51,8 +51,9 @@ import GHC.Tc.Validity ( checkConstrainedSignature )
 import GHC.Tc.Utils.Unify
 import GHC.Tc.Utils.Instantiate
 import GHC.Tc.Utils.Env ( isExistsPackOcc, isExistsPackName, tcLookupId, tcLookupIdMaybe, tcLookupConLike, tcLookupKnownOccId
-                        , tcLookup, tcLookupGlobal, tcLookupLcl_maybe
-                        , tcExtendIdEnv, tcExtendIdEnv1, tcExtendGeneratedIdEnv )
+                        , tcLookup, tcLookupDataCon, tcLookupGlobal, tcLookupLcl_maybe
+                        , tcExtendIdEnv, tcExtendIdEnv1, tcExtendGeneratedIdEnv
+                        , tcExtendLocalTypeEnv )
 import GHC.Iface.Env ( lookupOrig )
 import GHC.Tc.Instance.Family ( tcGetFamInstEnvs, tcLookupDataFamInst, tcLookupDataFamInst_maybe )
 import GHC.Tc.Gen.HsType
@@ -65,14 +66,15 @@ import GHC.Tc.Types.Constraint (WantedConstraints(wc_simple, wc_impl), emptyWC, 
                                 mkNonCanonical, DelayedError(DE_SourceMethod), mkExpectedSourceDFun, Implication(..))
 import GHC.Tc.Types.CtLoc ( CtLoc, ctLocEnv, ctLocLevel, mkGivenLoc )
 import GHC.Tc.Types.ErrCtxt ( FunAppCtxtFunArg(..), ReportRedundantConstraints(NoRRC) )
-import GHC.Tc.Types.LclEnv ( getLclEnvBinderStack, getLclEnvDotLetRhss, getLclEnvTypeEnv )
+import GHC.Tc.Types.LclEnv ( TcLclCtxt(tcl_funext_host), TcLclEnv(tcl_lcl_ctxt)
+                           , getLclEnvBinderStack, getLclEnvDotLetRhss, getLclEnvTypeEnv )
 import GHC.Tc.Types.Origin
 import GHC.Tc.Utils.TcType as TcType
 import GHC.Tc.Zonk.TcType
 
 import GHC.Core.Class ( Class, classTyVars )
 import GHC.Core.ConLike ( ConLike(..) )
-import GHC.Core.DataCon ( DataCon, dataConConcreteTyVars, dataConFieldLabels, dataConFullSig, dataConHasLateEvidence, dataConInstOrigArgTys, dataConName, isNewDataCon, dataConOrigArgTys, dataConOrigResTy, dataConSourceArity, dataConHasRetainedResult, dataConRepArgBinders, dataConTeleBndrs, dataConTyCon, dataConUnivTyVars, dataConUserTyVarBinders, dataConUserTyVars, dataConWorkId, dataConWrapId, dataConWrapId_maybe, promotedDataConMatchabilityArity )
+import GHC.Core.DataCon ( DataCon, dataConConcreteTyVars, dataConFieldLabels, dataConFullSig, dataConHasLateEvidence, dataConInstOrigArgTys, dataConName, isNewDataCon, dataConOrigArgTys, dataConOrigResTy, dataConSourceArity, dataConHasRetainedResult, dataConRepArgBinders, dataConTeleBndrs, dataConTyCon, dataConUnivTyVars, dataConUserTyVarBinders, dataConUserTyVars, dataConWorkId, dataConWrapId, dataConWrapId_maybe, promoteDataCon, promotedDataConMatchabilityArity )
 import qualified GHC.Core as Core
 import GHC.Core.Dependent ( hasNativeDependentExpr, hasScopedDictionaryType
                           , supportsQuickLookType )
@@ -124,6 +126,7 @@ import GHC.Unit.Types ( isInteractiveModule )
 import GHC.Types.Name.Env
 import GHC.Types.Name.Set ( NameSet, elemNameSet, emptyNameSet, extendNameSet, extendNameSetList, mkNameSet, unionNameSet )
 import GHC.Types.Unique ( getKey )
+import GHC.Types.Unique.FM ( isNullUFM )
 import GHC.Types.Unique.Set ( nonDetEltsUniqSet )
 import GHC.Types.Name.Reader
 import GHC.Types.SrcLoc
@@ -567,6 +570,16 @@ tcApp rn_expr rn_fun rn_args exp_res_ty
             if reflect
               then tcReflectEq rn_expr rn_args exp_res_ty
               else tc_ordinary
+        | isFunExtOcc name -> do
+            funext <- isFunExtName name
+            if funext
+              then tcFunExt rn_expr rn_args exp_res_ty
+              else tc_ordinary
+        | isFunExtAtOcc name -> do
+            projection <- isFunExtAtName name
+            if projection
+              then tcFunExtAt rn_expr rn_args exp_res_ty
+              else tc_ordinary
       _ -> tc_ordinary
   where
     tc_ordinary = do
@@ -862,6 +875,144 @@ signature. Use nominal application congruence on the two checked proofs.
 Do not evaluate a term to find Refl. The resulting evidence uses ordinary
 FC coercions and the body sees one new Given. The checked call emits no
 witness expression.
+-}
+
+-- | Check a pointwise proof before checking the scope of its projections.
+-- See Note [Function extensionality].
+tcFunExt :: HsExpr GhcRn -> [HsExprArg 'TcpRn] -> ExpRhoType -> TcM (HsExpr GhcTc)
+tcFunExt original args res_ty = do
+  unlessXOptM LangExt.LogicalTypes $ reject FunExtExtension
+  host <- (tcl_funext_host . tcl_lcl_ctxt <$> getLclEnv) >>= \case
+    Just name -> pure name
+    Nothing -> reject FunExtLogicalDeclaration
+  level <- getThLevel
+  case level of
+    Comp -> return ()
+    _    -> reject FunExtStaging
+  deferred <- anyDeferHoleFlags
+  when deferred $ reject FunExtDeferredErrors
+  gbl_env <- getGblEnv
+  when (isInteractiveModule (tcg_mod gbl_env)) $ reject FunExtInteractive
+  plugins <- readTcRef (tcg_plugins gbl_env)
+  case plugins of
+    TcMPluginsRunning (RunningTcMPlugins { rtcmp_run = run })
+      | null (tcmp_solvers run), isNullUFM (tcmp_rewriters run)
+      , null (tcmp_defaulters run), null (tcmp_type_eval run) -> pure ()
+    _ -> reject FunExtTcPlugin
+  (lhs, rhs, proof, scope) <- case filter (not . funExtParen) args of
+    [ETypeArg { ea_hs_ty = f }, ETypeArg { ea_hs_ty = g }
+     , EValArg { ea_arg = p }, EValArg { ea_arg = body }] ->
+        return (f, g, p, body)
+    _ -> reject FunExtSaturation
+  (handle, body) <- case unLoc (stripParensLHsExpr scope) of
+    HsLam _ LamSingle MG { mg_alts = L _ [L _ Match
+      { m_pats = L _ [L _ (VarPat _ (L _ name))]
+      , m_grhss = GRHSs _ (L _ (GRHS _ [] body) NE.:| []) (L _ EmptyLocalBinds{})
+      }] } -> return (name, body)
+    _ -> reject FunExtScope
+  fun_kind <- newFlexiTyVarTy liftedTypeKind
+  f <- liftZonkM . zonkTcType =<< tcHsTypeApp lhs fun_kind
+  g <- liftZonkM . zonkTcType =<< tcHsTypeApp rhs fun_kind
+  k <- liftZonkM (zonkTcType fun_kind)
+  (k1, k2) <- case coreFullView k of
+    FunTy { ft_af = FTF_Logical, ft_arg = k1, ft_res = k2 }
+      | isNativeClosedIndexType k1, isNativeClosedIndexType k2 -> return (k1, k2)
+    _ -> reject (FunExtKind k)
+  fam_envs <- tcGetFamInstEnvs
+  programmatic <- readTcRef (tcg_programmatic gbl_env)
+  trusted <- readTcRef (tcg_trusted_tcs gbl_env)
+  let unchecked = programmatic `unionNameSet` trusted
+  forM_ [k1, k2] $ \domain -> case checkLogicalDomainType fam_envs unchecked domain of
+    Left failure -> reject (FunExtSoundness failure)
+    Right () -> pure ()
+  x_name <- newSysName (mkVarOcc "x")
+  let x = setVarTermMode LogicalMode (mkLocalId x_name ManyTy k1)
+      at h = mkAppTy h (TermVarTy x)
+  norm_loc <- getCtLocM (lexprCtOrigin proof) (Just TypeLevel)
+  let finite h index = do
+        Reduction _ reduced <- tcRewriteFamilyAxioms norm_loc (mkAppTy h index)
+        return (isFiniteLogicalIndex (== x) k2 reduced)
+  forM_ [f, g] $ \h -> do
+    unless (noFreeVarsOfType h) $ reject (FunExtEndpoint h)
+    open <- finite h (TermVarTy x)
+    unless open $ case splitTyConApp_maybe k1 of
+      Just (tc, []) | isAlgTyCon tc
+        , let cons = tyConDataCons tc
+        , all ((== 0) . dataConSourceArity) cons -> do
+            finite_at_constructors <- allM (finite h . mkTyConTy . promoteDataCon) cons
+            unless finite_at_constructors $ reject (FunExtEndpoint h)
+      _ -> reject (FunExtEndpoint h)
+  refl_con <- tcLookupDataCon =<< lookupOrig gHC_INTERNAL_DATA_TYPE_EQUALITY (mkDataOcc "Refl")
+  let proof_ty = mkDepFunTyWithVis (VisibleDepFun LogicalMode) x
+                   (mkTyConApp (dataConTyCon refl_con) [k2, at f, at g])
+  -- The totality checker needs a node for the checked proof.
+  arg_name <- newSysName (mkVarOcc "x")
+  let eta = case unLoc (stripParensLHsExpr proof) of
+        HsLam {} -> proof
+        _ -> mkHsLam (noLocA [genVarPat arg_name])
+               (L (getLoc proof) (HsApp noExtField proof (genLHsVar arg_name)))
+  checked <- tcCheckPolyExpr eta proof_ty
+  q <- newSysLocalId (fsLit "funext") ManyTy proof_ty
+  loc <- getSrcSpanM
+  updTcRef (tcg_funext_proofs gbl_env) ((host, (idName q, loc)) :)
+  checked_body <- tcExtendIdEnv1 (idName q) q $
+    updLclCtxt (tcExtendLocalTypeEnv [(handle, AFunExtWitness q)]) $
+      setSrcSpanA (getLoc body) $ tcPolyExpr (unLoc body) res_ty
+  let bind = noLocA (VarBind { var_ext = noExtField, var_id = q, var_rhs = checked })
+      binds = HsValBinds noAnn (XValBindsLR (HsVBG [(NonRecursive, [bind])] []))
+  return (mkExpandedExprTc original (HsLet noExtField (noLocA binds) (noLocA checked_body)))
+  where
+    reject = failWithTc . TcRnFunExt
+
+-- | Apply a checked pointwise proof at a logical index.
+tcFunExtAt :: HsExpr GhcRn -> [HsExprArg 'TcpRn] -> ExpRhoType -> TcM (HsExpr GhcTc)
+tcFunExtAt original args res_ty = do
+  unlessXOptM LangExt.LogicalTypes $ failWithTc (TcRnFunExt FunExtExtension)
+  case filter (not . funExtParen) args of
+    [EValArg { ea_arg = witness }, point@EValArg {}]
+      | HsVar _ (L _ (WithUserRdr _ name)) <- unLoc (stripParensLHsExpr witness) -> do
+          scope <- tcLookupLcl_maybe name
+          case scope of
+            Just (AFunExtWitness q) -> do
+              checked <- tcOrdinaryApp original (unLoc (genLHsVar (idName q))) [point] res_ty
+              return (mkExpandedExprTc original checked)
+            _ -> reject
+    _ -> reject
+  where
+    reject = failWithTc (TcRnFunExt FunExtProjection)
+
+funExtParen :: HsExprArg 'TcpRn -> Bool
+funExtParen (EWrap EPar{}) = True
+funExtParen _ = False
+
+{- Note [Function extensionality]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+A call funext @f @g proof (\w -> body) must occur inside a signed
+logical declaration. Check the endpoints and the pointwise proof before
+checking body. The endpoints have the same
+logical unmatchable arrow kind between closed structural types. Check a
+finite result under a fresh logical index. For a closed enumeration,
+checking a finite result at each constructor also proves this premise.
+
+The pointwise proof has type foreach (x %L :: k1) -> f x :~: g x.
+It must pass the built-in totality and lexical capture checks. It can
+refer to constructors and logical variables. Check the right-hand sides
+of captured local functions and aliases. The evaluation verdict of a
+separate term declaration gives no logical proof premise. Record the
+local Id in tcg_funext_proofs. The proof argument is checked before the
+scope contains w, and eta expansion gives the checker a node for the
+proof.
+
+An AFunExtWitness exists only in the local typechecker environment.
+Use the name only as the first argument of a saturated funextAt. Thus
+there is no expression that can return, box, pattern match or coerce w.
+The projection applies the bound proof to the supplied index. The
+ordinary retained-argument check verifies that index at a logical
+binder, and the result is a first-order equality. Matching that result
+demands the proof in the ordinary way. There is no coercion between f
+and g in the elaboration. The logical declaration can export one checked
+projection. See Note [Exported pointwise projections] in GHC.HsToCore.
+An ordinary client can use the projection to transport indices.
 -}
 
 recordPkgWanted :: AppUnpackState -> WantedConstraints -> TcM ()
