@@ -7436,7 +7436,8 @@ checkValidDataCon dflags existential_ok tc con
                        && not (isTypeDataTyCon tc)
                        && all isTyVar ex_tvs
                        && valid_theta
-                       && ((null theta && null ex_tvs)
+                       -- See Note [Retained constructor field telescopes] in GHC.Core.DataCon.
+                       && ((null theta && (null ex_tvs || (not family_inst && null eq_spec)))
                            || user_tvs == expected_user_tvs || not (null tele))
                        && valid_eq_spec && checkDataConTyVars con
                        && sizeVarSet (mkVarSet user_tvs) == length user_tvs) $

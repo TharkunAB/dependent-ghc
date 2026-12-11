@@ -1577,9 +1577,11 @@ mkDataConWithTelescope source_order arg_binders tele_bndrs result_proofs name de
         && valid_fields emptyVarSet arg_binders orig_arg_tys
         && valid_result
 
+    family_inst = isDataFamInstTyCon rep_tycon
+
     valid_theta
-      | isDataFamInstTyCon rep_tycon = validRetainedFamilyConTheta theta
-      | otherwise                  = validRetainedConTheta theta
+      | family_inst = validRetainedFamilyConTheta theta
+      | otherwise   = validRetainedConTheta theta
 
     valid_record
       | null fields = True
@@ -1599,6 +1601,7 @@ mkDataConWithTelescope source_order arg_binders tele_bndrs result_proofs name de
            -- Note [Unpacked ordinary fields in retained constructors].
         && case rep of
              NoDataConRep -> not (isDataFamInstTyCon rep_tycon) && null tele_bndrs
+                             && binderVars user_tvbs == univ_tvs ++ ex_tvs
                              && not (any isUnpacked impl_bangs)
                              && all isCoreTyLamForAllTyFlag (binderFlags user_tvbs)
              _ -> isDataFamInstTyCon rep_tycon || binderVars user_tvbs /= univ_tvs ++ ex_tvs
@@ -1614,7 +1617,6 @@ mkDataConWithTelescope source_order arg_binders tele_bndrs result_proofs name de
             || all (not . anyFreeVarsOfType isId . scaledMult) orig_arg_tys)
         && case rep of { DCR {} -> True; _ -> False }
       where
-        family_inst = isDataFamInstTyCon rep_tycon
         result_subst = mkTvSubstPrs (map eqSpecPair eq_spec)
         result_args = substTyCoVars result_subst univ_tvs
         valid_result_ty
@@ -1625,7 +1627,7 @@ mkDataConWithTelescope source_order arg_binders tele_bndrs result_proofs name de
         late_tvs = mkVarSet [tv | ConTeleBndr _ tv _ <- tele_bndrs, isTyVar tv]
 
     valid_universals
-      = ((null theta && null ex_tvs)
+      = ((null theta && (null ex_tvs || (not family_inst && null eq_spec)))
          || user_tvs == expected_user_tvs || not (null tele_bndrs))
         && all isTyVar univ_tvs && all isTyVar ex_tvs && all isTyVar user_tvs
         && sizeVarSet univ_set == length univ_tvs
@@ -3133,6 +3135,11 @@ the constructor gets a wrapper that reorders them, as an ordinary GADT
 constructor does; see Note [Data con wrappers and GADT syntax] in
 GHC.Types.Id.Make. The worker then quantifies in datatype order, which is
 the order that a case alternative uses to instantiate it.
+An ordinary non-record constructor with no prefix context and an unrefined
+result can reorder prefix existential type variables too. The wrapper binds
+the user quantifiers in source order. It passes the universals and then the
+existentials to the worker. A Core alternative binds the existentials before
+the runtime fields.
 A retained result uses a wrapper and its own EqSpec, with no existential
 binders or class context. See Note [Retained constructor result equality].
 
