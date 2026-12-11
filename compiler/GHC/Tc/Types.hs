@@ -853,6 +853,10 @@ data TcGblEnv
         tcg_programmatic :: !(TcRef NameSet),
           -- ^ The values and datatypes of this module with a PROGRAMMATIC pragma.
 
+        tcg_funext_proofs :: !(TcRef [(Name, (Name, SrcSpan))]),
+          -- ^ The source declaration, proof Id and span of each funext call.
+          -- See Note [Function extensionality] in GHC.Tc.Gen.App.
+
         tcg_coinductive :: !(TcRef (NameEnv (Name, SrcSpan))),
           -- ^ Local type constructors carrying a COINDUCTIVE pragma and its span.
           -- See Note [Coinductive datatypes and future SizedTypes] in GHC.Tc.Gen.Totality.

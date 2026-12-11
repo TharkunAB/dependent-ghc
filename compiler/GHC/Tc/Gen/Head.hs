@@ -16,7 +16,8 @@ module GHC.Tc.Gen.Head
 
        , tcInferAppHead, tcInferAppHead_maybe
        , tcInferId, tcCheckId, tcInferConLike, obviousSig
-       , isReflectEqOcc, isReflectEqName
+       , isReflectEqOcc, isReflectEqName, isFunExtOcc, isFunExtName
+       , isFunExtAtOcc, isFunExtAtName
        , tyConOf, tyConOfET
        , nonBidirectionalErr
 
@@ -718,8 +719,19 @@ tc_infer_id (L loc (WithUserRdr rdr id_name))
               do { enabled <- xoptM LangExt.LogicalTypes
                  ; failWithTc $ TcRnReflectEq $
                      if enabled then ReflectEqSaturation else ReflectEqExtension } }
+      ; when (isFunExtOcc id_name) $ do
+          { funext <- isFunExtName id_name
+          ; when funext $
+              do { enabled <- xoptM LangExt.LogicalTypes
+                 ; failWithTc $ TcRnFunExt $
+                     if enabled then FunExtSaturation else FunExtExtension } }
+      ; when (isFunExtAtOcc id_name) $ do
+          { projection <- isFunExtAtName id_name
+          ; when projection $ failWithTc (TcRnFunExt FunExtProjection) }
       ; thing <- tcLookup id_name
       ; (expr,ty) <- case thing of
+             AFunExtWitness {} -> failWithTc (TcRnFunExt FunExtWitness)
+
              ATcId { tct_id = id }
                -> do { check_local_id id
                      ; return_id id }
@@ -762,13 +774,49 @@ isReflectEqOcc name = nameOccName name == reflectEqOcc
 -- | Recognize the reflection entry of the configured base unit.
 isReflectEqName :: Name -> TcM Bool
 isReflectEqName name
-  | isReflectEqOcc name
-  , Just mod <- nameModule_maybe name
+  | isReflectEqOcc name = isTerminationModeEntry name
+  | otherwise = return False
+{-# INLINE isReflectEqName #-}
+
+funExtOcc :: OccName
+funExtOcc = mkVarOcc "funext"
+
+-- | Fast pure OccName filter for @funext@.
+isFunExtOcc :: Name -> Bool
+isFunExtOcc name = nameOccName name == funExtOcc
+{-# INLINE isFunExtOcc #-}
+
+-- | Recognize the function extensionality entry of the configured base unit.
+-- See Note [Function extensionality] in GHC.Tc.Gen.App.
+isFunExtName :: Name -> TcM Bool
+isFunExtName name
+  | isFunExtOcc name = isTerminationModeEntry name
+  | otherwise = return False
+{-# INLINE isFunExtName #-}
+
+funExtAtOcc :: OccName
+funExtAtOcc = mkVarOcc "funextAt"
+
+-- | Fast OccName filter for the scoped projection.
+isFunExtAtOcc :: Name -> Bool
+isFunExtAtOcc name = nameOccName name == funExtAtOcc
+{-# INLINE isFunExtAtOcc #-}
+
+-- | Recognize the projection from the configured base unit.
+isFunExtAtName :: Name -> TcM Bool
+isFunExtAtName name
+  | isFunExtAtOcc name = isTerminationModeEntry name
+  | otherwise = return False
+{-# INLINE isFunExtAtName #-}
+
+-- | Is this name defined in GHC.TerminationMode of the configured base unit?
+isTerminationModeEntry :: Name -> TcM Bool
+isTerminationModeEntry name
+  | Just mod <- nameModule_maybe name
   , moduleName mod == ghcTerminationModeModName
   = do { dflags <- getDynFlags
        ; return (moduleUnitId mod == baseUnitId dflags) }
   | otherwise = return False
-{-# INLINE isReflectEqName #-}
 
 {- Note [Overview of assertions]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~

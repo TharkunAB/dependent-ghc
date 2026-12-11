@@ -575,6 +575,9 @@ data ClassifyCtx = ClassifyCtx
     -- ^ Non-recursive local superclass helper bindings ($cp...).
   , cc_dict_footprints :: !(NameEnv DictParamFootprint)
     -- ^ Precomputed per-parameter dictionary footprints for local bindings.
+  , cc_funext_proofs :: !NameSet
+    -- ^ The local proof Ids of funext calls. 'analyseUnit' also returns
+    -- their statuses. See Note [Function extensionality] in GHC.Tc.Gen.App.
   }
 
 -- | Short-circuiting test for whether @target@ occurs free as a value variable

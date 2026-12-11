@@ -237,6 +237,7 @@ type family GhcDiagnosticCode c = n | n -> c where
   GhcDiagnosticCode "DsNonTotalBinding"                             = 92842
   GhcDiagnosticCode "DsAssumedTermination"                          = 92843
   GhcDiagnosticCode "DsTotalPragmaFailed"                           = 92844
+  GhcDiagnosticCode "DsFunExtProofFailed"                           = 41850
   GhcDiagnosticCode "DsAssumedTrusted"                              = 92845
 
     -- Constructors of 'UselessSpecialisePragmaReason'
@@ -781,6 +782,7 @@ type family GhcDiagnosticCode c = n | n -> c where
   GhcDiagnosticCode "TcRnLogicalArrowRestriction"                   = 89317
   GhcDiagnosticCode "TcRnLogicalModuleRestriction"                  = 87422
   GhcDiagnosticCode "TcRnReflectEq"                                = 93017
+  GhcDiagnosticCode "TcRnFunExt"                                   = 93018
 
   -- TcRnIllegalInvisibleTypePattern
   GhcDiagnosticCode "InvisPatWithoutFlag"                           = 78249

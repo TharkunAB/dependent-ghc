@@ -125,7 +125,8 @@ import GHC.Iface.Env     ( externaliseName )
 import GHC.Iface.Load
 
 import GHC.Builtin.WiredIn.Types ( mkListTy, anyTypeOfKind, manyDataConTy, matchableDataConTy, unmatchableDataConTy )
-import GHC.Builtin.Modules( mAIN_NAME, gHC_PRIM, gHC_INTERNAL_SIZE, rOOT_MAIN, isWiredInOnlyModule )
+import GHC.Builtin.Modules( mAIN_NAME, gHC_PRIM, gHC_INTERNAL_DATA_TYPE_EQUALITY
+                           , gHC_INTERNAL_SIZE, rOOT_MAIN, isWiredInOnlyModule )
 import GHC.Builtin.WiredIn.Size( extSizeTy, isCloseCoId )
 import GHC.Core.Size( CloseCoFailure(..), checkCloseCoTarget )
 import GHC.Builtin.KnownKeys
@@ -1305,7 +1306,7 @@ checkLogicalModuleSource hsc_env hsc_src trusted decls = do
       DocD{} -> pure ()
       _ -> logicalModuleError (text "Logical does not support this declaration.")
 
--- | Require complete first-order signatures for checked logical definitions.
+-- | Require complete signatures for checked logical definitions.
 checkLogicalSignatures :: HsGroup GhcRn -> TcM ()
 checkLogicalSignatures HsGroup{hs_valds = vals@(XValBindsLR (HsVBG _ sigs))} = do
   env <- getGblEnv
@@ -1320,13 +1321,24 @@ checkLogicalSignatures HsGroup{hs_valds = vals@(XValBindsLR (HsVBG _ sigs))} = d
   for_ type_sigs $ \(loc, names, sig) ->
     unless (all ((`elemNameSet` programmatic) . unLoc) names) $
       setSrcSpanA loc $
-        unless (complete_first_order sig) $
+        unless (complete_signature sig) $
           logicalModuleError (text "Logical requires a complete signature with no forall or foreach.")
   where
-    complete_first_order (HsWC { hswc_ext = [], hswc_body = L _ sig })
+    complete_signature (HsWC { hswc_ext = [], hswc_body = L _ sig })
       | HsSig{sig_bndrs = HsOuterImplicit{}, sig_body = body} <- sig
-      = hsTypeHasNoAnonWildcards body && not (contains_quantifier body)
-    complete_first_order _ = False
+      = hsTypeHasNoAnonWildcards body
+        && (pointwise_signature body || not (contains_quantifier body))
+    complete_signature _ = False
+
+    -- Defer this shape to the typed projection check. The binder mode and
+    -- proof application must satisfy Note [Exported pointwise projections]
+    -- in GHC.HsToCore.
+    pointwise_signature body
+      | HsForEachTy (_, Left {}) [_] result <- unLoc (ignoreParens body)
+      , Just (L _ (WithUserRdr _ name)) <- hsTyGetAppHead_maybe result
+      = nameOccName name == mkTcOcc ":~:"
+        && nameModule_maybe name == Just gHC_INTERNAL_DATA_TYPE_EQUALITY
+      | otherwise = False
 
     contains_quantifier :: Data a => a -> Bool
     contains_quantifier x = case cast x :: Maybe (HsType GhcRn) of

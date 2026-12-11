@@ -15,10 +15,12 @@ module GHC.Tc.Gen.Totality
 
 import GHC.Prelude
 
-import GHC.Core (Bind (..), CoreExpr, CoreProgram, CoreRule (..), bindersOfBinds, maybeUnfoldingTemplate, notOrphan)
+import GHC.Core (Alt (..), Bind (..), CoreExpr, CoreProgram, CoreRule (..), Expr (..), bindersOfBinds, maybeUnfoldingTemplate, notOrphan)
 import GHC.Core.Coercion.Axiom (ClosedTyFam (..))
 import GHC.Core.FamInstEnv (FamInstEnvs)
 import GHC.Core.FVs (exprSomeFreeVarsList)
+import GHC.Core.Utils (exprIsTrivial, exprType)
+import GHC.Core.Type (isNativeClosedIndexType)
 import GHC.Core.Positivity
   ( PosFamEnv (..), assumedTrustedDepsFn, collectAllFams, compareSpanAndName
   , computeDatatypeSccs, findNonPositiveDatatypes, isAlgDataTyCon, mkFamReachCache
@@ -56,7 +58,7 @@ import GHC.Tc.Gen.Totality.Scan
 import GHC.Tc.Gen.Totality.SizeSummary (inferSccSizeSummaries)
 import GHC.Tc.Gen.Totality.Subterm (sameInductiveScc)
 import GHC.Tc.Gen.Totality.Types
-import GHC.Tc.Gen.Totality.Walk (analyseUnit)
+import GHC.Tc.Gen.Totality.Walk (analyseUnit, isLocalNode)
 import GHC.Tc.Types
   ( TcGblEnv (..), TotalityCheckCtx (..), TotalityCheckPlugin (..)
   , TotalityPluginResult (..), tcVisibleOrphanMods )
@@ -95,9 +97,9 @@ import GHC.Types.TyThing (TyThing (..))
 import GHC.Types.TypeEnv (TypeEnv, extendTypeEnv, lookupTypeEnv)
 import GHC.Types.Unique.FM (lookupUFM, nonDetEltsUFM)
 import GHC.Types.Unique.Set (emptyUniqSet, nonDetEltsUniqSet)
-import GHC.Types.Var (Var, isId)
-import GHC.Types.Var.Env (VarEnv)
-import GHC.Types.Var.Set (elemVarSet, mkVarSet)
+import GHC.Types.Var (TerminationMode (..), Var, isCoVar, isId, varTermMode)
+import GHC.Types.Var.Env (VarEnv, emptyVarEnv, extendVarEnv, extendVarEnvList, lookupVarEnv)
+import GHC.Types.Var.Set (VarSet, elemVarSet, emptyVarSet, extendVarSet, extendVarSetList, mkVarSet, unitVarSet)
 import GHC.Unit.External (ExternalPackageState (..))
 import GHC.Unit.Home (homeUnitId)
 import qualified GHC.Unit.Home.Graph as HUG
@@ -371,6 +373,7 @@ checkModuleTotality hsc_env tcg_env mb_shared = do
   declared_partial <- readIORef (tcg_partial tcg_env)
   trusted <- readIORef (tcg_trusted tcg_env)
   explicit_trusted_tcs <- readIORef (tcg_trusted_tcs tcg_env)
+  funext_proofs <- map snd . reverse <$> readIORef (tcg_funext_proofs tcg_env)
   let want_total_pragmas = not (isEmptyNameSet required_total)
   let units         = hsc_units hsc_env
       fam_envs      = (eps_fam_inst_env eps, tcg_fam_inst_env tcg_env)
@@ -397,8 +400,8 @@ checkModuleTotality hsc_env tcg_env mb_shared = do
         , not (null deps)
         ]
 
-  (all_results, verdicts) <-
-    if ordinaryTotalityRequested hsc_env || want_total_pragmas
+  (all_results, verdicts, funext_failures) <-
+    if ordinaryTotalityRequested hsc_env || want_total_pragmas || not (null funext_proofs)
       then do
         home_rules <- hugRulesBelow hsc_env (homeUnitId (hsc_home_unit hsc_env))
                         (GWIB (moduleName (tcg_mod tcg_env)) NotBoot)
@@ -543,6 +546,7 @@ checkModuleTotality hsc_env tcg_env mb_shared = do
               , cc_local_dfuns = local_dfuns
               , cc_local_sc_wrappers = local_sc_wrappers
               , cc_dict_footprints = dict_footprints
+              , cc_funext_proofs = mkNameSet (map fst funext_proofs)
               }
             raw_plugins = catMaybes (mapPlugins (hsc_plugins hsc_env) totalityCheckPlugin)
             trusted_fords =
@@ -604,8 +608,12 @@ checkModuleTotality hsc_env tcg_env mb_shared = do
                    Signal {} -> throwIO e
                    _         -> pure emptyNameEnv
             else pure emptyNameEnv
-        return (results, verdicts')
-      else return ([], emptyNameEnv)
+        let funext_failures' =
+              funExtFailures status_env funext_proofs
+                (mkVarSet [ b | (_, bc) <- entries, (b, _) <- bc_pairs bc ])
+                [ rhs | (_, bc) <- entries, (_, rhs) <- bc_pairs bc ]
+        return (results, verdicts', funext_failures')
+      else return ([], emptyNameEnv, [])
 
   let binding_results = filter (tbUser . fst) all_results
 
@@ -650,16 +658,23 @@ checkModuleTotality hsc_env tcg_env mb_shared = do
                                       (vcat (tc_lines ++ bind_lines)))
     else return ()
 
-  let non_pos_msgs
+  let funext_msgs =
+        foldr
+          (\(sp, reason) acc ->
+            mkMsgEnvelope diag_opts sp name_ppr_ctx (DsFunExtProofFailed reason) `addMessage` acc)
+          emptyMessages
+          funext_failures
+
+      non_pos_msgs
         | want_non_pos =
             foldr
               (\tc acc ->
                 let nm = tyConName tc
                 in mkMsgEnvelope diag_opts (nameSrcSpan nm) name_ppr_ctx (DsNonPositiveDatatype nm)
                      `addMessage` acc)
-              emptyMessages
+              funext_msgs
               non_pos_tcs
-        | otherwise = emptyMessages
+        | otherwise = funext_msgs
 
       non_total_msgs
         | want_non_total =
@@ -1344,6 +1359,86 @@ resolveBootVerdicts hsc_env tcg_env eps units local_rule_heads rule_env is_sourc
       [ (nm, tot)
       | (_, IfaceId { ifName = nm, ifIdTotality = tot }) <- mi_decls iface
       ]
+
+-- | The failed obligations of the funext proofs of this module, with the
+-- spans of their calls. The proofs come in source order. A proof must be
+-- total by the built-in checker, with no pragma or plugin assumption. Its
+-- free term variables must obey the rule of Note [Function extensionality]
+-- in GHC.Tc.Gen.App.
+funExtFailures
+  :: NameEnv TotalityStatus -> [(Name, SrcSpan)] -> VarSet -> [CoreExpr] -> [(SrcSpan, SDoc)]
+funExtFailures status_env proofs tops rhss =
+  [ (sp, reason) | (nm, sp) <- proofs, Just reason <- [failure nm] ]
+  where
+    names = mkNameSet (map fst proofs)
+    found = mkNameEnv (concatMap (go emptyVarEnv emptyVarSet) rhss)
+
+    failure nm = case lookupNameEnv found nm of
+      Nothing -> Just (text "GHC did not find the proof in the checked bindings")
+      Just (v : _)
+        | top_level v ->
+            Just (text "it depends on" <+> quotes (ppr v)
+                  <+> text "without a checked logical proof")
+        | otherwise ->
+            Just (text "it uses" <+> quotes (ppr v)
+                  <+> text "without a logical premise")
+      Just [] -> case lookupNameEnv status_env nm of
+        Just (Total CoreTotalityProv) -> Nothing
+        Just (Total (PluginTotalityProv plugins)) ->
+          Just (text "it relies on the totality plugin" <> plural plugins
+                <+> pprWithCommas (quotes . text) plugins)
+        Just (TotalAssuming ta) ->
+          Just (text "it relies on" <+> pprTotalityAssumptions (quotes . ppr) ta)
+        Just st | Just r <- statusReason st -> Just (text "it is not total" <+> parens (ppr r))
+        _ -> Just (text "GHC could not verify that it is total")
+
+    -- The let bindings and the logical case binders in scope.
+    go :: VarEnv CoreExpr -> VarSet -> CoreExpr -> [(Name, [Var])]
+    go lets oks e = case e of
+      Let (NonRec b rhs) body ->
+        proof lets oks b rhs ++ go lets oks rhs ++ go (extendVarEnv lets b rhs) oks body
+      Let (Rec prs) body ->
+        let lets' = extendVarEnvList lets prs
+        in concat [ proof lets' oks b rhs ++ go lets' oks rhs | (b, rhs) <- prs ]
+           ++ go lets' oks body
+      App f a -> go lets oks f ++ go lets oks a
+      Lam _ body -> go lets oks body
+      Case scrut b _ alts ->
+        let oks' | Just v <- scrutVar scrut
+                 , varTermMode v == LogicalMode || v `elemVarSet` oks
+                 , isNativeClosedIndexType (exprType scrut) =
+                     extendVarSetList oks (b : concat [ bs | Alt _ bs _ <- alts ])
+                 | otherwise = oks
+        in go lets oks scrut ++ concat [ go lets oks' rhs | Alt _ _ rhs <- alts ]
+      Cast x _ -> go lets oks x
+      Tick _ x -> go lets oks x
+      _ -> []
+
+    proof lets oks b rhs
+      | idName b `elemNameSet` names = [(idName b, badVars lets oks (unitVarSet b) rhs)]
+      | otherwise = []
+
+    badVars lets oks seen rhs = concatMap check (exprSomeFreeVarsList isId rhs)
+      where
+        check v
+          | v `elemVarSet` seen = []
+          | isJust (isDataConId_maybe v) = []
+          | top_level v = [v]
+          | leaf oks v = []
+          | Just rhs' <- lookupVarEnv lets v
+          , isLocalNode v rhs' || exprIsTrivial rhs' || isDictTy (idType v)
+          = badVars lets oks (extendVarSet seen v) rhs'
+          | otherwise = [v]
+
+    -- An evaluation verdict for a separate declaration gives no premise
+    -- for a pointwise proof. Inspect local terms and their free Ids instead.
+    top_level v = isExternalName (idName v) || v `elemVarSet` tops
+    leaf oks v = isCoVar v || varTermMode v == LogicalMode || v `elemVarSet` oks
+
+    scrutVar (Var v) = Just v
+    scrutVar (Cast x _) = scrutVar x
+    scrutVar (Tick _ x) = scrutVar x
+    scrutVar _ = Nothing
 
 -- | Classify one SCC of top-level bindings (a unit), after the units it
 -- depends on, and update local dictionary-function and size summaries.

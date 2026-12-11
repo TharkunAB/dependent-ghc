@@ -56,7 +56,7 @@ import GHC.Tc.Gen.Totality
   )
 
 import GHC.Core.Type
-import GHC.Core.Termination (checkLogicalDefinitionBinds)
+import GHC.Core.Termination (checkLogicalDefinitionBinds, isFiniteLogicalArgument)
 import GHC.Core.TyCo.Compare( eqType )
 import GHC.Core.TyCon       ( tyConDataCons )
 import GHC.Core
@@ -106,7 +106,7 @@ import GHC.Types.InlinePragma ( alwaysInlinePragma, competesWith, isNeverActive 
 import GHC.Types.ForeignStubs
 import GHC.Types.Error (addMessage)
 import GHC.Types.Avail
-import GHC.Types.Var ( isNonCoVarId )
+import GHC.Types.Var ( TerminationMode(LogicalMode), isNonCoVarId, varTermMode )
 import GHC.Types.Var.Env ( isEmptyVarEnv, mkInScopeSet )
 import GHC.Types.Var.Set
 import GHC.Types.SrcLoc
@@ -114,7 +114,7 @@ import GHC.Types.SourceFile
 import GHC.Types.TypeEnv
 import GHC.Types.Name
 import GHC.Types.Name.Set
-import GHC.Types.Name.Env (emptyNameEnv, isEmptyNameEnv, mkNameEnv, plusNameEnv)
+import GHC.Types.Name.Env (NameEnv, emptyNameEnv, isEmptyNameEnv, lookupNameEnv, mkNameEnv, plusNameEnv)
 import GHC.Types.Totality ( TotalityInfo(TotalityFun), TotalityVerdict(VerdictTotalAssuming)
                           , terminatingAssumptions, trustedAssumptions )
 import GHC.Types.Name.Ppr
@@ -214,11 +214,13 @@ deSugar hsc_env
             _ -> pure $ emptyHpcInfo
 
         ; total_pragmas <- readIORef (tcg_total tcg_env)
+        ; funext_proofs <- readIORef (tcg_funext_proofs tcg_env)
         ; let scoped_totality = gopt Opt_LogicalTotalityScope dflags
               want_binding_totality =
                 not (isHsBootOrSig hsc_src)
                 && (ordinaryTotalityRequested hsc_env
-                    || not (isEmptyNameSet total_pragmas))
+                    || not (isEmptyNameSet total_pragmas)
+                    || not (null funext_proofs))
               want_totality =
                 want_binding_totality
                 || (not (isHsBootOrSig hsc_src)
@@ -410,6 +412,8 @@ checkLogicalModuleBinds :: HscEnv -> TcGblEnv -> CoreProgram
                         -> IO (CoreProgram, Messages DsMessage)
 checkLogicalModuleBinds hsc env binds = do
   programmatic <- readIORef (tcg_programmatic env)
+  proof_hosts <- mkNameEnv . map (\(host, (proof, _)) -> (proof, host))
+                    <$> readIORef (tcg_funext_proofs env)
   trusted_tcs <- readIORef (tcg_trusted_tcs env)
   eps <- hscEPS hsc
   let mod = tcg_mod env
@@ -427,12 +431,16 @@ checkLogicalModuleBinds hsc env binds = do
       definitions = case tcg_rn_decls env of
         Just group -> collectHsValBinders CollNoDictBinders (hs_valds group)
         Nothing    -> pprPanic "Missing renamed declarations in a logical module" (ppr mod)
-      selected = filter (not . (`elemNameSet` programmatic)) definitions
-      checked = checkLogicalDefinitionBinds (mkNameSet selected)
+      selected = mkNameSet (filter (not . (`elemNameSet` programmatic)) definitions)
+      checked = checkLogicalDefinitionBinds selected
                     (trusted_tcs `unionNameSet` programmatic) has_rule binds
-      checked_names = mkNameSet (map idName (nonDetEltsUniqSet checked))
+      checked_names = mkNameSet
+        (map idName (nonDetEltsUniqSet checked) ++
+         [ idName b | (b, rhs) <- flattenBinds binds, idName b `elemNameSet` selected
+                    , not (has_rule b), isFunExtProjection proof_hosts (idName b) rhs ])
       msgs = foldr add_error emptyMessages
-               [name | name <- selected, not (name `elemNameSet` checked_names)]
+               [ name | name <- definitions, name `elemNameSet` selected
+                      , not (name `elemNameSet` checked_names) ]
       add_error name = addMessage $
         mkPlainErrorMsgEnvelope (nameSrcSpan name) (DsLogicalDefinition name)
       mark b
@@ -441,6 +449,36 @@ checkLogicalModuleBinds hsc env binds = do
       mark_bind (NonRec b rhs) = NonRec (mark b) rhs
       mark_bind (Rec pairs) = Rec [(mark b, rhs) | (b, rhs) <- pairs]
   pure (map mark_bind binds, msgs)
+
+{- Note [Exported pointwise projections]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+A logical declaration can return the result of one funextAt projection
+under a retained logical binder. The type checker records the proof
+binder with its source declaration. Check that the input to the proof
+has a finite-value premise in that declaration and that the declaration
+returns the proof application itself. The mandatory totality check
+checks the proof and its captures.
+
+This path gives no DeclaredPremisesResult certificate. The return type
+is a dependent equality. An ordinary caller can apply the declaration at
+checked indices and use the equality by matching on Refl. Evaluation of
+the application still demands the proof.
+-}
+
+-- | Recognize the desugared body of a logical pointwise projection.
+isFunExtProjection :: NameEnv Name -> Name -> CoreExpr -> Bool
+isFunExtProjection proof_hosts host rhs
+  | Lam n body <- strip rhs
+  , isId n, varTermMode n == LogicalMode
+  , Let (NonRec proof _) projected <- strip body
+  , lookupNameEnv proof_hosts (idName proof) == Just host
+  , App fun index <- strip projected
+  , Var applied <- strip fun
+  , applied == proof
+  = isFiniteLogicalArgument (== n) index
+  | otherwise = False
+  where
+    strip = stripTicksTopE (const True)
 
 combineEvBinds :: [CoreBind] -> [(Id,CoreExpr)] -> [CoreBind]
 -- Top-level bindings can include coercion bindings, but not via superclasses

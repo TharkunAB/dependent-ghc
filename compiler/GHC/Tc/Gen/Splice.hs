@@ -2116,6 +2116,7 @@ getThing th_name
         ; case thing of
             -- Generated RHS helpers are scoped to checked type-case lifting.
             ATcCaseLet{} -> failWithTc (notInScope th_name)
+            AFunExtWitness{} -> failWithTc (notInScope th_name)
             _ -> return thing }
         -- ToDo: this tcLookup could fail, which would give a
         --       rather unhelpful error message
@@ -3801,6 +3802,7 @@ reifyTypeOfThing th_name = do
     ATyVar _ tctv -> liftZonkM (zonkTcTyVar tctv) >>= reifyType
     ATcTypeLet _ _ kind -> liftZonkM (zonkTcType kind) >>= reifyKind
     ATcCaseLet{} -> failWithTc (notInScope th_name)
+    AFunExtWitness{} -> failWithTc (notInScope th_name)
     -- Impossible cases, supposedly:
     AGlobal (ACoAxiom _) -> panic "reifyTypeOfThing: ACoAxiom"
     ATcTyCon _ -> panic "reifyTypeOfThing: ATcTyCon"

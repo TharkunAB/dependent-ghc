@@ -322,6 +322,8 @@ instance Diagnostic DsMessage where
     DsTotalPragmaFailed name reason -> mkSimpleDecorated $
       text "Binding" <+> quotes (ppr name)
         <+> text "has a TOTAL pragma, but could not be verified as total:" <+> reason <> dot
+    DsFunExtProofFailed reason -> mkSimpleDecorated $
+      text "The proof argument of funext could not be verified:" <+> reason <> dot
 
   diagnosticReason = \case
     DsUnknownMessage m          -> diagnosticReason m
@@ -359,6 +361,7 @@ instance Diagnostic DsMessage where
     DsAssumedTermination{}                      -> WarningWithFlag Opt_WarnTerminatingPragmas
     DsAssumedTrusted{}                          -> WarningWithFlag Opt_WarnTrustedPragmas
     DsTotalPragmaFailed{}                       -> ErrorWithoutFlag
+    DsFunExtProofFailed{}                       -> ErrorWithoutFlag
 
   diagnosticHints = \case
     DsUnknownMessage m          -> diagnosticHints m
@@ -402,6 +405,7 @@ instance Diagnostic DsMessage where
     DsAssumedTermination{}                      -> noHints
     DsAssumedTrusted{}                          -> noHints
     DsTotalPragmaFailed{}                       -> noHints
+    DsFunExtProofFailed{}                       -> noHints
 
   diagnosticCode = constructorCode @GHC
 
