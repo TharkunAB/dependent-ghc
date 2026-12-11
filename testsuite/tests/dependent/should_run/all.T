@@ -652,6 +652,11 @@ test('LogicalModuleHiddenContracts',
       extra_files(['LogicalModuleHiddenContracts.sh'])],
      run_command, ['bash LogicalModuleHiddenContracts.sh "{compiler}" "{libdir}"'])
 
+test('TotalityScope',
+     [only_ways(['normal']),
+      extra_files(['TotalityScope.sh'])],
+     run_command, ['bash TotalityScope.sh "{compiler}" "{libdir}"'])
+
 test('SystemDETotalLogicalReturn',
      [only_ways(['normal']),
       extra_files(['SystemDETotalLogicalReturn.sh'])],
