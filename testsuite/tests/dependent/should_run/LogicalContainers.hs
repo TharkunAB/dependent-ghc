@@ -38,6 +38,9 @@ matchNested value = case value of
 observeVariable :: Bool -> Maybe Bool
 observeVariable value = observe value
 
+whole :: Bool -> Bool
+whole p = accepts (case p of {False -> False; True -> True})
+
 main :: IO ()
 main = do
   check "map" (validateMap (Map.singleton True [False]) reportMap)
@@ -62,4 +65,5 @@ main = do
   check "complete nested pattern" (matchNested (Just True))
   checkBottom "nested pattern field" (matchNested (Just (error "nested pattern field")))
   check "unused observation" (const True (observe (error "unused observation")))
+  check "direct call with an ordinary case" (whole False && not (whole True))
   putStrLn "logical container checks passed"

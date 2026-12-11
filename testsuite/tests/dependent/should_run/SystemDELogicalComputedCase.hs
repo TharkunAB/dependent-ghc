@@ -43,33 +43,39 @@ bad :: Bool
 bad = isZero (named Zero)
 #endif
 
+#ifdef STATIC_BOOL_ARGUMENT
+#define acceptCase (id accept)
+#else
+#define acceptCase accept
+#endif
+
 #ifdef CASE_PROGRAMMATIC
 bad :: Bool -> Bool
-bad flag = accept (case Just flag of _ -> True)
+bad flag = acceptCase (case Just flag of _ -> True)
 #endif
 #ifdef CASE_BOTTOM
 bad :: Bool
-bad = accept (case Just (if True then True else undefined) of _ -> True)
+bad = acceptCase (case Just (if True then True else undefined) of _ -> True)
 #endif
 #ifdef CASE_MISSING
 bad :: Bool
-bad = accept (case Just True of Nothing -> False)
+bad = acceptCase (case Just True of Nothing -> False)
 #endif
 #ifdef CASE_DUPLICATE
 bad :: Bool
-bad = accept (case Just True of Just b -> b; Just _ -> True; _ -> False)
+bad = acceptCase (case Just True of Just b -> b; Just _ -> True; _ -> False)
 #endif
 #ifdef CASE_EARLY_DEFAULT
 bad :: Bool
-bad = accept (case Just True of _ -> True; Nothing -> False)
+bad = acceptCase (case Just True of _ -> True; Nothing -> False)
 #endif
 #ifdef CASE_FALLBACK
 bad :: Bool
-bad = accept (case Just True of Just b -> b; _ -> undefined)
+bad = acceptCase (case Just True of Just b -> b; _ -> undefined)
 #endif
 #ifdef CASE_GUARD
 bad :: Bool
-bad = accept (case Just True of Just b | True -> b; _ -> False)
+bad = acceptCase (case Just True of Just b | True -> b; _ -> False)
 #endif
 
 main :: IO ()

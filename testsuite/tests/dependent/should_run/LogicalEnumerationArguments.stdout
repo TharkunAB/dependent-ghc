@@ -3,6 +3,7 @@ nat result
 [True,False,False,True,True,False,True]
 False
 (True,False,True,False,True)
+(True,True,True,True)
 (True,False)
 forced partial packet field
 (True,False)
@@ -13,6 +14,7 @@ nat result
 [True,False,False,True,True,False,True]
 False
 (True,False,True,False,True)
+(True,True,True,True)
 (True,False)
 forced partial packet field
 (True,False)
