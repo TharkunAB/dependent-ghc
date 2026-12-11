@@ -690,7 +690,8 @@ earlyClosureCandidateType ty
   , let val_doms = [d | Right d <- pis]
   , Right first_dom : _ <- [Right d | Right d <- pis]
   , isLiftedTypeKind (typeKind out_ty)
-  = any (\d -> isIndexedAlgDomain d || isRetainedConDomain d || isStrictConDomain d) val_doms ||
+  = any (\d -> isIndexedAlgDomain d || isRetainedConDomain d ||
+               isStrictConDomain d || isDataFamilyDomain d) val_doms ||
     isIndexedCallbackTy first_dom ||
     any isForeachPi pis || isRetainedConDomain out_ty
   | otherwise = False
@@ -1542,6 +1543,14 @@ isDataFamilyDomain ty
   | Just (tc, args) <- splitTyConApp_maybe ty
   = isDataFamilyTyCon tc && length args == tyConArity tc
   | otherwise = False
+
+-- | Check that the datatype is available for use in a published table.
+-- The representation TyCon of a data instance has no source name in scope.
+-- A constructor establishes that the module of the instance is available.
+publicIndexedDatatype :: (Name -> Bool) -> TyCon -> Bool
+publicIndexedDatatype available tc =
+    available (tyConName tc) ||
+    (isDataFamInstTyCon tc && any (available . DC.dataConName) (tyConDataCons tc))
 
 -- | A datatype whose constructor match can force a field.
 -- See Note [Strict fields in indexed tables].
@@ -3813,8 +3822,8 @@ publishCheckedSourceClosures original_binds final_binds final_types = do
         hsc <- getTopEnv
         th_plugins <- readTcRef (tcg_th_coreplugins env)
         let -- See Note [Export lists and published tables] in GHC.Tc.Gen.SourceTable.
-            public tc = let n = tyConName tc
-                        in nameModule_maybe n == here || isWiredInName n || ordinaryImport rdr_env n
+            public = publicIndexedDatatype (\n ->
+              nameModule_maybe n == here || isWiredInName n || ordinaryImport rdr_env n)
             (unoptimized, unopt_builds) = expandBuildBinds build_clean (stripBreakpointTicks original_binds)
             (final, fin_builds) = expandBuildBinds build_clean (stripBreakpointTicks final_binds)
             build_used = plusNameEnv_C (<|>) unopt_builds fin_builds
@@ -3879,7 +3888,7 @@ sourceEarlyClosureTables group_owners definitions = do
           | nameModule_maybe name == here = maybe False isLocalGRE (lookupGRE_Name rdr_env name)
           | otherwise = isWiredInName name || ordinaryImport rdr_env name
         -- See Note [Export lists and published tables] in GHC.Tc.Gen.SourceTable.
-        public tc = available (tyConName tc)
+        public = publicIndexedDatatype available
         (raw_pairs, build_used) = expandBuildBinds build_clean (nonDetNameEnvElts definitions)
         defs_expanded = mkNameEnv [(idName v, p) | p@(v, _) <- raw_pairs]
         orig_pairs = map (safeSimpleOptBind (initSimpleOpts dflags)) raw_pairs
