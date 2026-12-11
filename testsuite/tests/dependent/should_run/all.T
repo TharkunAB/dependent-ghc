@@ -611,6 +611,10 @@ test('LogicalEnumerationArguments',
                    'LogicalEnumerationProvider.hs'])],
      run_command, ['bash LogicalEnumerationArguments.sh "{compiler}" "{libdir}"'])
 
+test('LogicalTypeLambdaCase',
+     [only_ways(['normal']), extra_files(['LogicalTypeLambdaCase.sh'])],
+     run_command, ['bash LogicalTypeLambdaCase.sh "{compiler}" "{libdir}"'])
+
 test('SystemDEMobileEnumeration', [only_ways(['normal'])], compile_and_run,
      ['-O0 -dcore-lint -dstg-lint'])
 test('SystemDEMobileEnumerationO2',
