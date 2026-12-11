@@ -647,6 +647,11 @@ test('SystemDELogicalReturnIface',
       extra_files(['SystemDELogicalReturnIface.sh'])],
      run_command, ['bash SystemDELogicalReturnIface.sh "{compiler}" "{libdir}"'])
 
+test('LogicalModuleHiddenContracts',
+     [only_ways(['normal']),
+      extra_files(['LogicalModuleHiddenContracts.sh'])],
+     run_command, ['bash LogicalModuleHiddenContracts.sh "{compiler}" "{libdir}"'])
+
 test('SystemDETotalLogicalReturn',
      [only_ways(['normal']),
       extra_files(['SystemDETotalLogicalReturn.sh'])],
