@@ -59,8 +59,9 @@ import GHC.Core.TyCon
 import GHC.Core.TyCo.Rep
 import GHC.Core.Type
 import GHC.Builtin.WiredIn.Size ( isCloseCoId )
-import GHC.Builtin.WiredIn.Types ( unmatchableDataConTy )
+import GHC.Builtin.WiredIn.Types ( boolTy, falseDataCon, manyDataConTy, trueDataCon, unmatchableDataConTy )
 
+import GHC.Types.Basic ( Origin(Generated), GenReason(OtherExpansion), DoPmc(SkipPmc) )
 import GHC.Types.Id
 import GHC.Types.Id.Info (sourceProofRuleInfo)
 import GHC.Types.Name
@@ -76,6 +77,7 @@ import GHC.Driver.DynFlags
 import qualified GHC.LanguageExtensions as LangExt
 import GHC.Utils.Misc
 import GHC.Utils.Outputable as Outputable
+import GHC.Utils.Panic ( pprPanic )
 
 import GHC.Data.Maybe
 
@@ -224,6 +226,7 @@ data QLFlag = DoQL | NoQL
 data EWrap = EPar    HsExprLoc
            | EExpand HsExprLoc HsCtxt
            | EHsWrap HsWrapper
+           | EForceBool Type  -- Case result type. See Note [Forcing a logical Bool operand].
 
 
 instance Outputable QLFlag where
@@ -262,6 +265,7 @@ getFunSrcSpan (EPrag l _                       : _)    = return (locA l)
 getFunSrcSpan (EWrap (EPar l)                  : _)    = return (locA l)
 getFunSrcSpan (EWrap (EExpand l _)             : _)    = return (locA l)
 getFunSrcSpan (EWrap (EHsWrap {})              : args) = getFunSrcSpan args
+getFunSrcSpan (EWrap (EForceBool {})           : args) = getFunSrcSpan args
 
 --------------------
 isHsValArg :: HsExprArg id -> Bool
@@ -315,6 +319,7 @@ pprArgInst (EValArgQL { eaql_tc_fun = fun, eaql_args = args, eaql_res_rho = ty})
 instance Outputable EWrap where
   ppr (EPar _)      = text "EPar"
   ppr (EHsWrap w)   = text "EHsWrap" <+> ppr w
+  ppr (EForceBool _) = text "EForceBool"
   ppr (EExpand _ _) = text "EExpand"  -- No Outputable instance for HsCtxt yet
 
 
@@ -351,6 +356,19 @@ rebuildHsApps :: HsExpr GhcTc
                       -- ^ the arguments to the function
               -> HsExpr GhcTc
 rebuildHsApps fun [] = fun
+rebuildHsApps fun (EWrap (EForceBool result_ty) : EValArg loc _ operand : args)
+  = rebuildHsApps (HsCase CaseAlt operand matches) args
+  where
+    matches = MG { mg_ext = MatchGroupTc [Scaled manyDataConTy boolTy] result_ty
+                              (Generated OtherExpansion SkipPmc)
+                 , mg_alts = noLocA (map alternative [falseDataCon, trueDataCon]) }
+    alternative con =
+      let con_like = RealDataCon con
+          pat = ConPat (ConPatTc [] [] [] emptyTcEvBinds idHsWrapper [])
+                       (noLocA con_like) (PrefixCon noExtField [])
+          value = noLocA (XExpr (ConLikeTc con_like))
+          branch = noLocA (HsApp noExtField (L loc fun) value)
+      in mkSimpleMatch CaseAlt (noLocA [noLocA pat]) branch
 rebuildHsApps fun (arg : args)
   = case arg of
       EValArg { ea_arg = arg, ea_loc_span = l }
@@ -367,6 +385,7 @@ rebuildHsApps fun (arg : args)
         -> rebuildHsApps (XExpr (ExpandedThingTc (HSE o (L l fun)))) args
       EWrap (EHsWrap wrap)
         -> rebuildHsApps (mkHsWrap wrap fun) args
+      EWrap EForceBool{} -> pprPanic "rebuildHsApps: missing Bool operand" (ppr args)
 
 
 {- Note [Desugar OpApp in the typechecker]

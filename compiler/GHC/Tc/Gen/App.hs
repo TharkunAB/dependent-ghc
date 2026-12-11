@@ -28,7 +28,7 @@ import {-# SOURCE #-} GHC.Tc.Gen.Expr( tcCheckMonoExpr, tcCheckPolyExpr, tcPolyE
 import GHC.Hs
 
 import GHC.Rename.Env ( addUsedGRE, DeprecationWarnings(AllDeprecationWarnings, NoDeprecationWarnings) )
-import GHC.Rename.Utils ( genHsApps, genLHsVar, genSimpleConPat, genSimpleMatch, genVarPat, mkExpandedExprTc, mkExpandedLExpr, wrapGenSpan )
+import GHC.Rename.Utils ( genHsApps, genLHsVar, genVarPat, mkExpandedExprTc, mkExpandedLExpr, wrapGenSpan )
 import GHC.Tc.Gen.Head
 import GHC.Tc.Gen.Match ( tcCloseRuntimeScope )
 import {-# SOURCE #-} GHC.Tc.Gen.ClosedEval
@@ -101,7 +101,7 @@ import GHC.Core.UsageEnv ( UsageEnv, popUE, singleUsageUE, zeroUE )
 import GHC.Core.Coercion
 import GHC.Core.Coercion.Axiom (coAxiomBranches, coAxBranchLHS, coAxBranchRHS, coAxBranchCoVars, fromBranches)
 
-import GHC.Builtin.WiredIn.Types ( boolTy, charTy, falseDataCon, trueDataCon, doubleDataCon, doubleTy, eqClass, floatDataCon, floatTy, heqClass, intDataCon, integerTy, intTy, matchabilityTy, multiplicityTy, runtimeRepTy, nilDataCon, consDataCon, mkListTy, tupleDataCon, unitDataCon, unmatchableDataConTy, wordDataCon, wordTy )
+import GHC.Builtin.WiredIn.Types ( boolTy, charTy, doubleDataCon, doubleTy, eqClass, floatDataCon, floatTy, heqClass, intDataCon, integerTy, intTy, matchabilityTy, multiplicityTy, runtimeRepTy, nilDataCon, consDataCon, mkListTy, tupleDataCon, unitDataCon, unmatchableDataConTy, wordDataCon, wordTy )
 import GHC.Builtin.PrimOps( tagToEnumKey )
 import GHC.Builtin.KnownKeys
 import GHC.Builtin.KnownOccs ( composeIdOcc, fromIntegerClassOpOcc, negateClassOpOcc )
@@ -590,60 +590,7 @@ tcApp rn_expr rn_fun rn_args exp_res_ty
                   else pure Nothing
       ; case mb_dot of
           Just (sel_fun, sel_args) -> tcOrdinaryApp rn_expr sel_fun sel_args exp_res_ty
-          Nothing                  -> tcObservedBoolApp rn_expr rn_fun rn_args exp_res_ty }
-
--- | Elaborate one programmatic Bool application as an evaluated case.
--- See Note [Forcing a logical Bool operand].
-tcObservedBoolApp :: HsExpr GhcRn -> HsExpr GhcRn -> [HsExprArg 'TcpRn]
-                  -> ExpRhoType -> TcM (HsExpr GhcTc)
-tcObservedBoolApp original fun args expected
-  | HsVar _ (L _ (WithUserRdr _ name)) <- fun
-  , [EValArg { ea_arg = arg }] <- filter (not . paren) args
-  , HsApp{} <- unLoc (stripParensLHsExpr arg)
-  = do enabled <- xoptM LangExt.LogicalTypes
-       logical <- xoptM LangExt.Logical
-       if not enabled || logical then ordinary else do
-         fun_id <- tcLookupIdMaybe name
-         case coreFullView . varType <$> fun_id of
-           Just (FunTy { ft_af = flag, ft_mult = mult, ft_arg = dom, ft_res = res })
-             | funTyTermMode flag == LogicalMode
-             , isManyTy mult
-             , dom `tcEqType` boolTy, res `tcEqType` boolTy -> do
-                 finite <- logicalSourceArgument True True dom arg
-                 if finite then ordinary else do
-                   alternatives <- mapM (alternative name) [falseDataCon, trueDataCon]
-                   let matches = mkMatchGroup (Generated OtherExpansion SkipPmc)
-                                   noAnn (wrapGenSpan alternatives)
-                   checked <- tcPolyExpr (HsCase CaseAlt arg matches) expected
-                   pure (mkExpandedExprTc original checked)
-           _ -> ordinary
-  | otherwise = ordinary
-  where
-    ordinary = tcOrdinaryApp original fun args expected
-    paren (EWrap EPar{}) = True
-    paren _ = False
-
-    alternative name con = do
-      alias <- newSysName (mkVarOcc "$observation")
-      let pat = wrapGenSpan (AsPat noExtField (wrapGenSpan alias)
-                              (genSimpleConPat (dataConName con) []))
-      pure (genSimpleMatch CaseAlt [pat] (wrapGenSpan (genHsApps name [genLHsVar alias])))
-
-{- Note [Forcing a logical Bool operand]
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-An ordinary call may evaluate a programmatic Bool and then pass the value
-it observed to a logical arrow. Elaborate the call into a case on the written
-operand. A constructor alias supplies finite evidence for that branch. See
-Note [Evaluated constructor aliases] in GHC.Tc.Gen.Match. Put the case inside
-the call expression so an unused call stays lazy. The case still runs when
-the callee only uses the Bool in types.
-
-This path covers a unary named Bool logical arrow in a programmatic module
-with LogicalTypes. The caller still uses the static proof path when it can
-establish finiteness. The case only forces the Bool. It does not evaluate
-the contents of any data structure that the observation inspects.
-Logical modules and erased arguments use the static check.
--}
+          Nothing                  -> tcOrdinaryApp rn_expr rn_fun rn_args exp_res_ty }
 
 -- | Check a source reflection before introducing the equality for its body.
 -- See Note [Reflection of convertible endpoints].
@@ -5503,12 +5450,14 @@ tcInstFunWithPrefix look_arg prefix_only prefix retained_holes_ref expected_rho 
                 matchActualFunTyWithMode herald
                   (Just $ HsExprTcThing tc_fun)
                   (n_val_args, fun_sigma) fun_ty
-           ; checked_arg <- case term_mode of
-               ProgrammaticMode -> pure arg
+           ; (checked_arg, force_bool) <- case term_mode of
+               ProgrammaticMode -> pure (arg, False)
                LogicalMode -> do
-                 let tree = logicalListConstructorTree arg
-                 checkLogicalSourceArgument True (scaledThing arg_ty) (fromMaybe arg tree)
-                 pure (maybe arg (L (getLoc arg) . mkExpandedLExpr (unLoc arg)) tree)
+                 let domain = scaledThing arg_ty
+                     tree = logicalListConstructorTree arg
+                 can_force <- forceBoolOperand domain
+                 finite <- logicalSourceArgument True can_force domain (fromMaybe arg tree)
+                 pure (maybe arg (L (getLoc arg) . mkExpandedLExpr (unLoc arg)) tree, not finite)
            ; let arg_pos = pos + count written_prefix_arg acc
            ; selected <- case do_ql of
                DoQL | classHasUnmatchableReceiver tc_fun
@@ -5521,8 +5470,28 @@ tcInstFunWithPrefix look_arg prefix_only prefix retained_holes_ref expected_rho 
            ; (arg_prepared, arg_ty', res_ty') <-
                prepareTypeWitnessArg checked_arg arg_ty res_ty
            ; arg' <- look_arg do_ql arg_pos ctxt rn_head arg_prepared arg_ty'
-           ; let acc' = arg' : addArgWrap (mkWpCastN fun_co) acc
+           ; let wrapped = addArgWrap (mkWpCastN fun_co) acc
+                 acc' | force_bool = arg' : EWrap (EForceBool res_ty') : wrapped
+                      | otherwise  = arg' : wrapped
            ; go plan fun_orig (pos+1) acc' res_ty' rest_args }
+      where
+        -- See Note [Forcing a logical Bool operand].
+        forceBoolOperand domain
+          | NoQL <- do_ql, not prefix_only
+          , HsVar{} <- tc_fun
+          , all paren acc, all paren rest_args
+          , domain `tcEqType` boolTy
+          = do enabled <- xoptM LangExt.LogicalTypes
+               logical <- xoptM LangExt.Logical
+               stage <- getThLevel
+               pure $ case stage of
+                 Comp -> enabled && not logical
+                 _ -> False
+          | otherwise = pure False
+
+        paren :: HsExprArg p -> Bool
+        paren (EWrap EPar{}) = True
+        paren _ = False
 
     pre_unify_retained_spine fun_orig fun_ty0 rem_args
       | NoQL <- do_ql, not prefix_only
@@ -6897,6 +6866,24 @@ logicalSourceArgument ordinary_arrow allow_forcing dom arg = setSrcSpanA (getLoc
                 else scs_logical_rule_uses s
           }
       pure True
+
+{- Note [Forcing a logical Bool operand]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+A saturated unary call in programmatic code can demand a Bool operand and
+pass the value selected by the case to a logical arrow. The static check
+runs once at the instantiated argument position. A successful check keeps
+the ordinary call. If the check lacks finite evidence and this boundary
+allows runtime validation, mark the operand in the application spine.
+Rebuild the checked application as a case on the written operand. Put the
+call inside the case, so an unused application stays lazy. The case still
+runs when the callee uses the Bool only in types.
+
+This path covers a unary named, non-dependent call in a programmatic module
+with LogicalTypes. Logical modules, staged expressions and erased arguments
+use the static check. Runtime validation affects only the Bool, including
+when an observation such as Map.null produces it. It does not evaluate the
+contents of a data structure that the observation inspects.
+-}
 
 {- Note [Ordinary source logical arrows]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
