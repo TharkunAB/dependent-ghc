@@ -594,6 +594,12 @@ test('LogicalBoolObservation',
       extra_files(['LogicalBoolObservation.sh', 'LogicalBoolObservation.hs',
                    'LogicalBoolObservationProvider.hs', 'LogicalBoolObservationTypes.hs'])],
      run_command, ['bash LogicalBoolObservation.sh "{compiler}" "{libdir}"'])
+test('LogicalDynamicSequence',
+     [only_ways(['normal']),
+      extra_files(['LogicalDynamicSequence.sh', 'LogicalDynamicSequence.hs',
+                   'LogicalDynamicSequenceRebuild.hs', 'LogicalDynamicSequenceValidator.hs',
+                   'LogicalNewtypeFieldProvider.hs', 'LogicalContainerValidators.hs'])],
+     run_command, ['bash LogicalDynamicSequence.sh "{compiler}" "{libdir}"'])
 test('LogicalContainers',
      [only_ways(['normal']),
       extra_files(['LogicalContainers.sh', 'LogicalContainers.hs',
