@@ -298,6 +298,15 @@ because it is a newtype. A polymorphic traversal that rebuilds a sequence
 still needs a checked finite-value premise for its result before it can
 enter a logical continuation.
 
+For ``Seq [Bool]``, a programmatic traversal can check every element of
+the sequence's list view. It can then pass the reconstructed ``[[Bool]]``
+to a separately compiled builder with a certified logical result. Compile
+the builder with :extension:`LogicalTypes` and :ghc-flag:`-fwrite-totality`
+to record the evidence for the caller.
+The caller must supply a finite argument to the builder. The result
+reconstructs the element order and size in a new sequence. The checker
+does not identify the new sequence with the original input in a type.
+
 Quantifiers, telescopes, and visibility
 ---------------------------------------
 
