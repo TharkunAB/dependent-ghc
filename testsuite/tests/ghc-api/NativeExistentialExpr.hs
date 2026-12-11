@@ -58,6 +58,7 @@ import GHC.Stg.Syntax (GenStgBinding (StgNonRec), GenStgExpr (StgApp, StgCase),
                        StgArg (StgVarArg), GenStgRhs (StgRhsClosure), GenStgTopBinding (StgTopLifted), StgTopBinding)
 import GHC.Tc.Utils.Monad (initIfaceLcl, initIfaceLoad)
 import GHC.Types.Id (asJoinId, isJoinId, setIdArity, mkExportedVanillaId, mkSysLocal, realIdUnfolding)
+import GHC.Types.Id.Info (LogicalResultStatus (NoLogicalResult))
 import GHC.Types.Name (mkExternalName, mkSysTvName, mkSystemName)
 import GHC.Types.Name.Occurrence (mkVarOcc)
 import GHC.Types.SrcLoc (noSrcSpan)
@@ -344,7 +345,7 @@ writeConsumer env u path core = do
         name = mkExternalName u mdl (mkVarOcc "consumer") noSrcSpan
         cache = UnfoldingCache False False False False
         unfolding = HsUnfold False (IfCoreUnfold VanillaSrc cache (IfWhen 1 False False) (toIfaceExpr core))
-        entry = IfaceId name (toIfaceType (exprType core)) IfVanillaId [unfolding] [] TotalityUnchecked False
+        entry = IfaceId name (toIfaceType (exprType core)) IfVanillaId [unfolding] [] TotalityUnchecked NoLogicalResult
         iface = set_mi_decls [(fingerprint0, entry)] (emptyFullModIface mdl)
         profile = targetProfile (hsc_dflags env)
     writeBinIface profile QuietBinIFace NormalCompression path iface

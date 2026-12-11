@@ -40,6 +40,7 @@ import GHC.IfaceToCore (typecheckIface)
 import GHC.Tc.Utils.TcType (anyRewritableTyVar)
 import GHC.Tc.Utils.Monad (initIfaceLoad)
 import GHC.Types.Id (mkSysLocal)
+import GHC.Types.Id.Info (LogicalResultStatus (NoLogicalResult))
 import GHC.Types.Name (mkExternalName, mkSysTvName, mkSystemName)
 import GHC.Types.Name.Occurrence (mkVarOcc)
 import GHC.Types.SrcLoc (noSrcSpan)
@@ -154,7 +155,7 @@ verify interfacePath env = do
 
     let mdl = mkModule mainUnit (mkModuleName "ExistentialSignature")
         nm = mkExternalName top mdl (mkVarOcc "value") noSrcSpan
-        decl = IfaceId nm (toIfaceType closed) IfVanillaId [] [] TotalityUnchecked False
+        decl = IfaceId nm (toIfaceType closed) IfVanillaId [] [] TotalityUnchecked NoLogicalResult
         iface = set_mi_decls [(fingerprint0, decl)] (emptyFullModIface mdl)
         prof = targetProfile (hsc_dflags env)
     writeBinIface prof QuietBinIFace SafeExtraCompression interfacePath iface
@@ -194,7 +195,7 @@ verify interfacePath env = do
           _ -> False
     let reject suffix ty = do
             let path = interfacePath ++ suffix
-                bad = set_mi_decls [(fingerprint0, IfaceId nm ty IfVanillaId [] [] TotalityUnchecked False)] iface
+                bad = set_mi_decls [(fingerprint0, IfaceId nm ty IfVanillaId [] [] TotalityUnchecked NoLogicalResult)] iface
             writeBinIface prof QuietBinIFace NormalCompression path bad
             encoded <- readBinIface prof (hsc_NC env) CheckHiWay QuietBinIFace path
             [(_, entry)] <- pure (mi_decls encoded)
