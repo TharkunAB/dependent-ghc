@@ -428,8 +428,10 @@ decisions. Entry E3 there (syntactic unification) also has status Partial.
     retained `Int`, is rejected.
   - Some equation shapes need a variable or a wildcard for a retained
     argument. A strict prefix pattern before a retained context is rejected
-    when later value patterns follow (`RetainedContextPattern`). A result
-    that needs a wrapper after the patterns is rejected
+    when later value patterns follow (`RetainedContextPattern`). Under
+    `Strict`, an explicitly lazy variable or wildcard is accepted in a
+    single-equation prefix. A result that needs a wrapper after the patterns
+    is rejected
     (`RetainedResultWrapper`; not currently reproduced).
   - Nested patterns on a retained field together with a later linear
     argument are rejected (test `NativeNestedRetainedLinearFail`).

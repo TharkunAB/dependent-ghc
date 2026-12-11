@@ -2240,6 +2240,9 @@ tcRetainedVarMatches herald ctxt initial_ty source_pats = go [] initial_ty initi
       = setSrcSpanA (getLoc pat) $
         do { let extract_var (L _ (ParPat _ p))   = extract_var p
                  extract_var (L _ (BangPat _ p))  = extract_var p
+                 extract_var (L _ (LazyPat _ p))
+                   | inner@(L _ VarPat{}) <- stripParPat p = extract_var inner
+                   | inner@(L _ WildPat{}) <- stripParPat p = extract_var inner
                  extract_var (L _ (SigPat _ p _)) = extract_var p
                  extract_var (L _ (AsPat _ (L _ nm) p))
                    | isRetainedVarPat p = Just (Right (nm, [nm2 | L _ (VarPat _ (L _ nm2)) <- [stripParPat p], nm2 /= nm]))
@@ -2296,8 +2299,7 @@ tcRetainedVarMatches herald ctxt initial_ty source_pats = go [] initial_ty initi
     split_suffix acc ty pats err thing_inside
       = do { strict <- xoptM LangExt.Strict
            ; let visible = filter isVisibleExpPatType (map fst (reverse acc))
-                 can_split ty pat = not (isExpFunPatType ty) ||
-                                    (not strict && nonforcing_pattern pat)
+                 can_split ty pat = not (isExpFunPatType ty) || nonforcing_prefix strict pat
            ; unless (null pats || and (zipWith can_split visible initial_pats)) $
                failWithTc (TcRnRetainedQuantificationError err)
            ; let (erased, indices, co) = expose_suffix ty
@@ -2315,6 +2317,13 @@ tcRetainedVarMatches herald ctxt initial_ty source_pats = go [] initial_ty initi
       , (erased, indices@(_:_), co) <- expose_suffix body
       = (ExpForAllPatTy ma binder : erased, indices, mkHomoForAllCos [(mkNomReflCo ma, binder)] co)
       | otherwise = ([], [], mkRepReflCo ty)
+
+    nonforcing_prefix strict pat
+      | not strict = nonforcing_pattern pat
+      -- Strict removes one outer tilde. See Note [decideBangHood]
+      -- in GHC.HsToCore.Utils.
+      | L _ (LazyPat _ inner) <- stripParPat pat = nonforcing_pattern inner
+      | otherwise = False
 
     nonforcing_pattern (L _ pat) = case pat of
       VarPat{} -> True
@@ -2429,10 +2438,11 @@ at an interior @forall@ or constraint context into an inner 'HsLam' checked at
 the suffix polytype, exposing any trailing invisible retained @Type@ binders
 via 'alignInvisibleRetainedPatterns'. The erased binders before the exposed
 ones, as forall a in foreach n. forall a. foreach m., keep their @pat
-patterns there, so @m still meets the binder m. The split is permitted only when no
-remaining value patterns follow or when all preceding patterns are non-forcing
-(and @-XStrict@ is disabled), preserving Haskell argument demand (GHC Proposal
-#281).
+patterns there, so @m still meets the binder m. If value patterns follow the
+split, each preceding value pattern must be nonforcing. With Strict, each
+preceding value pattern must have the outer tilde that prevents the implicit
+bang, and the pattern below it must be nonforcing. Thus the split preserves
+the demand of a partial application (GHC Proposal #281).
 -}
 
 -- | Distinguish transported payloads from shared evidence, runtime indices,
