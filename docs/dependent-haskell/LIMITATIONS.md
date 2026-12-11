@@ -679,6 +679,12 @@ decisions. Entry E3 there (syntactic unification) also has status Partial.
     and splices"). The same call in a signature outside the quotation works.
   - An imported function without a source table, such as `Data.Char.toUpper`,
     reduces only in a closed call. See L14.
+  - A checked proof can return equality witnesses to a caller even when
+    its interface has no reducible equation for the proof. For example,
+    `andBool True b` reduces to `b` using its exported equation. Reducing
+    the proof `andBoolSound True True Refl` in a type reaches the closed evaluator.
+    That evaluator reports GHC-70565 for functions with retained binders.
+    Match the returned witnesses on `Refl` to use the equalities in a term.
   - With `-XExplicitLevelImports` or `-XSafe`, GHC rejects closed calls in
     types, including same-module calls, with `GHC-70565` (tests
     `DependentExplicitLevelClosedFail` and `DependentSafeLocalClosedFail`).
