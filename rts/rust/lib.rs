@@ -21,6 +21,8 @@ mod continuation;
 mod disassembler;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 mod closure_flags;
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+mod closure_type_names;
 mod arena;
 mod encode;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]

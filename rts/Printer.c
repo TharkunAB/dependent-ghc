@@ -1099,6 +1099,14 @@ void printObj( StgClosure *obj )
    rts/include/rts/storage/ClosureTypes.h
    -------------------------------------------------------------------------- */
 
+/* Note [Rust closure type names]
+ * ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+ * The array index is the numeric closure type in ClosureTypes.h. Keep the
+ * C and Rust tables in sync when a closure type changes. C owns the table
+ * for targets that do not use the Rust RTS.
+ */
+#if !defined(USE_RUST_RTS) || \
+    !defined(linux_HOST_OS) || !defined(x86_64_HOST_ARCH)
 const char *closure_type_names[] = {
  [INVALID_OBJECT]        = "INVALID_OBJECT",
  [CONSTR]                = "CONSTR",
@@ -1167,6 +1175,7 @@ const char *closure_type_names[] = {
  [COMPACT_NFDATA]        = "COMPACT_NFDATA",
  [CONTINUATION]          = "CONTINUATION",
 };
+#endif
 
 #if N_CLOSURE_TYPES != 66
 #error Closure types changed: update Printer.c!
