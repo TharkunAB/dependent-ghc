@@ -362,6 +362,25 @@ a logical use of ``idP True`` and supplies no evidence for
 interface. A change to the result guarantee must invalidate dependent
 clients even when the ordinary type stays the same.
 
+**Scope of totality analysis.** Logical checking is a type obligation.
+Every definition selected as logical must pass, including unused definitions.
+Programmatic Haskell retains advisory analysis. The proposed build option
+``-ftotality-scope=logical`` restricts the work requested by project-wide
+totality reporting flags such as ``-fwrite-totality`` or ``-ddump-totality``.
+The compiler uses checked logical contracts and avoids running advisory
+termination inference on unrelated programmatic bindings. An argument
+marked ``%L`` in a signature does not by itself select the enclosing
+definition for logical checking.
+
+An explicit ``{-# TOTAL f #-}`` still requests verification of ``f`` with
+its dependencies. At a logical use of a programmatic helper, require
+evidence that meets the premises of that use. Preserve provenance for
+assumptions such as ``TERMINATING``. Report unselected bindings as outside
+the audit if they are counted. They contribute no successes or failures.
+The compatibility setting ``-ftotality-scope=all`` retains the existing
+selection when an advisory analysis is requested. Neither setting changes
+a module's language extensions or disables a logical type error.
+
 The defaults are module-local. Specify how they apply to inferred bindings
 and lambdas, instance methods and dictionaries, ``deriving``, and Template
 Haskell quotes and splices before admitting those forms. A generated body
