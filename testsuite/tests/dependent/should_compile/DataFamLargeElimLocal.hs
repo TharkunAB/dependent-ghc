@@ -42,4 +42,3 @@ pgc = Refl
 
 ps :: SDF x -> g x :~: Int
 ps SDT = Refl
-
