@@ -24,6 +24,7 @@ module GHC.Driver.Main.Passes
     , tcRnModule'
     , hscTypecheckRename
     , hscTypecheckRenameWithDiagnostics
+    , hscTypecheckRenameAndDesugar
     , hscTypecheckAndGetWarnings
     , hscDesugar
     , hscDesugar'
@@ -219,7 +220,8 @@ import qualified Data.Map as M
 import qualified Data.Set as S
 import Data.Set (Set)
 import Control.DeepSeq (force)
-import Control.Exception as E (mask_, finally)
+import Control.Exception as E (mask, mask_, finally, onException)
+import qualified Control.Monad.Catch as MC
 import Data.List.NonEmpty (NonEmpty ((:|)))
 
 import System.IO.Unsafe ( unsafeInterleaveIO )
@@ -412,17 +414,42 @@ hscTypecheckRenameWithDiagnostics
   :: HscEnv -> ModSummary -> TcMPluginHandling -> HsParsedModule
   -> IO ((TcGblEnv, RenamedStuff), Messages GhcMessage)
 hscTypecheckRenameWithDiagnostics hsc_env mod_summary tcm_plugin_handling rdr_module
-  = runHsc' hsc_env $ do
-      result@(tc_result, _) <- hsc_typecheck tc_rn_opts mod_summary (Just rdr_module)
-      when (xopt LangExt.Logical (hsc_dflags hsc_env)) $
-        void (hscDesugar' (ms_location mod_summary) tc_result)
+  = runHsc' hsc_env $ MC.mask $ \restore -> do
+      result@(tc_result, _) <- restore $
+        hsc_typecheck (renameOpts checking_mode) mod_summary (Just rdr_module)
+      when check_logical $ do
+        let validate = restore $ void $
+              hscDesugarWithCleanup (pure ()) (ms_location mod_summary) tc_result
+            stop = liftIO $ shutdownTcMPluginsIO (tcg_plugins tc_result)
+        -- See Note [Logical validation in the staged API].
+        case tcm_plugin_handling of
+          StartAndStopTcMPlugins -> validate `MC.finally` stop
+          StartAndKeepRunningTcMPlugins -> validate `MC.onException` stop
+          _ -> validate
       pure result
   where
-    tc_rn_opts =
-      TcRnModuleOptions
-        { tcRnModuleKeepRenamedSyntax = True
-        , tcRnModuleTcMPluginHandling = tcm_plugin_handling
-        }
+    check_logical = xopt LangExt.Logical (hsc_dflags hsc_env)
+    checking_mode
+      | check_logical, StartAndStopTcMPlugins <- tcm_plugin_handling
+      = StartAndKeepRunningTcMPlugins
+      | otherwise = tcm_plugin_handling
+
+renameOpts :: TcMPluginHandling -> TcRnModuleOptions
+renameOpts handling = TcRnModuleOptions
+  { tcRnModuleKeepRenamedSyntax = True
+  , tcRnModuleTcMPluginHandling = handling
+  }
+
+-- | Typecheck and desugar together for the public Core APIs. Desugaring
+-- checks logical bindings. See Note [Logical validation in the staged API].
+hscTypecheckRenameAndDesugar
+  :: HscEnv -> ModSummary -> HsParsedModule -> IO (TcGblEnv, ModGuts)
+hscTypecheckRenameAndDesugar hsc_env mod_summary rdr_module = E.mask $ \restore -> do
+    ((tc_result, _), _) <- restore $ runHsc' hsc_env $
+      hsc_typecheck (renameOpts StartAndKeepRunningTcMPlugins) mod_summary (Just rdr_module)
+    guts <- restore (hscDesugar hsc_env mod_summary tc_result)
+      `E.onException` shutdownTcMPluginsIO (tcg_plugins tc_result)
+    pure (tc_result, guts)
 
 -- | Do Typechecking without throwing SourceError exception with -Werror
 hscTypecheckAndGetWarnings :: HscEnv -> ModSummary -> TcMPluginHandling -> IO (FrontendResult, WarningMessages)
@@ -445,7 +472,7 @@ hscTypecheckAndGetWarnings hsc_env summary tcm_plugin_handling =
 hsc_typecheck :: TcRnModuleOptions
               -> ModSummary -> Maybe HsParsedModule
               -> Hsc (TcGblEnv, RenamedStuff)
-hsc_typecheck tc_rn_opts mod_summary mb_rdr_module = do
+hsc_typecheck tc_rn_opts mod_summary mb_rdr_module = MC.mask $ \restore -> do
     hsc_env <- getHscEnv
     let hsc_src = ms_hsc_src mod_summary
         dflags = hsc_dflags hsc_env
@@ -463,28 +490,37 @@ hsc_typecheck tc_rn_opts mod_summary mb_rdr_module = do
             }
     massert (isHomeModule home_unit outer_mod)
     tc_result <- if hsc_src == HsigFile && not (isHoleModule inner_mod)
-        then ioMsgMaybe $ hoistTcRnMessage $ tcRnInstantiateSignature hsc_env outer_mod' real_loc
-        else
-         do hpm <- case mb_rdr_module of
-                    Just hpm -> return hpm
-                    Nothing -> hscParse' mod_summary
-            tc_result0 <- tcRnModule' mod_summary tc_rn_opts' hpm
-            if hsc_src == HsigFile
-                then do (iface, _) <- liftIO $ hscSimpleIface hsc_env Nothing Nothing tc_result0 mod_summary
-                        ioMsgMaybe $ hoistTcRnMessage $
-                            tcRnMergeSignatures hsc_env hpm tc_result0 iface
-                else return tc_result0
+        then restore $ ioMsgMaybe $ hoistTcRnMessage $
+               tcRnInstantiateSignature hsc_env outer_mod' real_loc
+        else do
+          hpm <- restore $ maybe (hscParse' mod_summary) pure mb_rdr_module
+          tc_result0 <- restore $ tcRnModule' mod_summary tc_rn_opts' hpm
+          if hsc_src == HsigFile
+            then restore (do
+              (iface, _) <- liftIO $ hscSimpleIface hsc_env Nothing Nothing tc_result0 mod_summary
+              ioMsgMaybe $ hoistTcRnMessage $ tcRnMergeSignatures hsc_env hpm tc_result0 iface)
+              `MC.onException` stopRetainedPlugins tc_rn_opts' tc_result0
+            else pure tc_result0
     -- TODO are we extracting anything when we merely instantiate a signature?
     -- If not, try to move this into the "else" case above.
-    rn_info <- extract_renamed_stuff mod_summary tc_result
+    rn_info <- restore (extract_renamed_stuff mod_summary tc_result)
+      `MC.onException` stopRetainedPlugins tc_rn_opts' tc_result
     return (tc_result, rn_info)
+
+-- | Release plugins owned by a typecheck that has a result but cannot
+-- pass it to the caller. Other modes either shut down or borrow plugins.
+stopRetainedPlugins :: TcRnModuleOptions -> TcGblEnv -> Hsc ()
+stopRetainedPlugins opts tc_result
+  | StartAndKeepRunningTcMPlugins <- tcRnModuleTcMPluginHandling opts
+  = liftIO $ shutdownTcMPluginsIO (tcg_plugins tc_result)
+  | otherwise = pure ()
 
 -- wrapper around tcRnModule to handle safe haskell extras
 tcRnModule' :: ModSummary
             -> TcRnModuleOptions
             -> HsParsedModule
             -> Hsc TcGblEnv
-tcRnModule' sum tc_rn_opts mod = do
+tcRnModule' sum tc_rn_opts mod = MC.mask $ \restore -> do
     hsc_env <- getHscEnv
     dflags  <- getDynFlags
 
@@ -497,10 +533,15 @@ tcRnModule' sum tc_rn_opts mod = do
         GhcDriverMessage $ DriverMissingSafeHaskellMode (ms_mod sum)
 
     tcg_res <- {-# SCC "Typecheck-Rename" #-}
-               ioMsgMaybe $ hoistTcRnMessage $
-                   tcRnModule hsc_env sum tc_rn_opts mod
+               restore $ ioMsgMaybe $ hoistTcRnMessage $ tcRnModule hsc_env sum tc_rn_opts mod
 
+    restore (checkSafeHaskell tcg_res)
+      `MC.onException` stopRetainedPlugins tc_rn_opts tcg_res
 
+checkSafeHaskell :: TcGblEnv -> Hsc TcGblEnv
+checkSafeHaskell tcg_res = do
+    dflags <- getDynFlags
+    let diag_opts = initDiagOpts dflags
     -- See Note [Safe Haskell Overlapping Instances Implementation]
     -- although this is used for more than just that failure case.
     tcSafeOK <- liftIO $ readIORef (tcg_safe_infer tcg_res)
@@ -538,16 +579,15 @@ hscDesugar hsc_env mod_summary tc_result =
     runHsc hsc_env $ hscDesugar' (ms_location mod_summary) tc_result
 
 hscDesugar' :: ModLocation -> TcGblEnv -> Hsc ModGuts
-hscDesugar' mod_location tc_result = do
-    let !tcm_plugins_ref = tcg_plugins tc_result
+hscDesugar' mod_location tc_result =
+    hscDesugarWithCleanup (shutdownTcMPluginsIO (tcg_plugins tc_result)) mod_location tc_result
+
+hscDesugarWithCleanup :: IO () -> ModLocation -> TcGblEnv -> Hsc ModGuts
+hscDesugarWithCleanup cleanup mod_location tc_result = do
     hsc_env <- getHscEnv
     guts <- ioMsgMaybe $ hoistDsMessage $
       ({-# SCC "deSugar" #-}
-       deSugar hsc_env mod_location tc_result)
-        `finally` shutdownTcMPluginsIO tcm_plugins_ref
-          -- See Note [Stop TcM plugins after desugaring]
-          -- Using 'finally' ensures we stop the plugins even when
-          -- an exception is thrown.
+       deSugar hsc_env mod_location tc_result) `finally` cleanup
     liftIO (missingBodyImports hsc_env tc_result (mg_binds guts)) >>= logDiagnostics
     return guts
 
@@ -1639,6 +1679,21 @@ clearInvalidSourceOwner owners families owner
     maybe False (\table -> tyConName table `elemNameSet` families) (sourceTableId_maybe owner)
   = setIdDetails owner VanillaId
   | otherwise = owner
+
+{- Note [Logical validation in the staged API]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+The staged API validates logical bindings during typechecking, since its
+caller can stop before desugaring. This check needs the same live plugins
+as desugaring. Keep plugins started for a typecheck-only call until the
+check finishes. For a call that keeps its plugins, release them only if
+the check fails before the result can pass ownership to the caller.
+A call that does not start plugins has no plugins to release.
+
+The public Core APIs typecheck and desugar together. Their desugaring
+step checks logical bindings and releases the plugins. As in the staged
+Core API, return desugaring diagnostics to the logging path and discard
+the diagnostics from the repeated typecheck after 'load'.
+-}
 
 {- Note [Stop TcM plugins after desugaring]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
