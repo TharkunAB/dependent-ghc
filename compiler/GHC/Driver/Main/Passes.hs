@@ -105,8 +105,10 @@ import GHC.Iface.Ext.Debug  ( diffFile, validateScopes )
 
 import qualified GHC.ByteCode.Serialize as ByteCode
 
+import GHC.Builtin.KnownKeys (patErrorIdKey)
 import GHC.Core
-import GHC.Core.Dependent ( hasExistentialExpr, hasLogicalProgram, hasNativeDependentExpr, hasNativeDependentProgram
+import GHC.Core.Dependent ( hasExistentialExpr, hasLogicalExpr, hasLogicalProgram
+                          , hasNativeDependentExpr, hasNativeDependentProgram
                           , rejectNativeDependentExpr
                           , hasScopedDictionaryExpr, hasScopedDictionaryProgram, supportsScopedDictionaryCore
                           , supportsNativeGentle, supportsNativeRuleBinds, supportsLocalUserRule
@@ -118,8 +120,9 @@ import GHC.Core.DataCon (dataConName)
 import GHC.Core.FVs            ( exprSomeFreeVarsList, mkRuleInfo )
 import GHC.Core.Tidy           ( tidyExpr )
 import GHC.Core.Utils          ( exprType )
+import GHC.Core.Opt.Arity (ArityOpts(..))
 import GHC.Core.Opt.Pipeline
-import GHC.Core.Opt.Simplify ( SimplifyOpts(..), simplifyPgm )
+import GHC.Core.Opt.Simplify ( SimplifyExprOpts(..), SimplifyOpts(..), simplifyPgm )
 import GHC.Core.Opt.Simplify.Env (SimplMode(..))
 import GHC.Core.Opt.Simplify.Inline (activeUnfolding)
 import GHC.Core.Opt.Simplify.Utils (activeRule)
@@ -176,6 +179,7 @@ import GHC.Types.Name.Set (NameSet, emptyNameSet, mkNameSet, elemNameSet, extend
 import GHC.Types.IPE
 import GHC.Types.Name
 import GHC.Types.Name.Ppr
+import GHC.Types.Unique (hasKey)
 import GHC.Types.Unique.DFM (emptyUDFM)
 import GHC.Types.SourceError
 import GHC.Types.SafeHaskell
@@ -2603,6 +2607,42 @@ hscTidyScopedDictionary = hscTidy
 hscTidy :: HscEnv -> ModGuts -> IO (CgGuts, ModDetails)
 hscTidy = hscTidyWithLogicalMeta emptyNameSet emptyNameSet
 
+-- | Simplify a failed legacy result body that contains a pattern failure.
+-- See Note [Retrying legacy result checks after retained desugaring].
+retryLegacyLogicalBody :: HscEnv -> Id -> CoreExpr -> IO (Maybe CoreExpr)
+retryLegacyLogicalBody env b rhs
+  | not (null (exprSomeFreeVarsList (`hasKey` patErrorIdKey) rhs))
+  , not (hasNativeDependentExpr rhs || hasLogicalExpr rhs)
+  = withTiming logger (text "Logical result retry" <+> brackets (ppr b)) (const ()) $
+      Just <$> simplifyExpr logger (ue_eps (hsc_unit_env env)) opts rhs
+  | otherwise = pure Nothing
+  where
+    logger = hsc_logger env
+    opts0 = initSimplifyExprOpts (hsc_dflags env) (hsc_IC env)
+    mode = se_mode opts0
+    opts = opts0 { se_mode = mode
+      { sm_rules = False
+      , sm_eta_expand = False
+      , sm_do_eta_reduction = False
+      , sm_arity_opts = (sm_arity_opts mode) { ao_ped_bot = True }
+      } }
+
+{- Note [Retrying legacy result checks after retained desugaring]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+The retained -O0 path can leave a pattern failure in an ordinary RHS
+that the Gentle simplifier would remove. Adding a separate retained
+proof can select that path for the module. The legacy result checker
+then rejects the failure and withholds certificates from its callers.
+
+Retry a failed ordinary RHS containing patError with the existing
+standalone Gentle simplifier with unfolding inlining, rewrite rules and
+eta transformations disabled. Enable pedantic bottoms because the emitted
+body is unaffected by this simplification. Check the simplified expression
+with the same logical-result checker. Keep the emitted body, its totality verdict,
+and the legacy finite-argument requirements. A reachable failure still
+fails the body check.
+-}
+
 -- | Tidy Core while passing local @TRUSTED@ datatypes and Core-plugin-mutated
 -- bindings to logical-result certification.
 -- See Note [Totality-certified logical return values] in GHC.Core.Termination.
@@ -2637,7 +2677,10 @@ hscTidyWithLogicalMeta trusted_tcs plugin_mutated hsc_env guts = do
   (cgguts, details) <- withTiming logger
     (text "CoreTidy"<+>brackets (ppr this_mod))
     (const ())
-    $! {-# SCC "CoreTidy" #-} tidyProgram opts guts
+    $! {-# SCC "CoreTidy" #-}
+      if native && not scoped && isNothing (nativeOptLevel (hsc_dflags hsc_env))
+        then tidyProgramWithLogicalRetry (retryLegacyLogicalBody hsc_env) opts guts
+        else tidyProgram opts guts
 
   -- post tidy pretty-printing and linting...
   let tidy_rules     = md_rules details
