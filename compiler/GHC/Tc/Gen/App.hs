@@ -37,7 +37,7 @@ import GHC.Tc.Gen.OpenTypeEval
   ( OpenTypeFailure(..), isOpenIndexedConstantKind, observeOpenType, openTypeConstantSignature )
 import GHC.Core.OpenWhnf ( EvalFailure(UnsupportedCore) )
 import GHC.Float ( castWord32ToFloat, castWord64ToDouble )
-import GHC.Builtin.WiredIn.Prim ( intPrimTy )
+import GHC.Builtin.WiredIn.Prim ( intPrimTy, wordPrimTy )
 import GHC.Builtin.WiredIn.Types ( integerINDataCon, integerIPDataCon, integerISDataCon, listTyCon, naturalTy )
 import GHC.Platform ( Platform )
 import GHC.Tc.Gen.SourceTable ( tcLookupSourceTableId, sourceTableOccurrence, sourceTableOwner, recordSourceMethodUse, recordSourceLiteralUse, recordUnfoldedSourceUses, lookupBootModuleIdMaybe, currentImportedId, visibleSourceMethodRules, unloadedSourceRuleHeads, recordCommittedHomeRules )
@@ -6651,6 +6651,10 @@ checkLogicalSourceArgument ordinary_arrow dom arg = setSrcSpanA (getLoc arg) $ d
           | ordinary_arrow, null args, expected `tcEqType` intPrimTy -> do
               platform <- liftMaybeT getPlatform
               return (Core.Lit (mkLitIntWrap platform n))
+        HsLit _ (HsWordPrim _ n)
+          | ordinary_arrow, null args, expected `tcEqType` wordPrimTy -> do
+              platform <- liftMaybeT getPlatform
+              return (Core.Lit (mkLitWordWrap platform n))
         HsLam _ LamSingle MG{ mg_alts = L _ [L _ Match
             { m_pats = L _ pats
             , m_grhss = GRHSs _ (L _ (GRHS _ [] body) NE.:| []) (L _ EmptyLocalBinds{})

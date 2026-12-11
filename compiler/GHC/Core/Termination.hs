@@ -59,8 +59,8 @@ import GHC.Prelude
 import GHC.Builtin.KnownKeys (cONSTRAINTTyConKey, extSizeTyConKey, sizeMaxTyConKey,
                               sizeTyConKey, tYPETyConKey)
 import GHC.Builtin.WiredIn.Size (isSizeKind)
-import GHC.Builtin.WiredIn.Prim (intPrimTy)
-import GHC.Builtin.WiredIn.Types (intDataCon, manyDataConTy, unboxedUnitDataCon, unboxedUnitTy, unmatchableDataConTy)
+import GHC.Builtin.WiredIn.Prim (intPrimTy, wordPrimTy)
+import GHC.Builtin.WiredIn.Types (manyDataConTy, unboxedUnitDataCon, unboxedUnitTy, unmatchableDataConTy)
 import GHC.Core (Alt(..), AltCon(..), Bind(..), CoreExpr, CoreProgram, CoreRule(..),
                  Expr(..), collectArgs, collectArgsTicks, collectBinders, flattenBinds, isAutoRule,
                  isTypeArg, ltAlt, mkApps, ruleActivation)
@@ -121,8 +121,8 @@ import GHC.Core.TyCon (TyCon, closedTypeFamily_maybe,
                        isTypeFamilyTyCon, isTypeSynonymTyCon, newTyConRhs, tyConArity,
                        tyConBinders, tyConDataCons, tyConName, tyConResKind, tyConTyVars)
 import GHC.Core.Type (coreFullView, coreView,
-                      isManyTy, isNativeClosedIndexType, isNativeIntFieldType, isOneTy, mkAppTys,
-                      mkVisFunTyManyU, splitAppTys,
+                      isManyTy, isNativeClosedIndexType, isOneTy, mkAppTys,
+                      mkVisFunTyManyU, nativeMachineFieldRep_maybe, splitAppTys,
                       splitFunTy_maybe, splitTyConApp_maybe, substTy, substTyWith)
 import GHC.Core.Utils (applyTypeToArgs_maybe, exprType)
 import GHC.Data.FastString (fsLit)
@@ -208,7 +208,7 @@ finiteLogicalArgument domain_check is_declared is_certified lookup_fn in_scope e
     check locals value = case collectArgsTicks (not . tickishCounts) value of
       (Var v, [], _)
         | finiteValue locals v -> True
-        | isLocalId v, isNonCoVarId v, varType v `eqType` intPrimTy -> True
+        | isLocalId v, isNonCoVarId v, is_machine_rep (varType v) -> True
         | eligible_binding v
         , isNativeClosedIndexType (varType v)
         , is_certified v
@@ -225,17 +225,19 @@ finiteLogicalArgument domain_check is_declared is_certified lookup_fn in_scope e
         | Just FiniteFallback <- lookupVarEnv locals v
         , unit == dataConWorkId unboxedUnitDataCon -> True
       (Lit lit, [], _)
-        | literalType lit `eqType` intPrimTy -> True
+        | is_machine_rep (literalType lit) -> True
       (Var worker, [field], _)
-        | isDataConWorkId_maybe worker == Just intDataCon
-        , exprType field `eqType` intPrimTy
-        , domain_ok (dataConOrigResTy intDataCon)
+        | Just con <- isDataConWorkId_maybe worker
+        , let result = dataConOrigResTy con
+        , Just rep <- nativeMachineFieldRep_maybe result
+        , exprType field `eqType` rep
+        , domain_ok result
         -> check locals field
       (Var worker, [field], _)
         | Just con <- isDataConWrapId_maybe worker
         , isNewTyCon (dataConTyCon con), dataConWorkId con == worker
         , let result = dataConOrigResTy con
-        , isNativeIntFieldType result, domain_ok result
+        , isJust (nativeMachineFieldRep_maybe result), domain_ok result
         , [field_ty] <- dataConOrigArgTys con
         , fieldType field field_ty
         -> check locals field
@@ -297,13 +299,17 @@ finiteLogicalArgument domain_check is_declared is_certified lookup_fn in_scope e
       (Cast body co, [], _)
         | coercionRole co == Representational
         , Pair source target <- coercionKind co
-        , isNativeIntFieldType source, isNativeIntFieldType target
+        , Just source_rep <- nativeMachineFieldRep_maybe source
+        , Just target_rep <- nativeMachineFieldRep_maybe target
+        , source_rep `eqType` target_rep
         , domain_ok target
         -> check locals body
       (Cast head_expr co, args@(_:_), _)
         | isMultiplicityWeakeningCo co
         -> check locals (mkApps head_expr args)
       _ -> False
+
+    is_machine_rep ty = ty `eqType` intPrimTy || ty `eqType` wordPrimTy
 
     checkCallArg locals (needs_finite, domain) arg =
       exprType arg `eqType` domain
@@ -1610,12 +1616,12 @@ isFiniteLogicalIndex in_scope domain index =
 
 {- Note [Finite constructor arguments]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-An Int# literal and a local Int# value binder hold a machine integer.
-Boxing such a value with I# produces a finite Int field. An ordinary
+An Int# or Word# literal or local value binder holds a machine integer.
+Boxing that value with I# or W# produces a finite field. An ordinary
 constructor may store that field in a nullary newtype. Check the actual
-newtype worker and its field. A representational cast between these Int
-layouts preserves finiteness. The logical arrow still uses the closed
-data constructor domain.
+newtype worker and its field. A representational cast between fields with
+the same primitive representation preserves finiteness. The logical
+arrow still uses the closed data constructor domain.
 
 This check also accepts a saturated GHC constructor wrapper for an
 admitted closed domain. Check the wrapper's source fields and the worker's
