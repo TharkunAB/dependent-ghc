@@ -60,9 +60,10 @@ pattern Crimson = Paint.Red
 bad :: Bool
 bad = Paint.isRed Crimson
 HASKELL
+# The two-argument spine of id leaves the underlying static check in use.
 reject computed-operand 'A logical argument must be True, False' <<'HASKELL'
 bad :: Bool
-bad = Paint.acceptsBool (Paint.isRed Paint.Red)
+bad = (id Paint.acceptsBool) (Paint.isRed Paint.Red)
 HASKELL
 reject opaque-parameter-field 'A logical arrow requires closed structural argument and result types' <<'HASKELL'
 bad :: Maybe (Bool -> Bool) %L -> Bool
@@ -139,15 +140,15 @@ bad = Paint.listFlag ((:) True (error "unused tail"))
 HASKELL
 reject case-programmatic-list 'A logical argument must be True, False' <<'HASKELL'
 bad :: [Bool] -> Bool
-bad xs = Paint.acceptsBool (case xs of [] -> False; x : _ -> x)
+bad xs = (id Paint.acceptsBool) (case xs of [] -> False; x : _ -> x)
 HASKELL
 reject case-missing-maybe 'A logical argument must be True, False' <<'HASKELL'
 bad :: Maybe Bool %L -> Bool
-bad x = Paint.acceptsBool (case x of Just b -> b)
+bad x = (id Paint.acceptsBool) (case x of Just b -> b)
 HASKELL
 reject case-partial-arm 'A logical argument must be True, False' <<'HASKELL'
 bad :: Bool -> Maybe Bool %L -> Bool
-bad p x = Paint.acceptsBool (case x of Nothing -> p; Just b -> b)
+bad p x = (id Paint.acceptsBool) (case x of Nothing -> p; Just b -> b)
 HASKELL
 reject bottom-in-list-literal 'A logical argument must be a finite constructor tree' <<'HASKELL'
 bad :: Bool

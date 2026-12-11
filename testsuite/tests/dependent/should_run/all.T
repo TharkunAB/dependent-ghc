@@ -573,6 +573,11 @@ test('LogicalRetainedEnum',
       extra_files(['LogicalRetainedEnum.sh', 'LogicalRetainedEnum.hs', 'LogicalRetainedEnumProvider.hs'])],
      run_command, ['bash LogicalRetainedEnum.sh "{compiler}" "{libdir}"'])
 
+test('LogicalContainers',
+     [only_ways(['normal']),
+      extra_files(['LogicalContainers.sh', 'LogicalContainers.hs',
+                   'LogicalContainerProvider.hs', 'LogicalContainerValidators.hs'])],
+     run_command, ['bash LogicalContainers.sh "{compiler}" "{libdir}"'])
 test('LogicalEnumerationArguments',
      [only_ways(['normal']),
       extra_files(['LogicalEnumerationArguments.sh', 'LogicalEnumerationArguments.hs',
