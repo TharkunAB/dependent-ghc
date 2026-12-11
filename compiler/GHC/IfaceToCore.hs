@@ -1554,7 +1554,7 @@ tcIfaceDataCons tycon_name tycon parent if_cons
                 && all (`notElem` univ_names) ex_names
                 && hasNoDups user_names
                 && valid_result && valid_record
-                && ((null ctxt && null exs)
+                && ((null ctxt && (null exs || (not family_inst && null spec)))
                     || not (null tele)
                     || ((family_inst || not wrapper || not (null spec) || has_unpack || has_req_forall)
                         && user_names == expected_users))
@@ -1601,7 +1601,8 @@ tcIfaceDataCons tycon_name tycon parent if_cons
           = (if wrapper
              then family_inst || user_names /= univ_names ++ ex_names
                   || not (null tele) || has_unpack || has_req_forall
-             else null tele && not has_unpack && not has_req_forall)
+             else user_names == univ_names ++ ex_names
+                  && null tele && not has_unpack && not has_req_forall)
             && null spec && matching_users (univ_names ++ ex_names)
         pairs = [(lhs, retained) | (lhs, rhs) <- spec
                                  , Just retained <- [fields_in_result rhs]]

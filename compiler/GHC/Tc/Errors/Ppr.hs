@@ -4352,7 +4352,7 @@ pprRetainedQuantificationError reason = case reason of
     text "A runtime index in a visible type argument must refer to an already-bound unrestricted local value of a supported index domain."
   RetainedPackageDeclaration ->
     vcat [ text "A retained constructor requires an ordinary data declaration (not a newtype) with a lifted result kind."
-         , text "Its erased quantifiers must name the datatype parameters first, in datatype order."
+         , text "For an unsupported erased quantifier order, write the datatype parameters first, in datatype order."
          , text "A dependent record parameter kind must be Type, a lifted data kind, or Type -> Type."
          , text "A dependent record cannot refine its result." ]
   RetainedConstructorResult ty ->
