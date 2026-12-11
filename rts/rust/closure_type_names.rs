@@ -1,7 +1,9 @@
 use core::ffi::c_char;
 
 // See Note [Rust closure type names] in Printer.c.
-core::arch::global_asm!(".hidden closure_type_names");
+core::arch::global_asm!(
+    ".hidden closure_type_names\n.hidden ghc_rust_closure_type_name\n.hidden ghc_rust_copy_closure_type_name"
+);
 
 #[unsafe(export_name = "closure_type_names")]
 pub static mut CLOSURE_TYPE_NAMES: [*const c_char; 66] = [
@@ -72,3 +74,39 @@ pub static mut CLOSURE_TYPE_NAMES: [*const c_char; 66] = [
     c"CONTINUATION".as_ptr(),                    // 64 CONTINUATION
     c"ANN_FRAME".as_ptr(),                       // 65 ANN_FRAME
 ];
+
+/// Select a closure type name by its numeric tag.
+///
+/// # Safety
+///
+/// `type_index` must be a valid closure type. See Note [Rust closure type names]
+/// in Printer.c.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn ghc_rust_closure_type_name(type_index: u32) -> *const c_char {
+    unsafe {
+        (&raw const CLOSURE_TYPE_NAMES)
+            .cast::<*const c_char>()
+            .add(type_index as usize)
+            .read()
+    }
+}
+
+/// Copy a closure type name and its terminator to the caller's buffer.
+///
+/// # Safety
+///
+/// `type_index` must be valid. `res` must have room for the name and its
+/// terminator. See Note [Rust closure type names] in Printer.c.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn ghc_rust_copy_closure_type_name(type_index: u32, mut res: *mut c_char) {
+    let mut name = unsafe { ghc_rust_closure_type_name(type_index) };
+    loop {
+        let byte = unsafe { name.read() };
+        unsafe { res.write(byte) };
+        if byte == 0 {
+            break;
+        }
+        name = unsafe { name.add(1) };
+        res = unsafe { res.add(1) };
+    }
+}
