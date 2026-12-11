@@ -681,6 +681,12 @@ test('DatatypeKindMatchability', normal, compile, ['-dcore-lint'])
 test('DataFamLargeElim',
      [extra_files(['DataFamLargeElimLib.hs'])],
      multimod_compile, ['DataFamLargeElim', '-v0 -dcore-lint'])
+test('DataFamTermTable',
+     [extra_files(['DataFamTermTableLib.hs'])],
+     multimod_compile, ['DataFamTermTable', '-v0 -dcore-lint -dstg-lint'])
+test('DataFamTermTableO2',
+     [only_ways(['normal']), extra_files(['DataFamTermTableLib.hs', 'DataFamTermTable.hs'])],
+     multimod_compile, ['DataFamTermTable', '-v0 -O2 -dcore-lint -dstg-lint'])
 test('DataFamLargeElimLocal', normal, compile, ['-dcore-lint'])
 test('DataFamLargeElimHead',
      [extra_files(['DataFamLargeElimHeadLib.hs'])],

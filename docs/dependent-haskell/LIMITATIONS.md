@@ -557,15 +557,18 @@ decisions. Entry E3 there (syntactic unification) also has status Partial.
     such as `sn (SS SZ)` also stays opaque (`StrictFieldLargeElimFail`);
   - a large elimination whose catch-all rows need more than 256 rows after
     the expansion (`IndexedLargeElimExpandLimit`);
-  - a function that returns a value and whose domain is a data family
-    instance;
+  - use of a term table for a value function that matches an instance of a
+    data family, within the module that defines the function. Another
+    module can use the published table when the function matches a
+    resolved instance at an argument;
   - a same-module large elimination over a data family when an instance
     belongs to a class, has no constructors, has a context or CTYPE pragma,
     or uses a splice. A class instance or deriving declaration that depends
     on the family also keeps its instances in the later batch
     (`DataFamLargeElimLocalFail`);
-  - a large elimination whose domain is a data family applied to a type
-    variable, such as `DF a`;
+  - a large elimination or value function whose domain is a data family
+    application with no matching instance, such as `DF a` when the only
+    instance is `DF Bool`;
   - a large elimination in a `where` clause;
   - a class method that returns `Type` outside the supported instance case.
     A unary call with a unique, coherent, monomorphic instance without a
@@ -610,7 +613,10 @@ decisions. Entry E3 there (syntactic unification) also has status Partial.
   function with an explicit `Type` result can also reduce in the module
   that declares an eligible standalone instance. The family head can
   come from another module (`DataFamLargeElimLocal`,
-  `DataFamLargeElimHead`).
+  `DataFamLargeElimHead`). A value function can also match a resolved
+  instance and publish a table for use from another module. For example,
+  `DF Bool` and `DP (Maybe b)` can each have an instance that determines
+  the constructors of the argument (`DataFamTermTable`).
   Polymorphic instantiation at a closed existential
   package whose payload mentions a stuck type family (for example
   `type HiddenH = exists (b :: Nat) | Flag (H b)`) is accepted without

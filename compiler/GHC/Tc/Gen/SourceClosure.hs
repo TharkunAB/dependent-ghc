@@ -31,9 +31,9 @@ import GHC.Builtin.Modules (gHC_INTERNAL_BASE)
 import GHC.Builtin.WiredIn.Types (consDataCon, manyDataConTy, matchableDataConTy, nilDataCon, unmatchableDataConTy)
 import GHC.Core (CoreBind, CoreExpr, CoreRule, isNativeIndexDataAlt, isNativeIndexedDataAlt)
 import qualified GHC.Core as Core
-import GHC.Core.Coercion (abstractNativeIndices, coercionLKind, coercionRKind, coercionRole, lookupCoVar, mkNomReflCo, mkSymCo, mkTransCo, mkTyConAppCo, setNominalRole_maybe)
+import GHC.Core.Coercion (abstractNativeIndices, coercionLKind, coercionRKind, coercionRole, isReflCo, lookupCoVar, mkNomReflCo, mkSymCo, mkTransCo, mkTyConAppCo, setNominalRole_maybe)
 import GHC.Core.Coercion.Axiom
-  ( CoAxBranch, ClosedTyFam(CTF), Role(Nominal, Representational)
+  ( CoAxBranch, ClosedTyFam(CTF), CoAxiomRule(UnbranchedAxiom), Role(Nominal, Representational)
   , coAxiomBranches, coAxiomName, coAxBranchCoVars, coAxBranchLHS, coAxBranchRHS, coAxBranchTyVars, fromBranches )
 import GHC.Core.ConLike (ConLike(PatSynCon, RealDataCon))
 import GHC.Core.PatSyn (patSynSig)
@@ -55,6 +55,7 @@ import GHC.Core.TyCon
   ( AlgTyConFlav(VanillaAlgTyCon), FamTyConFlav(ClosedTypeFamilyTyCon), Injectivity(NotInjective)
   , TyCon, TyConBinder, TyConBndrVis(AnonTCB, NamedTCB), closedFamilyTyConCoAxiom_maybe, famTyConFlav_maybe
   , isAlgTyCon, isBoxedDataTyCon, isFamilyTyCon, isNewTyCon, isPromotedDataCon, isPromotedDataCon_maybe, isTypeDataTyCon, isTypeFamilyTyCon
+  , isDataFamilyTyCon, isDataFamInstTyCon, tyConDataFamCoercion_maybe
   , mkAlgTyCon, mkAnonTyConBinder, mkFamilyTyCon, mkLevPolyDataTyConRhs, mkNamedTyConBinder
   , mkNamedTyConBinders, mkTyConKind, mkTyConKindWithMatchability, synTyConRhs_maybe, tyConArity
   , tyConBinders, tyConDataCons, tyConKind, tyConName, tyConRepName_maybe, unwrapNewTyConEtad_maybe )
@@ -1210,14 +1211,17 @@ splitConTele tele n_fields = go 0 tele [] []
     go _ _ _ _ _ = Nothing
 
 indexedAlt :: Id -> DC.DataCon -> [Var] -> Maybe (IndexedPattern, [Var])
-indexedAlt scrutinee con all_binders = do
+indexedAlt scrutinee = indexedAltAt (varType scrutinee) scrutinee
+
+-- | Read an alternative at the source kind of its scrutinee.
+indexedAltAt :: Kind -> Id -> DC.DataCon -> [Var] -> Maybe (IndexedPattern, [Var])
+indexedAltAt kind scrutinee con all_binders = do
     -- See Note [Native index proofs in indexed tables].
     binders <- case all_binders of
       _ | isNativeIndexDataAlt con all_binders || isNativeIndexedDataAlt con all_binders
         , proof : rev_ordinary <- reverse all_binders -> reverse rev_ordinary <$ guard (isCoVar proof)
       _ -> pure all_binders
-    let kind = varType scrutinee
-    (tc, args) <- splitTyConApp_maybe kind
+    (tc, args) <- splitTyConApp_maybe (varType scrutinee)
     (universals, exs, specs, [], fields, _) <- pure (DC.dataConFullSig con)
     -- See Note [Retained constructor fields in indexed tables] and
     -- Note [Telescope proofs in indexed tables].
@@ -1267,11 +1271,28 @@ tableMatchConstructor con =
     (null (DC.dataConStupidTheta con) && null (DC.dataConRepArgBinders con) &&
      null (DC.dataConTeleBndrs con) && not (any DC.isUnpacked (DC.dataConImplBangs con)))
 
+{- Note [Data family instances in indexed term tables]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+A case on a data family argument uses the representation type of its
+instance. The indexed table reads a cast by that instance's axiom, with
+reflexive arguments. It checks case alternatives and field types at the
+representation type. The table still binds the argument at the source
+family type. Check the promoted constructor and its result kind when
+building a row at that type.
+
+The representation case binder must be dead. The original variable has
+the source family type. The refutation check compares result kinds at the
+family type too. If it used the representation type, every constructor
+of the instance would appear inaccessible. A function over an unresolved
+family application has no instance cast to match.
+-}
+
 -- | Check the promoted type of a table pattern.
--- See Note [Strict fields in indexed tables].
+-- See Note [Strict fields in indexed tables] and
+-- Note [Data family instances in indexed term tables].
 checkedPromotedPattern :: DC.DataCon -> Kind -> [Type] -> [Type] -> Maybe Type
 checkedPromotedPattern con kind source fields
-  | any DC.isBanged (DC.dataConImplBangs con) = do
+  | any DC.isBanged (DC.dataConImplBangs con) || isDataFamInstTyCon (DC.dataConTyCon con) = do
       guard (tableMatchConstructor con)
       let args = source ++ fields
       _ <- appliedKind (tyConKind (DC.promoteDataCon con))
@@ -1496,7 +1517,8 @@ indexedSigHeader :: Id -> Maybe ([MixedPiSpec], Type)
 indexedSigHeader owner = do
     (pis, sig_out_ty) <- ordinaryCallerSigHeader owner
     let val_sig_doms = [d | Right d <- pis]
-    guard (hasIndexedShape pis sig_out_ty || any isStrictConDomain val_sig_doms)
+    guard (hasIndexedShape pis sig_out_ty ||
+           any (\d -> isStrictConDomain d || isDataFamilyDomain d) val_sig_doms)
     pure (pis, sig_out_ty)
 
 -- | Does the owner qualify for an indexed table without a strict constructor?
@@ -1512,6 +1534,13 @@ isRetainedConDomain :: Type -> Bool
 isRetainedConDomain ty
   | Just (tc, _) <- splitTyConApp_maybe ty
   = isRuntimeAlgTyCon tc && any (not . null . DC.dataConRepArgBinders) (tyConDataCons tc)
+  | otherwise = False
+
+-- | A saturated data family application can have a case on its instance.
+isDataFamilyDomain :: Type -> Bool
+isDataFamilyDomain ty
+  | Just (tc, args) <- splitTyConApp_maybe ty
+  = isDataFamilyTyCon tc && length args == tyConArity tc
   | otherwise = False
 
 -- | A datatype whose constructor match can force a field.
@@ -1620,6 +1649,26 @@ compileIndexedCore allow_ordinary bindings resolveTable mb_case_names mb_expecte
               go_scrut (Core.Cast e co)
                 | isSafeMultOrReflCo co || caseCoercion eq_scope co = go_scrut e
               go_scrut _ = Nothing
+
+          -- See Note [Data family instances in indexed term tables].
+          familyScrut (Core.Cast (Core.Var v) co)
+            | v `elem` val_params
+            , isDataFamilyDomain (varType v)
+            , Just ax <- familyAxiom co
+            , coercionLKind co `eqType` varType v
+            , Just (rep_tc, _) <- splitTyConApp_maybe (coercionRKind co)
+            , Just rep_ax <- tyConDataFamCoercion_maybe rep_tc
+            , ax == rep_ax
+            = Just v
+          familyScrut _ = Nothing
+
+          -- A data instance axiom can bind fewer parameters than the family.
+          familyAxiom (AppCo inner arg) | isReflCo arg = familyAxiom inner
+          familyAxiom (AxiomCo (UnbranchedAxiom ax) args)
+            | all isReflCo args = Just ax
+          familyAxiom _ = Nothing
+
+          unwrapCaseScrut proofs e = unwrapScrutCast proofs e <|> familyScrut e
 
           freshAltBinders scrut_ty dc = do
             (tc, args) <- MaybeT (pure (splitTyConApp_maybe scrut_ty))
@@ -1855,7 +1904,7 @@ compileIndexedCore allow_ordinary bindings resolveTable mb_case_names mb_expecte
             Core.Case s_e bndr _ alts@(_ : _)
               | isSimpleScrut s_e
               , let s_e' = applyScrutAlias ae s_e
-              , Just sv <- unwrapScrutCast eq_scope s_e'
+              , Just sv <- unwrapCaseScrut eq_scope s_e'
               , isNothing (lookup sv known_alts) -> Just (ae, s_e', sv, bndr, alts)
             _ -> Nothing
             where
@@ -1897,7 +1946,7 @@ compileIndexedCore allow_ordinary bindings resolveTable mb_case_names mb_expecte
                     descendTree allow_rc known_alts pats proofs (extendIdAlias ae b v') inner
               Core.Case scrut_e bndr _ alts
                 | let scrut_e' = applyScrutAlias ae scrut_e
-                , Just scrut <- unwrapScrutCast proofs scrut_e'
+                , Just scrut <- unwrapCaseScrut proofs scrut_e'
                 , isNothing (lookup scrut known_alts)
                 , scrut `elem` leaf_vars ->
                     descendCase allow_rc known_alts pats proofs ae leaf_vars scrut scrut_e' (updateBndrTy ae bndr) alts
@@ -1905,7 +1954,7 @@ compileIndexedCore allow_ordinary bindings resolveTable mb_case_names mb_expecte
                 let expr = simplifyTreeExpr known_alts proofs (applyExprAlias ae raw_expr)
                 in case expr of
                   Core.Case scrut_e bndr res_ty alts
-                    | Just scrut <- unwrapScrutCast proofs scrut_e
+                    | Just scrut <- unwrapCaseScrut proofs scrut_e
                     , scrut `elem` leaf_vars -> do
                         guard (res_ty `eqType` exprType expr)
                         descendCase allow_rc known_alts pats proofs emptyAliasEnv leaf_vars scrut scrut_e bndr alts
@@ -1922,6 +1971,11 @@ compileIndexedCore allow_ordinary bindings resolveTable mb_case_names mb_expecte
             guard (varType bndr' `eqType` exprType scrut_e')
             (tc, scrut_args) <- MaybeT (pure (splitTyConApp_maybe (varType bndr')))
             guard (isRuntimeAlgTyCon tc)
+            let is_family_case = isJust (familyScrut scrut_e')
+                pat_kind = if is_family_case then varType scrut else varType bndr'
+                altAt = indexedAltAt pat_kind bndr'
+            -- See Note [Data family instances in indexed term tables].
+            guard (not is_family_case || isDeadBinder bndr' || bndr' `hasKey` wildCardKey)
             let cons = tyConDataCons tc
                 mb_def = listToMaybe [def_e | Core.Alt Core.DEFAULT [] def_e <- alts]
                 proof_res = case unifiedProofs proofs of
@@ -1935,7 +1989,7 @@ compileIndexedCore allow_ordinary bindings resolveTable mb_case_names mb_expecte
                   | Left () <- proof_res                 = pure True
                   | Right (Just resolved) <- proof_res
                   , fastDataConCannotMatch resolved dc || DC.dataConCannotMatch resolved dc = pure True
-                  | otherwise                            = lift (isRefutedBranch scrut (varType bndr') dc leaf_vars proofs)
+                  | otherwise                            = lift (isRefutedBranch scrut pat_kind dc leaf_vars proofs)
                 ae_bndr
                   | bndr' == scrut || bndr' `hasKey` wildCardKey || isDeadBinder bndr' = ae
                   | otherwise = extendIdAlias ae bndr' scrut
@@ -1953,7 +2007,7 @@ compileIndexedCore allow_ordinary bindings resolveTable mb_case_names mb_expecte
                     refuted <- checkRefuted dc
                     [] <$ guard refuted
                   else do
-                    (node, eqs) <- MaybeT (pure (indexedAlt bndr' dc bs'))
+                    (node, eqs) <- MaybeT (pure (altAt dc bs'))
                     -- See Note [Visible foreach owners of indexed tables].
                     let foreach_proofs
                           | scrut `elem` foreach_params, isNativeIndexDataAlt dc bs'
@@ -1981,7 +2035,7 @@ compileIndexedCore allow_ordinary bindings resolveTable mb_case_names mb_expecte
                   else case mb_def of
                     Just def_raw | not (isPatErrorExpr bindings def_raw) -> do
                       bs <- freshAltBinders (varType bndr') dc
-                      (node, eqs) <- MaybeT (pure (indexedAlt bndr' dc bs))
+                      (node, eqs) <- MaybeT (pure (altAt dc bs))
                       let known' = (scrut, (dc, bs)) : known_alts
                           rhs_s  = simplifyTreeExpr known' (proofs ++ eqs) (applyExprAlias ae_bndr def_raw)
                       guard (not (isPatErrorExpr bindings rhs_s))
@@ -2453,7 +2507,10 @@ compileIndexedCore allow_ordinary bindings resolveTable mb_case_names mb_expecte
       raw_rows <- descendTree True [] pats0 [] emptyAliasEnv tree0
       unless (allow_ordinary || hasIndexedShape pis sig_out_ty) $ do
         remaining <- lift (readTcRef strict_budget)
-        guard (remaining < max_strict_splits)
+        let family_pat (_, IndexedConstructor _ dc _ _ _ _) = isDataFamInstTyCon (DC.dataConTyCon dc)
+            family_pat _ = False
+        guard (remaining < max_strict_splits ||
+               any (\(pats, _, _) -> any family_pat pats) raw_rows)
       guard (not (null raw_rows) && (isNothing mb_pack || length raw_rows > 1))
       case_names <- case [() | (_, _, Right _) <- raw_rows] of
         [] -> pure Nothing
