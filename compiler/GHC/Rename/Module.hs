@@ -1055,9 +1055,15 @@ body needs Functor (Vec n), so B0 must contain the head of that instance.
   unrelated to DF. For example, a standalone deriving declaration can
   supply Show T to a call to show in the function body. Move such a function
   only when its closure takes every remaining instance into B0 and no local
-  defaults or deriving clauses remain. This case uses the ordinary solver
-  and excludes deferred deriving from previous batches. Functions with a
-  syntactic Type result retain their existing staging rule. B0 class
+  defaults or standalone deriving clauses remain. If the group has attached
+  deriving, move all its owners into B0 too. This is safe for stock Eq and
+  Show on ordinary monomorphic enumeration datatypes. Those instances need
+  no additional field or superclass instances. The ordinary deriving pass
+  installs the dictionaries before checking the value. The source-table
+  checker still checks the value's actual Core for dictionary uses.
+  This case uses the ordinary solver and excludes deferred deriving from
+  previous batches. Functions with a syntactic Type result retain their
+  existing staging rule. B0 class
   instances keep the rule for all local family instances
   ('triggers_any_local_fam'). Keep the family heads and instance binders
   from completed batches, and the names of types that moved with them.
@@ -1578,22 +1584,55 @@ splitLocalSourceTables use dus group@HsGroup{hs_valds = vals@(XValBindsLR (HsVBG
       | TableInType _ _ _ True <- use
       , null (hs_defds group)
       , null (hs_derivds group)
-      , and [ null (dd_derivs defn)
-            | tg <- tycls, L _ DataDecl{tcdDataDefn = defn} <- group_tyclds tg ]
+      , isJust early_deriving_types
       = traverse data_inst_head (concatMap group_instds tycls)
       | otherwise = Nothing
+
+    early_deriving_types = do
+      owners <- traverse stock_enum
+        [ d | tg <- tycls, L _ d@DataDecl{tcdDataDefn = HsDataDefn{dd_derivs = _ : _}}
+                         <- group_tyclds tg ]
+      indices <- traverse (lookupNameEnv binder_to_tg) owners
+      (tcs, _, refs) <- close_movable_tgs indices
+      pure (tcs, refs)
+      where
+        stock_enum DataDecl{tcdLName = L _ owner, tcdModifiers = [],
+                            tcdTyVars = HsQTvs{hsq_explicit = []},
+                            tcdDataDefn = HsDataDefn{dd_ctxt = Nothing,
+                              dd_cons = DataTypeCons False cons@(_ : _), dd_derivs = derivs}}
+          | all nullary cons, all stock_clause derivs = Just owner
+        stock_enum _ = Nothing
+
+        nullary (L _ ConDeclH98{con_ext = Nothing, con_telescope = [], con_modifiers = [],
+                                 con_args = PrefixCon _ []}) = True
+        nullary _ = False
+
+        stock_clause (L _ HsDerivingClause{deriv_clause_strategy = strategy,
+                                           deriv_clause_tys = L _ sigs}) =
+          maybe True (stock_strategy . unLoc) strategy
+          && all stock_class (case sigs of { DctSingle _ t -> [t]; DctMulti _ ts -> ts })
+
+        stock_strategy StockStrategy{} = True
+        stock_strategy _ = False
+
+        stock_class sig = case unLoc (getLHsInstDeclHead sig) of
+          HsTyVar _ NotPromoted (L _ (WithUserRdr _ name)) ->
+            name `hasKey` eqClassKey || name `hasKey` showClassKey
+          _ -> False
 
     blocks_owner :: Name -> NameSet -> Bool
     blocks_owner owner refs =
       triggers_local_fam refs ||
-      (triggers_any_local_fam refs && not (type_result || complete_instance_scope))
+      (triggers_any_local_fam refs && not (type_result owner || complete_instance_scope refs))
+
+    complete_instance_scope refs = case complete_instance_heads of
+      Just heads -> all (\fam -> fam `elemNameSet` refs && isJust (movable_inst_group fam)) heads
+      Nothing -> False
+
+    type_result owner = case lookupNameEnv sig_env owner of
+      Just [sig] -> go False (sig_body (unLoc (dropWildCards sig)))
+      _          -> False
       where
-        complete_instance_scope = case complete_instance_heads of
-          Just heads -> all (\fam -> fam `elemNameSet` refs && isJust (movable_inst_group fam)) heads
-          Nothing -> False
-        type_result = case lookupNameEnv sig_env owner of
-          Just [sig] -> go False (sig_body (unLoc (dropWildCards sig)))
-          _          -> False
         go seen (L _ ty) = case ty of
           HsParTy _ body -> go seen body
           HsForAllTy{hst_body = body} -> go seen body
@@ -1732,7 +1771,11 @@ splitLocalSourceTables use dus group@HsGroup{hs_valds = vals@(XValBindsLR (HsVBG
           guard (nameSetAll (`elemNameSet` allowed_bndrs) (all_refs `intersectNameSet` local_binders))
           let closed_refs = expand_ext (unionNameSets [all_refs, tg_refs, body_uses])
           guard (not (blocks_owner owner closed_refs))
-          pure (needed_tcs, closed_refs)
+          if triggers_any_local_fam closed_refs && not (type_result owner)
+            then do
+              (deriving_tcs, deriving_refs) <- early_deriving_types
+              pure (needed_tcs `unionNameSet` deriving_tcs, closed_refs `unionNameSet` expand_ext deriving_refs)
+            else pure (needed_tcs, closed_refs)
 
     is_source_table_nm :: Name -> Bool
     is_source_table_nm nm = isJust (sourceTableTermOcc (nameOccName nm))
