@@ -580,8 +580,9 @@ decisions. Entry E3 there (syntactic unification) also has status Partial.
     (`LargeElimLocals`, `LargeElimLocalsTerm`, `LargeElimLocalsRec`,
     `LargeElimLocalsCaptured`, `LargeElimLocalsRecFail`);
   - a class method that returns `Type` outside the supported instance case.
-    A unary call with a unique, coherent, monomorphic instance without a
-    context can use a certified method table. The checked method clauses
+    A unary call with a unique, coherent, ground dictionary from an instance
+    without a context can use a certified method table. The instance can
+    quantify type variables (`MethodLargeElimPoly`). The checked clauses
     must satisfy the ordinary large elimination rules. A rigid argument
     stays stuck when the clauses must inspect it (`MethodLargeElimStuck`).
     An incoherent instance stays opaque (`MethodLargeElimIncoherent`).
