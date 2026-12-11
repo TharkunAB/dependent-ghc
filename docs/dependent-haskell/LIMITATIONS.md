@@ -560,9 +560,11 @@ decisions. Entry E3 there (syntactic unification) also has status Partial.
     the expansion (`IndexedLargeElimExpandLimit`);
   - a function that returns a value and whose domain is a data family
     instance;
-  - a large elimination over a data family instance, used in a type of the
-    module that declares the instance. GHC checks the instance after the
-    calls, so the calls do not reduce there;
+  - a same-module large elimination over a data family when an instance
+    belongs to a class, has no constructors, has a context or CTYPE pragma,
+    or uses a splice. A class instance or deriving declaration that depends
+    on the family also keeps its instances in the later batch
+    (`DataFamLargeElimLocalFail`);
   - a large elimination whose domain is a data family applied to a type
     variable, such as `DF a`;
   - a large elimination in a `where` clause;
@@ -596,7 +598,11 @@ decisions. Entry E3 there (syntactic unification) also has status Partial.
   (`IndexedLargeElim`, `IndexedLargeElimO1`, `IndexedLargeElimO2`).
   The domain of a large elimination can be a data family instance, such as
   `DF Bool` with `data instance DF Bool = DT | DU Bool`. Another module
-  reduces the calls (`DataFamLargeElim`, `DataFamLargeElimFail`).
+  reduces the calls (`DataFamLargeElim`, `DataFamLargeElimFail`). A
+  function with an explicit `Type` result can also reduce in the module
+  that declares an eligible standalone instance. The family head can
+  come from another module (`DataFamLargeElimLocal`,
+  `DataFamLargeElimHead`).
   Polymorphic instantiation at a closed existential
   package whose payload mentions a stuck type family (for example
   `type HiddenH = exists (b :: Nat) | Flag (H b)`) is accepted without

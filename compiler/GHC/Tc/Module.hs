@@ -3043,7 +3043,7 @@ tcTopSrcTablesCont :: Bool -> [DerivInfo] -> [DeferredMethods]
                        -> TcM (TcGblEnv, TcLclEnv))
                    -> HsGroup GhcRn -> TcM (TcGblEnv, TcLclEnv)
 tcTopSrcTablesCont has_open_demands prev_deriv prev_methods finish_cont group =
-    tcTopSrcTablesContWith group_names has_open_demands prev_deriv prev_methods finish_cont group
+    tcTopSrcTablesContWith group_names emptyNameSet has_open_demands prev_deriv prev_methods finish_cont group
   where
     -- Remainders remove whole type declaration groups or change only their
     -- instances. A new renamed splice group starts with a new cache.
@@ -3052,11 +3052,11 @@ tcTopSrcTablesCont has_open_demands prev_deriv prev_methods finish_cont group =
       | tg <- hs_tyclds group, first : _ <- [group_tyclds tg] ]
 
 -- | Reuse the renamed name lists while checking each successive remainder.
-tcTopSrcTablesContWith :: NameEnv [Name] -> Bool -> [DerivInfo] -> [DeferredMethods]
+tcTopSrcTablesContWith :: NameEnv [Name] -> NameSet -> Bool -> [DerivInfo] -> [DeferredMethods]
                        -> ([DerivInfo] -> [DeferredMethods] -> [(Name, SrcSpan)] -> HsGroup GhcRn
                            -> TcM (TcGblEnv, TcLclEnv))
                        -> HsGroup GhcRn -> TcM (TcGblEnv, TcLclEnv)
-tcTopSrcTablesContWith group_names has_open_demands prev_deriv prev_methods finish_cont group = do
+tcTopSrcTablesContWith group_names early_fam_deps has_open_demands prev_deriv prev_methods finish_cont group = do
     enabled <- xoptM LangExt.DependentTypes
     env <- getGblEnv
     has_tc_plugins <- hasTcPlugins
@@ -3067,9 +3067,10 @@ tcTopSrcTablesContWith group_names has_open_demands prev_deriv prev_methods fini
       , goptM Opt_DeferTypedHoles
       , goptM Opt_DeferOutOfScopeVariables ]
     blocked_fam_ext <- if enabled
-                         then externalNamesMentioningFamilies env (localFamInstHeads (hs_tyclds group))
+                         then externalNamesMentioningFamilies env
+                                (localFamInstHeads (hs_tyclds group) `unionNameSet` early_fam_deps)
                          else pure emptyNameEnv
-    let use = TableInType (sourceTableExternalTyConOk env) blocked_fam_ext
+    let use = TableInType (sourceTableExternalTyConOk env) blocked_fam_ext early_fam_deps
         finish = finish_cont prev_deriv prev_methods []
         specialised_in grp = mkNameSet
           [ b
@@ -3085,7 +3086,8 @@ tcTopSrcTablesContWith group_names has_open_demands prev_deriv prev_methods fini
         let early_names = mkNameSet (collectHsValBinders CollNoDictBinders (hs_valds early0))
         if isEmptyNameSet early_names
           then case splitMutualLargeElim group_names env needed group of
-                 Just stage -> tcMutualLargeElimStageCont group_names has_open_demands prev_deriv prev_methods finish_cont stage
+                 Just stage -> tcMutualLargeElimStageCont group_names early_fam_deps has_open_demands
+                                 prev_deriv prev_methods finish_cont stage
                  Nothing
                    | has_open_demands -> finish group
                    | otherwise -> do
@@ -3178,7 +3180,9 @@ tcTopSrcTablesContWith group_names has_open_demands prev_deriv prev_methods fini
                 setGblEnv tables_env $
                   withLocalOpenDefinitions local_defs $
                     -- The early batch got prev_deriv, and deriving_info returns the rest of it.
-                    tcTopSrcTablesContWith group_names has_open_demands deriving_info methods finish_cont rest
+                    tcTopSrcTablesContWith group_names
+                      (earlyDataFamilyDependencies (hs_tyclds early) early_fam_deps)
+                      has_open_demands deriving_info methods finish_cont rest
 
 -- | Return the early instances of a class to the rest group when the class
 -- has an instance that stays in the rest group, and some instance of the
@@ -3586,11 +3590,11 @@ splitMutualLargeElim _ _ _ _ = Nothing
 
 -- | Typecheck one mutually recursive large-elimination stage and continue on the remainder.
 -- See Note [Staging mutually recursive large eliminations].
-tcMutualLargeElimStageCont :: NameEnv [Name] -> Bool -> [DerivInfo] -> [DeferredMethods]
+tcMutualLargeElimStageCont :: NameEnv [Name] -> NameSet -> Bool -> [DerivInfo] -> [DeferredMethods]
                            -> ([DerivInfo] -> [DeferredMethods] -> [(Name, SrcSpan)] -> HsGroup GhcRn
                                -> TcM (TcGblEnv, TcLclEnv))
                            -> MutualLargeElimStage -> TcM (TcGblEnv, TcLclEnv)
-tcMutualLargeElimStageCont group_names has_open_demands prev_deriv prev_methods finish_cont MutualLargeElimStage
+tcMutualLargeElimStageCont group_names early_fam_deps has_open_demands prev_deriv prev_methods finish_cont MutualLargeElimStage
   { mles_owners       = owners
   , mles_pre_tycls    = pre_tycls
   , mles_mutual_tycls = mutual_tycls
@@ -3687,7 +3691,7 @@ tcMutualLargeElimStageCont group_names has_open_demands prev_deriv prev_methods 
                       tables_env <- installEarlyTables (zip owners_B final_fams, [], [])
                       setGblEnv tables_env $ do
                         mapM_ sourceTableFamilyUse final_fams
-                        tcTopSrcTablesContWith group_names has_open_demands
+                        tcTopSrcTablesContWith group_names early_fam_deps has_open_demands
                           (prev_deriv ++ deriv_pre ++ deriv_mutual) prev_methods finish_cont rest_group
   where
     no_source_table term = do
