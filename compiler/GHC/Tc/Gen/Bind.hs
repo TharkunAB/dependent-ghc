@@ -32,6 +32,7 @@ import GHC.Rename.Bind ( rejectBootDecls )
 
 import GHC.Tc.Errors.Types
 import GHC.Tc.Gen.Sig
+import GHC.Tc.Gen.SourceTable ( certifyClosedLocalSourceTable )
 import GHC.Tc.Utils.Concrete ( hasFixedRuntimeRep_syntactic )
 import GHC.Tc.Utils.Monad
 import GHC.Tc.Types.LclEnv ( TcLclCtxt(tcl_funext_host), getLclEnvDotLetRhss )
@@ -69,6 +70,8 @@ import GHC.Builtin.WiredIn.Prim
 import GHC.Unit.Module
 
 import GHC.Types.Id
+import GHC.Types.Id.Info ( IdDetails(SourceTableId) )
+import GHC.Types.TypeEnv ( extendTypeEnvWithIds )
 import GHC.Types.Var as Var
 import GHC.Types.Var.Set
 import GHC.Types.Var.Env( TyVarEnv, mkVarEnv, lookupVarEnv )
@@ -92,6 +95,7 @@ import GHC.Data.Graph.Directed
 import GHC.Data.Maybe
 
 import Control.Monad
+import Data.Data (Data, cast, gmapQ)
 import Data.Foldable (find, traverse_)
 import Data.List (partition)
 import Data.List.NonEmpty (NonEmpty((:|)))
@@ -234,7 +238,7 @@ tcLocalBinds (EmptyLocalBinds x) thing_inside
 tcLocalBinds (HsValBinds x (XValBindsLR (HsVBG grps sigs))) thing_inside
   = do  { let (syn_sigs, val_sigs) = partition isLocalTySynLSig sigs
         ; (grps', thing) <- tcWithLocalTySyns syn_sigs $
-                            tcValBinds NotTopLevel grps val_sigs thing_inside
+                            tcLocalValBinds grps val_sigs thing_inside
         ; return (HsValBinds x (XValBindsLR (HsVBG grps' val_sigs)), thing) }
 tcLocalBinds (HsValBinds _ (ValBinds {})) _ = panic "tcLocalBinds"
 
@@ -261,6 +265,58 @@ tcLocalBinds (HsIPBinds x (IPBinds _ ip_binds)) thing_inside
             ; ip_id <- newDict ipClass [p, ty]
             ; expr' <- tcCheckMonoExpr expr ty
             ; return (ip_id, IPBind ip_id l_name expr') }
+
+{- Note [Closed local functions in types]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+A signature in a let or where group can call an earlier closed function.
+The renamer includes references from local signatures when it sorts the
+binding groups. For singleton nonrecursive function groups with ordinary
+signatures, check each binding with its signature before checking the
+remaining groups and the body.
+
+Certify only a signed function with no free local names,
+type variables or surrounding givens. The checked clauses use the same
+source-table compiler as a top-level binding. The table is
+available only while checking the remaining groups and the body. The
+local term Id still has its ordinary binding. The type checker uses a
+separate Id entry to find the table, and keeps only a reduced result
+that does not mention that table. No table or axiom enters the interface.
+-}
+
+-- | Check local signatures that depend on earlier closed functions.
+tcLocalValBinds :: [(RecFlag, LHsBinds GhcRn)] -> [LSig GhcRn] -> TcM a
+                -> TcM ([(RecFlag, LHsBinds GhcTc)], a)
+tcLocalValBinds groups sigs inside = do
+  enabled <- xoptM LangExt.DependentTypes
+  strict <- xoptM LangExt.Strict
+  if enabled && not strict && not (null sigs) && all simple_sig sigs
+    then case traverse singleton_function groups of
+           Just binds
+             | let names = mkNameSet (map fst binds)
+             , any (mentionsLocalName names) sigs -> foldr check (([],) <$> inside) binds
+           _ -> regular
+    else regular
+  where
+    regular = tcValBinds NotTopLevel groups sigs inside
+
+    singleton_function (NonRecursive, [b@(L _ FunBind{fun_id = L _ n})]) = Just (n, b)
+    singleton_function _ = Nothing
+
+    simple_sig (L _ (TypeSig _ [] [_] _)) = True
+    simple_sig _ = False
+
+    check (n, b) rest =
+      tcNonRecLets [b] [s | s@(L _ (TypeSig _ _ [L _ target] _)) <- sigs, n == target]
+        (\checked next -> do
+          (bs, result) <- next
+          pure ((NonRecursive, checked) : bs, result)) rest
+
+    mentionsLocalName :: Data t => NameSet -> t -> Bool
+    mentionsLocalName bound node
+      | Just (L _ (HsTyVar _ _ name) :: LHsType GhcRn) <- cast node =
+          unLocWithUserRdr name `elemNameSet` bound
+      | Just (_ :: SrcSpan) <- cast node = False
+      | otherwise = or (gmapQ (mentionsLocalName bound) node)
 
 tcValBinds :: TopLevelFlag
            -> [(RecFlag, LHsBinds GhcRn)] -> [LSig GhcRn]
@@ -397,7 +453,28 @@ tcNonRecValBind top_lvl sig_fn prag_fn lbind inside
                                     NonRecursive NonRecursive closed [lbind]
        ; dot_rhss <- extractDotLetRhss top_lvl sig_fn [lbind]
        ; tcExtendLetEnv top_lvl sig_fn closed ids $
-         tcExtendDotLetRhss dot_rhss (inside binds) }
+         tcExtendDotLetRhss dot_rhss $
+           withClosedLocalTable top_lvl sig_fn lbind binds (inside binds) }
+
+-- | Make a checked, closed function's equations available in its lexical scope.
+withClosedLocalTable :: TopLevelFlag -> TcSigFun -> LHsBind GhcRn -> LHsBinds GhcTc -> TcM a -> TcM a
+withClosedLocalTable NotTopLevel sig_fn (L _ FunBind{fun_id = L _ name, fun_ext = fvs}) [checked] inside
+  | hasCompleteSig sig_fn name
+  , not (nameSetAny (not . isExternalName) fvs) = do
+      enabled <- xoptM LangExt.DependentTypes
+      strict <- xoptM LangExt.Strict
+      given <- getLexicalGivens
+      partial <- getPartialSigPredicates
+      if enabled && not strict && null given && null partial
+        then do
+          table <- certifyClosedLocalSourceTable checked
+          case table of
+            Just (owner, fam) ->
+              let v = setIdDetails owner (SourceTableId name fam NominalSourceTable)
+              in updGblEnv (\env -> env { tcg_type_env = extendTypeEnvWithIds (tcg_type_env env) [v] }) inside
+            Nothing -> inside
+        else inside
+withClosedLocalTable _ _ _ _ inside = inside
 
 -- | Extract unsigned local dot-projection bindings (@let i = b.inner@ or
 -- @let i = b.a.b@) so dependent @OverloadedRecordDot@ resolution can inspect

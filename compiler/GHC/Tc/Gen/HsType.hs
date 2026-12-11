@@ -132,7 +132,7 @@ import GHC.Tc.Gen.SourceTable (recordUnfoldedSourceUses, sourceTableFamilyUse, s
                               SourceMethodPlan(..), lookupSourceClassMethod, lookupSourceDFunTree, dictionarySlotsMulti,
                               lookupSourceUnaryMethod, lookupSourceBinaryMethod, sourceMapSelector, lookupSourceContainerMethod,
                               lookupSourceGroundDFun, lookupSourceCheckedMapMethod,
-                              recordSourceDFunUses, recordSourceMethodUse, recordSourceProofAliasUse,
+                              recordSourceUses, sourceTableDependencies, recordSourceDFunUses, recordSourceMethodUse, recordSourceProofAliasUse,
                               takeSourceProofRulesFor, withSourceProofSignature)
 import {-# SOURCE #-} GHC.Tc.Gen.ClosedEval (tcPrepareClosedApplication, tcPrepareClosedFunctionValue, tcPrepareClosedResult, tcCheckClosedCallContext, tcPreflightClosedCall, tcDecodeClosedCallOperand, tcHasClosedCallExecutable, tcHasClosedValueShape)
 import GHC.Tc.Utils.Unify
@@ -173,7 +173,7 @@ import GHC.Core.Predicate
   ( classOpHeaderBinders, classOpPredicateArgs, classOpSelectorArgs, getClassPredTys_maybe, isCTupleClass )
 import GHC.Core.Type
 import GHC.Core.Utils (exprType)
-import GHC.Core.TyCo.FVs (anyFreeVarsOfCo, injectiveVarsOfType)
+import GHC.Core.TyCo.FVs (anyFreeVarsOfCo, injectiveVarsOfType, tyConsOfType)
 import GHC.Core.TyCo.Rep
 import GHC.Core.TyCo.Ppr
 import qualified GHC.Core.TyCo.Subst as Subst
@@ -199,7 +199,7 @@ import GHC.Types.Literal
 import GHC.Types.Literal.Floating (LitFloatingType(..), litFloatingToHostDouble, litFloatingToHostFloat)
 import GHC.Platform (platformInIntRange)
 import GHC.Float (castDoubleToWord64, castFloatToWord32)
-import GHC.Types.Id ( idName, isClassOpId_maybe, isRecordSelector, isWithheldBodyId, mkLocalId, mkSysLocalM, setInlinePragma, sourceTableId_maybe, sourceTableKeepsExecutable )
+import GHC.Types.Id ( idDetails, idName, isClassOpId_maybe, isRecordSelector, isWithheldBodyId, mkLocalId, mkSysLocalM, setInlinePragma, sourceTableId_maybe, sourceTableKeepsExecutable )
 import GHC.Types.Id.Info ( IdDetails(SourceTableId, WithheldBodyId) )
 import GHC.Types.InlinePragma ( InlineSpec(NoInline), neverInlinePragma, setInlinePragmaSpec )
 import GHC.Types.Name.Env
@@ -216,6 +216,7 @@ import GHC.Types.Basic
 import GHC.Types.SourceText ( SourceText(NoSourceText) )
 import GHC.Types.SrcLoc
 import GHC.Types.Unique.FM (listToUFM_Directly)
+import GHC.Types.Unique.Set (elementOfUniqSet)
 import GHC.Types.Unique.Supply
 
 import GHC.Unit.Module (Module, isInteractiveModule, moduleName, moduleNameString)
@@ -4911,7 +4912,15 @@ tcTermAppInType mode rn_ty exp_kind
       | L _ (HsTyVar _ _ (L _ (WithUserRdr _ name))) <- hs_fun_ty
       , Just head_id <- lookupNameEnv (mode_indices mode) name
       , isNativeIndexFunctionId head_id || isNativeDepFunctionId head_id
-      = tc_app_ty_runtime_head mode rn_ty exp_kind head_id
+      = do env <- getGblEnv
+           let opaque = tc_app_ty_runtime_head mode rn_ty exp_kind head_id
+           case lookupTypeEnv (tcg_type_env env) (idName head_id) of
+             Just (AnId fun)
+               | isInternalName (idName head_id)
+               , SourceTableId owner family _ <- idDetails fun
+               , owner == idName head_id ->
+                   checkLocalTable family opaque
+             _ -> opaque
       | L _ (HsTyVar _ NotPromoted (L loc (WithUserRdr rdr name))) <- hs_fun_ty
       = do env <- getGblEnv
            let inter_term = isInteractiveStmtTerm env name
@@ -4935,6 +4944,29 @@ tcTermAppInType mode rn_ty exp_kind
       , not (null val_args)
       = tc_applied_type_lambda binders body val_args
       | otherwise = tc_app_ty_generic mode rn_ty exp_kind
+
+    -- See Note [Closed local functions in types] in GHC.Tc.Gen.Bind.
+    checkLocalTable family opaque = do
+      mb_result <- tryTcDiscardingErrs (pure Nothing) $ do
+        (app, _) <- solveEqualities "checkLocalTable" $
+          tcInferTyApps mode hs_fun_ty (mkTyConTy family) hs_args
+        checked <- zonkTcTypeIfNeeded app
+        fam_envs <- tcGetFamInstEnvs
+        let arity = tyConArity family
+        case splitTyConApp_maybe checked of
+          Just (tc, args)
+            | tc == family, let (inputs, extra) = splitAt arity args
+            , lengthIs inputs arity
+            , Just (Reduction _ rhs) <- reduceTyFamApp_maybe fam_envs Nominal family inputs
+            , let result = mkAppTys rhs extra
+            , not (family `elementOfUniqSet` tyConsOfType result) ->
+                fmap (result,) <$> sourceTableDependencies family
+          _ -> pure Nothing
+      case mb_result of
+        Just (result, dependencies) -> do
+          recordSourceUses [(dependency, Nothing) | dependency <- dependencies]
+          checkExpKind mode rn_ty result (typeKind result) exp_kind
+        Nothing -> opaque
 
     -- See Note [Beta-reducing applied type lambdas on closed-evaluation failure].
     tc_applied_type_lambda binders body val_args = do

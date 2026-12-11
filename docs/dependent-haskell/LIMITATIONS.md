@@ -567,7 +567,14 @@ decisions. Entry E3 there (syntactic unification) also has status Partial.
   - a large elimination or value function whose domain is a data family
     application with no matching instance, such as `DF a` when the only
     instance is `DF Bool`;
-  - a large elimination in a `where` clause;
+  - a call to a local function that is recursive, uses a partial signature,
+    captures a local name, or has an enclosing Given. A closed,
+    nonrecursive function in `let` or `where` can use a checked table for a
+    call that reduces while checking its type. A group that contains a
+    signature depending on a sibling must contain only single
+    nonrecursive function bindings and plain single-name signatures.
+    `Strict` does not use this path (`LargeElimLocals`,
+    `LargeElimLocalsTerm`, `LargeElimLocalsCaptured`);
   - a class method that returns `Type` outside the supported instance case.
     A unary call with a unique, coherent, monomorphic instance without a
     context can use a certified method table. The checked method clauses
