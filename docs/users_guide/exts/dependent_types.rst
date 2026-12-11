@@ -37,14 +37,20 @@ Dependent types
     the interface. Add :extension:`DependentTypes` to write a ``foreach``
     binder with a logical argument.
 
-    In a programmatic module with :extension:`LogicalTypes`, a direct
-    unary call to a named function such as ``report :: Bool %L -> Maybe Bool``
-    can evaluate an ordinary Boolean argument. For example,
-    ``report (Map.null m)`` evaluates ``Map.null m`` when the call is
-    demanded. This evaluates the observation of the map. The contents of
-    the map retain their usual laziness. The entire call stays lazy when
-    unused. Erased arguments and modules using :extension:`Logical` require
-    static evidence of finiteness.
+    In a programmatic module with :extension:`LogicalTypes`, a fully applied
+    unary call to a named, monomorphic function with no class constraints
+    can evaluate an ordinary Boolean argument. The result type must have a
+    known boxed data type constructor at its head. The check expands type
+    synonyms. For example, with ``report :: Bool %L -> Maybe Bool``,
+    ``report (Map.null m)`` evaluates ``Map.null m`` when demanded. The
+    contents of the map retain their usual laziness. An unused call stays
+    lazy.
+
+    If an imported ``curried`` has type ``Bool %L -> Bool %P -> Bool``, the
+    partial call ``curried b`` still requires static evidence that ``b`` is
+    finite. Static evidence is also required for calls that instantiate a
+    type parameter, even implicitly, erased arguments, and modules using
+    :extension:`Logical`.
 
     A logical argument of a closed container type requires a finite value
     in every field. This includes nested keys, elements, and subtrees in
