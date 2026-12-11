@@ -28,6 +28,7 @@ import {-#SOURCE#-} GHC.HsToCore.Expr (dsLExpr)
 import GHC.Types.Basic
 
 import GHC.Driver.DynFlags
+import qualified GHC.LanguageExtensions as LangExt
 import GHC.Hs
 import GHC.Hs.Syn.Type
 import GHC.Tc.Types.Evidence
@@ -58,7 +59,7 @@ import GHC.Core.Type
 import GHC.Core.TyCo.Compare( eqType, eqTypes )
 import GHC.Core.Coercion ( eqCoercion )
 import GHC.Core.TyCon
-  ( isAbstractTyCon, isAlgTyCon, isFamilyTyCon, isNewTyCon
+  ( isAbstractTyCon, isAlgTyCon, isEnumerationTyCon, isFamilyTyCon, isNewTyCon
   , tyConDataCons_maybe, tyConSingleDataCon_maybe )
 import GHC.Core.Multiplicity
 import GHC.Builtin.WiredIn.Types
@@ -973,7 +974,7 @@ matchWrapper ctxt scrs (MG { mg_alts = L _ matches
                             selectMatchVars (zipWithEqual
                                               (\a b -> (scaledMult a, unLoc b))
                                                 arg_tys
-                                                (hsLMatchPats m))
+                                                (fst (enum_alias dflags (hsLMatchPats m))))
 
         -- Pattern match check warnings for /this match-group/.
         -- @rhss_nablas@ is a flat list of covered Nablas for each RHS.
@@ -1041,20 +1042,41 @@ matchWrapper ctxt scrs (MG { mg_alts = L _ matches
   where
     pattern_binders = concatMap (collectPatsBinders CollWithDictBinders . hsLMatchPats) matches
 
+    -- See Note [Desugaring evaluated enumeration aliases].
+    enum_alias dflags pats
+      | CaseAlt <- ctxt
+      , xopt LangExt.LogicalTypes dflags
+      , [pat] <- pats
+      , L _ (AsPat _ (L _ alias) inner) <- strip_parens pat
+      , L _ ConPat { pat_con = L _ (RealDataCon con)
+                   , pat_con_ext = ConPatTc { cpt_dicts = [] }
+                   , pat_args = PrefixCon _ [] } <- strip_parens inner
+      , Just (tc, []) <- splitTyConApp_maybe (idType alias)
+      , dataConTyCon con == tc
+      , isEnumerationTyCon tc
+      , isNativeClosedIndexType (idType alias)
+      = ([inner], Just (NonRec alias (Var (dataConWorkId con))))
+      | otherwise = (pats, Nothing)
+
+    strip_parens (L _ (ParPat _ inner)) = strip_parens inner
+    strip_parens pat = pat
+
     -- Called once per equation in the match, or alternative in the case
     mk_eqn_info :: LMatch GhcTc (LHsExpr GhcTc)
                 -> (LdiNablas, NonEmpty LdiNablas)
                 -> DsM EquationInfo
     mk_eqn_info (L _ (Match { m_pats = L _ pats, m_grhss = grhss })) (pat_nablas, rhss_nablas)
       = do { dflags <- getDynFlags
-           ; let upats = map (decideBangHood dflags) pats
+           ; let (pats', alias_bind) = enum_alias dflags pats
+                 upats = map (decideBangHood dflags) pats'
            -- pat_nablas is the covered set *after* matching the pattern, but
            -- before any of the GRHSs. We extend the environment with pat_nablas
            -- (via updPmNablas) so that the where-clause of 'grhss' can profit
            -- from that knowledge (#18533)
            ; match_result <- updPmNablas pat_nablas $
                              dsGRHSs ctxt grhss rhs_ty rhss_nablas
-           ; return $ mkEqnInfo upats match_result }
+           ; let rhs = maybe match_result (\bind -> Let bind <$> match_result) alias_bind
+           ; return $ mkEqnInfo upats rhs }
 
     discard_warnings_if_skip_pmc orig =
       if requiresPMC orig
@@ -1064,6 +1086,22 @@ matchWrapper ctxt scrs (MG { mg_alts = L _ matches
     isTotalArgMatchCtxt FunRhs{} = True
     isTotalArgMatchCtxt LamAlt{} = True
     isTotalArgMatchCtxt _        = False
+
+{- Note [Desugaring evaluated enumeration aliases]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+A named nullary constructor of a closed enumeration determines the value
+of an outer as-pattern alias. Keep the constructor match on the original
+scrutinee, and bind the alias to the constructor in its branch. Do not
+reuse that alias as the match variable. The branch binding supplies a
+finite constructor to Core Lint and keeps the source Id in term and type
+uses. In particular, both occurrences of b in
+
+  case p of b@True -> continue @b (erased @b)
+
+refer to the same binding. Float-out can move uses of the constructor
+binding without treating the original programmatic input as finite.
+The case still forces the original scrutinee.
+-}
 
 -- | True if a pattern covers every WHNF value of its type without refuting
 -- any constructor, literal, or view pattern.

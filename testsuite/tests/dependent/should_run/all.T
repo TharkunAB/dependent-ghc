@@ -579,6 +579,13 @@ test('LogicalEnumerationArguments',
                    'LogicalEnumerationProvider.hs'])],
      run_command, ['bash LogicalEnumerationArguments.sh "{compiler}" "{libdir}"'])
 
+test('SystemDEMobileEnumeration', [only_ways(['normal'])], compile_and_run,
+     ['-O0 -dcore-lint -dstg-lint'])
+test('SystemDEMobileEnumerationO2',
+     [only_ways(['normal']), extra_files(['SystemDEMobileEnumeration.hs']),
+      use_specs({'stdout': 'SystemDEMobileEnumeration.stdout'})],
+     multimod_compile_and_run, ['SystemDEMobileEnumeration', '-O2 -dcore-lint -dstg-lint'])
+
 test('SystemDELogicalStructuralCase',
      [only_ways(['normal']),
       extra_files(['SystemDELogicalStructuralCase.sh', 'SystemDELogicalStructuralCase.hs',

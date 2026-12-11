@@ -1391,6 +1391,9 @@ test('DependentOverloadedListsForeachFail', normal, compile_fail, [''])
 test('DependentLinearForeachPprFail', normal, compile_fail, [''])
 test('DependentExplicitLevelClosedFail', normal, compile_fail, [''])
 test('DependentSafeLocalClosedFail', normal, compile_fail, [''])
+test('SystemDEMobileEnumerationFail',
+     [only_ways(['normal']), grep_errmsg(r'(GHC-43987|GHC-89317)', [1])],
+     compile_fail, [''])
 test('SystemDELogicalSoundnessBypassesFail',
      [only_ways(['normal'])],
      compile_fail, [''])

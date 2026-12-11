@@ -66,6 +66,7 @@ import GHC.Tc.Types.CtLoc ( ctLocEnv, ctLocLevel, mkGivenLoc )
 import GHC.Tc.Zonk.TcType ( zonkId, zonkTcType )
 import GHC.Tc.Gen.Pat
 import GHC.Tc.Gen.Head( tcCheckId )
+import GHC.Tc.Gen.HsType ( logicalEnumerationTyCon_maybe )
 import GHC.Tc.Utils.TcMType
 import GHC.Tc.Utils.TcType
 import GHC.Tc.Gen.Bind
@@ -3653,9 +3654,18 @@ tcExprCaseMatches :: HsMatchContextRn
                   -> MatchGroup GhcRn (LHsExpr GhcRn)
                   -> ExpRhoType
                   -> TcM (MatchGroup GhcTc (LHsExpr GhcTc))
-tcExprCaseMatches ctxt tc_body (Scaled scrut_mult scrut_ty) matches res_ty
-  = tcExprMatchesWithWhereFromWith tc_body id ctxt
-      [ExpFunPatTy ProgrammaticMode (Scaled scrut_mult (mkCheckExpType scrut_ty))] res_ty matches
+tcExprCaseMatches ctxt tc_body (Scaled scrut_mult scrut_ty) matches res_ty = do
+  logical <- xoptM LangExt.LogicalTypes
+  if logical
+    then do
+      prepared <- prepareUnguardedWhereMatches res_ty matches
+      let originals = map unLoc (unLoc (mg_alts matches))
+          row_pats = map (unLoc . m_pats . unLoc) (unLoc (mg_alts prepared))
+      tcMatchesFromWithRowEnv (\pats _ -> withEvaluatedEnumerationAlias ctxt pats) (const id)
+        row_pats (const originals) ctxt tc_body [pat_ty] res_ty prepared
+    else tcExprMatchesWithWhereFromWith tc_body id ctxt [pat_ty] res_ty matches
+  where
+    pat_ty = ExpFunPatTy ProgrammaticMode (Scaled scrut_mult (mkCheckExpType scrut_ty))
 
 -- | Test whether an indexed @case@ on @index@ has a result type, captured
 -- local variable, in-scope native Given, or dependent callee application
@@ -4522,6 +4532,41 @@ In tcMatches, we might encounter an empty list of matches if the user wrote
         [ExpForAllPatTy tvb] -> ...    -- type argument, error!
 
   Test case: typecheck/should_fail/T25004
+-}
+
+-- | Scope the logical judgment for the alias of a matched enumeration.
+-- See Note [Evaluated enumeration aliases].
+withEvaluatedEnumerationAlias :: HsMatchContextRn -> [LPat GhcRn] -> TcM a -> TcM a
+withEvaluatedEnumerationAlias CaseAlt [pat] inside
+  | L _ (AsPat _ (L _ name) con_pat) <- strip_parens pat
+  , L _ ConPat { pat_con = L _ con_name, pat_args = PrefixCon _ [] } <- strip_parens con_pat
+  = do entry <- tcLookupLcl_maybe name
+       con_like <- tcLookupConLike con_name
+       case (entry, con_like) of
+         (Just local@ATcId { tct_id = alias }, RealDataCon con) -> do
+           ty <- liftZonkM (zonkTcType (idType alias))
+           case logicalEnumerationTyCon_maybe ty of
+             Just tc | tc == dataConTyCon con ->
+               let logical = local { tct_id = setVarTermMode LogicalMode alias }
+               in updLclCtxt (tcExtendLocalTypeEnv [(name, logical)]) inside
+             _ -> inside
+         _ -> inside
+  where
+    strip_parens (L _ (ParPat _ inner)) = strip_parens inner
+    strip_parens other = other
+withEvaluatedEnumerationAlias _ _ inside = inside
+
+{- Note [Evaluated enumeration aliases]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+In a source case alternative, an as-pattern x@C on a closed enumeration
+names a value. The match has already evaluated the scrutinee, and the
+constructor has no fields. Give the branch's local type environment a
+logical view of the existing Id. This keeps the identity of the index in
+dependent uses.
+
+The desugarer binds the same Id to the constructor inside the branch.
+See Note [Desugaring evaluated enumeration aliases] in GHC.HsToCore.Match.
+The whole-case finite argument check still requires a finite scrutinee.
 -}
 
 -------------
