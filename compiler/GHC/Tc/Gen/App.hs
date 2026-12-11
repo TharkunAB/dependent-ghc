@@ -6638,7 +6638,7 @@ checkLogicalEqualityOperand arg = setSrcSpanA (getLoc arg) $ do
             _ -> reject
     _ -> reject
   where
-    reject = failWithTc (TcRnLogicalArrowRestriction LogicalArrowStructuralOperand)
+    reject = failWithTc (TcRnLogicalArrowRestriction LogicalArrowEqualityOperand)
 
 -- | Check a source operand at a closed logical domain.
 -- See Note [Ordinary source logical arrows].

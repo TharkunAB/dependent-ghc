@@ -2431,6 +2431,8 @@ instance Diagnostic TcRnMessage where
         text "A logical argument must be a nullary constructor of the expected enumeration type, a variable bound by a logical arrow, or a conditional with a logical guard and branches."
       LogicalArrowStructuralOperand ->
         text "A logical argument must be a finite constructor tree of the expected type, a variable bound by a logical arrow, or a conditional with a logical guard and branches. The same rule applies to every constructor field."
+      LogicalArrowEqualityOperand ->
+        text "A logical equality argument must be Refl or a variable bound by a logical arrow."
       LogicalArrowImplicitApplication ->
         text "This implicit application cannot consume an argument of a logical arrow."
       LogicalArrowWrapper ->

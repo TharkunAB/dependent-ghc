@@ -164,6 +164,15 @@ HASKELL
             LogicalEqualityPremisesClient.hs > UnrelatedGiven.hs
         reject GHC-83865 unrelated-given "$ghc" "${flags[@]}" -"$opt" -fno-code -c UnrelatedGiven.hs
 
+        cp LogicalEqualityPremisesClient.hs NestedProof.hs
+        cat >> NestedProof.hs <<'HASKELL'
+
+nested :: %L foreach (a %L :: Bool) -> (a :~: True) %L -> a :~: True
+nested a eq = reuse a (reuse a eq)
+HASKELL
+        reject GHC-89317 nested-proof "$ghc" "${flags[@]}" -"$opt" -fno-code -c NestedProof.hs
+        grep -Fq 'A logical equality argument must be Refl or a variable bound by a logical arrow.' nested-proof.log
+
         # The module, binding, argument modes and type stay the same here.
         # The programmatic declaration publishes only advisory totality.
         cp LogicalEqualityPremisesProvider.hi Checked.hi
