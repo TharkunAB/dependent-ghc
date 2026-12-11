@@ -73,6 +73,11 @@ as composing all pairs. The closure fails at the same size as before. For a
 failure, `sizeChange` returns the idempotent graph and the generators that
 compose it, so that a message can name the calls.
 
+The front list holds graphs in visit order. Add each new graph to the front
+of the rear list. Reverse the rear when the front becomes empty. This keeps
+the order of visits and the first witness for each graph. Store witnesses in
+reverse order and restore the call order when returning `SctNoDecrease`.
+
 Two options make the test stronger (`extendedSct`). The source tables use
 `basicSct`, so the set of tables that GHC certifies does not depend on them.
 
@@ -305,29 +310,30 @@ data SctVerdict
 sizeChange :: [SctGraph] -> SctVerdict
 sizeChange initial
   | structuralMeasureTerminates initial = SctTerminates
-  | otherwise = go closure0 (Map.toList closure0)
+  | otherwise = go closure0 (Map.toList closure0) []
   where
     gens       = zip [0 :: Int ..] initial
     closure0   = Map.fromListWith (\_new old -> old) [ (g, [i]) | (i, g) <- gens ]
     uniqueGens = [ (i, g) | (g, i : _) <- Map.toList closure0 ]
 
-    go closure _
+    go closure _ _
       | Map.size closure > maxSctGraphs
       = if threadPreserverTerminates (map snd uniqueGens)
         then SctTerminates else SctTooLarge
-    go closure [] = check closure
-    go closure ((g, path) : todo) =
+    go closure [] [] = check closure
+    go closure [] pending = go closure (reverse pending) []
+    go closure ((g, path) : todo) pending =
       let step (m, acc) (i, h)
             | Map.size m > maxSctGraphs = (m, acc)
             | Just g' <- composeSct g h
             , not (g' `Map.member` m) =
-                let path' = path ++ [i] in (Map.insert g' path' m, (g', path') : acc)
+                let path' = i : path in (Map.insert g' path' m, (g', path') : acc)
             | otherwise = (m, acc)
-          (closure', new) = foldl' step (closure, []) uniqueGens
-      in go closure' (todo ++ reverse new)
+          (closure', pending') = foldl' step (closure, pending) uniqueGens
+      in go closure' todo pending'
 
     check closure = case [ kv | kv@(g, _) <- Map.toList closure, noDecrease g ] of
-      (g, path) : _ -> SctNoDecrease g path
+      (g, path) : _ -> SctNoDecrease g (reverse path)
       []            -> SctTerminates
 
     noDecrease g@(SctGraph f h _ _ es) =
