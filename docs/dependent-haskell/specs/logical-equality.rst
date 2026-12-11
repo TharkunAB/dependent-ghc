@@ -754,7 +754,31 @@ structural index types. To introduce extensional evidence for ``f`` and
 logical judgment, including their computational dependencies. The proof
 must establish ``f x :~: g x`` for an arbitrary logical input ``x``.
 The declaration's checking mode determines eligibility. A language
-pragma alone supplies no derivation.
+pragma alone supplies no derivation. A ``%P`` declaration can call an
+exported projection at a logical argument. Only a logical declaration
+can introduce the evidence.
+
+Consider ``Nat`` with constructors ``Z`` and ``S``. Define addition by
+recursion on its first argument. Let ``PlusZ n`` denote ``plus n Z`` and
+let ``IdN n`` denote ``n``. The proposed source form is::
+
+    project :: %L foreach (n %L :: Nat) -> PlusZ n :~: IdN n
+    project n = funext @PlusZ @IdN plusZero (\w -> funextAt w n)
+      where
+        plusZero :: foreach (m %L :: Nat) -> PlusZ m :~: IdN m
+        plusZero Z     = Refl
+        plusZero (S m) = case plusZero m of Refl -> Refl
+
+GHC checks the endpoints and the proof at the introduction. Within the
+lambda, ``funextAt w n`` applies that proof at the checked argument
+``n``. The name ``w`` can occur only in this operand position. A client
+can import ``project`` and match its result on ``Refl`` to rewrite the
+index at that argument.
+
+For an imported pointwise proof, the compiler needs a checked derivation
+or an interface certificate that records the relevant logical premises.
+A termination verdict alone does not establish how the provider obtained
+its equality evidence.
 
 Eliminate this evidence only at checked logical index positions. For
 example, at finite logical inputs ``n`` and ``m``, a verified transport
