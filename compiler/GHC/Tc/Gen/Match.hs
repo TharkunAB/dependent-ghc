@@ -1375,6 +1375,10 @@ tcDependentCaseWithMotive
   :: DepCaseSpec -> MatchGroup GhcRn (LHsExpr GhcRn) -> ExpRhoType
   -> TcM (Maybe (HsExpr GhcTc))
 tcDependentCaseWithMotive _ (MG { mg_alts = L _ [] }) _ = pure Nothing
+tcDependentCaseWithMotive DepVarScrut{} (MG { mg_ext = (Generated OtherExpansion SkipPmc, _)
+                                          , mg_alts = L _ [L _ Match{m_pats = L _ [pat]}] }) _
+  | isRetainedVarPat pat, hasClausePatBang pat = pure Nothing
+  -- See Note [Dependent clause-tree compilation with join points].
 tcDependentCaseWithMotive spec raw_matches exp_ty@(Check _)
   = normalizeRetainedMatchGroup raw_matches >>= tcDependentCaseWithMotiveNorm spec exp_ty
 tcDependentCaseWithMotive _ _ _ = pure Nothing
@@ -3902,6 +3906,12 @@ right-hand sides, 'compileDepClauseCols' returns a leaf continuation
 - 1 use: the fallback RHS is plugged directly into the single leaf.
 - 2+ uses: 'mkDepJoinBinds' binds the fallback RHS once in a local @let@ with
   an explicit 'IdSig' join signature and invokes that join binding at each leaf.
+
+The variable-column shortcut replaces a pattern with its aliases. Keep a
+bang in the last column of a single row in the ordinary case below. That
+case preserves the force when matching reaches the selected row. A generated
+case on a bang variable or wildcard adds no constructor equality. Keep the
+original index in scope and check the case without motive refinement.
 -}
 
 -- | Test whether a pattern is a nested constructor pattern whose subpatterns
@@ -3929,6 +3939,15 @@ stripClausePatWrappers (L _ (BangPat _ p))  = stripClausePatWrappers p
 stripClausePatWrappers (L _ (AsPat _ _ p))  = stripClausePatWrappers p
 stripClausePatWrappers (L _ (SigPat _ p _)) = stripClausePatWrappers p
 stripClausePatWrappers p                    = p
+
+-- | Check for an explicit bang through the wrappers of a clause pattern.
+hasClausePatBang :: LPat GhcRn -> Bool
+hasClausePatBang (L _ BangPat{}) = True
+hasClausePatBang (L _ (ParPat _ p)) = hasClausePatBang p
+hasClausePatBang (L _ (AsPat _ _ p)) = hasClausePatBang p
+hasClausePatBang (L _ (SigPat _ p _)) = hasClausePatBang p
+hasClausePatBang (L _ (XPat (HsPatExpanded _ p))) = hasClausePatBang (noLocA p)
+hasClausePatBang _ = False
 
 collectPatAsNames :: LPat GhcRn -> [Name]
 collectPatAsNames (L _ (ParPat _ p))          = collectPatAsNames p
@@ -4011,7 +4030,9 @@ compileDepClauseCols
 compileDepClauseCols _ _ [] (((_, rhs), _) : _) _ = pure (const rhs, 0)
 compileDepClauseCols _ _ [] [] _ = mzero
 compileDepClauseCols mg_ann mk_join ((v, can_alias) : vs) cur_rows has_outer_fb
-  | (not (null vs) || lengthIs cur_rows 1)
+  | not (null vs) || case cur_rows of
+      [((p : _, _), _)] -> not (hasClausePatBang p)
+      _                 -> False
   , all (isRetainedVarPat . head . fst . fst) cur_rows
   = let step ((p : ps, rhs), rh) =
           let old_nms = collect_var_and_as p
