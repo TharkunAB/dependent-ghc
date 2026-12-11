@@ -61,7 +61,7 @@ import GHC.Core.TyCo.Compare( eqType, eqTypes )
 import GHC.Core.Coercion ( eqCoercion )
 import GHC.Core.TyCon
   ( isAbstractTyCon, isAlgTyCon, isFamilyTyCon, isNewTyCon
-  , tyConDataCons_maybe, tyConSingleDataCon_maybe )
+  , tyConDataCons, tyConDataCons_maybe, tyConSingleDataCon_maybe )
 import GHC.Core.Multiplicity
 import GHC.Builtin.WiredIn.Types
 
@@ -1005,6 +1005,11 @@ matchWrapper source_ctxt scrs (MG { mg_alts = L _ matches
                 , text "matches group" <+> ppr matches
                 , text "new_vars" <+> ppr new_vars
                 , text "matchPmChecked" <+> ppr pm_checked])
+        ; case (clause_outer_constructors, new_vars, scrs) of
+            (Just cons, [var], Just [scrut]) ->
+              addCoreScrutTmCs [scrut] [var] $
+                pmcClauseConstructors (DsMatchContext source_ctxt locn) var cons
+            _ -> return ()
         ; matches_nablas <-
             if pm_checked
                -- See Note [Expanding HsDo with XXExprGhcRn] Part 1. Wrinkle 1 for
@@ -1065,8 +1070,16 @@ matchWrapper source_ctxt scrs (MG { mg_alts = L _ matches
     clause_coverage = case (origin, source_ctxt, scrs) of
       (Generated OtherExpansion DoPmc, FunRhs{}, Just [_]) -> True
       _ -> False
-    ctxt | clause_coverage = CaseAlt
-         | otherwise       = source_ctxt
+    clause_outer_constructors = case (origin, source_ctxt, scrs) of
+      (Generated (DepClauseCoverage keys) SkipPmc, FunRhs{}, Just [_])
+        | dc : _ <- [dc | m <- matches, [L _ pat] <- [hsLMatchPats m]
+                        , Just dc <- [matchDataConPat (const True) pat]]
+        -> let source_cons = mkUniqSet keys
+           in Just [con | con <- tyConDataCons (dataConTyCon dc)
+                        , getUnique con `elementOfUniqSet` source_cons]
+      _ -> Nothing
+    ctxt | clause_coverage || isJust clause_outer_constructors = CaseAlt
+         | otherwise                                          = source_ctxt
 
     pattern_binders = concatMap (collectPatsBinders CollWithDictBinders . hsLMatchPats) matches
 
@@ -1195,18 +1208,24 @@ isSyntacticallyExhaustiveMatches matches
                     in all (`elementOfUniqSet` covered) all_dcs
                   _ -> False
 
-    flat_con_pat pat = case pat of
-      ParPat _ p              -> flat_con_pat (unLoc p)
-      BangPat _ p             -> flat_con_pat (unLoc p)
-      AsPat _ _ p             -> flat_con_pat (unLoc p)
-      SigPat _ p _            -> flat_con_pat (unLoc p)
-      ModifiedPat _ _ p       -> flat_con_pat (unLoc p)
-      XPat (CoPat _ p _)      -> flat_con_pat p
-      XPat (ExpansionPat _ p) -> flat_con_pat p
-      ConPat { pat_con = L _ (RealDataCon dc), pat_args = details }
-        | all (isSyntacticallyIrrefutablePat . unLoc) (hsConPatArgs details)
-        -> Just dc
-      _ -> Nothing
+    flat_con_pat = matchDataConPat (all (isSyntacticallyIrrefutablePat . unLoc) . hsConPatArgs)
+
+-- | Return the outer data constructor of a pattern, subject to a check on
+-- its subpatterns.
+matchDataConPat :: (HsConPatDetails GhcTc -> Bool) -> Pat GhcTc -> Maybe DataCon
+matchDataConPat accepts pat = case pat of
+  ParPat _ p              -> go (unLoc p)
+  BangPat _ p             -> go (unLoc p)
+  AsPat _ _ p             -> go (unLoc p)
+  SigPat _ p _            -> go (unLoc p)
+  ModifiedPat _ _ p       -> go (unLoc p)
+  XPat (CoPat _ p _)      -> go p
+  XPat (ExpansionPat _ p) -> go p
+  ConPat { pat_con = L _ (RealDataCon dc), pat_args = details }
+    | accepts details   -> Just dc
+  _                     -> Nothing
+  where
+    go = matchDataConPat accepts
 
 {- Note [Long-distance information in matchWrapper]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~

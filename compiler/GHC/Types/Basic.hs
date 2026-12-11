@@ -121,6 +121,7 @@ import Data.Data
 import Data.Maybe
 import qualified Data.Semigroup as Semi
 import GHC.Data.FastString (FastString)
+import GHC.Types.Unique (Unique)
 
 {-
 ************************************************************************
@@ -540,12 +541,16 @@ data GenReason = DoExpansion HsDoFlavour
                  -- ^ See Note [Eta-expanding Type-valued definitions]
                  -- in "GHC.Tc.Gen.Expr"
                | OtherExpansion
+               | DepClauseCoverage [Unique]
+                 -- ^ Outer constructors of a split source match.
+                 -- See Note [Coverage of lowered foreach equations] in "GHC.Tc.Gen.Match".
                deriving (Eq, Data)
 
 instance Outputable GenReason where
   ppr DoExpansion{}  = text "DoExpansion"
   ppr LargeElimEtaExpansion = text "LargeElimEtaExpansion"
   ppr OtherExpansion = text "OtherExpansion"
+  ppr DepClauseCoverage{} = text "DepClauseCoverage"
 
 doExpansionFlavour :: Origin -> Maybe HsDoFlavour
 doExpansionFlavour (Generated (DoExpansion f) _) = Just f

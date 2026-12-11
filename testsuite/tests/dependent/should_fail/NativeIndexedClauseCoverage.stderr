@@ -19,3 +19,15 @@ NativeIndexedClauseCoverage.hs:48:1: error: [GHC-62161] [-Wincomplete-patterns (
     In an equation for ‘nestedTrailing’:
         Patterns of type ‘Wrapped (Bounds (Succ _) Zero)’ not matched:
             Other
+
+NativeIndexedClauseCoverage.hs:52:1: error: [GHC-62161] [-Wincomplete-patterns (in -Wextra), Werror=incomplete-patterns]
+    Pattern match(es) are non-exhaustive
+    In an equation for ‘nestedLeading’:
+        Patterns of type ‘Wrapped (Bounds (Succ _) Zero)’ not matched:
+            Other
+
+NativeIndexedClauseCoverage.hs:56:1: error: [GHC-62161] [-Wincomplete-patterns (in -Wextra), Werror=incomplete-patterns]
+    Pattern match(es) are non-exhaustive
+    In an equation for ‘nestedSecond’:
+        Patterns of type ‘Wrapped (Bounds (Succ _) Zero)’ not matched:
+            Other

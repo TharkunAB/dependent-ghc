@@ -12,3 +12,11 @@ retained partial returned
 retained double bottom scrutinee
 retained wildcard A flag
 retained wildcard B returned
+leading first B flag
+leading first partial returned
+retained second A returned
+retained second B flag
+retained second Other flag
+fallback A returned
+fallback B flag
+fallback Other flag
