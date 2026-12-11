@@ -759,15 +759,23 @@ exported projection at a logical argument. Only a logical declaration
 can introduce the evidence.
 
 Consider ``Nat`` with constructors ``Z`` and ``S``. Define addition by
-recursion on its first argument. Let ``PlusZ n`` denote ``plus n Z`` and
-let ``IdN n`` denote ``n``. The proposed source form is::
+recursion on its first argument. A proof by induction shows that
+adding zero on the right preserves every logical natural number::
 
-    project :: %L foreach (n %L :: Nat) -> PlusZ n :~: IdN n
-    project n = funext @PlusZ @IdN plusZero (\w -> funextAt w n)
-      where
-        plusZero :: foreach (m %L :: Nat) -> PlusZ m :~: IdN m
-        plusZero Z     = Refl
-        plusZero (S m) = case plusZero m of Refl -> Refl
+    project :: %L foreach (n %L :: Nat) -> plus n Z :~: n
+    project n =
+      funext @(\n -> plus n Z) @(\n -> n)
+        (let prove :: foreach (m %L :: Nat) -> plus m Z :~: m
+             prove Z     = Refl
+             prove (S m) = case prove m of Refl -> Refl
+         in prove)
+        (\w -> funextAt w n)
+
+Both endpoint functions have the same expected kind, ``a %L -> b``.
+Here ``plus n Z`` determines that ``a`` and ``b`` are ``Nat``. The
+two type lambdas use the ordinary ``\n -> ...`` syntax. A named endpoint
+can state the same kind explicitly as ``Nat %L -> Nat``. An endpoint
+with a declared programmatic arrow fails the kind check.
 
 GHC checks the endpoints and the proof at the introduction. Within the
 lambda, ``funextAt w n`` applies that proof at the checked argument
