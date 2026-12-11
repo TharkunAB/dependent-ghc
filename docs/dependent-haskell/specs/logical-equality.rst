@@ -747,13 +747,30 @@ that argument is established for its admitted cases.
 Small functional extensionality
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-`System DE §5.4`_ leaves functional extensionality open. Consider a
-separately justified rule for a nondependent, unmatchable logical arrow
-whose domain and codomain are closed structural index types. Require a
-logical derivation for both functions and a checked proof of equality of
-their results at an arbitrary logical input. The rule would provide
-evidence that could be reflected in logical index positions. It would confer
-no matchability, injectivity, or decomposition of applications.
+`System DE §5.4`_ leaves functional extensionality open. The initial
+rule applies to nondependent, unmatchable logical arrows between closed
+structural index types. To introduce extensional evidence for ``f`` and
+``g``, GHC must check both functions and the pointwise proof in the
+logical judgment, including their computational dependencies. The proof
+must establish ``f x :~: g x`` for an arbitrary logical input ``x``.
+The declaration's checking mode determines eligibility. A language
+pragma alone supplies no derivation.
+
+Eliminate this evidence only at checked logical index positions. For
+example, at finite logical inputs ``n`` and ``m``, a verified transport
+can change two indices ``f n`` and ``f m`` to ``g n`` and ``g m``.
+Ordinary Haskell may call that transport subject to its signature.
+In particular, the provider and a client with only its interface must
+both preserve the argument obligations.
+
+The initial rule must not yield an ordinary function equality
+``f :~: g``. Such a value allows a client to match on ``Refl`` in any
+context. A transport polymorphic in an arbitrary carrier ``c`` at the
+function kind has the same problem: instantiate ``c`` with
+``(:~:) f`` and transport ``Refl`` to recover ``f :~: g``. A wrapper
+that exposes either operation also violates the restriction. The rule
+supplies no matchability, injectivity, or decomposition of applications.
+A future unrestricted result needs a separate contextual justification.
 
 For example, consider these two functions with logical ``Bool`` inputs::
 
