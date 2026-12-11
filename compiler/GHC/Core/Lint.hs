@@ -2099,9 +2099,16 @@ lintCaseExpr scrut case_bndr alt_ty alts
        ; ensureEqTys case_bndr_ty scrut_ty (mkScrutMsg case_bndr case_bndr_ty scrut_ty)
          -- See GHC.Core Note [Case expression invariants] item (7)
 
-       ; let scrut_finite = finite && isNativeClosedIndexType scrut_ty
-       ; alt_ues <- withLogicalValue case_bndr scrut_finite $
-                    mapM (lintCoreAlt scrut_index scrut_finite case_bndr scrut_ty scrut_mult alt_ty) alts
+       ; let closed_scrut = isNativeClosedIndexType scrut_ty
+             scrut_finite = finite && closed_scrut
+             lint_alt alt =
+               let observed = finiteCaseAlternative scrut_ty alt && closed_scrut
+                   checked = withLogicalValue case_bndr (scrut_finite || observed) $
+                     lintCoreAlt scrut_index scrut_finite case_bndr scrut_ty scrut_mult alt_ty alt
+               in case scrut of
+                    Var v -> withLogicalValue v (observed || finite) checked
+                    _     -> checked
+       ; alt_ues <- mapM lint_alt alts
        ; let case_ue = (scaleUE scrut_mult scrut_ue) `addUE` supUEs alt_ues
        ; return (alt_ty, case_ue) } }
   where
@@ -2114,6 +2121,13 @@ lintCaseExpr scrut case_bndr alt_ty alts
       , isBoxedBigNaturalLiteral original || isBoxedBigIntegerLiteral original
       = original
       | otherwise = scrut
+
+    -- See Note [Finite values in Core Lint].
+    finiteCaseAlternative ty (Alt (DataAlt con) [] _)
+      = dataConRepArity con == 0 && tyConAppTyCon_maybe ty == Just (dataConTyCon con)
+    finiteCaseAlternative ty (Alt DEFAULT [] _)
+      = maybe False isEnumerationTyCon (tyConAppTyCon_maybe ty)
+    finiteCaseAlternative _ _ = False
 
     legacy_constructor_proof (Alt (DataAlt con) args _)
       = isNativeIndexDataAlt con args || isStrictRetainedRecordDataAlt con args
@@ -2386,8 +2400,22 @@ lintCoreAlt scrut_index scrut_finite case_bndr scrut_ty _scrut_mult alt_ty alt@(
     ; lintL (multiplicities `equalLength` ordinary_args)
         (text "Wrong number of constructor alternative binders:" <+> ppr alt)
     ; in_scope <- getInScope
+    ; let with_strict_enums body
+            | not (isLazyDataConRep con)
+            , null (dataConExTyCoVars con)
+            , null (dataConRepArgBinders con)
+            , let marks = dataConRepStrictness con
+            , marks `equalLength` ordinary_args
+            = foldr (\field rhs -> withLogicalValue field True rhs) body
+                [field | (mark, field) <- zip marks ordinary_args
+                       , isMarkedStrict mark
+                       , isNonCoVarId field
+                       , let ty = idType field
+                       , maybe False isEnumerationTyCon (tyConAppTyCon_maybe ty)
+                       , isNativeClosedIndexType ty]
+            | otherwise = body
     ; rhs_ue <- lintAltBinders (CasePat alt) scrut_finite case_bndr scrut_ty con_payload_ty
-                              (zipEqual multiplicities ordinary_args) $
+                              (zipEqual multiplicities ordinary_args) $ with_strict_enums $
         case native_proof of
           Nothing -> lintAltExpr rhs alt_ty
           Just cv | Just index <- scrut_index, isNativeIndexedCaseScrutinee con index
@@ -4817,9 +4845,23 @@ finite premise. This admits an ordered constructor chain without relying
 on any recursive hypothesis.
 
 CorePrep can name a constructor tree or its fields in a let or case.
-Certify a case alias only if the scrutinee is already finite and its type
-has a closed structural schema. See Note [Linting retained constructor
-fields] for the independent check for a pattern field.
+An already finite scrutinee with a closed schema gives evidence for the
+case binder and for supported pattern fields. See Note [Linting retained
+constructor fields].
+
+In a branch that matches a nullary constructor, the case establishes
+finiteness for the scrutinee at a closed structural type. Evaluation also
+establishes finiteness for a closed enumeration in a DEFAULT branch. The
+optimizer can replace a constructor expression with the variable it
+matched. Record the fact for the case binder and for that exact variable
+when the scrutinee is a variable. The fact is available only in the branch.
+A DEFAULT branch over a type with fields supplies no new value fact.
+
+A strict worker field of an ordinary constructor also has a value fact
+when its instantiated type is a closed enumeration. See Note [Strict
+fields in Core] in GHC.Core. The worker's strictness mark establishes
+weak head normal form, which suffices for an enumeration. It gives no
+finite-value fact for a field whose type has constructors with fields.
 
 Keep the map and its values lazy. A program with no logical operands
 does not check its RHSs for finiteness or build the top-level value map.
