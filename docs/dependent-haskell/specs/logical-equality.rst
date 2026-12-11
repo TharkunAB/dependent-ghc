@@ -402,12 +402,18 @@ The `source contract`_ specifies the admitted conditionals, finite cases,
 nonrecursive bindings, and applications of an explicit lambda. The
 restriction applies even when the function ignores its argument.
 
-The prototype has a narrow runtime rule for ordinary callers. In a module
-with ``LogicalTypes`` and without ``Logical``, a direct unary call to a
-named function can evaluate a retained ``Bool`` argument before calling
-it. This admits an observation such as ``Map.null m`` without validating
-its container. The call stays lazy until demanded. An erased position has
-no runtime argument to evaluate.
+In a module with ``LogicalTypes`` and without ``Logical``, a fully applied
+unary call to a named, monomorphic function with no class constraints can
+evaluate its ordinary ``Bool`` argument. After zonking and expanding type
+synonyms, the result type must have a known boxed data type constructor at
+its head. This admits an observation such as ``Map.null m`` while preserving
+the container contents' laziness. An unused call stays lazy.
+
+If an imported ``curried`` has type ``Bool %L -> Bool %P -> Bool``, the
+partial call ``curried b`` requires static evidence that ``b`` is finite.
+Calls that instantiate a type parameter, even implicitly, also use the
+static argument check. An erased argument requires static evidence of
+finiteness.
 
 A programmatic library function can also validate a whole closed
 container by matching its representation and rebuilding it. The checked
