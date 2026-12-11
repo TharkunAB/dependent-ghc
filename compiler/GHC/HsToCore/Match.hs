@@ -49,6 +49,7 @@ import GHC.HsToCore.Match.Literal
 
 import GHC.Core
 import GHC.Core.Utils
+import GHC.Core.Termination (logicalProofEqualityKind_maybe)
 import GHC.Core.FVs (exprFreeVars)
 import qualified GHC.Core.Subst as Subst
 import GHC.Core.Make
@@ -331,11 +332,15 @@ debugViewPats eqns
 
 matchEmpty :: MatchId -> Type -> DsM (NonEmpty (MatchResult CoreExpr))
 -- See Note [Empty case alternatives]
-matchEmpty var res_ty
-  = return [MR_Fallible mk_seq]
-  where
-    mk_seq fail = return $ mkWildCase (matchIdExpr var) (matchIdScaledType var) res_ty
-                                      [Alt DEFAULT [] fail]
+matchEmpty var res_ty = do
+  dflags <- getDynFlags
+  let scrut_ty = scaledThing (matchIdScaledType var)
+      mk_seq = mkWildCase (matchIdExpr var) (matchIdScaledType var) res_ty
+  -- See Note [Logical equality premises] in GHC.Core.Termination.
+  if xopt LangExt.Logical dflags
+     && isJust (logicalProofEqualityKind_maybe scrut_ty) && isEmptyTy scrut_ty
+    then pure [cantFailMatchResult (mk_seq [])]
+    else pure [MR_Fallible (\fail -> pure (mk_seq [Alt DEFAULT [] fail]))]
 
 matchVariables :: NonEmpty MatchId -> Type -> NonEmpty EquationInfoNE -> DsM (MatchResult CoreExpr)
 -- Real true variables, just like in matchVar, SLPJ p 94
@@ -452,7 +457,9 @@ In that situation we desugar to
 The *desugarer* isn't certain whether there really should be no
 alternatives, so it adds a default case, as it always does.  A later
 pass may remove it if it's inaccessible.  (See also Note [Empty case
-alternatives] in GHC.Core.)
+alternatives] in GHC.Core.) For a proof equality in a Logical module, the
+desugarer can use an empty alternative list when isEmptyTy proves that
+no constructor can match. The case still evaluates the scrutinee.
 
 We do *not* desugar simply to
    error "empty case"

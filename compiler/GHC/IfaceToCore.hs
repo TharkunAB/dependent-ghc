@@ -53,7 +53,9 @@ import GHC.Tc.Utils.TcType
 import GHC.Tc.Utils.Env
 
 import GHC.Core.Type
-import GHC.Core.Termination (isFiniteLogicalArgumentIn, isFiniteLogicalIndex)
+import GHC.Core.Termination (isFiniteLogicalArgumentIn, isFiniteLogicalIndex,
+                             isLogicalProofArgument, isLogicalProofArrow,
+                             isLogicalProofResultType, logicalProofEqualityKind_maybe)
 import GHC.Core.Coercion
 import GHC.Core.Coercion.Axiom
 import GHC.Core.FVs
@@ -2456,8 +2458,9 @@ tcIfaceType = go
 
     check_logical_arrow ty@(FunTy FTF_Logical ma w domain result) = do
       checkAcyclicIfaceTypes (text "logical arrow") [ma, w, domain, result]
-      unless (isNativeClosedIndexType domain && chooseFunTyFlag domain result == FTF_T_T
-              && typeKind ma `eqType` matchabilityTy && isMultiplicityTy (typeKind w)) $
+      unless (chooseFunTyFlag domain result == FTF_T_T
+              && typeKind ma `eqType` matchabilityTy && isMultiplicityTy (typeKind w)
+              && (isNativeClosedIndexType domain || isLogicalProofArrow domain result w ma)) $
         failIfM (text "Invalid logical arrow in interface:" <+> ppr ty)
       return ty
     check_logical_arrow partial = return partial
@@ -3154,8 +3157,11 @@ tcIfaceExpr (IfaceCase scrut case_bndr alts)  = do
     lcl <- getLclEnv
     let extend_case_bndr
           | if_track_logical lcl =
-              let finite = isFiniteLogicalArgumentIn (if_logical_values lcl) scrut'
-                        && isNativeClosedIndexType (idType case_bndr')
+              let values = if_logical_values lcl
+                  ty = idType case_bndr'
+                  finite = (isNativeClosedIndexType ty && isFiniteLogicalArgumentIn values scrut')
+                        || isLogicalProofArgument values scrut'
+
               in withIfaceLogicalValue case_bndr' finite
           | otherwise = id
     extend_case_bndr $ extendIfaceIdEnv [case_bndr'] $ do
@@ -3183,7 +3189,9 @@ tcIfaceExpr (IfaceLet (IfaceNonRec (IfLetBndr fs ty info ji) rhs) body)
         ; rhs' <- tcIfaceExpr rhs
         ; lcl <- getLclEnv
         ; body' <- (if if_track_logical lcl
-                    then withIfaceLogicalValue id (isFiniteLogicalArgumentIn (if_logical_values lcl) rhs')
+                    then let values = if_logical_values lcl
+                         in withIfaceLogicalValue id (isFiniteLogicalArgumentIn values rhs'
+                                                   || isLogicalProofArgument values rhs')
                     else \m -> m) $ extendIfaceIdEnv [id] (tcIfaceExpr body)
         ; return (Let (NonRec id rhs') body') }
 
@@ -3560,7 +3568,8 @@ tcIfaceAlt scrut scrut_index case_bndr (tycon, inst_tys) (DataAlt con, names, rh
         then tcIfaceExpr rhs
         else
           let add field = withIfaceLogicalValue field
-                            (isNativeClosedIndexType (varType field))
+                            (isNativeClosedIndexType (varType field)
+                             || isLogicalProofResultType (varType field))
           in foldr add (tcIfaceExpr rhs) fields
 
 -- | Check the payload against the capabilities advertised by its wire tag.
@@ -4146,8 +4155,9 @@ bindIfaceIdWith prepare (w, fs, ty) thing_inside
         ; w' <- tcIfaceType w
         ; let id = prepare (mkLocalIdOrCoVar name w' ty')
         ; when (varTermMode id == LogicalMode) $
-            unless (isNonCoVarId id && isNativeClosedIndexType ty') $
-              failIfM (text "Logical binder requires a closed structural value domain:" <+> ppr id)
+            unless (isNonCoVarId id && (isNativeClosedIndexType ty'
+                                      || isJust (logicalProofEqualityKind_maybe ty'))) $
+              failIfM (text "Logical binder requires a closed structural or equality premise:" <+> ppr id)
           -- We should not have "OrCoVar" here, this is a bug (#17545)
         ; let inside = extendIfaceIdEnv [id] (thing_inside id)
         ; if varTermMode id == LogicalMode then withIfaceLogicalValue id True inside else inside }

@@ -1022,3 +1022,9 @@ test('NativePmcRetainedRefinement', normal, compile_and_run,
 
 test('LogicalJoinErasedDemand', [only_ways(['normal'])], compile_and_run,
      ['-O2 -dcore-lint -dstg-lint'])
+
+test('LogicalEqualityPremises',
+     [only_ways(['normal']),
+      extra_files(['LogicalEqualityPremises.sh', 'LogicalEqualityPremisesBasis.hs',
+                   'LogicalEqualityPremisesProvider.hs', 'LogicalEqualityPremisesClient.hs'])],
+     run_command, ['bash LogicalEqualityPremises.sh "{compiler}" "{libdir}"'])

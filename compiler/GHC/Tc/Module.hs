@@ -1327,7 +1327,7 @@ checkLogicalSignatures HsGroup{hs_valds = vals@(XValBindsLR (HsVBG _ sigs))} = d
     complete_signature (HsWC { hswc_ext = [], hswc_body = L _ sig })
       | HsSig{sig_bndrs = HsOuterImplicit{}, sig_body = body} <- sig
       = hsTypeHasNoAnonWildcards body
-        && (pointwise_signature body || not (contains_quantifier body))
+        && (pointwise_signature body || proof_signature body || not (contains_quantifier body))
     complete_signature _ = False
 
     -- Defer this shape to the typed projection check. The binder mode and
@@ -1335,7 +1335,26 @@ checkLogicalSignatures HsGroup{hs_valds = vals@(XValBindsLR (HsVBG _ sigs))} = d
     -- in GHC.HsToCore.
     pointwise_signature body
       | HsForEachTy (_, Left {}) [_] result <- unLoc (ignoreParens body)
-      , Just (L _ (WithUserRdr _ name)) <- hsTyGetAppHead_maybe result
+      = equality_head result
+      | otherwise = False
+
+    -- Admit the surface spine for type checking. The typed proof shape and
+    -- its premises are checked by Note [Logical equality premises]
+    -- in GHC.Core.Termination.
+    proof_signature body
+      | HsForEachTy (_, Left {}) (_ : _) result <- unLoc (ignoreParens body)
+      = proof_arrow result
+      | otherwise = False
+
+    proof_arrow body
+      | HsForEachTy (_, Left {}) (_ : _) result <- unLoc (ignoreParens body)
+      = proof_arrow result
+      | HsFunTy _ _ premise result <- unLoc (ignoreParens body)
+      = equality_head premise && not (contains_quantifier result)
+      | otherwise = False
+
+    equality_head ty
+      | Just (L _ (WithUserRdr _ name)) <- hsTyGetAppHead_maybe ty
       = nameOccName name == mkTcOcc ":~:"
         && nameModule_maybe name == Just gHC_INTERNAL_DATA_TYPE_EQUALITY
       | otherwise = False

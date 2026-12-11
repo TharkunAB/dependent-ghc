@@ -49,7 +49,9 @@ import GHC.Core
 import GHC.Core.FVs
 import GHC.Core.Utils
 import GHC.Core.Dependent (hasScopedDictionaryExpr, hasScopedDictionaryProgram)
-import GHC.Core.Termination (isFiniteLogicalArgumentInWith, isFiniteLogicalIndex)
+import GHC.Core.Termination (isFiniteLogicalArgumentInWith, isFiniteLogicalIndex,
+                             isLogicalProofArgument, isLogicalProofArrow,
+                             isLogicalProofResultType, logicalProofEqualityKind_maybe)
 import GHC.Core.Stats ( coreBindsStats )
 import GHC.Core.Class (classMethods, classTyVars)
 import GHC.Core.DataCon
@@ -1886,6 +1888,7 @@ lintAltBinders pat_loc scrut_finite case_bndr scrut_ty con_ty fields lint_rhs
             | otherwise
             -> do { (body, mode) <- in_pat (lintCaseField bndr ty)
                   ; let structural = isNativeClosedIndexType (idType bndr)
+                                || isLogicalProofResultType (idType bndr)
                   ; when (mode == LogicalMode) $
                       in_pat (lintL (isNonCoVarId bndr && structural)
                         (text "Logical case field requires a closed structural value domain:" <+> ppr bndr))
@@ -2100,7 +2103,7 @@ lintCaseExpr scrut case_bndr alt_ty alts
          -- See GHC.Core Note [Case expression invariants] item (7)
 
        ; let closed_scrut = isNativeClosedIndexType scrut_ty
-             scrut_finite = finite && closed_scrut
+             scrut_finite = finite && (closed_scrut || isLogicalProofResultType scrut_ty)
              lint_alt alt =
                let observed = finiteCaseAlternative scrut_ty alt && closed_scrut
                    checked = withLogicalValue case_bndr (scrut_finite || observed) $
@@ -3041,8 +3044,8 @@ lintArrow what af ma t1 t2 tw  -- Eg lintArrow "type or kind `blah'" k1 k2 kw
            addErrL (text "Constraint arrow must be unmatchable:" <+> ppr ma)
 
        ; when (funTyTermMode af == LogicalMode) $
-           lintL (isNativeClosedIndexType t1)
-             (text "Logical arrow requires a closed structural value domain:" <+> ppr t1)
+           lintL (isNativeClosedIndexType t1 || isLogicalProofArrow t1 t2 tw ma)
+             (text "Logical arrow requires a closed structural or equality premise:" <+> ppr t1)
        ; let real_af = chooseFunTyFlag t1 t2
        ; unless (real_af == funTyShape af) $ addErrL $
          hang (text "Bad FunTyFlag")
@@ -4799,8 +4802,9 @@ withLogicalLambda v body
         (text "Logical type lambda requires a closed structural kind:" <+> ppr v)
       withLogicalIndexBinder LogicalMode v body
   | otherwise = do
-      lintL (isNonCoVarId v && isNativeClosedIndexType (varType v))
-        (text "Logical lambda requires a closed structural value domain:" <+> ppr v)
+      lintL (isNonCoVarId v && (isNativeClosedIndexType (varType v)
+                               || isJust (logicalProofEqualityKind_maybe (varType v))))
+        (text "Logical lambda requires a closed structural or equality premise:" <+> ppr v)
       withLogicalValue v True body
 
 -- | Record a finite-value judgment in its own lexical scope.
@@ -4817,7 +4821,8 @@ logicalArgumentFact arg = LintM $ \env errs ->
     (Just (isFiniteLogicalArgumentInWith
              (lookupVarEnv (le_logical_bodies env))
              (le_logical_values env)
-             arg),
+             arg
+           || isLogicalProofArgument (le_logical_values env) arg),
      errs)
 
 -- | Use the original binding groups before the top-level lint scope gloms them.
@@ -4835,7 +4840,8 @@ withLogicalTopLevelBinds binds body = LintM $ \env errs ->
 
     add_binding bodies values (v, rhs)
       | isNonCoVarId v, not (isJoinId v)
-      = extendVarEnv values v (isFiniteLogicalArgumentInWith (lookupVarEnv bodies) values rhs)
+      = extendVarEnv values v (isFiniteLogicalArgumentInWith (lookupVarEnv bodies) values rhs
+                                || isLogicalProofArgument values rhs)
       | otherwise = values
 
 {- Note [Finite values in Core Lint]
