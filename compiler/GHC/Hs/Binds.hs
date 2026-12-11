@@ -26,6 +26,7 @@ import GHC.Prelude
 import Language.Haskell.Syntax.Extension
 import Language.Haskell.Syntax.Binds
 import Language.Haskell.Syntax.Expr( LHsExpr )
+import Language.Haskell.Syntax.Type ( LHsModifier )
 
 import {-# SOURCE #-} GHC.Hs.Expr ( pprExpr, pprLExpr, pprFunBind, pprPatBind )
 import {-# SOURCE #-} GHC.Hs.Pat  (pprLPat )
