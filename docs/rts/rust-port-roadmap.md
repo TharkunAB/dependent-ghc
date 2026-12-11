@@ -20,11 +20,11 @@ After the RTS C API is covered, move GHC callers to Rust entries in small groups
 
 For RTS-only changes, compile changed C and Rust objects directly for the affected ways. Replace their static archive members or relink the shared RTS from existing objects. Check installed libraries and run Haskell programs through the public entry points. Reserve the next Hadrian build for final integration after C API coverage. Defer full `-O0` and `-O2` comparisons until the C files are covered and the RTS is pure Rust.
 
-At `398198b62d`, 69 of the 181 current RTS C files have no Rust operation. This inventory uses the rebased upstream source list and the current Rust guards; four covered callers use shared headers instead of a guard in their C file. Directory counts include code for other targets and build options.
+At `c7a03a24a6`, 68 of the 181 current RTS C files have no Rust operation. This inventory uses the rebased upstream source list and the current Rust guards; four covered callers use shared headers instead of a guard in their C file. Directory counts include code for other targets and build options.
 
 | Source area | Files without a Rust operation | Examples |
 | --- | ---: | --- |
-| RTS root | 16 | `Printer.c` |
+| RTS root | 15 | `Ticky.c` |
 | Storage and GC (`sm`) | 11 | `Storage.c`, `Evac.c`, `Scav.c` |
 | Linker | 15 | `Elf.c`, `MMap.c`, Mach-O and PE loaders |
 | POSIX | 0 | All 13 POSIX files have at least one Rust operation. |
@@ -34,9 +34,9 @@ At `398198b62d`, 69 of the 181 current RTS C files have no Rust operation. This 
 | Primitive operations | 1 | `longlong.c`, used on 32-bit targets |
 | Wasm | 6 | OS memory, threads, and JavaScript FFI |
 | Windows | 13 | I/O managers, OS memory, threads, and signals |
-| **Total** | **69** | |
+| **Total** | **68** | |
 
-Complete the native x86-64 paths first. Then use target builds and running programs for the Windows, Wasm, 32-bit, and architecture-specific linker files. The 112 touched files also need their remaining C operations triaged before the RTS is pure Rust.
+Complete the native x86-64 paths first. Then use target builds and running programs for the Windows, Wasm, 32-bit, and architecture-specific linker files. The 113 touched files also need their remaining C operations triaged before the RTS is pure Rust.
 
 At `c3bc290292`, C resolves the owner of an interior compact closure before its liveness check. At `40e224cf7e`, the Rust liveness path does the same. At `015c081f4e`, C uses owner metadata for nonmoving weak keys and debug checks. The registered static and shared RTS libraries passed the live interior-key regression and the dead-key finalizer witness under copying and nonmoving GC. The direct shared libraries retained their dynamic symbol sets.
 
@@ -210,6 +210,8 @@ A direct C caller matched the saved C output in all four static RTS ways for emp
 At `a471155878`, Rust also pops the head of the run queue and removes a TSO for promotion. The C wrappers retain their assertions and debug queue check. Rust preserves the relaxed TSO-link accesses in pop and calls the existing C write-barrier functions when removal changes a neighbor link. A direct C caller matched the previous RTS for head, middle, tail, and one-element promotion in all four static ways. A two-capability thread workload matched the previous RTS in threaded static, threaded debug, and threaded shared ways under copying and nonmoving GC. GDB reached Rust pop from `schedule` in the shared RTS and Rust removal from `promoteInRunQueue` in a static debug program. Four archives and four shared libraries retained their member lists, dynamic symbol sets, and load metadata. C-only, ThreadSanitizer, and profiling fallback syntax passed. The full Hadrian build, other targets, and performance remain unqualified. First-touch coverage stays at **111/181**; `Schedule.c` remains partial.
 
 At `398198b62d`, the debug `disassemble` entry in `Disassembler.c` calls Rust for instruction traversal and array output. C passes the BCO's instruction and pointer arrays and retains `disInstr` for opcode decoding. A direct C caller with 17 no-argument instructions, nine pointer entries, and an empty BCO matched the prior 481-byte output in both debug static ways. GDB reached `disInstr` from the Rust helper after entry through C `disassemble`. Ordinary Haskell programs passed in all eight static and shared RTS combinations. Four archives and four shared libraries retained their member lists, dynamic symbol sets, and load metadata. C-only, ThreadSanitizer, and profiling fallback syntax passed. The existing GHCi `T25374` regression requires a compiler executable linked with a debug RTS; the current stage1 executable rejected `-Di`. The full Hadrian build, other targets, and performance remain unqualified. First-touch coverage rises to **112/181**; `Disassembler.c` remains partial.
+
+At `c7a03a24a6`, Rust provides the 66-entry `closure_type_names` data symbol on native x86-64 Linux. C retains its table for other targets and C-only builds and still uses the symbol in `info_type_by_ip` and heap diagnostics. A direct C caller compared all 66 entries and the lookup result against the saved C output in four static RTS ways. The Rust object defines the same 528-byte symbol that the C object now references. Four static archives and four shared libraries retained their member lists, dynamic symbol sets, and load metadata. Ordinary Haskell programs passed in all four shared ways. C-only, ThreadSanitizer, and profiling syntax passed. The full Hadrian build, other targets, and performance remain unqualified. First-touch coverage rises to **113/181**; `Printer.c` remains partial.
 
 At `27352bc3e2`, C clamps positive poll waits before adding the rounding increment. UBSan reproduced signed overflow for a wait near `INT64_MAX`; corrected C matched a safe division-and-remainder oracle on 1,000,012 values. Corrected C and Rust then matched a separate oracle on 1,000,012 direct cases per conversion, including zero, indefinite waits, saturation, and unchanged output structs for indefinite waits. Nine paired process-CPU measurements of 20 million calls to each conversion gave median Rust/C ratios of 1.072 for short waits, 1.019 for capped waits, and 1.189 for zero or indefinite waits. These direct-call timings do not measure event-loop time.
 
