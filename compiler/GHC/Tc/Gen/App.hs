@@ -28,7 +28,7 @@ import {-# SOURCE #-} GHC.Tc.Gen.Expr( tcCheckMonoExpr, tcCheckPolyExpr, tcPolyE
 import GHC.Hs
 
 import GHC.Rename.Env ( addUsedGRE, DeprecationWarnings(AllDeprecationWarnings, NoDeprecationWarnings) )
-import GHC.Rename.Utils ( genHsApps, genLHsVar, genVarPat, mkExpandedExprTc, mkExpandedLExpr, wrapGenSpan )
+import GHC.Rename.Utils ( genHsApps, genLHsVar, genSimpleConPat, genSimpleMatch, genVarPat, mkExpandedExprTc, mkExpandedLExpr, wrapGenSpan )
 import GHC.Tc.Gen.Head
 import GHC.Tc.Gen.Match ( tcCloseRuntimeScope )
 import {-# SOURCE #-} GHC.Tc.Gen.ClosedEval
@@ -101,7 +101,7 @@ import GHC.Core.UsageEnv ( UsageEnv, popUE, singleUsageUE, zeroUE )
 import GHC.Core.Coercion
 import GHC.Core.Coercion.Axiom (coAxiomBranches, coAxBranchLHS, coAxBranchRHS, coAxBranchCoVars, fromBranches)
 
-import GHC.Builtin.WiredIn.Types ( boolTy, charTy, doubleDataCon, doubleTy, eqClass, floatDataCon, floatTy, heqClass, intDataCon, integerTy, intTy, matchabilityTy, multiplicityTy, runtimeRepTy, nilDataCon, consDataCon, mkListTy, tupleDataCon, unitDataCon, unmatchableDataConTy, wordDataCon, wordTy )
+import GHC.Builtin.WiredIn.Types ( boolTy, charTy, falseDataCon, trueDataCon, doubleDataCon, doubleTy, eqClass, floatDataCon, floatTy, heqClass, intDataCon, integerTy, intTy, matchabilityTy, multiplicityTy, runtimeRepTy, nilDataCon, consDataCon, mkListTy, tupleDataCon, unitDataCon, unmatchableDataConTy, wordDataCon, wordTy )
 import GHC.Builtin.PrimOps( tagToEnumKey )
 import GHC.Builtin.KnownKeys
 import GHC.Builtin.KnownOccs ( composeIdOcc, fromIntegerClassOpOcc, negateClassOpOcc )
@@ -590,7 +590,60 @@ tcApp rn_expr rn_fun rn_args exp_res_ty
                   else pure Nothing
       ; case mb_dot of
           Just (sel_fun, sel_args) -> tcOrdinaryApp rn_expr sel_fun sel_args exp_res_ty
-          Nothing                  -> tcOrdinaryApp rn_expr rn_fun rn_args exp_res_ty }
+          Nothing                  -> tcObservedBoolApp rn_expr rn_fun rn_args exp_res_ty }
+
+-- | Elaborate one programmatic Bool application as an evaluated case.
+-- See Note [Forcing a logical Bool operand].
+tcObservedBoolApp :: HsExpr GhcRn -> HsExpr GhcRn -> [HsExprArg 'TcpRn]
+                  -> ExpRhoType -> TcM (HsExpr GhcTc)
+tcObservedBoolApp original fun args expected
+  | HsVar _ (L _ (WithUserRdr _ name)) <- fun
+  , [EValArg { ea_arg = arg }] <- filter (not . paren) args
+  , HsApp{} <- unLoc (stripParensLHsExpr arg)
+  = do enabled <- xoptM LangExt.LogicalTypes
+       logical <- xoptM LangExt.Logical
+       if not enabled || logical then ordinary else do
+         fun_id <- tcLookupIdMaybe name
+         case coreFullView . varType <$> fun_id of
+           Just (FunTy { ft_af = flag, ft_mult = mult, ft_arg = dom, ft_res = res })
+             | funTyTermMode flag == LogicalMode
+             , isManyTy mult
+             , dom `tcEqType` boolTy, res `tcEqType` boolTy -> do
+                 finite <- logicalSourceArgument True True dom arg
+                 if finite then ordinary else do
+                   alternatives <- mapM (alternative name) [falseDataCon, trueDataCon]
+                   let matches = mkMatchGroup (Generated OtherExpansion SkipPmc)
+                                   noAnn (wrapGenSpan alternatives)
+                   checked <- tcPolyExpr (HsCase CaseAlt arg matches) expected
+                   pure (mkExpandedExprTc original checked)
+           _ -> ordinary
+  | otherwise = ordinary
+  where
+    ordinary = tcOrdinaryApp original fun args expected
+    paren (EWrap EPar{}) = True
+    paren _ = False
+
+    alternative name con = do
+      alias <- newSysName (mkVarOcc "$observation")
+      let pat = wrapGenSpan (AsPat noExtField (wrapGenSpan alias)
+                              (genSimpleConPat (dataConName con) []))
+      pure (genSimpleMatch CaseAlt [pat] (wrapGenSpan (genHsApps name [genLHsVar alias])))
+
+{- Note [Forcing a logical Bool operand]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+An ordinary call may evaluate a programmatic Bool and then pass the value
+it observed to a logical arrow. Elaborate the call into a case on the written
+operand. A constructor alias supplies finite evidence for that branch. See
+Note [Evaluated constructor aliases] in GHC.Tc.Gen.Match. Put the case inside
+the call expression so an unused call stays lazy. The case still runs when
+the callee only uses the Bool in types.
+
+This path covers a unary named Bool logical arrow in a programmatic module
+with LogicalTypes. The caller still uses the static proof path when it can
+establish finiteness. The case only forces the Bool. It does not evaluate
+the contents of any data structure that the observation inspects.
+Logical modules and erased arguments use the static check.
+-}
 
 -- | Check a source reflection before introducing the equality for its body.
 -- See Note [Reflection of convertible endpoints].
@@ -6588,7 +6641,12 @@ logicalListConstructorTree arg@(L loc _)
 -- | Check a source operand at a closed logical domain.
 -- See Note [Ordinary source logical arrows].
 checkLogicalSourceArgument :: Bool -> TcType -> LHsExpr GhcRn -> TcM ()
-checkLogicalSourceArgument ordinary_arrow dom arg = setSrcSpanA (getLoc arg) $ do
+checkLogicalSourceArgument ordinary_arrow dom arg =
+  void (logicalSourceArgument ordinary_arrow False dom arg)
+
+-- | Check a source operand, optionally returning False for a missing proof.
+logicalSourceArgument :: Bool -> Bool -> TcType -> LHsExpr GhcRn -> TcM Bool
+logicalSourceArgument ordinary_arrow allow_forcing dom arg = setSrcSpanA (getLoc arg) $ do
   deferred <- anyDeferHoleFlags
   when deferred $ failWithTc (TcRnLogicalArrowRestriction LogicalArrowDeferredErrors)
   gbl_env <- getGblEnv
@@ -6813,30 +6871,32 @@ checkLogicalSourceArgument ordinary_arrow dom arg = setSrcSpanA (getLoc arg) $ d
   core <- runMaybeT (witness emptyNameEnv dom [] arg)
   used <- reverse <$> readTcRef used_ref
   let valid = maybe False (isFiniteLogicalArgument ((== LogicalMode) . varTermMode)) core
-  unless valid $
-    failWithTc (TcRnLogicalArrowRestriction reason)
-  unless (null used) $ do
-    rewriting <- goptM Opt_EnableRewriteRules
-    when rewriting $ do
-      visible <- visibleSourceMethodRules gbl_env
-      unloaded <- unloadedSourceRuleHeads gbl_env
-      let blocks_rule Core.BuiltinRule{} = False
-          blocks_rule r = not (Core.isAutoRule r) && not (isNeverActive (Core.ruleActivation r))
-          bad_rule fun =
-            idName fun `elemNameSet` unloaded
-            || any blocks_rule (getRules visible (globaliseId fun))
-      forM_ used $ \(call_loc, v) ->
-        when (bad_rule v) $
-          setSrcSpan call_loc $
-            failWithTc (TcRnRetainedQuantificationError (RetainedSourceRule (idName v)))
-      recordCommittedHomeRules gbl_env
-    updTcRef (tcg_source_check gbl_env) $ \s -> s
-      { scs_evaluated_uses = extendNameSetList (scs_evaluated_uses s) [idName v | (_, v) <- used]
-      , scs_logical_rule_uses =
-          if rewriting
-            then [(call_loc, idName v) | (call_loc, v) <- used] ++ scs_logical_rule_uses s
-            else scs_logical_rule_uses s
-      }
+  if not valid
+    then if allow_forcing then pure False else failWithTc (TcRnLogicalArrowRestriction reason)
+    else do
+      unless (null used) $ do
+        rewriting <- goptM Opt_EnableRewriteRules
+        when rewriting $ do
+          visible <- visibleSourceMethodRules gbl_env
+          unloaded <- unloadedSourceRuleHeads gbl_env
+          let blocks_rule Core.BuiltinRule{} = False
+              blocks_rule r = not (Core.isAutoRule r) && not (isNeverActive (Core.ruleActivation r))
+              bad_rule fun =
+                idName fun `elemNameSet` unloaded
+                || any blocks_rule (getRules visible (globaliseId fun))
+          forM_ used $ \(call_loc, v) ->
+            when (bad_rule v) $
+              setSrcSpan call_loc $
+                failWithTc (TcRnRetainedQuantificationError (RetainedSourceRule (idName v)))
+          recordCommittedHomeRules gbl_env
+        updTcRef (tcg_source_check gbl_env) $ \s -> s
+          { scs_evaluated_uses = extendNameSetList (scs_evaluated_uses s) [idName v | (_, v) <- used]
+          , scs_logical_rule_uses =
+              if rewriting
+                then [(call_loc, idName v) | (call_loc, v) <- used] ++ scs_logical_rule_uses s
+                else scs_logical_rule_uses s
+          }
+      pure True
 
 {- Note [Ordinary source logical arrows]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
