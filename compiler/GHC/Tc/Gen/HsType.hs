@@ -151,7 +151,7 @@ import GHC.Tc.Utils.Instantiate ( tcInstInvisibleTyBinders, tcInstInvisibleTyCoB
 import GHC.Tc.Zonk.TcType
 
 import GHC.Core.Reduction (Reduction(..), reductionCoercion, reductionReducedType)
-import GHC.Core.Termination (LogicalSoundnessFailure(..), checkLogicalDomainType, checkLogicalTypePredicative, logicalConstructorFnSig_maybe)
+import GHC.Core.Termination (LogicalSoundnessFailure(..), checkLogicalDomainType, checkLogicalTypePredicative, isLogicalProofArrow, logicalConstructorFnSig_maybe)
 import GHC.Core.Coercion (coercionKind, emptyLiftingContext,
                           extendLiftingContextAndInScope, hasCoercionHole, liftCoSubst,
                           mkGReflRightMCo, mkNomReflCo, mkTransCo, mkTyConAppCo,
@@ -4525,7 +4525,7 @@ tc_fun_type_x check type_level_ma mode mult ty1 ty2 exp_kind = case mode_tyki mo
        ; ty2'  <- check ty2 res_k
        ; (mult', explicit_ma, term_mode) <- tc_arrow_modifiers FunctionArrow mode mult
        ; let arg_mult = fromMaybe manyDataConTy mult'
-             logical_arrow = tcLogicalArrow ty1' ty2' arg_mult
+             logical_arrow = tcLogicalArrow mode ty1' ty2' arg_mult
                                (fromMaybe unmatchableDataConTy explicit_ma)
        ; default_logical <- xoptM LangExt.Logical
        ; arrow <- case term_mode of
@@ -4589,18 +4589,21 @@ tcCheckLogicalResultType mk_err ty = do
            Left failure -> failWithTc (mk_err failure)
 
 -- | Construct an ordinary source arrow with a closed logical argument.
-tcLogicalArrow :: TcType -> TcType -> Mult -> Matchability -> TcM TcType
-tcLogicalArrow arg res mult ma = do
+tcLogicalArrow :: TcTyMode -> TcType -> TcType -> Mult -> Matchability -> TcM TcType
+tcLogicalArrow mode arg res mult ma = do
   (arg', res', mult', ma') <- liftZonkM $
     (,,,) <$> zonkTcType arg <*> zonkTcType res <*> zonkTcType mult <*> zonkTcType ma
   tcCheckLogicalDomainType (TcRnLogicalArrowRestriction . LogicalArrowSoundness) arg'
   tcCheckLogicalResultType (TcRnLogicalArrowRestriction . LogicalArrowSoundness) res'
-  -- The result check limits the source types. It provides no logical evidence.
   logical_module <- xoptM LangExt.Logical
-  let structural_result = isNativeClosedIndexType res'
+  -- See Note [Logical equality premises] in GHC.Core.Termination.
+  let proof_arrow = logical_module && not (isEmptyNameEnv (mode_indices mode))
+                 && isLogicalProofArrow arg' res' mult' ma'
+      structural_result = isNativeClosedIndexType res'
           || (logical_module && isJust (logicalConstructorFnSig_maybe res'))
-  unless (isNativeClosedIndexType arg' && structural_result
-          && mult' `tcEqType` manyDataConTy && ma' `tcEqType` unmatchableDataConTy) $
+      structural_arrow = isNativeClosedIndexType arg' && structural_result
+                      && mult' `tcEqType` manyDataConTy && ma' `tcEqType` unmatchableDataConTy
+  unless (structural_arrow || proof_arrow) $
     failWithTc (TcRnLogicalArrowRestriction LogicalArrowShape)
   deferred <- or <$> mapM goptM [Opt_DeferTypeErrors, Opt_DeferTypedHoles, Opt_DeferOutOfScopeVariables]
   when deferred $ failWithTc (TcRnLogicalArrowRestriction LogicalArrowDeferredErrors)

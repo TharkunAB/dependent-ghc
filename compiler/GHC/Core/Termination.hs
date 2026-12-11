@@ -16,6 +16,11 @@ module GHC.Core.Termination
   , certifyLogicalResultBinds
   , certifyLogicalResultBindsWith
   , checkLogicalDefinitionBinds
+  , logicalProofEqualityKind_maybe
+  , isLogicalProofResultType
+  , isLogicalProofArrow
+  , isLogicalProofArgument
+  , logicalProofSignature
   , LogicalLevel(..)
   , logicalLevel0
   , logicalLevel1
@@ -57,16 +62,20 @@ module GHC.Core.Termination
 
 import GHC.Prelude
 
+import Control.Applicative ((<|>))
+
+import GHC.Builtin.Modules (gHC_INTERNAL_DATA_TYPE_EQUALITY)
 import GHC.Builtin.KnownKeys (cONSTRAINTTyConKey, extSizeTyConKey, sizeMaxTyConKey,
                               sizeTyConKey, tYPETyConKey)
 import GHC.Builtin.WiredIn.Size (isSizeKind)
 import GHC.Builtin.WiredIn.Prim (intPrimTy, wordPrimTy)
-import GHC.Builtin.WiredIn.Types (manyDataConTy, unboxedUnitDataCon, unboxedUnitTy, unmatchableDataConTy)
+import GHC.Builtin.WiredIn.Types (manyDataConTy, tupleTyCon, unboxedUnitDataCon, unboxedUnitTy, unmatchableDataConTy)
 import GHC.Core (Alt(..), AltCon(..), Bind(..), CoreExpr, CoreProgram, CoreRule(..),
                  Expr(..), collectArgs, collectArgsTicks, collectBinders, flattenBinds, isAutoRule,
-                 isTypeArg, ltAlt, mkApps, ruleActivation)
+                 isTypeArg, isValArg, ltAlt, mkApps, ruleActivation)
 import GHC.Core.Coercion (Role(Nominal, Representational), coercionKind, coercionRole, isReflCo)
-import GHC.Core.Coercion.Axiom (Branched, ClosedTyFam(..), CoAxiom, CoAxiomRule(UnbranchedAxiom), coAxBranchRHS,
+import GHC.Core.Coercion.Axiom (Branched, ClosedTyFam(..), CoAxiom, CoAxiomRule(BranchedAxiom, UnbranchedAxiom),
+                                coAxBranchRHS, sourceProofAxiomRules,
                                 coAxBranchTyVars, coAxiomBranches, fromBranches)
 import GHC.Core.DataCon (DataCon, dataConEqSpecPreds, dataConExTyCoVars, dataConFullSig,
                          dataConInstArgTys, dataConInstOrigArgTys, dataConOrigArgTys,
@@ -110,13 +119,14 @@ import GHC.Core.Positivity
 import GHC.Core.Reduction (reductionReducedType)
 import GHC.Core.TyCo.Compare (eqType, eqTypes)
 import GHC.Core.TyCo.FVs (tyCoVarsOfType, tyCoVarsOfTypes)
-import GHC.Core.TyCo.Rep (Coercion(AxiomCo, FunCo, GRefl, Refl, SubCo, SymCo, TransCo, UnivCo, fco_afl,
+import GHC.Core.TyCo.Rep (Coercion(AppCo, AxiomCo, CoVarCo, FunCo, GRefl, Refl, SubCo, SymCo, TransCo,
+                                   TyConAppCo, UnivCo, fco_afl,
                                    fco_afr, fco_arg, fco_ma, fco_mult, fco_res, uco_lty, uco_rty),
-                          Kind, MCoercion(..), Type(..), UnivCoDeps(NoUnivCoDeps),
+                          Kind, Mult, MCoercion(..), Type(..), UnivCoDeps(NoUnivCoDeps),
                           UnivCoProvenance(SubMultProv), scaledThing)
 import GHC.Core.TyCon (TyCon, closedTypeFamily_maybe,
                        isAbstractTyCon, isAssumedTrustedTyCon,
-                       isCoinductiveTyCon, isDataFamilyTyCon, isFamilyTyCon, isLogicalResultTyCon,
+                       isCoinductiveTyCon, isDataFamilyTyCon, isEnumerationTyCon, isFamilyTyCon, isLogicalResultTyCon,
                        isNamedTyConBinder, isNewTyCon, isPrimTyCon,
                        isPromotedDataCon, isPromotedDataCon_maybe, isTcTyCon,
                        isTypeFamilyTyCon, isTypeSynonymTyCon, newTyConRhs, tyConArity,
@@ -126,11 +136,11 @@ import GHC.Core.Type (coreFullView, coreView,
                       mkVisFunTyManyU, nativeLiftedNewtypeField_maybe, nativeMachineFieldRep_maybe,
                       splitAppTys,
                       splitFunTy_maybe, splitTyConApp_maybe, substTy, substTyWith)
-import GHC.Core.Utils (applyTypeToArgs_maybe, exprType)
+import GHC.Core.Utils (applyTypeToArgs_maybe, exprType, isEmptyTy)
 import GHC.Data.FastString (fsLit)
 import GHC.Data.Pair (Pair(..))
 import GHC.Tc.Gen.Totality.PrimOps (isTotalPrimOp)
-import GHC.Types.Basic (isOneShotInfo)
+import GHC.Types.Basic (Boxity(Boxed), isOneShotInfo)
 import GHC.Types.Id (Id, idCoreRules, idInfo, idInlinePragma, idMult, idName, idOneShotInfo,
                      isDataConWorkId, isDataConWorkId_maybe, isDataConWrapId, isDataConWrapId_maybe, isExportedId,
                      isGlobalId, isJoinId, isPrimOpId_maybe, isWithheldBodyId, mkSysLocal)
@@ -138,7 +148,7 @@ import GHC.Types.Id.Info (LogicalResultStatus(FiniteArgumentsResult), hasDeclare
                           logicalResultInfo, logicalResultStatus, totalityInfo)
 import GHC.Types.Literal (literalType)
 import GHC.Types.InlinePragma (isNeverActive, isOpaquePragma)
-import GHC.Types.Name (Name)
+import GHC.Types.Name (Name, mkTcOcc, nameModule_maybe, nameOccName)
 import GHC.Types.Name.Env (NameEnv, emptyNameEnv, extendNameEnv, extendNameEnvList,
                            lookupNameEnv, mapNameEnv, nonDetNameEnvElts, plusNameEnv)
 import GHC.Types.Name.Set (NameSet, delFromNameSet, delListFromNameSet, elemNameSet, emptyNameSet,
@@ -149,8 +159,10 @@ import GHC.Types.Totality (TotalityInfo(..), TotalityProvenance(..), TotalityVer
                            isEmptyTotalityAssumptions, isPluginTotalityProv)
 import GHC.Types.Unique (hasKey, mkUniqueGrimilyWithTag)
 import GHC.Types.Unique.Set (UniqSet, nonDetEltsUniqSet)
-import GHC.Types.Var (Var, VarBndr(..), FunTyFlag(FTF_Logical), binderType, isCoVar, isFUNArg,
-                      isLocalId, isNonCoVarId, isTyVar, tyVarKind, varType)
+import GHC.Types.Var (Var, VarBndr(..), DepFunTyFlag(VisibleDepFun),
+                      FunTyFlag(FTF_Logical), TerminationMode(LogicalMode),
+                      binderType, isCoVar, isFUNArg, isLocalId, isNonCoVarId,
+                      isTyVar, tyVarKind, varTermMode, varType)
 import GHC.Types.Var.Env (VarEnv, emptyVarEnv, extendInScopeSet, extendVarEnv,
                           extendVarEnvList, lookupVarEnv, mkInScopeSet, mkVarEnv, uniqAway)
 import GHC.Types.Var.Set (VarSet, elemVarSet, emptyVarSet,
@@ -1178,6 +1190,248 @@ finiteLogicalFunctionBody domain_check is_declared is_certified domains res_ty b
                               && finite_in bound' applied
            Nothing -> False
 
+-- | A lifted nominal equality over the closed enumerations admitted here.
+logicalProofEqualityKind_maybe :: Type -> Maybe Type
+logicalProofEqualityKind_maybe ty
+  | Just (tc, [kind, _, _]) <- splitTyConApp_maybe ty
+  , let name = tyConName tc
+  , nameModule_maybe name == Just gHC_INTERNAL_DATA_TYPE_EQUALITY
+  , nameOccName name == mkTcOcc ":~:"
+  , logicalProofEnumeration kind
+  = Just kind
+  | otherwise = Nothing
+
+-- | A nominal equality or two nominal equalities in a boxed pair.
+isLogicalProofResultType :: Type -> Bool
+isLogicalProofResultType = allProofResultKinds (const True)
+
+allProofResultKinds :: (Type -> Bool) -> Type -> Bool
+allProofResultKinds accept ty
+  | Just (tc, [left, right]) <- splitTyConApp_maybe ty
+  , tc == tupleTyCon Boxed 2
+  = equality left && equality right
+  | otherwise = equality ty
+  where
+    equality = maybe False accept . logicalProofEqualityKind_maybe
+
+-- | A supported runtime proof premise and result.
+isLogicalProofArrow :: Type -> Type -> Mult -> Type -> Bool
+isLogicalProofArrow domain result mult ma =
+  isJust (logicalProofEqualityKind_maybe domain)
+  && isLogicalProofResultType result
+  && isManyTy mult && ma `eqType` unmatchableDataConTy
+
+logicalProofEnumeration :: Type -> Bool
+logicalProofEnumeration ty =
+  isNativeClosedIndexType ty
+  && case splitTyConApp_maybe ty of
+       Just (tc, []) -> isEnumerationTyCon tc
+       _             -> False
+
+-- | Recognize the finite proof spines for which we check declared premises.
+logicalProofSignature :: (Type -> Bool) -> Type -> Bool
+logicalProofSignature accept ty
+  | DepFunTy vis b body <- coreFullView ty
+  , checkedIndex vis b, accept (varType b) = go body
+  | otherwise = False
+  where
+    go ty
+      | DepFunTy vis b body <- coreFullView ty
+      , checkedIndex vis b, accept (varType b) = go body
+      | otherwise = case splitFunTy_maybe ty of
+          Just (FTF_Logical, ma, w, dom, res) ->
+               isLogicalProofArrow dom res w ma
+            && allProofResultKinds accept dom
+            && allProofResultKinds accept res
+          _ -> False
+
+checkedIndex :: DepFunTyFlag -> Id -> Bool
+checkedIndex (VisibleDepFun LogicalMode) b =
+  isManyTy (idMult b) && logicalProofEnumeration (varType b)
+checkedIndex _ _ = False
+
+-- | Prove a logical operand in the lexical value environment.
+-- Used by Core Lint at a lifted equality premise.
+isLogicalProofArgument :: VarEnv Bool -> CoreExpr -> Bool
+-- The mandatory declaration checker is the only caller that can follow
+-- imported proof certificates. It checks rules at the call's module.
+isLogicalProofArgument = logicalProofValue (const False)
+
+-- | Check the original lambdas against the declared telescope before checking
+-- the result. The application step substitutes each retained value in scope.
+checkLogicalProofBody :: (Id -> Bool) -> Type -> CoreExpr -> Bool
+checkLogicalProofBody certified ty0 body0 = go emptyVarEnv ty0 body0
+  where
+    go values ty expr
+      | Lam b body <- stripProofTicks expr
+      , isNonCoVarId b, not (isJoinId b), varTermMode b == LogicalMode
+      , Just body_ty <- applyTypeToArgs_maybe ty [Var b]
+      = case coreFullView ty of
+          DepFunTy vis index _
+            | checkedIndex vis index, varType b `eqType` varType index ->
+                go (extendVarEnv values b True) body_ty body
+          FunTy FTF_Logical ma mult dom res
+            | isLogicalProofArrow dom res mult ma
+            , varType b `eqType` dom, exprType body `eqType` body_ty ->
+                logicalProofValue certified (extendVarEnv values b True) body
+          _ -> False
+      | otherwise = False
+
+-- | Check a proof value without changing the general structural-index grammar.
+-- The finite premise and proof premise share a lexical environment. The type
+-- of each entry determines the proposition it supplies.
+logicalProofValue :: (Id -> Bool) -> VarEnv Bool -> CoreExpr -> Bool
+logicalProofValue certified values0 expr0 = prove values0 emptyVarSet expr0
+  where
+    prove values covars (Tick tick body)
+      | not (tickishCounts tick) = prove values covars body
+    prove values covars (Let (NonRec v rhs) body)
+      | isNonCoVarId v, not (isJoinId v), value values covars rhs
+      = prove (extendVarEnv values v True) covars body
+    prove values covars expr
+      | isValArg expr
+      , let ty = exprType expr
+      , isLogicalProofResultType ty
+      = proof values covars ty expr
+      | otherwise = False
+
+    proof values _ _ (Var v) = fromMaybe False (lookupVarEnv values v)
+    proof values covars _ (Cast e co) = proofCast covars co && prove values covars e
+    proof values covars _ (Case scrut b _ alts)
+      | isNonCoVarId b, not (isJoinId b), value values covars scrut
+      = let ty = varType b
+            in_scope = extendVarEnv values b True
+        in case splitTyConApp_maybe ty of
+          Just (tc, fields)
+            | logicalProofEnumeration ty
+            -> coversEnum tc alts && all (checkAlt in_scope covars []) alts
+            | Just{} <- logicalProofEqualityKind_maybe ty
+            -> case alts of
+                 [] -> isEmptyTy ty
+                 [alt@(Alt (DataAlt con) _ _)] -> dataConTyCon con == tc
+                                              && checkAlt in_scope covars [] alt
+                 _ -> False
+            | tc == tupleTyCon Boxed 2, isLogicalProofResultType ty
+            -> case alts of
+                 [alt@(Alt (DataAlt con) _ _)] -> dataConTyCon con == tc
+                                              && checkAlt in_scope covars fields alt
+                 _ -> False
+          _ -> False
+    proof values covars ty expr = case collectArgs expr of
+      (lam@Lam{}, args@(_ : _))
+        | let (bs, body) = collectBinders lam
+        , equalLength bs args
+        , all (\b -> isNonCoVarId b && not (isJoinId b)) bs
+        , provesApplication values covars ty (exprType lam) args
+        -> prove (extendVarEnvList values [(b, True) | b <- bs]) covars body
+      (Var fun, args)
+        | Just con <- isDataConWorkId_maybe fun <|> isDataConWrapId_maybe fun
+        , Just (tc, fields) <- splitTyConApp_maybe ty
+        , dataConTyCon con == tc ->
+            if tc == tupleTyCon Boxed 2
+              then case dropWhile isTypeArg args of
+                     [left, right] -> and (zipWith (\field e -> isValArg e && exprType e `eqType` field
+                                                           && prove values covars e)
+                                                   fields [left, right])
+                     _ -> False
+              else all (proofArg covars) args
+        | certified fun, logicalProofSignature (const True) (varType fun) ->
+            provesApplication values covars ty (varType fun) args
+      _ -> False
+
+    provesApplication values covars = go
+      where
+        go expected ty [] = expected `eqType` ty
+        go expected ty (arg : args)
+          | value values covars arg
+          , Just domain <- argumentDomain ty
+          , exprType arg `eqType` domain
+          , Just rest_ty <- applyTypeToArgs_maybe ty [arg]
+          = go expected rest_ty args
+          | otherwise = False
+
+        argumentDomain ty = case coreFullView ty of
+          DepFunTy (VisibleDepFun _) b _ -> Just (varType b)
+          FunTy af _ _ domain _ | isFUNArg af -> Just domain
+          _ -> Nothing
+
+    value values covars e
+      | not (isValArg e) = False
+      | isLogicalProofResultType ty = prove values covars e
+      | otherwise = logicalProofEnumeration ty && proofIndex values e
+      where
+        ty = exprType e
+
+    proofIndex values =
+      isFiniteLogicalArgumentCertified (const False) (const Nothing)
+        (fromMaybe False . lookupVarEnv values)
+
+    checkAlt values covars fields (Alt _ bs rhs) =
+      let ids = filter isNonCoVarId bs
+          co_scope = extendVarSetList covars (filter isCoVar bs)
+      in map varType ids `eqTypes` fields
+         && all (\v -> not (isJoinId v)) ids
+         && prove (extendVarEnvList values [(v, True) | v <- ids]) co_scope rhs
+
+    coversEnum tc alts =
+      any (\(Alt con _ _) -> con == DEFAULT) alts ||
+      all (\dc -> any (\(Alt con _ _) -> con == DataAlt dc) alts) (tyConDataCons tc)
+
+    proofArg _ Type{} = True
+    proofArg covars (Coercion co) = proofCoercion covars co
+    proofArg _ _ = False
+
+stripProofTicks :: CoreExpr -> CoreExpr
+stripProofTicks (Tick tick body) | not (tickishCounts tick) = stripProofTicks body
+stripProofTicks expr = expr
+
+proofCast :: VarSet -> Coercion -> Bool
+proofCast covars co =
+  let Pair lhs rhs = coercionKind co
+  in coercionRole co == Representational
+     && isLogicalProofResultType lhs && isLogicalProofResultType rhs
+     && proofCoercion covars co
+
+-- A proof cast can carry constructor Givens from checked scrutinees and
+-- ordinary closed-family reductions. The callers start with no Givens.
+-- Reject opaque coercions and source proofs that depend on rules.
+proofCoercion :: VarSet -> Coercion -> Bool
+proofCoercion covars = go
+  where
+    go Refl{} = True
+    go (GRefl _ _ MRefl) = True
+    go (GRefl _ _ (MCo co)) = go co
+    go (TyConAppCo _ _ cos) = all go cos
+    go (AppCo fun arg) = go fun && go arg
+    go (CoVarCo v) = v `elemVarSet` covars
+    go (AxiomCo ax@BranchedAxiom{} cos) =
+      null (sourceProofAxiomRules ax) && all go cos
+    go (SymCo co) = go co
+    go (TransCo co1 co2) = go co1 && go co2
+    go (SubCo co) = go co
+    go _ = False
+
+{- Note [Logical equality premises]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+A checked proof may take visible logical indices over closed enumerations,
+then a logical lifted equality. The result is a lifted equality or a pair
+of lifted equalities. Check both fields of the pair. Matching on a proven
+equality gives its nominal coercion. An empty case needs a logical scrutinee
+and a type with no matching constructor. The latter check alone still
+permits a bottoming expression. GHC.HsToCore.Match emits a strict empty
+case directly for this equality type. Dependent case elaboration may also
+apply a local lambda to indices and transported arguments. Check every
+actual operand and the instantiated result before checking the body under
+those premises.
+
+Check the body under its original lambda modes. The interface uses the
+existing DeclaredPremisesResult status and the type gives its exact premises.
+On a saturated call, substitute each index before checking the equality
+operand. An ordinary totality verdict and a legacy structural certificate
+supply no proof premise. The programmatic proof and the one-index
+funextAt projection have their own rules.
+-}
+
 -- | Check the selected source definitions against their declared premises.
 -- The result contains exactly the bindings for which this check found a proof.
 -- See Note [Checking logical module definitions].
@@ -1210,6 +1464,11 @@ checkLogicalDefinitionBinds selected unchecked_tcs has_rule binds =
 
     check known (b, rhs)
       | has_rule b = False
+      | logicalProofSignature domain_ok (varType b)
+      = checkLogicalProofBody
+          (\fun -> declared known fun && not (has_rule fun)
+                   && not (totalityInfoAssumesPragmas (totalityInfo (idInfo fun))))
+          (varType b) rhs
       | Just (doms, res) <- logicalResultDomains True (varType b)
       = all domain_ok (res : map snd doms)
         && finiteLogicalFunctionBody (Just domain_ok) (declared known) (certified known) doms res rhs

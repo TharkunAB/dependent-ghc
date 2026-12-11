@@ -80,6 +80,7 @@ import GHC.Rename.Env ( irrefutableConLikeTc )
 import GHC.Core.Multiplicity
 import GHC.Core.UsageEnv
 import GHC.Core.TyCon
+import GHC.Core.Termination (isLogicalProofArrow, logicalProofSignature)
 import GHC.Core ( Expr(Var, App, Cast, Type), exprToNativeIndex, isNativeIndexedGadtCon )
 import GHC.Core.Dependent ( hasNativeDependentExpr, hasNativeDepFunType )
 import GHC.Core.TyCo.Rep ( Type(DepDictTy, DepFunTy, ExistsTy, ForAllTy, FunTy, ft_af, ft_res, TermVarTy, TyConApp)
@@ -955,15 +956,15 @@ tcRetainedMatches herald ctxt mctxt arity invis_pat_tys ty raw_matches = do
     tc_retained_general gadt_cols matches
       | arity >= 1
       , all_fun_cols_are_vars matches
-      , plain_visible_arrows_with_req arity ty
       , let ret_or_gadt = nub (retained_columns 0 ty ++ gadt_cols)
-      -- Nested patterns in retained columns are checked in place.
-      -- TODO: the shapes below still lower to case trees whose generated
-      -- nodes need every constructor, a second coverage path.
-      -- See Note [Nested retained constructor patterns].
-      , has_nested_retained_con_matches gadt_cols matches
-        || has_multi_arg_indexed_gadt_matches gadt_cols ret_or_gadt matches
-        || has_mixed_matrix_wildcards (retained_columns 0 ty) matches
+      -- A signed equality proof checks constructor rows as dependent cases.
+      -- See Note [Logical equality premises] in GHC.Core.Termination.
+      , (logicalProofSignature (const True) ty && not (null (constructor_columns matches)))
+        || (plain_visible_arrows_with_req arity ty
+            -- See Note [Nested retained constructor patterns].
+            && (has_nested_retained_con_matches gadt_cols matches
+                || has_multi_arg_indexed_gadt_matches gadt_cols ret_or_gadt matches
+                || has_mixed_matrix_wildcards (retained_columns 0 ty) matches))
       , not (retainedCaseHasQuote matches)
       = do { mb_desugared <- desugarDepClauseTree mctxt arity ty matches
            ; case mb_desugared of
@@ -2329,9 +2330,11 @@ tcRetainedVarMatches herald ctxt initial_ty source_pats = go [] initial_ty initi
                                   (applyTypeToArgs ty [Var index]) pats thing_inside
            ; return (liftRetainedLambdaWrap index wrap, result) }
       | FunTy { ft_af = af } <- coreFullView ty
-      = do { (ma_co, arg_ty, rhs_ty) <- setSrcSpanA (getLoc pat) $
+      = do { (ma_co, mode, arg_ty, rhs_ty) <- setSrcSpanA (getLoc pat) $
                   matchRetainedLambdaArrow herald (length initial_pats, initial_ty) ty
-           ; (wrap, result) <- go ((mkCheckExpFunPatTy arg_ty, Nothing) : acc) rhs_ty pats thing_inside
+           ; let Scaled mult dom = arg_ty
+                 pat_ty = ExpFunPatTy mode (Scaled mult (mkCheckExpType dom))
+           ; (wrap, result) <- go ((pat_ty, Nothing) : acc) rhs_ty pats thing_inside
            ; wrap' <- liftOrdinaryLambdaWrap af ma_co arg_ty rhs_ty wrap
            ; return (wrap', result) }
       | otherwise
@@ -2391,15 +2394,16 @@ tcRetainedVarMatches herald ctxt initial_ty source_pats = go [] initial_ty initi
 -- | Check an ordinary arrow consumed by a new runtime lambda.
 -- See Note [Ordinary arrows in retained matches].
 matchRetainedLambdaArrow :: ExpectedFunTyCtxt -> (VisArity, Type) -> Type
-                         -> TcM (TcCoercionN, Scaled TcSigmaTypeFRR, TcSigmaType)
+                         -> TcM (TcCoercionN, TerminationMode, Scaled TcSigmaTypeFRR, TcSigmaType)
 matchRetainedLambdaArrow herald arity ty
   = do { (arg_co, mode, ma, arg_ty, rhs_ty) <- matchActualFunTyWithMode herald Nothing arity ty
-       ; when (mode == LogicalMode) $
+       ; let Scaled mult dom = arg_ty
+       ; when (mode == LogicalMode && not (isLogicalProofArrow dom rhs_ty mult ma)) $
            failWithTc (TcRnLogicalArrowRestriction LogicalArrowWrapper)
        ; unless (isReflCo arg_co) $
            failWithTc (TcRnRetainedQuantificationError RetainedResultWrapper)
        ; ma_co <- unifyType Nothing unmatchableDataConTy ma
-       ; return (ma_co, arg_ty, rhs_ty) }
+       ; return (ma_co, mode, arg_ty, rhs_ty) }
 
 -- | Lift a result cast through a retained runtime binder.
 liftRetainedLambdaWrap :: Id -> HsWrapper -> HsWrapper
@@ -2555,7 +2559,9 @@ tcRetainedConArgs herald ctxt = go [] []
                                   (applyTypeToArgs ty [Var index]) thing_inside
            ; return (liftRetainedLambdaWrap index wrap, result) }
       | FunTy { ft_af = af } <- coreFullView ty
-      = do { (ma_co, arg_ty, rhs_ty) <- matchRetainedLambdaArrow herald (n, ty) ty
+      = do { (ma_co, mode, arg_ty, rhs_ty) <- matchRetainedLambdaArrow herald (n, ty) ty
+           ; when (mode == LogicalMode) $
+               failWithTc (TcRnLogicalArrowRestriction LogicalArrowWrapper)
            ; (wrap, result) <- go (mkCheckExpFunPatTy arg_ty : acc) (RetainedConValue : argument_plan) (n-1) rhs_ty thing_inside
            ; wrap' <- liftOrdinaryLambdaWrap af ma_co arg_ty rhs_ty wrap
            ; return (wrap', result) }
@@ -4317,7 +4323,7 @@ desugarDepClauseTree mctxt arity ty group@(MG { mg_alts = L loc rows })
 
     col_ty_infos 0 _ = []
     col_ty_infos n sigma = case coreFullView sigma of
-      DepFunTy DepFunVisible b body -> (Just (getOccName b), True, Just (varType b)) : col_ty_infos (n - 1) body
+      DepFunTy (VisibleDepFun _) b body -> (Just (getOccName b), True, Just (varType b)) : col_ty_infos (n - 1) body
       ForAllTy _ (Bndr tv Required) body -> (Just (getOccName tv), False, Nothing) : col_ty_infos (n - 1) body
       ForAllTy _ _ body -> col_ty_infos n body
       FunTy af _ _ arg_ty body
@@ -4339,8 +4345,8 @@ desugarDepClauseTree mctxt arity ty group@(MG { mg_alts = L loc rows })
 
     peel_dep_sig [] sigma = ([], sigma)
     peel_dep_sig (((col_nm, _), has_con) : rest) sigma = case coreFullView sigma of
-      DepFunTy DepFunVisible b _ ->
-        let aid = mkLocalId col_nm (idMult b) (varType b)
+      DepFunTy (VisibleDepFun mode) b _ ->
+        let aid = setVarTermMode mode (mkLocalId col_nm (idMult b) (varType b))
             (more, res) = peel_dep_sig rest (applyTypeToArgs sigma [Var aid])
         in ((True, has_con, aid) : more, res)
       FunTy af _ mult arg_ty body | isVisibleFunArg af ->

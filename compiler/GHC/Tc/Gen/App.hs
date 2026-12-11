@@ -85,7 +85,8 @@ import GHC.Core.Make ( mkCharExpr, mkCoreTup, mkIfThenElse, mkIntegerExpr, mkNat
 import GHC.Core.Multiplicity ( mkMultMul )
 import GHC.Core.Reduction ( Reduction(..), mkReduction )
 import GHC.Core.Rules ( emptyRuleEnv, getRules )
-import GHC.Core.Termination ( LogicalSoundnessFailure(..), checkLogicalDomainType, isFiniteLogicalArgument, isFiniteLogicalIndex, logicalResultFnSig_maybe, totalityInfoAssumesPragmas )
+import GHC.Core.Termination ( LogicalSoundnessFailure(..), checkLogicalDomainType, isFiniteLogicalArgument, isFiniteLogicalIndex, logicalProofEqualityKind_maybe, logicalResultFnSig_maybe,
+                              totalityInfoAssumesPragmas )
 import GHC.Core.Utils ( applyTypeToArgs, exprType, isVacuousRetainedBinder )
 import GHC.Core.FVs ( exprFreeVars, exprFreeVarsList )
 import GHC.Core.InstEnv ( ClsInst(is_tys), classNameInstances, lookupUniqueInstEnv, instanceDFunId )
@@ -5456,8 +5457,13 @@ tcInstFunWithPrefix look_arg prefix_only prefix retained_holes_ref expected_rho 
                  let domain = scaledThing arg_ty
                      tree = logicalListConstructorTree arg
                  can_force <- forceBoolOperand domain res_ty
-                 finite <- logicalSourceArgument True can_force domain (fromMaybe arg tree)
-                 pure (maybe arg (L (getLoc arg) . mkExpandedLExpr (unLoc arg)) tree, not finite)
+                 if isJust (logicalProofEqualityKind_maybe domain)
+                   then do
+                     checkLogicalEqualityOperand arg
+                     pure (arg, False)
+                   else do
+                     finite <- logicalSourceArgument True can_force domain (fromMaybe arg tree)
+                     pure (maybe arg (L (getLoc arg) . mkExpandedLExpr (unLoc arg)) tree, not finite)
            ; let arg_pos = pos + count written_prefix_arg acc
            ; selected <- case do_ql of
                DoQL | classHasUnmatchableReceiver tc_fun
@@ -6613,6 +6619,26 @@ logicalListConstructorTree arg@(L loc _)
     prepend element rest =
       wrapGenSpan (genHsApps (dataConName consDataCon)
         [fromMaybe element (logicalListConstructorTree element), rest])
+
+-- | A literal Refl or a lexical logical proof at the expected equality.
+-- Ordinary argument checking still checks the complete instantiated type.
+-- See Note [Logical equality premises] in GHC.Core.Termination.
+checkLogicalEqualityOperand :: LHsExpr GhcRn -> TcM ()
+checkLogicalEqualityOperand arg = setSrcSpanA (getLoc arg) $ do
+  deferred <- anyDeferHoleFlags
+  when deferred $ failWithTc (TcRnLogicalArrowRestriction LogicalArrowDeferredErrors)
+  case unLoc (stripParensLHsExpr arg) of
+    HsVar _ (L _ (WithUserRdr _ name))
+      | nameModule_maybe name == Just gHC_INTERNAL_DATA_TYPE_EQUALITY
+      , nameOccName name == mkDataOcc "Refl" -> pure ()
+      | otherwise -> do
+          entry <- tcLookupLcl_maybe name
+          case entry of
+            Just ATcId { tct_id = v } | varTermMode v == LogicalMode -> pure ()
+            _ -> reject
+    _ -> reject
+  where
+    reject = failWithTc (TcRnLogicalArrowRestriction LogicalArrowStructuralOperand)
 
 -- | Check a source operand at a closed logical domain.
 -- See Note [Ordinary source logical arrows].
