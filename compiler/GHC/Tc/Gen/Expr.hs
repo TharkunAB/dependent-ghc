@@ -1839,29 +1839,33 @@ tcLexicalExistsLet original (L bind_loc (HsValBinds ann (XValBindsLR (HsVBG grou
 
     plain_product (L _ (ParPat _ nested)) = plain_product nested
     plain_product (L _ (AsPat _ _ nested)) = plain_product nested
-    plain_product (L _ (TuplePat _ fields Boxed))
-      | all plain_field fields = Just (return True)
-    plain_product (L _ ConPat { pat_con = L _ name, pat_args = PrefixCon _ fields })
-      | all plain_field fields
-      = Just $ do
-          con_like <- tcLookupConLike name
-          return $ case con_like of
-               RealDataCon con
-                 | let tc = dataConTyCon con
-                 , isBoxedDataTyCon tc
-                 , isJust (tyConSingleDataCon_maybe tc)
-                 , isVanillaDataCon con
-                 , null (dataConStupidTheta con)
-                 , null (dataConRepArgBinders con)
-                 -> True
-               _ -> False
+    plain_product (L _ (TuplePat _ fields Boxed)) = product_fields fields
+    plain_product (L _ ConPat { pat_con = L _ name, pat_args = PrefixCon _ fields }) = do
+      fields_ok <- product_fields fields
+      return $ do
+        con_like <- tcLookupConLike name
+        case con_like of
+          RealDataCon con
+            | let tc = dataConTyCon con
+            , isBoxedDataTyCon tc
+            , isJust (tyConSingleDataCon_maybe tc)
+            , isVanillaDataCon con
+            , null (dataConStupidTheta con)
+            , null (dataConRepArgBinders con)
+            -> fields_ok
+          _ -> return False
     plain_product _ = Nothing
+
+    product_fields fields = do
+      checks <- traverse plain_field fields
+      return (and <$> sequence checks)
 
     plain_field (L _ (ParPat _ nested))  = plain_field nested
     plain_field (L _ (AsPat _ _ nested)) = plain_field nested
-    plain_field (L _ VarPat{}) = True
-    plain_field (L _ WildPat{}) = True
-    plain_field _ = False
+    plain_field (L _ (LazyPat _ nested)) = plain_field nested
+    plain_field (L _ VarPat{}) = Just (return True)
+    plain_field (L _ WildPat{}) = Just (return True)
+    plain_field pat = plain_product pat
 
     is_strict_let_pat dflags lpat
       | xopt LangExt.Strict dflags = not (is_lazy_strict lpat)
@@ -1909,7 +1913,9 @@ the usage environment before leaving the opening.
 
 Restrict this entry to an unsigned singleton nonrecursive binding with
 an unguarded RHS. A lazy pattern is a boxed tuple or a single vanilla
-constructor with only variable or wildcard fields. Open a qualified pair
+constructor. Its fields can be variables, wildcards, or smaller patterns
+of the same form. Check each constructor for the absence of local evidence.
+Open a qualified pair
 only when the pattern selects its payload. The Given scopes over this
 binding and its body. Draft proposal #473's IGiven rule has a wider scope.
 See also Note [Typechecking pattern bindings] in GHC.Tc.Gen.Bind.
