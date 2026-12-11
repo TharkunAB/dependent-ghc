@@ -2658,6 +2658,8 @@ nativeIndexTypeWith use_cache structural_fields root_ty =
   where
     go :: Bool -> [(TyCon, [Type])] -> UniqSet TyCon -> Type -> (Bool, UniqSet TyCon)
     go is_root param_path !seen ty
+      | not structural_fields, not is_root, boxed_int ty
+      = (True, seen)
       | TyConApp tc [] <- coreFullView ty
       , not is_root
       , tc `elementOfUniqSet` seen
@@ -2771,12 +2773,13 @@ nativeIndexTypeWith use_cache structural_fields root_ty =
       , univs `equalLength` args
       , all (tcIsLiftedTypeKind . tyVarKind) univs
       , null (dataConStupidTheta con)
-      , isNothing (dataConWrapId_maybe con)
       , subst_ty res `eqType` domain
       , orig_args `equalLength` rep_args
-      , null orig_args
-        || and (zipWith same_field (instantiate orig_args) (instantiate rep_args))
-      = Just (if null orig_args then [] else zipWith field_origin orig_args (instantiate rep_args))
+      , let fields = zip (instantiate orig_args) (instantiate rep_args)
+      , isNothing (dataConWrapId_maybe con)
+        || (not structural_fields && any (uncurry unpacked_int) fields)
+      , all (uncurry same_field) fields
+      = Just (if null orig_args then [] else zipWith field_origin orig_args (instantiate orig_args))
       | otherwise = Nothing
       where
         rep_args = dataConRepArgTys con
@@ -2789,10 +2792,21 @@ nativeIndexTypeWith use_cache structural_fields root_ty =
           TyVarTy tv -> tv `elem` univs
           _         -> False
 
-    same_field (Scaled orig_mult orig) (Scaled rep_mult rep)
+    same_field source@(Scaled orig_mult orig) worker@(Scaled rep_mult rep)
       | closed_mult orig_mult, closed_mult rep_mult
       = orig `eqType` rep
+        || (not structural_fields && unpacked_int source worker)
       | otherwise = False
+
+    -- An Int field can contain a finite boxed machine integer. In the closed
+    -- walk, accept this field even when the constructor stores it unboxed.
+    -- The structural walk still rejects the wrapper for branch evidence.
+    boxed_int ty = case coreFullView ty of
+      TyConApp tc [] -> tc `hasKey` intTyConKey
+      _              -> False
+
+    unpacked_int (Scaled source_mult source) (Scaled worker_mult worker) =
+      boxed_int source && worker `eqType` intPrimTy && source_mult `eqType` worker_mult
 
     closed_mult ty = case coreFullView ty of
       OneTy -> True
