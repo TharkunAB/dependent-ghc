@@ -5676,7 +5676,9 @@ tcExprToRetainedCore mode0 lexpr0 = runMaybeT (go mode0 lexpr0)
                 , m_grhss = GRHSs { grhssGRHSs = L _ (GRHS _ [] body) NE.:| []
                                   , grhssLocalBinds = L _ EmptyLocalBinds{} } }] }
             <- unLoc (strip_checked fun)
-        , Just pat_bndr <- beta_pat_bndr (unLoc raw_pat) -> do
+        , Just (lazy_pat, pat_bndr) <- beta_pat_bndr (unLoc raw_pat) -> do
+            strict <- liftMaybeT (xoptM LangExt.Strict)
+            guard (not strict || lazy_pat)
             bndr' <- case pat_bndr of
               Left bndr_id -> liftMaybeT (liftZonkM (zonkId bndr_id))
               Right w_ty   -> do
@@ -5815,8 +5817,11 @@ tcExprToRetainedCore mode0 lexpr0 = runMaybeT (go mode0 lexpr0)
       _ -> mzero
 
     beta_pat_bndr (ParPat _ inner) = beta_pat_bndr (unLoc inner)
-    beta_pat_bndr (VarPat _ (L _ bndr_id)) = Just (Left bndr_id)
-    beta_pat_bndr (WildPat w_ty) = Just (Right w_ty)
+    beta_pat_bndr (LazyPat _ inner) = do
+      (_, binder) <- beta_pat_bndr (unLoc inner)
+      return (True, binder)
+    beta_pat_bndr (VarPat _ (L _ bndr_id)) = Just (False, Left bndr_id)
+    beta_pat_bndr (WildPat w_ty) = Just (False, Right w_ty)
     beta_pat_bndr _ = Nothing
 
     go_fun :: RetainedCoreMode
@@ -8680,11 +8685,11 @@ tcCheckRetainedScalarArgM expected_mult0 reify domain0 arg0
           , m_grhss = GRHSs { grhssGRHSs = grhss
                             , grhssLocalBinds = L _ (EmptyLocalBinds _) } }]
           <- mg_alts matches
-      , Just mb_lname <- simple_beta_pat raw_pat
+      , Just (lazy_pat, mb_lname) <- simple_beta_pat raw_pat
       , [L _ (GRHS _ [] body)] <- NE.toList grhss
       = setSrcSpanA lam_loc $
         do { strict <- xoptM LangExt.Strict
-           ; when strict $ failWithTc
+           ; when (strict && not lazy_pat) $ failWithTc
                (TcRnRetainedQuantificationError RetainedIndexLambdaStrict)
            ; arg_ty0 <- newFlexiTyVarTy liftedTypeKind
            ; mb_act <- do
@@ -8711,9 +8716,13 @@ tcCheckRetainedScalarArgM expected_mult0 reify domain0 arg0
                          ManyTy expected_b body
                return (expected_b, res_b)
            ; tcEmitBindingUsage (snd (popUE body_ue binder))
-           ; let pat_tc = case mb_lname of
-                   Just lname -> L pat_loc (VarPat noExtField (L (getLoc lname) binder))
-                   Nothing    -> L pat_loc (WildPat arg_ty')
+           ; let binder_pat = L pat_loc $ case mb_lname of
+                   Just lname -> VarPat noExtField (L (getLoc lname) binder)
+                   Nothing    -> WildPat arg_ty'
+                 -- The index uses a nonforcing Core lambda. Keep the lazy
+                 -- marker so Strict does not force the runtime argument.
+                 pat_tc | lazy_pat  = L pat_loc (LazyPat noExtField binder_pat)
+                        | otherwise = binder_pat
                  match_tc = mkSimpleMatch (LamAlt LamSingle) (L pats_loc [pat_tc]) body_tc
                  mg_tc    = MatchGroupTc [Scaled ManyTy arg_ty'] expected_body (Generated OtherExpansion SkipPmc)
                  lam_tc   = L lam_loc (HsLam x LamSingle (MG { mg_alts = L alts_loc [match_tc], mg_ext = mg_tc }))
@@ -9031,9 +9040,12 @@ tcCheckRetainedScalarArgM expected_mult0 reify domain0 arg0
     is_rec_sel (L _ (XExpr (HsRecSelRn{}))) = True
     is_rec_sel _ = False
 
-    simple_beta_pat (ParPat _ inner) = simple_beta_pat (unLoc inner)
-    simple_beta_pat (VarPat _ lname) = Just (Just lname)
-    simple_beta_pat WildPat{}        = Just Nothing
+    simple_beta_pat (ParPat _ inner)  = simple_beta_pat (unLoc inner)
+    simple_beta_pat (LazyPat _ inner) = do
+      (_, name) <- simple_beta_pat (unLoc inner)
+      return (True, name)
+    simple_beta_pat (VarPat _ lname) = Just (False, Just lname)
+    simple_beta_pat WildPat{}        = Just (False, Nothing)
     simple_beta_pat _                = Nothing
 
     split_con_ty_apps_local acc (L _ (HsPar _ inner)) = split_con_ty_apps_local acc inner

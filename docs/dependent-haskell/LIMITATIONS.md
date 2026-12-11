@@ -681,8 +681,9 @@ decisions. Entry E3 there (syntactic unification) also has status Partial.
 ## L16. Retained arguments
 
 - **Limit:** a binding from an earlier GHCi command cannot be a retained
-  argument. Under `Strict`, an immediate lambda application cannot be a
-  retained argument. A function-valued retained argument must be an
+  argument. Under `Strict`, an immediate lambda application needs an
+  explicitly lazy variable or wildcard pattern to be a retained argument.
+  A function-valued retained argument must be an
   unrestricted local function or a named unary function with checked
   equations. Under `-XLinearTypes`, a
   pattern-bound variable whose multiplicity is not `Many` cannot be passed

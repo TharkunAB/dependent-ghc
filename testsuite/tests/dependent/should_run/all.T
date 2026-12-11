@@ -376,6 +376,7 @@ test('RetainedConInstApi', [req_host_target_ghc, extra_run_opts(f'"{config.libdi
 test('NativeReflectAccumLit', extra_files(['NativeReflectAccumLit.hs']), multimod_compile_and_run, ['NativeReflectAccumLitMain', '-dcore-lint'])
 test('NativeReflectAccumLitO2', extra_files(['NativeReflectAccumLit.hs', 'NativeReflectAccumLitMain.hs']), multimod_compile_and_run, ['NativeReflectAccumLitMain', '-O2 -dcore-lint'])
 test('NativeTypeCaseMissingCatchAllRun', normal, compile_and_run, [''])
+test('NativeLazyRetainedBetaStrict', normal, compile_and_run, ['-dcore-lint'])
 test('StrictRetainedConRun', normal, compile_and_run, ['-O0 -dcore-lint'])
 test('StrictRetainedConRunO2', [extra_files(['StrictRetainedConRun.hs'])], multimod_compile_and_run, ['StrictRetainedConRun', '-O2 -dcore-lint'])
 test('UnpackRetainedCon', [extra_files(['UnpackRetainedConDefs.hs'])], multimod_compile_and_run, ['UnpackRetainedCon', '-O2 -dcore-lint -dstg-lint -Werror=unusable-unpack-pragmas'])
