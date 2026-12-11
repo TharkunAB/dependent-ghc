@@ -132,7 +132,7 @@ import GHC.Types.Var ( binderFlag, EvVar, DepFunTyFlag(..), ExistsTyFlag(Implici
 import GHC.Types.Var.Env ( elemVarEnv, mkInScopeSetList, unitVarEnv )
 import GHC.Types.Var.Set ( mkVarSet )
 import GHC.Types.SrcLoc
-import GHC.Types.Basic( VisArity, RecFlag(NonRecursive), TypeOrKind(TypeLevel), Origin(Generated), GenReason(OtherExpansion), DoPmc(SkipPmc) )
+import GHC.Types.Basic( VisArity, RecFlag(NonRecursive), TypeOrKind(TypeLevel), Origin(Generated, FromSource), GenReason(OtherExpansion), DoPmc(DoPmc, SkipPmc) )
 import GHC.Data.Bag ( Bag, emptyBag, isEmptyBag, listToBag, unionBags )
 import GHC.Data.FastString ( fsLit )
 import GHC.Data.Pair ( pSnd )
@@ -966,7 +966,7 @@ tcRetainedMatches herald ctxt mctxt arity invis_pat_tys ty raw_matches = do
                 || has_multi_arg_indexed_gadt_matches gadt_cols ret_or_gadt matches
                 || has_mixed_matrix_wildcards (retained_columns 0 ty) matches))
       , not (retainedCaseHasQuote matches)
-      = do { mb_desugared <- desugarDepClauseTree mctxt arity ty matches
+      = do { mb_desugared <- desugarDepClauseTree mctxt arity gadt_cols ty matches
            ; case mb_desugared of
                Just (arg_pats, single_group) ->
                  tcRetainedVarMatches herald ctxt ty arg_pats $ \pat_tys rhs_ty boundary names ->
@@ -2745,8 +2745,10 @@ A dependent case elaborates to a lambda that is applied to the index. The
 lambda is a LamCases lambda, so that the pattern-match checker reports a
 missing alternative with -Wincomplete-patterns, as for a case. Only the
 generated nodes of a case tree from 'desugarDepClauseTree' still need one
-alternative for each constructor ('resolve_case_rows'). See Note [Nested
-retained constructor patterns].
+alternative for each constructor ('resolve_case_rows'). For a single indexed
+GADT column with flat patterns, the checker can report coverage of the
+original equations from the generated case. See Note [Coverage of lowered
+foreach equations].
 
 When all @foreach@ columns use variable or wildcard patterns and only later
 GADT columns discriminate, 'tcRetainedVarGroupMatches' shares one runtime 'Id'
@@ -4271,15 +4273,33 @@ desugarDepCaseAlts scrut_id raw_alts = do
           let con_pat = L mloc (ConPat noExtField cname (PrefixCon noExtField (map (nlVarPat . fst) sub_specs)))
           pure (L mloc . unLoc . mkSimpleMatch CaseAlt (noLocA [con_pat]) . plug_b, uses_b)
 
+{- Note [Coverage of lowered foreach equations]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+A source function can match an indexed GADT in one column and use only
+variables or wildcards in the other columns. When the source equations have
+flat constructor patterns and no guards, the outer generated case makes
+exactly the same coverage choices as those equations. Give this case the original function
+context and span. In matchWrapper, the generated match with a scrutinee
+and a function context reports only exhaustiveness. The runtime match
+still uses case context.
+
+A case that specializes more than one column, or that matches nested
+constructor fields, can have a failure in an inner branch. Checking the
+outer case cannot describe coverage of those equations. Keep the existing
+origin on those trees until the checker can report on the full source
+matrix.
+-}
+
 -- | Desugar nested constructor patterns in @foreach@ function equations or
 -- lambdas into outer argument variables over a Maranget decision tree with
 -- join-point fallback sharing.
 -- See Note [Dependent clause-tree compilation with join points].
+-- See also Note [Coverage of lowered foreach equations].
 desugarDepClauseTree
-  :: HsMatchContextRn -> VisArity -> Type
+  :: HsMatchContextRn -> VisArity -> [Int] -> Type
   -> MatchGroup GhcRn (LHsExpr GhcRn)
   -> TcM (Maybe ([LPat GhcRn], MatchGroup GhcRn (LHsExpr GhcRn)))
-desugarDepClauseTree mctxt arity ty group@(MG { mg_alts = L loc rows })
+desugarDepClauseTree mctxt arity gadt_cols ty group@(MG { mg_alts = L loc rows })
   | arity >= 1
   , Just parsed0 <- traverse (parseDepClauseRow arity) rows
   , let invis_cols = [ips | (_, ips, _, _) <- parsed0]
@@ -4306,10 +4326,26 @@ desugarDepClauseTree mctxt arity ty group@(MG { mg_alts = L loc rows })
                           [(r, has_hole (snd r)) | r <- parsed] False
       let vis_arg_pats = map (nlVarPat . fst) arg_specs
           all_arg_pats = lead_invis ++ vis_arg_pats
-          outer        = mkSimpleMatch mctxt (L loc all_arg_pats) (plug_body (panic "desugarDepClauseTree: no outer fb"))
+          body = plug_body (panic "desugarDepClauseTree: no outer fb")
+          -- See Note [Coverage of lowered foreach equations].
+          checked_body
+            | FromSource <- fst (mg_ext group), FunRhs{} <- mctxt
+            , [(col, pats)] <- filter (any (not . isRetainedVarPat) . snd) (zip [0..] col_pats_by_c)
+            , col `elem` gadt_cols, all flat_pat pats
+            , L _ (HsCase CaseAlt scrut alts) <- body
+            = L (noAnnSrcSpan (locA loc)) (HsCase mctxt scrut
+                (alts { mg_ext = (Generated OtherExpansion DoPmc, snd (mg_ext alts)) }))
+            | otherwise = body
+          outer = mkSimpleMatch mctxt (L loc all_arg_pats) checked_body
       pure (all_arg_pats, group { mg_alts = L loc [outer] })
   | otherwise = pure Nothing
   where
+    flat_pat pat
+      | isRetainedVarPat pat = True
+      | ConPat { pat_args = PrefixCon _ fields } <- unLoc (stripClausePatWrappers (retainedConPat pat))
+      = all isRetainedVarPat fields
+      | otherwise = False
+
     invis_var_nm (L _ (InvisPat _ (HsTP _ (L _ (HsTyVar _ _ (L _ wn)))))) = Just (unwrapUserRdr wn)
     invis_var_nm _ = Nothing
 

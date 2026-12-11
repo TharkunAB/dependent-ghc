@@ -974,7 +974,7 @@ one pattern, and match simply only accepts one pattern.
 JJQC 30-Nov-1997
 -}
 
-matchWrapper ctxt scrs (MG { mg_alts = L _ matches
+matchWrapper source_ctxt scrs (MG { mg_alts = L _ matches
                            , mg_ext = MatchGroupTc arg_tys rhs_ty origin
                            })
   = withRuntimeIndexTypes (rhs_ty : map scaledThing arg_tys ++ map idType pattern_binders) $
@@ -991,14 +991,17 @@ matchWrapper ctxt scrs (MG { mg_alts = L _ matches
         -- Pattern match check warnings for /this match-group/.
         -- @rhss_nablas@ is a flat list of covered Nablas for each RHS.
         -- Each Match will split off one Nablas for its RHSs from this.
+        ; let pm_checked
+                | clause_coverage = exhaustive dflags source_ctxt && not (isSyntacticallyExhaustiveMatches matches)
+                | otherwise       = isMatchContextPmChecked dflags origin ctxt
         ; tracePm "matchWrapper"
           (vcat [ ppr ctxt
                 , text "scrs" <+> ppr scrs
                 , text "matches group" <+> ppr matches
                 , text "new_vars" <+> ppr new_vars
-                , text "matchPmChecked" <+> ppr (isMatchContextPmChecked dflags origin ctxt)])
+                , text "matchPmChecked" <+> ppr pm_checked])
         ; matches_nablas <-
-            if isMatchContextPmChecked dflags origin ctxt
+            if pm_checked
                -- See Note [Expanding HsDo with XXExprGhcRn] Part 1. Wrinkle 1 for
                -- pmc for pattern synonyms
 
@@ -1008,7 +1011,8 @@ matchWrapper ctxt scrs (MG { mg_alts = L _ matches
                  -- every row. See Note [Implicit absurd clauses of retained
                  -- matches] in GHC.HsToCore.Pmc.Utils.
                  addTyCs origin (listToBag (filter (isPredTy . idType) new_vars)) $
-                 pmcMatches origin (DsMatchContext ctxt locn) (map scaledThing arg_tys) new_vars matches
+                 (if clause_coverage then pmcMatchesExhaustive else pmcMatches)
+                   origin (DsMatchContext source_ctxt locn) (map scaledThing arg_tys) new_vars matches
 
             -- When we're not doing PM checks on the match group,
             -- we still need to propagate long-distance information
@@ -1052,6 +1056,13 @@ matchWrapper ctxt scrs (MG { mg_alts = L _ matches
 
         ; return (new_vars, result_expr) }
   where
+    -- See Note [Coverage of lowered foreach equations] in GHC.Tc.Gen.Match.
+    clause_coverage = case (origin, source_ctxt, scrs) of
+      (Generated OtherExpansion DoPmc, FunRhs{}, Just [_]) -> True
+      _ -> False
+    ctxt | clause_coverage = CaseAlt
+         | otherwise       = source_ctxt
+
     pattern_binders = concatMap (collectPatsBinders CollWithDictBinders . hsLMatchPats) matches
 
     -- See Note [Desugaring evaluated constructor aliases].
