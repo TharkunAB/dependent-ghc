@@ -28,6 +28,7 @@ import GHC.Core.Map.Type
 import GHC.Core
 import GHC.Core.Type
 import GHC.Types.Tickish
+import GHC.Types.Var (TerminationMode, varTermMode)
 
 import GHC.Utils.Misc
 import GHC.Utils.Outputable
@@ -75,9 +76,14 @@ Note [Binders]
 ~~~~~~~~~~~~~~
  * In general we check binders as late as possible because types are
    less likely to differ than expression structure.  That's why
-      cm_lam :: CoreMapG (TypeMapG a)
+      cm_lam :: CoreMapG (LamBndrMap a)
    rather than
-      cm_lam :: TypeMapG (CoreMapG a)
+      cm_lam :: LamBndrMap (CoreMapG a)
+
+ * A lambda binder key includes its sort and termination mode. These
+   properties determine the type of the lambda. For example, an erased
+   logical binder can have the same domain as a runtime logical binder.
+   Keep the trie and alpha equality in agreement.
 
  * We don't need to look at the type of some binders, notably
      - the case binder in (Case _ b _ _)
@@ -139,6 +145,13 @@ type CoreMapG = GenMap CoreMapX
 
 type LiteralMap  a = Map.Map Literal a
 
+-- | Maps lambda binder sorts and termination modes to binder type maps.
+type LamBndrMap a = Map.Map (Bool, TerminationMode) (BndrMap a)
+
+-- | Return the erased-binder flag and termination mode of a lambda binder.
+lamBndrKey :: Var -> (Bool, TerminationMode)
+lamBndrKey v = (isTyVar v, varTermMode v)
+
 -- | @CoreMapX a@ is the base map from @DeBruijn CoreExpr@ to @a@, but without
 -- the 'GenMap' optimization.
 data CoreMapX a
@@ -149,7 +162,7 @@ data CoreMapX a
        , cm_cast  :: CoreMapG (CoercionMapG a)
        , cm_tick  :: CoreMapG (TickishMap a)
        , cm_app   :: CoreMapG (CoreMapG a)
-       , cm_lam   :: CoreMapG (BndrMap a)    -- Note [Binders]
+       , cm_lam   :: CoreMapG (LamBndrMap a)    -- Note [Binders]
        , cm_pack  :: TypeMapG (TypeMapG (CoreMapG a))
        , cm_unpack :: CoreMapG (CoreMapG a)
        , cm_letn  :: CoreMapG (CoreMapG (BndrMap a))
@@ -179,7 +192,8 @@ eqDeBruijnExpr (D env1 e1) (D env2 e2) = go e1 e2 where
       && go e1 e2
 
     go (Lam b1 e1)  (Lam b2 e2)
-      =  eqDeBruijnType (D env1 (varType b1)) (D env2 (varType b2))
+      =  lamBndrKey b1 == lamBndrKey b2
+      && eqDeBruijnType (D env1 (varType b1)) (D env2 (varType b2))
          -- Ignore multiplicities: see Note [Binders]
       && eqDeBruijnExpr (D (extendCME env1 b1) e1) (D (extendCME env2 b2) e2)
 
@@ -285,7 +299,7 @@ instance Functor CoreMapX where
       , cm_pack = cpack, cm_unpack = cunpack
       , cm_ecase = cecase, cm_tick = ctick } = CM
       { cm_var = fmap f cvar, cm_lit = fmap f clit, cm_co = fmap f cco, cm_type = fmap f ctype
-      , cm_cast = fmap (fmap f) ccast, cm_app = fmap (fmap f) capp, cm_lam = fmap (fmap f) clam
+      , cm_cast = fmap (fmap f) ccast, cm_app = fmap (fmap f) capp, cm_lam = fmap (fmap (fmap f)) clam
       , cm_letn = fmap (fmap (fmap f)) cletn, cm_letr = fmap (fmap (fmap f)) cletr
       , cm_case = fmap (fmap f) ccase, cm_ecase = fmap (fmap f) cecase
       , cm_pack = fmap (fmap (fmap f)) cpack, cm_unpack = fmap (fmap f) cunpack
@@ -312,7 +326,7 @@ ftE f (CM { cm_var = cvar, cm_lit = clit
   = CM { cm_var = filterTM f cvar, cm_lit = filterTM f clit
        , cm_co = filterTM f cco, cm_type = filterTM f ctype
        , cm_cast = fmap (filterTM f) ccast, cm_app = fmap (filterTM f) capp
-       , cm_lam = fmap (filterTM f) clam, cm_letn = fmap (fmap (filterTM f)) cletn
+       , cm_lam = fmap (fmap (filterTM f)) clam, cm_letn = fmap (fmap (filterTM f)) cletn
        , cm_letr = fmap (fmap (filterTM f)) cletr, cm_case = fmap (filterTM f) ccase
        , cm_pack = fmap (fmap (filterTM f)) cpack, cm_unpack = fmap (filterTM f) cunpack
        , cm_ecase = fmap (filterTM f) cecase, cm_tick = fmap (filterTM f) ctick }
@@ -328,7 +342,7 @@ mpE f (CM { cm_var = cvar, cm_lit = clit
   = CM { cm_var = mapMaybeTM f cvar, cm_lit = mapMaybeTM f clit
        , cm_co = mapMaybeTM f cco, cm_type = mapMaybeTM f ctype
        , cm_cast = fmap (mapMaybeTM f) ccast, cm_app = fmap (mapMaybeTM f) capp
-       , cm_lam = fmap (mapMaybeTM f) clam, cm_letn = fmap (fmap (mapMaybeTM f)) cletn
+       , cm_lam = fmap (fmap (mapMaybeTM f)) clam, cm_letn = fmap (fmap (mapMaybeTM f)) cletn
        , cm_letr = fmap (fmap (mapMaybeTM f)) cletr, cm_case = fmap (mapMaybeTM f) ccase
        , cm_pack = fmap (fmap (mapMaybeTM f)) cpack, cm_unpack = fmap (mapMaybeTM f) cunpack
        , cm_ecase = fmap (mapMaybeTM f) cecase, cm_tick = fmap (mapMaybeTM f) ctick }
@@ -361,7 +375,7 @@ fdE k m
   . foldTM (foldTM k) (cm_app m)
   . foldTM (foldTM (foldTM k)) (cm_pack m)
   . foldTM (foldTM k) (cm_unpack m)
-  . foldTM (foldTM k) (cm_lam m)
+  . foldTM (foldTM (foldTM k)) (cm_lam m)
   . foldTM (foldTM (foldTM k)) (cm_letn m)
   . foldTM (foldTM (foldTM k)) (cm_letr m)
   . foldTM (foldTM k) (cm_case m)
@@ -381,7 +395,7 @@ lkE (D env expr) cm = go expr cm
     go (Pack schema w p)    = cm_pack >.> lkTypeG (D env schema) >=> lkTypeG (D env w) >=> lkG (D env p)
     go (Unpack w p e body)  = cm_unpack >.> lkG (D env e) >=> lkG (D env (Lam w (Lam p body)))
     go (Lam v e)            = cm_lam  >.> lkG (D (extendCME env v) e)
-                              >=> lkBndr env v
+                              >=> lookupTM (lamBndrKey v) >=> lkBndr env v
     go (Let (NonRec b r) e) = cm_letn >.> lkG (D env r)
                               >=> lkG (D (extendCME env b) e) >=> lkBndr env b
     go (Let (Rec prs) e)    = let (bndrs,rhss) = unzip prs
@@ -415,6 +429,7 @@ xtE (D env (Unpack w p e body)) f m = m { cm_unpack = cm_unpack m
                                       |> xtG (D env e) |>> xtG (D env (Lam w (Lam p body))) f }
 xtE (D env (Lam v e))            f m = m { cm_lam = cm_lam m
                                                  |> xtG (D (extendCME env v) e)
+                                                 |>> alterTM (lamBndrKey v)
                                                  |>> xtBndr env v f }
 xtE (D env (Let (NonRec b r) e)) f m = m { cm_letn = cm_letn m
                                                  |> xtG (D env r)
