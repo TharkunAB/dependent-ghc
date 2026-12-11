@@ -2821,6 +2821,12 @@ instance ExactPrint (Sig GhcPs) where
     c' <- markEpToken c
     return (TrustedSig ((o',c'),src) ln')
 
+  exact (ProgrammaticSig ((o,c),src) ln) = do
+    o' <- markAnnOpen'' o src "{-# PROGRAMMATIC"
+    ln' <- markAnnotated ln
+    c' <- markEpToken c
+    return (ProgrammaticSig ((o',c'),src) ln')
+
   exact (CompleteMatchSig ((o,md,c),src) cs mty) = do
     o' <- markAnnOpen'' o src "{-# COMPLETE"
     cs' <- mapM markAnnotated cs

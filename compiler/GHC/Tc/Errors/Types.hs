@@ -4804,6 +4804,9 @@ data TcRnMessage where
   -- | A recognized termination modifier needs LogicalTypes.
   TcRnTerminationModifierRequiresLogicalTypes :: TcRnMessage
 
+  -- | A PROGRAMMATIC pragma requires the corresponding logical default.
+  TcRnProgrammaticPragmaRequiresExtension :: !LangExt.Extension -> TcRnMessage
+
   -- | A logical modifier requires the logical argument checking rules.
   TcRnLogicalModifierUnavailable :: TcRnMessage
 

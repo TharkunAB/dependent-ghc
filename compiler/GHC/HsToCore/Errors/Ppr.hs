@@ -184,6 +184,8 @@ instance Diagnostic DsMessage where
                -> mkMsg "COINDUCTIVE pragmas" empty
              ThTrustedPragmas
                -> mkMsg "TRUSTED pragmas" empty
+             ThProgrammaticPragmas
+               -> mkMsg "PROGRAMMATIC pragmas" empty
              ThNoUserInline
                -> mkMsg "NOUSERINLINE" empty
              ThTypeCase

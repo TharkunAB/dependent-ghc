@@ -372,6 +372,7 @@ initTcGblEnv hsc_env hsc_src keep_rn_syntax mod loc =
      ; terminating_var      <- newIORef emptyNameSet
      ; total_var            <- newIORef emptyNameSet
      ; partial_var          <- newIORef emptyNameSet
+     ; programmatic_var     <- newIORef emptyNameSet
      ; coinductive_var      <- newIORef emptyNameEnv
      ; coinductive_chk_var  <- newIORef emptyNameSet
      ; trusted_var          <- newIORef emptyNameSet
@@ -456,6 +457,7 @@ initTcGblEnv hsc_env hsc_src keep_rn_syntax mod loc =
           , tcg_terminating         = terminating_var
           , tcg_total               = total_var
           , tcg_partial             = partial_var
+          , tcg_programmatic        = programmatic_var
           , tcg_coinductive         = coinductive_var
           , tcg_coinductive_checked = coinductive_chk_var
           , tcg_module_trusted      = Nothing

@@ -2383,6 +2383,8 @@ instance Diagnostic TcRnMessage where
         text "The given modifier has type" <+> quotes (ppr ty)
     TcRnTerminationModifierRequiresLogicalTypes -> mkSimpleDecorated $
       text "Termination modifiers require LogicalTypes."
+    TcRnProgrammaticPragmaRequiresExtension ext -> mkSimpleDecorated $
+      text "This PROGRAMMATIC pragma requires" <+> text (extensionName ext) <> dot
     TcRnLogicalModifierUnavailable -> mkSimpleDecorated $
       text "This binder does not support that termination modifier."
     TcRnErasedLogicalModifierUnavailable problem -> mkSimpleDecorated $ case problem of
@@ -3192,6 +3194,8 @@ instance Diagnostic TcRnMessage where
     TcRnNonConcreteTerminationModifier{}
       -> ErrorWithoutFlag
     TcRnTerminationModifierRequiresLogicalTypes{}
+      -> ErrorWithoutFlag
+    TcRnProgrammaticPragmaRequiresExtension{}
       -> ErrorWithoutFlag
     TcRnLogicalModifierUnavailable{}
       -> ErrorWithoutFlag
@@ -4052,6 +4056,8 @@ instance Diagnostic TcRnMessage where
       -> noHints
     TcRnTerminationModifierRequiresLogicalTypes{}
       -> [suggestExtension LangExt.LogicalTypes]
+    TcRnProgrammaticPragmaRequiresExtension ext
+      -> [suggestExtension ext]
     TcRnLogicalModifierUnavailable{}
       -> noHints
     TcRnErasedLogicalModifierUnavailable{}

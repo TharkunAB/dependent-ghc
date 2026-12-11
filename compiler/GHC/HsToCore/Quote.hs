@@ -1097,6 +1097,7 @@ rep_sig (L _   (TotalSig {}))        = notHandled ThTotalPragmas
 rep_sig (L _   (PartialSig {}))      = notHandled ThPartialPragmas
 rep_sig (L _   (CoinductiveSig {}))  = notHandled ThCoinductivePragmas
 rep_sig (L _   (TrustedSig {}))      = notHandled ThTrustedPragmas
+rep_sig (L _   (ProgrammaticSig {})) = notHandled ThProgrammaticPragmas
 rep_sig (L loc (CompleteMatchSig _ cls mty))
   = rep_complete_sig cls mty (locA loc)
 rep_sig d@(L _ (XSig {}))             = pprPanic "rep_sig IdSig" (ppr d)
