@@ -1,6 +1,6 @@
 # Rust RTS handoff · 11 December 2026
 
-The latest runtime change is `8c805f6bcd` on `rust-rts` after a rebase onto upstream GHC `56abdcf4b1`. It targets x86-64 GNU/Linux with Rust 1.100.0. Enable the mixed RTS with `./configure --enable-rust-rts`. [Pull request #2](https://github.com/TharkunAB/dependent-ghc/pull/2) · [Port roadmap](docs/rts/rust-port-roadmap.md)
+The latest runtime change is `b2ef9c61ae` on `rust-rts` after a rebase onto upstream GHC `56abdcf4b1`. It targets x86-64 GNU/Linux with Rust 1.100.0. Enable the mixed RTS with `./configure --enable-rust-rts`. [Pull request #2](https://github.com/TharkunAB/dependent-ghc/pull/2) · [Port roadmap](docs/rts/rust-port-roadmap.md)
 
 ## Verified work
 
@@ -28,6 +28,8 @@ Direct builds replaced the three changed C objects in all four static archives a
 `18a69516ce` fixes proddable interval coalescing and address-limit checks in C before its Rust port. An interval from 110 to 140 previously merged with a right interval ending at 130 and lost its tail. A controlled run reproduced the loss. The corrected C set preserved the tail and matched a 256-point independent model across one million deterministic queries. It also accepted a range at `UINTPTR_MAX`, rejected a wrapping range, and compiled in all four RTS configurations.
 
 ## Latest Rust coverage
+
+`b2ef9c61ae` moves linker string-hash lookup, weak-symbol promotion, and the result write to Rust. C retains the entry point and debug log callback. Four direct C callers matched the saved C output for absent, weak, normal, and strong symbols. The two debug ways emitted the same single promotion log. A GHCi object-code module imported and called `getpid`. GDB reached the Rust helper from `lookupDependentSymbol` in the installed threaded shared RTS; that trace did not establish a weak-symbol promotion. Four static archives and four shared libraries retained their member lists, dynamic symbol sets, and load metadata. C-only, ThreadSanitizer, and profiling fallback syntax passed. The full Hadrian build, other targets, and performance remain unqualified. First-touch coverage stays at **109/181**; `Linker.c` remains partial.
 
 `8c805f6bcd` moves continuation mask-frame recognition and return-frame selection to Rust on native x86-64 Linux. C retains stack traversal, offsets, and allocation. `cont_exn_masking` and `T27651` matched the saved C output in all eight static and shared RTS ways. Four archives and four shared libraries retained their member lists, dynamic symbols, and load metadata. C-only, ThreadSanitizer, and profiling fallback syntax passed. The full Hadrian build, other targets, and performance remain unqualified.
 
@@ -151,9 +153,9 @@ Compile changed RTS C and Rust objects directly for each affected way. Replace t
 
 ## Current checkpoint
 
-The stage1 compiler in this worktree reports `10.1.20261202`. Its four installed static RTS archives and four shared RTS libraries contain the changes through `8c805f6bcd`. The next first-touch area is the 19 untouched RTS-root files. Continue in batches of independent operations before each direct object build. The POSIX files still have C operations after first-touch coverage. Keep each batch's build products in one task-owned `/tmp` directory and remove that directory after verification. Finish the C API before considering more Cmm ports.
+The stage1 compiler in this worktree reports `10.1.20261202`. Its four installed static RTS archives and four shared RTS libraries contain the changes through `b2ef9c61ae`. The next first-touch area is the 19 untouched RTS-root files. Continue in batches of independent operations before each direct object build. The POSIX files still have C operations after first-touch coverage. Keep each batch's build products in one task-owned `/tmp` directory and remove that directory after verification. Finish the C API before considering more Cmm ports.
 
-The full compiler build at the current tip remains pending. The `Continuation.c` and Rust objects and all eight installed RTS libraries were updated directly at `8c805f6bcd`. A targeted `stage1:lib:rts` build passed with a 36 GiB job limit at `121b2ce8cc`; this build preceded the final integration point. Do not run another Hadrian build until that point. The matching stage1 compiler worker for tests is `_build/worker/ghc`. Build a separate worker if Hadrian uses a different compiler for the final full build. The generated stage1 compiler, libraries, and RTS outputs are in this worktree's `_build` directory. The [C bug ledger](docs/rts/c-bug-ledger.md) records triggers and reproduction limits for fixes found during the port.
+The full compiler build at the current tip remains pending. The `Linker.c` and Rust objects and all eight installed RTS libraries were updated directly at `b2ef9c61ae`. A targeted `stage1:lib:rts` build passed with a 36 GiB job limit at `121b2ce8cc`; this build preceded the final integration point. Do not run another Hadrian build until that point. The matching stage1 compiler worker for tests is `_build/worker/ghc`. Build a separate worker if Hadrian uses a different compiler for the final full build. The generated stage1 compiler, libraries, and RTS outputs are in this worktree's `_build` directory. The [C bug ledger](docs/rts/c-bug-ledger.md) records triggers and reproduction limits for fixes found during the port.
 
 ## Open correctness work
 
