@@ -985,3 +985,6 @@ test('LogicalModuleContracts',
 
 test('NativeCseLambdaBinderMode', [only_ways(['normal'])], compile_and_run,
      ['-O2 -dcore-lint'])
+
+test('NativePmcRetainedRefinement', normal, compile_and_run,
+     ['-Werror=overlapping-patterns -Werror=incomplete-patterns'])
