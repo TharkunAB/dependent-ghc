@@ -346,11 +346,34 @@ of checking eagerly for a pending async exception and raising it if one is
 available. So we do some tricky trampolining, and that frees us from having to
 worry about that in the continuation capture/restore logic as well. */
 
-static bool is_mask_frame_info(const StgInfoTable *info)
+#if defined(USE_RUST_RTS) && defined(linux_HOST_OS) && \
+    defined(x86_64_HOST_ARCH) && !defined(PROFILING) && !defined(TSAN_ENABLED)
+RTS_PRIVATE const StgInfoTable *ghc_rust_continuation_mask_frame(
+    const StgInfoTable *info, bool blocked, bool interruptible,
+    const StgInfoTable *unmasked, const StgInfoTable *masked,
+    const StgInfoTable *uninterruptible);
+#endif
+
+static const StgInfoTable *continuation_mask_frame(
+    const StgInfoTable *info, bool blocked, bool interruptible)
 {
-  return info == &stg_unmaskAsyncExceptionszh_ret_info
-      || info == &stg_maskAsyncExceptionszh_ret_info
-      || info == &stg_maskUninterruptiblezh_ret_info;
+#if defined(USE_RUST_RTS) && defined(linux_HOST_OS) && \
+    defined(x86_64_HOST_ARCH) && !defined(PROFILING) && !defined(TSAN_ENABLED)
+  return ghc_rust_continuation_mask_frame(
+      info, blocked, interruptible,
+      &stg_unmaskAsyncExceptionszh_ret_info,
+      &stg_maskAsyncExceptionszh_ret_info,
+      &stg_maskUninterruptiblezh_ret_info);
+#else
+  if (info != &stg_unmaskAsyncExceptionszh_ret_info
+      && info != &stg_maskAsyncExceptionszh_ret_info
+      && info != &stg_maskUninterruptiblezh_ret_info) {
+    return NULL;
+  }
+  if (!blocked) return &stg_unmaskAsyncExceptionszh_ret_info;
+  if (!interruptible) return &stg_maskUninterruptiblezh_ret_info;
+  return &stg_maskAsyncExceptionszh_ret_info;
+#endif
 }
 
 static StgStack *pop_stack_chunk(Capability *cap, StgTSO *tso)
@@ -448,16 +471,13 @@ StgClosure *captureContinuationAndAbort(Capability *cap, StgTSO *tso, StgPromptT
     }
 
     // see Note [Continuations and async exception masking]
-    if (is_mask_frame_info(info_ptr)) {
+    const StgInfoTable *mask_frame = continuation_mask_frame(
+        info_ptr, (tso->flags & TSO_BLOCKEX) != 0,
+        (tso->flags & TSO_INTERRUPTIBLE) != 0);
+    if (mask_frame != NULL) {
       mask_frame_offset = total_words + chunk_words;
       if (apply_mask_frame == NULL) {
-        if ((tso->flags & TSO_BLOCKEX) == 0) {
-          apply_mask_frame = &stg_unmaskAsyncExceptionszh_ret_info;
-        } else if ((tso->flags & TSO_INTERRUPTIBLE) == 0) {
-          apply_mask_frame = &stg_maskUninterruptiblezh_ret_info;
-        } else {
-          apply_mask_frame = &stg_maskAsyncExceptionszh_ret_info;
-        }
+        apply_mask_frame = mask_frame;
       }
     }
 
