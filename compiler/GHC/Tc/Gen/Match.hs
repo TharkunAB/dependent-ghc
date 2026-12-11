@@ -4278,17 +4278,18 @@ desugarDepCaseAlts scrut_id raw_alts = do
 An unguarded source function can match an indexed GADT in one column and
 use only variables or wildcards in the other columns. With flat constructor
 patterns, the generated case makes the same coverage choices as the source
-equations. For the last column, compileDepClauseCols also keeps nested
-constructor patterns in that same case.
+equations. For the last column, compileDepClauseCols keeps nested
+constructor patterns in that same case. For an earlier column, it keeps
+one branch for each source constructor and preserves any fallback.
+The outer case can report missing constructors. The inner cases still
+check the nested patterns.
 
-Give the case the original function context and span. In matchWrapper, the
-generated match with a scrutinee and a function context reports only
+Give the outer case the original function context and span. In matchWrapper,
+the generated match with a scrutinee and a function context reports only
 exhaustiveness. The runtime match still uses case context.
 
-With nested patterns before the last column, or with more than one
-constructor column, lowering can put a failure in an inner case. Keep the
-existing origin on those trees until the checker can report coverage of
-the full source matrix.
+With more than one constructor column, keep the existing origin on the
+tree until the checker can report coverage of the full source matrix.
 -}
 
 -- | Desugar nested constructor patterns in @foreach@ function equations or
@@ -4332,11 +4333,7 @@ desugarDepClauseTree mctxt arity gadt_cols ty group@(MG { mg_alts = L loc rows }
           checked_body
             | FromSource <- fst (mg_ext group), FunRhs{} <- mctxt
             , [(col, pats)] <- filter (any (not . isRetainedVarPat) . snd) (zip [0..] col_pats_by_c)
-            , col `elem` gadt_cols
-            , let supported_pat
-                    | col == arity - 1 = isValidDepSubPat . retainedConPat
-                    | otherwise        = flat_pat
-            , all supported_pat pats
+            , col `elem` gadt_cols, all isValidDepSubPat pats
             , L _ (HsCase CaseAlt scrut alts) <- body
             = L (noAnnSrcSpan (locA loc)) (HsCase mctxt scrut
                 (alts { mg_ext = (Generated OtherExpansion DoPmc, snd (mg_ext alts)) }))
@@ -4345,12 +4342,6 @@ desugarDepClauseTree mctxt arity gadt_cols ty group@(MG { mg_alts = L loc rows }
       pure (all_arg_pats, group { mg_alts = L loc [outer] })
   | otherwise = pure Nothing
   where
-    flat_pat pat
-      | isRetainedVarPat pat = True
-      | ConPat { pat_args = PrefixCon _ fields } <- unLoc (stripClausePatWrappers (retainedConPat pat))
-      = all isRetainedVarPat fields
-      | otherwise = False
-
     invis_var_nm (L _ (InvisPat _ (HsTP _ (L _ (HsTyVar _ _ (L _ wn)))))) = Just (unwrapUserRdr wn)
     invis_var_nm _ = Nothing
 
