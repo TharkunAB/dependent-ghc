@@ -287,7 +287,16 @@ from the checked fields. Rebuilding keeps the stored sizes, keys and
 payloads. The container library remains responsible for ordering and
 balance. The logical domain check accepts supported machine scalar fields
 and their unpacked representations. It covers regular recursive data.
-``Seq [Bool]`` uses a nonuniform finger tree and remains outside this domain.
+It also covers closed unary recursive datatypes that store their parameter
+in a direct field and wrap the parameter in a checked nonrecursive product
+at a recursive edge. This covers the ``FingerTree (Node a)`` middle branch
+of the ``containers`` representation.
+
+A checked constructor tree can supply a ``Seq [Bool]`` field of an
+ordinary datatype. ``Seq [Bool]`` by itself remains outside the domain
+because it is a newtype. A polymorphic traversal that rebuilds a sequence
+still needs a checked finite-value premise for its result before it can
+enter a logical continuation.
 
 Quantifiers, telescopes, and visibility
 ---------------------------------------

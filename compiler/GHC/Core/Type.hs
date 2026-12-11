@@ -2713,7 +2713,8 @@ nativeIndexTypeWith use_cache structural_fields root_ty =
       = (r, if r then addOneToUniqSet seen tc else seen)
       | TyConApp tc args@(_ : _) <- coreFullView ty
       , Just previous <- lookup tc param_path
-      = (eqTypes args previous, seen)
+      = (eqTypes args previous
+          || (not structural_fields && nested_product_step tc previous args), seen)
       | TyConApp tc args <- coreFullView ty
       -- See Note [No newtype domains for retained binders] in GHC.Core.
       , isVanillaAlgTyCon tc, isLiftedDataOrNewTyCon tc, not (isNewTyCon tc)
@@ -2739,6 +2740,42 @@ nativeIndexTypeWith use_cache structural_fields root_ty =
       isVanillaAlgTyCon tc && isLiftedDataOrNewTyCon tc && not (isNewTyCon tc)
       && let cons = tyConDataCons tc
          in not (null cons) && (all dataConHasPromotedRetained cons || isMixedRetainedRecordTyCon tc)
+
+    -- Check a unary recursive schema at its formal parameter. See
+    -- Note [Positive products in closed index domains].
+    nested_product_step owner [previous] [current]
+      | TyConApp product [inner] <- coreFullView current
+      , inner `eqType` previous
+      , [tv] <- tyConTyVars owner
+      , let parameter = mkTyVarTy tv
+      , Just fields <- unary_fields owner parameter
+      = any (eqType parameter) fields
+        && checked_product owner parameter (mkTyConApp product [parameter])
+        && all (owner_field owner parameter) fields
+    nested_product_step _ _ _ = False
+
+    owner_field owner parameter ty
+      | TyConApp tc [arg] <- coreFullView ty, tc == owner
+      = arg `eqType` parameter || checked_product owner parameter arg
+      | otherwise = parameter_or_machine parameter ty || checked_product owner parameter ty
+
+    checked_product owner parameter ty
+      | TyConApp tc [arg] <- coreFullView ty
+      , tc /= owner, arg `eqType` parameter
+      , Just fields <- unary_fields tc parameter
+      = any (eqType parameter) fields && all (parameter_or_machine parameter) fields
+      | otherwise = False
+
+    parameter_or_machine parameter ty = ty `eqType` parameter || isJust (nativeMachineFieldRep_maybe ty)
+
+    unary_fields tc parameter
+      | isVanillaAlgTyCon tc, isLiftedDataOrNewTyCon tc, not (isNewTyCon tc)
+      , not (isAssumedTrustedTyCon tc)
+      , tyConArity tc == 1, [tv] <- tyConTyVars tc, tcIsLiftedTypeKind (tyVarKind tv)
+      , null (tyConStupidTheta tc)
+      = let domain = mkTyConApp tc [parameter]
+        in map snd . concat <$> traverse (con_fields False domain [parameter]) (tyConDataCons tc)
+      | otherwise = Nothing
 
     -- A closed walk leaves the datatype at a parameter field.
     -- See Note [Parameter fields in closed index domains].
@@ -2853,8 +2890,9 @@ With other arguments, the field is a nonuniform recursive field, as in
 
   data Swap a b = Stop | Next (Swap b a)
 
-and the walk refuses it. See Note [Native indexed branch evidence] in
-GHC.Core.
+and the walk refuses it unless the closed-domain check proves the product
+schema below. See Note [Positive products in closed index domains] and
+Note [Native indexed branch evidence] in GHC.Core.
 
 A closed walk (nativeIndexType False) also walks the parameter fields of an
 instantiation. A parameter field has a type parameter as its declared type,
@@ -2878,6 +2916,31 @@ of the walk is finite.
 
 A structural walk (nativeIndexType True) does not walk parameter fields, so
 its path never gets shorter, and 'null path' identifies its root.
+-}
+
+{- Note [Positive products in closed index domains]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+A closed logical domain can use a unary nested datatype of this form:
+
+  data Node a = Node2 {-# UNPACK #-} !Int a a | Node3 {-# UNPACK #-} !Int a a a
+  data Digit a = One a | Two a a
+  data Tree a = Empty | Single a | Deep (Digit a) (Tree (Node a)) (Digit a)
+
+At least one constructor of the owner must store its parameter in a direct
+field. The ordinary walk checks that field in the outer path. At a repeated
+owner, check all constructors at the formal parameter. An edge can preserve
+the parameter or add one layer of a checked unary product. At least one
+constructor of the product must store the parameter. Across all product
+constructors, each field must be the parameter or a machine field. Other
+owner fields can store the parameter, a machine field, or a checked product
+of the parameter. The same constructor field check applies at the formal
+parameter. A product cannot contain a recursive edge.
+
+This gives a finite induction on the recurrence: a checked argument stays
+admissible at each later instantiation. The schema check itself does not
+visit the growing concrete type. Structural index domains and their branch
+evidence still use the same-argument rule. Every value must still pass the
+logical argument check at its instantiated type.
 -}
 
 -- | Recover the ordinary universal arguments of a supported index constructor.
