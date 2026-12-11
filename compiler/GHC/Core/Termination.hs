@@ -59,7 +59,8 @@ import GHC.Prelude
 import GHC.Builtin.KnownKeys (cONSTRAINTTyConKey, extSizeTyConKey, sizeMaxTyConKey,
                               sizeTyConKey, tYPETyConKey)
 import GHC.Builtin.WiredIn.Size (isSizeKind)
-import GHC.Builtin.WiredIn.Types (manyDataConTy, unboxedUnitDataCon, unboxedUnitTy, unmatchableDataConTy)
+import GHC.Builtin.WiredIn.Prim (intPrimTy)
+import GHC.Builtin.WiredIn.Types (intDataCon, manyDataConTy, unboxedUnitDataCon, unboxedUnitTy, unmatchableDataConTy)
 import GHC.Core (Alt(..), AltCon(..), Bind(..), CoreExpr, CoreProgram, CoreRule(..),
                  Expr(..), collectArgs, collectArgsTicks, collectBinders, flattenBinds, isAutoRule,
                  isTypeArg, ltAlt, mkApps, ruleActivation)
@@ -69,7 +70,7 @@ import GHC.Core.Coercion.Axiom (Branched, ClosedTyFam(..), CoAxiom, coAxBranchRH
 import GHC.Core.DataCon (DataCon, dataConEqSpecPreds, dataConExTyCoVars, dataConFullSig,
                          dataConInstArgTys, dataConInstOrigArgTys, dataConOrigArgTys,
                          dataConOrigResTy, dataConRepArgTys, dataConTyCon, dataConUnivTyVars,
-                         dataConWorkId)
+                         dataConWorkId, dataConWrapId_maybe)
 import GHC.Core.FamInstEnv (FamInstEnvs, emptyFamInstEnvs, reduceTyFamApp_maybe)
 import GHC.Core.FVs (exprFreeVars)
 import GHC.Core.Map.Type (TypeMap, emptyTypeMap, extendTypeMap, lookupTypeMap)
@@ -129,10 +130,11 @@ import GHC.Data.Pair (Pair(..))
 import GHC.Tc.Gen.Totality.PrimOps (isTotalPrimOp)
 import GHC.Types.Basic (isOneShotInfo)
 import GHC.Types.Id (Id, idCoreRules, idInfo, idInlinePragma, idMult, idName, idOneShotInfo,
-                     isDataConWorkId, isDataConWorkId_maybe, isDataConWrapId, isExportedId,
+                     isDataConWorkId, isDataConWorkId_maybe, isDataConWrapId, isDataConWrapId_maybe, isExportedId,
                      isGlobalId, isJoinId, isPrimOpId_maybe, isWithheldBodyId, mkSysLocal)
 import GHC.Types.Id.Info (LogicalResultStatus(FiniteArgumentsResult), hasDeclaredLogicalResult,
                           logicalResultInfo, logicalResultStatus, totalityInfo)
+import GHC.Types.Literal (literalType)
 import GHC.Types.InlinePragma (isNeverActive, isOpaquePragma)
 import GHC.Types.Name (Name)
 import GHC.Types.Name.Env (NameEnv, emptyNameEnv, extendNameEnv, extendNameEnvList,
@@ -206,6 +208,7 @@ finiteLogicalArgument domain_check is_declared is_certified lookup_fn in_scope e
     check locals value = case collectArgsTicks (not . tickishCounts) value of
       (Var v, [], _)
         | finiteValue locals v -> True
+        | isLocalId v, isNonCoVarId v, varType v `eqType` intPrimTy -> True
         | eligible_binding v
         , isNativeClosedIndexType (varType v)
         , is_certified v
@@ -221,8 +224,18 @@ finiteLogicalArgument domain_check is_declared is_certified lookup_fn in_scope e
       (Var v, [Var unit], _)
         | Just FiniteFallback <- lookupVarEnv locals v
         , unit == dataConWorkId unboxedUnitDataCon -> True
-      (Var worker, args, _)
-        | Just con <- isDataConWorkId_maybe worker
+      (Lit lit, [], _)
+        | literalType lit `eqType` intPrimTy -> True
+      (Var worker, [field], _)
+        | isDataConWorkId_maybe worker == Just intDataCon
+        , exprType field `eqType` intPrimTy
+        , domain_ok (dataConOrigResTy intDataCon)
+        -> check locals field
+      (Var constructor, args, _)
+        | let is_worker = isDataConWorkId constructor
+        , Just con <- if is_worker then isDataConWorkId_maybe constructor
+                                   else isDataConWrapId_maybe constructor
+        , is_worker || dataConWrapId_maybe con == Just constructor
         , let (type_args, fields) = span isTypeArg args
               actuals = [ty | Type ty <- type_args]
               univs = dataConUnivTyVars con
@@ -231,9 +244,10 @@ finiteLogicalArgument domain_check is_declared is_certified lookup_fn in_scope e
         , univs `equalLength` actuals
         , isNativeClosedIndexType res_ty
         , domain_ok res_ty
-        , fields `equalLength` dataConRepArgTys con
-        -> all (check locals) fields
-           && (null univs || and (zipWith fieldType fields (dataConInstArgTys con actuals)))
+        , let field_tys | is_worker = dataConInstArgTys con actuals
+                        | otherwise = dataConInstOrigArgTys con actuals
+        , fields `equalLength` field_tys
+        -> and [fieldType field ty && check locals field | (field, ty) <- zip fields field_tys]
       (Var fun, args@(_:_), _)
         | eligible_binding fun
         , is_certified fun
@@ -1582,6 +1596,12 @@ isFiniteLogicalIndex in_scope domain index =
 
 {- Note [Finite constructor arguments]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+An Int# literal and a local Int# value binder hold a machine integer.
+Boxing such a value with I# produces a finite Int field. This check also
+accepts a saturated GHC constructor wrapper for an admitted closed domain.
+Check the wrapper's source fields and the worker's representation fields.
+The wrapper only evaluates or unpacks fields already checked as finite.
+
 To admit a closed logical natural number, check each field of the
 constructor tree. Seeing the outer successor is sufficient for a Haskell
 case to select an alternative, but its tail can still be a suspended

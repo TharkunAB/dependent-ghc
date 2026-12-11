@@ -37,6 +37,7 @@ import GHC.Tc.Gen.OpenTypeEval
   ( OpenTypeFailure(..), isOpenIndexedConstantKind, observeOpenType, openTypeConstantSignature )
 import GHC.Core.OpenWhnf ( EvalFailure(UnsupportedCore) )
 import GHC.Float ( castWord32ToFloat, castWord64ToDouble )
+import GHC.Builtin.WiredIn.Prim ( intPrimTy )
 import GHC.Builtin.WiredIn.Types ( integerINDataCon, integerIPDataCon, integerISDataCon, listTyCon, naturalTy )
 import GHC.Platform ( Platform )
 import GHC.Tc.Gen.SourceTable ( tcLookupSourceTableId, sourceTableOccurrence, sourceTableOwner, recordSourceMethodUse, recordSourceLiteralUse, recordUnfoldedSourceUses, lookupBootModuleIdMaybe, currentImportedId, visibleSourceMethodRules, unloadedSourceRuleHeads, recordCommittedHomeRules )
@@ -6646,6 +6647,10 @@ checkLogicalSourceArgument ordinary_arrow dom arg = setSrcSpanA (getLoc arg) $ d
       witness locals expected args (L loc e) = case e of
         HsPar _ inner -> witness locals expected args inner
         HsApp _ fun operand -> witness locals expected (operand : args) fun
+        HsLit _ (HsIntPrim _ n)
+          | ordinary_arrow, null args, expected `tcEqType` intPrimTy -> do
+              platform <- liftMaybeT getPlatform
+              return (Core.Lit (mkLitIntWrap platform n))
         HsLam _ LamSingle MG{ mg_alts = L _ [L _ Match
             { m_pats = L _ pats
             , m_grhss = GRHSs _ (L _ (GRHS _ [] body) NE.:| []) (L _ EmptyLocalBinds{})
@@ -6670,7 +6675,9 @@ checkLogicalSourceArgument ordinary_arrow dom arg = setSrcSpanA (getLoc arg) $ d
               (actuals, field_tys) <- MaybeT (pure (constructorFields expected con))
               guard (equalLength field_tys args)
               operands <- zipWithM (\field -> witness locals (scaledThing field) []) field_tys args
-              return (Core.mkApps (Core.mkTyApps (Core.Var (dataConWorkId con)) actuals) operands)
+              let constructor | ordinary_arrow = dataConWrapId con
+                              | otherwise = dataConWorkId con
+              return (Core.mkApps (Core.mkTyApps (Core.Var constructor) actuals) operands)
           | null args
           , Just v <- lexical locals name
           , idType v `tcEqType` expected -> return (Core.Var v)
