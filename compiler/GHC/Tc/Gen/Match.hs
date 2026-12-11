@@ -100,7 +100,7 @@ import GHC.Core.Coercion ( CoercionR, MCoercion(MRefl, MCo), mkCoVarCo, mkCoCast
                          , mkTransCo, mkNomReflCo, mkRepReflCo, mkDepFunCo, mkDepFunCoWithVis )
 import GHC.Core.TyCo.FVs ( tyCoVarsOfCoList )
 import GHC.Core.DataCon ( DataCon, dataConCannotMatch, dataConFieldLabels, dataConInStrictRetainedRecord
-                        , dataConName, dataConSourceArity, dataConTyCon, dataConUnivTyVars, dataConWorkId
+                        , dataConFullSig, dataConName, dataConSourceArity, dataConTyCon, dataConUnivTyVars, dataConWorkId
                         , dataConRepArgBinders, dataConWrapId_maybe, isNativeOpaquePlainCon
                         , isNativeIndexedRetainedCon, isVanillaDataCon )
 import GHC.Types.FieldLabel ( flSelector )
@@ -108,7 +108,7 @@ import GHC.Types.Var ( TerminationMode(..), setVarName, setVarTermMode, tyVarKin
 import GHC.Core.ConLike ( ConLike(RealDataCon) )
 import GHC.Core.Predicate ( getClassPredTys_maybe, getEqPredTys_maybe, mkNomEqPred )
 import GHC.Core.Reduction ( Reduction(..) )
-import GHC.Core.Utils ( applyTypeToArgs, exprType, isEmptyTy )
+import GHC.Core.Utils ( applyTypeToArgs, exprType, isEmptyTy, mkLamType )
 -- Create chunkified tuple types for monad comprehensions
 import GHC.Core.Make.BigTuple
 
@@ -1647,21 +1647,53 @@ tcDependentCaseWithMotiveNorm spec (Check result_ty) matches@(MG { mg_alts = L l
                    else tryTcDiscardingErrs (pure False)
                           (True <$ setSrcSpanA loc (sourceTableFamilyAppUse table args))
             _ -> pure True
+          let transport proof ty = do
+                Reduction fam_co fam_ty <- family_view ty
+                let alias_co = mkSymCo (mkCoVarCo proof)
+                mkTransCo fam_co <$> tcRetainedCallCoercion call_ty alias_co fam_ty
+              new_alias = do
+                alias <- newSysLocalId (fsLit "call_index") ManyTy domain
+                proof <- newEvVar (mkNomEqPred (TermVarTy alias) call_ty)
+                pure (alias, proof)
+              use_indexed_case = case call_ty of
+                TyConApp table _ | isJust (sourceTableTermOcc (nameOccName (tyConName table))) ->
+                  result_depends && not kind_trigger && null captures && null givens
+                  && maybe False (isBoxedDataTyCon . fst) (splitTyConApp_maybe (coreFullView result_ty))
+                  && single_existential_match domain alternatives
+                _ -> False
           if not table_ok
             then pure Nothing
+            else if use_indexed_case
+            then setSrcSpanA loc $ do
+              check_common_preconditions
+              (alias, proof) <- new_alias
+              result_co <- transport proof result_ty
+              let alias_result = pSnd (coercionKind result_co)
+              (binds, checked) <- tcExtendIdEnv [alias] $
+                checkConstraints (SigTypeSkol GenSigCtxt) [] [proof] $
+                  tcIndexedCaseMatches alias CaseAlt (Scaled ManyTy domain)
+                    matches (mkCheckExpType alias_result)
+              let branch = HsCase CaseAlt (nlHsVar alias) checked
+                  transported = mkHsWrap (mkWpEvLams [proof] <.> mkWpLet binds)
+                                  (mkHsWrapCo (mkSymCo result_co) branch)
+                  match = Match noExtField (LamAlt LamSingle)
+                            (noLocA [noLocA (VarPat noExtField (noLocA alias))])
+                            (unguardedGRHSs (locA loc) (noLocA transported) noAnn)
+                  motive = HsLam noAnn LamSingle (MG
+                    { mg_ext = MatchGroupTc [Scaled ManyTy domain] (mkLamType proof result_ty)
+                                 (Generated OtherExpansion SkipPmc)
+                    , mg_alts = noLocA [noLocA match] })
+                  applied_ty = mkPhiTy [mkNomEqPred call_ty call_ty] result_ty
+                  applied = XExpr (RetainedAppTc DepFunVisible applied_ty (noLocA motive) scrut)
+              pure (Just (mkHsWrap (mkWpEvApps [evCoercion (mkNomReflCo call_ty)]) applied))
             else setSrcSpanA loc $ do
               check_common_preconditions
               constructors <- resolve_case_rows (Scaled ManyTy domain) False False
-              alias <- newSysLocalId (fsLit "call_index") ManyTy domain
-              proof <- newEvVar (mkNomEqPred (TermVarTy alias) call_ty)
-              let alias_co = mkSymCo (mkCoVarCo proof)
-                  transport ty = do
-                    Reduction fam_co fam_ty <- family_view ty
-                    mkTransCo fam_co <$> tcRetainedCallCoercion call_ty alias_co fam_ty
+              (alias, proof) <- new_alias
               result_co   <- if kind_dependent result_ty then pure (mkNomReflCo result_ty)
-                             else transport result_ty
-              capture_cos <- mapM (transport . varType) captures
-              given_cos   <- mapM (transport . varType) givens
+                             else transport proof result_ty
+              capture_cos <- mapM (transport proof . varType) captures
+              given_cos   <- mapM (transport proof . varType) givens
               motive_idx  <- newSysLocalId (fsLit "call_motive") ManyTy domain
               let in_scope = mkInScopeSetList
                     (alias : motive_idx : tyCoVarsOfTypesList
@@ -1704,6 +1736,17 @@ tcDependentCaseWithMotiveNorm spec (Check result_ty) matches@(MG { mg_alts = L l
                   transported = mkHsWrapCo (mkSymCo result_co) applied
               pure (Just (XExpr (NativeCaseAlias scrut alias proof result_ty (noLocA transported))))
   where
+    -- Select the existing indexed case checker for a single existential row.
+    -- See Note [Source opaque call refinement].
+    single_existential_match domain [L _ Match{m_pats = L _ [pat], m_grhss = grhss}]
+      | Just (tc, _) <- splitTyConApp_maybe (coreFullView domain)
+      , [con] <- runtimeTyConDataCons tc
+      , (_, _ : _, [], [], _, _) <- dataConFullSig con
+      , null (dataConRepArgBinders con), isNativeIndexedGadtCon con
+      , ConPat{pat_con = L _ (WithUserRdr _ name), pat_args = PrefixCon _ fields} <- unLoc (retainedConPat pat)
+      = name == dataConName con && grhssIsExhaustive grhss && all isRetainedVarPat fields
+    single_existential_match _ _ = False
+
     -- Does the case use a value or a type variable whose type satisfies p,
     -- or is the result type such a type?
     -- See Note [Kind-dependent variables of a dependent case].
@@ -2208,6 +2251,15 @@ lexical Given across local bindings, type signatures, and the RHS, while
 captured locals alias their pattern-bound @Id@s lexically via 'MotiveLexEnv'.
 Under @-XStrict@, generated evidence and capture patterns are wrapped in
 'LazyPat' so only the constructor pattern forces the alias.
+
+A source-table call can also return a single-constructor existential.
+Apply a retained lambda to the call and pass its nominal identity proof.
+The lambda uses 'tcIndexedCaseMatches' to force the argument and prove
+that it is the constructor with the actual existential and field binders.
+The result coercion transports the checked case back to the original
+result. This path has no dependent captures or incoming dependent Givens.
+It requires a boxed data result. For a function result, eta expansion can
+move the match under a returned lambda and delay the scrutinee's demand.
 -}
 
 -- | Introduce runtime index identities before checking the remaining patterns.

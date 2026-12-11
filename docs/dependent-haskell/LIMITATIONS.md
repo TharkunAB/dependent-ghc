@@ -726,6 +726,10 @@ decisions. Entry E3 there (syntactic unification) also has status Partial.
   intermediate `let`-bound indexed calls carrying `NativeLetAlias`
   equalities into dependent `case` refinement (`NativeLetIndexedCaseRun`,
   `NativeLetIndexedCaseRunO1`) are accepted as retained arguments.
+  A dependent `case` can also match a source-table call that returns a
+  single-constructor existential. This form has a boxed data result and
+  uses the call's equality in the branch without transporting dependent
+  captures or assumptions.
 - **Workaround:** bind the index in a module when GHCi rejects a
   prior-command binding.
 - **Status:** Open (remaining shapes above).
