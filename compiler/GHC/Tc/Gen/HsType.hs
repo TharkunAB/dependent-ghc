@@ -10084,7 +10084,8 @@ tcHsTypeLambda mb_pre_syn mode src binders0 body0 exp_kind = do
       extend_lam :: TcM a -> TcM a
       extend_lam = tcExtendTyVarEnv mid_invis_skols
                  . tcExtendNameTyVarEnv (zip (map unLoc all_bndr_names) z_skols)
-  case direct_lambda_case all_bndr_names inner_body of
+  -- See Note [Type cases on logical lambda arguments].
+  case direct_lambda_case all_bndr_names logicals inner_body of
     Just (scrut_col, scrut_nm, case_rows) -> do
       checked_rows <- addErrCtxt (TyConDeclCtxt fam_name ClosedTypeFamilyFlavour) $
         extend_lam $
@@ -10222,12 +10223,27 @@ tcHsTypeLambda mb_pre_syn mode src binders0 body0 exp_kind = do
     pprPanic_or_rhs co orig_k = pFst (coercionKind co) `seq` pSnd (coercionKind co)
       where _ = orig_k
 
-    direct_lambda_case bs body
+    direct_lambda_case bs logicals body
       | L _ (XHsType (HsTypeCaseRn scrut rows)) <- ignoreParens body
       , L _ (HsTyVar _ NotPromoted (L _ (WithUserRdr _ s_nm))) <- ignoreParens scrut
       , Just col <- elemIndex s_nm (map unLoc bs)
+      , not (logicals !! col)
       = Just (col, s_nm, rows)
       | otherwise = Nothing
+
+    {- Note [Type cases on logical lambda arguments]
+    ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    The direct case lowering puts each pattern in the lambda axiom's LHS.
+    A pattern at a logical argument then needs finite-index evidence in Core
+    Lint. Matching a promoted constructor does not make the axiom's field
+    variables logical.
+
+    Keep the case in the body of the beta axiom for a logical scrutinee.
+    The beta axiom binds the entire argument with its logical mode. Its
+    RHS calls a separate case family with an ordinary scrutinee parameter.
+    The logical arrow still checks every application of the lambda. The case
+    equation can project a field with no logical premise of its own.
+    -}
 
     alloc_lambda_names in_kc site loc = do
       cur_mod <- tcg_mod <$> getGblEnv
