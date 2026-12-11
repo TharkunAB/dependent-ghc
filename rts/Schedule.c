@@ -2892,6 +2892,7 @@ typedef struct {
     size_t tail_offset;
     size_t count_offset;
     size_t prev_offset;
+    size_t link_offset;
     StgTSO *end;
 } RunQueueLayout;
 
@@ -2899,18 +2900,24 @@ RTS_PRIVATE void ghc_rust_append_run_queue(Capability *cap, StgTSO *tso,
                                            const RunQueueLayout *layout);
 RTS_PRIVATE void ghc_rust_push_run_queue(Capability *cap, StgTSO *tso,
                                          const RunQueueLayout *layout);
+RTS_PRIVATE StgTSO *ghc_rust_pop_run_queue(Capability *cap, StgTSO *tso,
+                                           const RunQueueLayout *layout);
+RTS_PRIVATE void ghc_rust_remove_run_queue(Capability *cap, StgTSO *tso,
+                                           const RunQueueLayout *layout);
 
-/* Note [Rust run queue insertion]
+/* Note [Rust run queue operations]
  * ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
  * The task that owns a capability has exclusive access to its run queue.
  * Rust updates the queue fields and calls setTSOLink and setTSOPrev for
- * TSO writes that need GC barriers. C supplies offsets for each RTS way.
+ * TSO writes that need GC barriers. Pop uses relaxed atomic operations for
+ * the TSO link. C supplies offsets for each RTS way.
  */
 static const RunQueueLayout run_queue_layout = {
     offsetof(Capability, run_queue_hd),
     offsetof(Capability, run_queue_tl),
     offsetof(Capability, n_run_queue),
     offsetof(StgTSO, block_info.prev),
+    offsetof(StgTSO, _link),
     END_TSO_QUEUE
 };
 
@@ -2961,6 +2968,9 @@ static StgTSO *popRunQueue (Capability *cap)
     ASSERT(cap->n_run_queue > 0);
     StgTSO *t = cap->run_queue_hd;
     ASSERT(t != END_TSO_QUEUE);
+#if defined(GHC_RUST_RUN_QUEUE)
+    return ghc_rust_pop_run_queue(cap, t, &run_queue_layout);
+#else
     cap->run_queue_hd = t->_link;
 
     StgTSO *link = RELAXED_LOAD(&t->_link);
@@ -2974,6 +2984,7 @@ static StgTSO *popRunQueue (Capability *cap)
     }
     cap->n_run_queue--;
     return t;
+#endif
 }
 
 #if defined(FORKPROCESS_PRIMOP_SUPPORTED)
@@ -2991,6 +3002,15 @@ static void truncateRunQueue(Capability *cap)
 
 static void removeFromRunQueue (Capability *cap, StgTSO *tso)
 {
+#if defined(GHC_RUST_RUN_QUEUE)
+    if (tso->block_info.prev == END_TSO_QUEUE) {
+        ASSERT(cap->run_queue_hd == tso);
+    }
+    if (tso->_link == END_TSO_QUEUE) {
+        ASSERT(cap->run_queue_tl == tso);
+    }
+    ghc_rust_remove_run_queue(cap, tso, &run_queue_layout);
+#else
     if (tso->block_info.prev == END_TSO_QUEUE) {
         ASSERT(cap->run_queue_hd == tso);
         cap->run_queue_hd = tso->_link;
@@ -3005,6 +3025,7 @@ static void removeFromRunQueue (Capability *cap, StgTSO *tso)
     }
     tso->_link = tso->block_info.prev = END_TSO_QUEUE;
     cap->n_run_queue--;
+#endif
 
     IF_DEBUG(sanity, checkRunQueue(cap));
 }
