@@ -1,19 +1,19 @@
-{-# LANGUAGE DataKinds, DependentTypes, ListTuplePuns, ScopedTypeVariables #-}
-{-# LANGUAGE TypeApplications, TypeFamilies #-}
-module UnicodeExport (p3 (..), Title, Lower) where
+{-# LANGUAGE DependentTypes #-}
+module UnicodeExport (reflectMappedChar, upperLatin, upperAdlam) where
 
-import qualified Data.Char.Dependent
+import qualified Data.Char
 import Data.Proxy (Proxy(..))
+import Data.Type.Equality ((:~:)(Refl))
 import GHC.TypeLits (KnownChar, charVal)
 
--- | Reflect the certified Unicode mapping at the caller's character.
-p3 :: forall c uc. (Data.Char.Dependent.toUpper c ~ uc, KnownChar uc) => Proxy c -> Char
-p3 _ = charVal (Proxy @uc)
+-- | Reflect the result of a checked character mapping.
+reflectMappedChar :: forall c uc. KnownChar uc => c :~: uc -> Char
+reflectMappedChar Refl = charVal (Proxy @uc)
 
--- | Apply the published title-case equations at the caller's character.
--- The boot libraries do not use DependentTypes, so the certified case
--- mappings come from dependent-base.
-type Title (c :: Char) = Data.Char.Dependent.toTitle c
+-- | Check the Unicode uppercase mapping for Latin small letter e with acute.
+upperLatin :: Data.Char.toUpper 'é' :~: 'É'
+upperLatin = Refl
 
--- | Apply the published lower-case equations at the caller's character.
-type Lower (c :: Char) = Data.Char.Dependent.toLower c
+-- | Check the Unicode uppercase mapping for Adlam small letter sha.
+upperAdlam :: Data.Char.toUpper '\x1e943' :~: '\x1e921'
+upperAdlam = Refl

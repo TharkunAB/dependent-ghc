@@ -55,11 +55,11 @@ Three external packages build on `-XDependentTypes`:
 | --- | --- |
 | `lengthMap f xs` | `size xs` |
 | `lengthReverse xs` | `size xs` |
-| `lengthTakeSize n xs` | `minSize n (size xs)` for `takeSize n xs` |
+| `lengthTakeSize n xs` | `minNat n (size xs)` for `takeSize n xs` |
 | `lengthAppend xs ys` | `plus (size xs) (size ys)` |
-| `lengthZip xs ys` | `minSize (size xs) (size ys)` |
-| `lengthZipWith f xs ys` | `minSize (size xs) (size ys)` |
-| `lengthZipMap pre combine xs ys` | `minSize (size xs) (size ys)` for `zipWith combine (map pre xs) ys` |
+| `lengthZip xs ys` | `minNat (size xs) (size ys)` |
+| `lengthZipWith f xs ys` | `minNat (size xs) (size ys)` |
+| `lengthZipMap pre combine xs ys` | `minNat (size xs) (size ys)` for `zipWith combine (map pre xs) ys` |
 
 ```haskell
 {-# LANGUAGE DependentTypes, ListTuplePuns #-}
@@ -67,11 +67,11 @@ module Client where
 
 import Data.List.Dependent (size, zip)
 import Data.List.Dependent.Properties (lengthZip)
-import Data.Nat.Dependent (minSize)
+import Data.Nat.Dependent (minNat)
 import Data.Type.Equality.Dependent ((:~:))
 
 zipLaw :: forall a b. foreach (xs :: [a]) -> foreach (ys :: [b])
-       -> size (zip xs ys) :~: minSize (size xs) (size ys)
+       -> size (zip xs ys) :~: minNat (size xs) (size ys)
 zipLaw xs ys = lengthZip xs ys
 ```
 
@@ -100,7 +100,7 @@ module Client where
 
 import Data.List.Dependent (map, size, zipWith)
 import Data.List.Dependent.Properties (lengthMap, lengthZipWith)
-import Data.Nat.Dependent (Nat (..), minSize, plus)
+import Data.Nat.Dependent (Nat (..), minNat, plus)
 import Data.Nat.Dependent.Properties (congFirst, plusSucc)
 import Data.Type.Equality.Dependent ((:~:), cong, trans)
 
@@ -111,10 +111,10 @@ addUnder m n p = cong (plus m) (plusSucc n p)
 zipMapLaw :: forall a b c d.
              foreach (pre :: a -> b) -> foreach (combine :: b -> c -> d)
           -> foreach (xs :: [a]) -> foreach (ys :: [c])
-          -> size (zipWith combine (map pre xs) ys) :~: minSize (size xs) (size ys)
+          -> size (zipWith combine (map pre xs) ys) :~: minNat (size xs) (size ys)
 zipMapLaw pre combine xs ys =
     lengthZipWith combine (map pre xs) ys
-        `trans` congFirst @minSize @(size ys) (lengthMap pre xs)
+        `trans` congFirst @minNat @(size ys) (lengthMap pre xs)
 ```
 
 `rewrite proof body` brings a propositional equality `lhs :~: rhs` into scope
@@ -140,7 +140,7 @@ interoperability:
 bash docs/dependent-haskell/check-dependent-base.sh _build/stage1/bin/ghc _build/stage1/lib
 ```
 
-Run the 642-observation Showcase at `-O0`, `--default-o2`, or `--ghci`:
+Run the Showcase at `-O0`, `--default-o2`, or `--ghci`:
 
 ```sh
 bash docs/dependent-haskell/check-showcase.sh _build/stage1/bin/ghc _build/stage1/lib
