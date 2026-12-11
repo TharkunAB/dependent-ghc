@@ -389,3 +389,63 @@ HASKELL
     )
     echo "PASS body-only recompilation invalidation ($opt)"
 done
+
+# An unrelated retained proof can leave an ordinary pattern failure in Core.
+# Only an exhaustive match can retain its legacy result certificate.
+for opt in O0 O2; do
+    for form in exhaustive partial function-bottom; do
+        dir="$scratch/retained-match-$opt-$form"
+        mkdir -p "$dir/provider" "$dir/client"
+        cat > "$dir/provider/RetainedMatch.hs" <<'HASKELL'
+{-# LANGUAGE DependentTypes #-}
+module RetainedMatch (Small(..), choose (..)) where
+
+import Data.Type.Equality ((:~:)(Refl))
+
+data Small = One | Two
+
+choose :: Small -> Maybe Small -> Small
+choose _ (Just x) = x
+choose One Nothing = One
+choose Two Nothing = Two
+
+retainedEquality :: foreach (a :: Bool) -> a :~: a
+retainedEquality _a = Refl
+HASKELL
+        case $form in
+            partial)
+                sed -i '/^choose Two Nothing/d' "$dir/provider/RetainedMatch.hs" ;;
+            function-bottom)
+                sed -i 's/^choose Two Nothing = Two$/choose Two Nothing = seq (error "function WHNF" :: Small -> Small) Two/' \
+                    "$dir/provider/RetainedMatch.hs" ;;
+        esac
+        cat > "$dir/client/RetainedMatchClient.hs" <<'HASKELL'
+{-# LANGUAGE LogicalTypes #-}
+module RetainedMatchClient where
+
+import RetainedMatch (Small(..), choose)
+
+uses :: Small %L -> Bool
+uses _x = True
+
+closed :: Bool
+closed = uses (choose Two Nothing)
+
+fromLogical :: Small %L -> Bool
+fromLogical x = uses (choose x Nothing)
+HASKELL
+        "$ghc" "${base_flags[@]}" -"$opt" -c -fforce-recomp -fwrite-totality -fomit-interface-pragmas \
+            -hidir "$dir/client" -odir "$dir/client" "$dir/provider/RetainedMatch.hs"
+        mv "$dir/provider/RetainedMatch.hs" "$dir/provider/RetainedMatch.source"
+        (
+            cd "$dir/client"
+            status=0
+            "$ghc" "${base_flags[@]}" -"$opt" -c -i -i. RetainedMatchClient.hs > result.log 2>&1 || status=$?
+            case $form in
+                exhaustive) test "$status" = 0 && test ! -s result.log ;;
+                *) test "$status" = 1 && test "$(grep -F -c '[GHC-89317]' result.log)" = 2 ;;
+            esac || { cat result.log >&2; exit 1; }
+        )
+    done
+    echo "PASS retained proof with exhaustive and partial matches ($opt)"
+done

@@ -14,6 +14,7 @@ module GHC.Core.Termination
   , logicalConstructorFnSig_maybe
   , logicalResultFnSig_maybe
   , certifyLogicalResultBinds
+  , certifyLogicalResultBindsWith
   , checkLogicalDefinitionBinds
   , LogicalLevel(..)
   , logicalLevel0
@@ -159,6 +160,7 @@ import GHC.Utils.Misc (equalLength, splitAtList)
 
 import Control.Monad (foldM, forM_, unless, when)
 import GHC.Data.Graph.Directed (Node(..), SCC(..), stronglyConnCompFromEdgedVerticesUniq)
+import Data.Functor.Identity (runIdentity)
 import Data.Maybe (fromMaybe, isJust, isNothing)
 
 -- | Finite values and the validated continuation used by match compilation.
@@ -1253,10 +1255,20 @@ receive this certificate.
 -- See Note [Certified logical return values] and
 -- Note [Totality-certified logical return values].
 certifyLogicalResultBinds :: [CoreRule] -> NameSet -> NameSet -> CoreProgram -> VarSet
-certifyLogicalResultBinds extra_rules trusted_tcs plugin_mutated binds =
-    let (rev_deps, init_bad, init_bad_wl) = inspect_all
-        final_bad = propagate_bad rev_deps init_bad init_bad_wl
-    in extendVarSetList base_certified
+certifyLogicalResultBinds rules trusted_tcs plugin_mutated binds =
+    runIdentity $ certifyLogicalResultBindsWith (\_ _ -> pure Nothing)
+      rules trusted_tcs plugin_mutated binds
+
+-- | Retry a rejected legacy body with an equivalent expression when available.
+-- See Note [Retrying legacy result checks after retained desugaring]
+-- in GHC.Driver.Main.Passes.
+certifyLogicalResultBindsWith :: Monad m
+                              => (Id -> CoreExpr -> m (Maybe CoreExpr))
+                              -> [CoreRule] -> NameSet -> NameSet -> CoreProgram -> m VarSet
+certifyLogicalResultBindsWith retry_body extra_rules trusted_tcs plugin_mutated binds = do
+    (rev_deps, init_bad, init_bad_wl) <- inspect_all
+    let final_bad = propagate_bad rev_deps init_bad init_bad_wl
+    pure $ extendVarSetList base_certified
          [ v | (v, _) <- all_cands, not (v `elemVarSet` final_bad) ]
   where
     pairs = flattenBinds binds
@@ -1564,7 +1576,7 @@ certifyLogicalResultBinds extra_rules trusted_tcs plugin_mutated binds =
     -- dependency edges for greatest-fixpoint failure propagation.
     inspect_all = go emptyVarSet emptyVarEnv emptyVarSet [] init_state (map fst all_cands)
       where
-        go !_ !rev_deps !bad_set !bad_wl !_ [] = (rev_deps, bad_set, bad_wl)
+        go !_ !rev_deps !bad_set !bad_wl !_ [] = pure (rev_deps, bad_set, bad_wl)
         go !seen !rev_deps !bad_set !bad_wl !st (v : wl)
           | v `elemVarSet` seen = go seen rev_deps bad_set bad_wl st wl
           | otherwise =
@@ -1572,10 +1584,15 @@ certifyLogicalResultBinds extra_rules trusted_tcs plugin_mutated binds =
               in case lookupVarEnv local_bind_env v of
                    Nothing ->
                      go seen' rev_deps (extendVarSet bad_set v) (v : bad_wl) st wl
-                   Just rhs ->
-                     let (ok, _, deps, st') =
-                           bodyLogicalPredicative v emptyVarSet emptyVarSet [] st rhs
-                     in if not ok
+                   Just rhs -> do
+                     let check = bodyLogicalPredicative v emptyVarSet emptyVarSet []
+                         first@(ok_first, _, _, st_first) = check st rhs
+                     (ok, _, deps, st') <- if ok_first
+                       then pure first
+                       else do
+                         retry <- retry_body v rhs
+                         pure $ maybe first (check st_first) retry
+                     if not ok
                           then go seen' rev_deps (extendVarSet bad_set v) (v : bad_wl) st' wl
                           else
                             let add_rev !m u =
