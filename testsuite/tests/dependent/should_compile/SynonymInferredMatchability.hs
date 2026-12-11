@@ -31,3 +31,10 @@ use MkP = 1
 
 useU :: SynP ('Proxy :: Proxy (Bool %Unmatchable -> Bool)) -> Int
 useU = use
+
+type UseM (f :: Proxy (Bool %Matchable -> Bool) %Unmatchable -> Type) =
+  f ('Proxy :: Proxy (Bool %Matchable -> Bool))
+
+-- The expected kind of the partial synonym fixes its inferred index.
+partialM :: UseM SynP -> P ('Proxy :: Proxy (Bool %Matchable -> Bool))
+partialM x = x

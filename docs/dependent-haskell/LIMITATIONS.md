@@ -1050,6 +1050,12 @@ decisions. Entry E3 there (syntactic unification) also has status Partial.
   inferred kind of an unsigned datatype with a retained constructor or a
   retained record uses `Unmatchable` for such a matchability. Give the
   datatype a kind signature.
+- **Matchability in a partial synonym application:** A higher-order
+  argument's expected kind can fix an inferred matchability in a
+  remaining parameter kind. This uses the unsaturated type families
+  extension. A specified binder uses the existing default or a written
+  type argument (`SynonymInferredMatchability`,
+  `SynonymSpecifiedMatchability`).
 - **Status:** Open (tests `Ghc2024DependentBaseline`,
   `Ghc2021DependentBaseline`, `DependentDeepSubsumptionRun`,
   `DependentImpredicativeRun`, `DependentImpredicativeHigherRankRun`,
