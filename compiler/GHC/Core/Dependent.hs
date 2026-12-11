@@ -10,6 +10,7 @@ module GHC.Core.Dependent (
     supportsScopedDictionaryCore,
     hasNativeDepFunType,
     mayHaveNativeDepFunType,
+    mayHaveNativeDepOrLogicalFunType,
     hasRetainedRuleHead, supportsLocalUserRule, supportsErasedUserRule,
     supportsImportedErasedRule, supportsImportedUserRule,
     supportsQuickLookType,
@@ -156,12 +157,23 @@ hasNativeDepFunType = hasDepFunTelescope True
 -- 'DepFunTy' or 'DepDictTy' on its function spine.
 -- See Note [Fast spine check for retained dependent functions].
 mayHaveNativeDepFunType :: Type -> Bool
-mayHaveNativeDepFunType = go
+mayHaveNativeDepFunType = mayHaveProtectedFunType False
+
+-- | Also check for a logical argument with a nondependent result.
+mayHaveNativeDepOrLogicalFunType :: Type -> Bool
+mayHaveNativeDepOrLogicalFunType = mayHaveProtectedFunType True
+
+-- | Share the function-spine traversal with passes that protect logical operands.
+{-# INLINE mayHaveProtectedFunType #-}
+mayHaveProtectedFunType :: Bool -> Type -> Bool
+mayHaveProtectedFunType protect_logical = go
   where
     go ty = case coreFullView ty of
       DepFunTy{}          -> True
       DepDictTy{}         -> True
       ForAllTy _ _ body   -> go body
+      FunTy{ft_af = FTF_Logical}
+        | protect_logical -> True
       FunTy{ft_res = res} -> go res
       TyConApp tc _       -> isTypeFamilyTyCon tc
       LitTy{}             -> False

@@ -4,12 +4,15 @@
 \section{Common subexpression}
 -}
 
-module GHC.Core.Opt.CSE (cseProgram, cseProgramWithMode, cseOneExpr) where
+module GHC.Core.Opt.CSE
+    ( cseProgram, cseOneExpr
+    , cseProgramWithMode, cseLogicalProgramWithMode
+    ) where
 
 import GHC.Prelude
 
 import GHC.Core.Dependent ( hasScopedDictionaryExpr, hasScopedDictionaryProgram
-                          , mayHaveNativeDepFunType )
+                          , mayHaveNativeDepOrLogicalFunType )
 import GHC.Core.Subst
 import GHC.Core.Termination ( isCoreTotalLogicalFn, isPublishedLogicalConstructorFn )
 import GHC.Core.Opt.OccurAnal ( SimplCoreMode(..) )
@@ -27,6 +30,7 @@ import GHC.Utils.Outputable
 import GHC.Types.Basic
 import GHC.Types.InlinePragma
 import GHC.Types.Tickish
+import GHC.Types.Var ( FunTyFlag(FTF_Logical) )
 import GHC.Core.Map.Expr
 import GHC.Utils.Misc   ( filterOut, equalLength )
 import GHC.Utils.Panic
@@ -392,10 +396,19 @@ cseProgram = cseProgramWithMode RetainedCore
 
 -- | Use the pipeline's Core mode to avoid inspecting application types in ordinary modules.
 cseProgramWithMode :: SimplCoreMode -> CoreProgram -> CoreProgram
-cseProgramWithMode mode binds
+cseProgramWithMode mode = cseProgramWithArgProtection mode (mode == RetainedCore)
+
+-- | Protect logical operands even when the program uses 'OrdinaryCore'.
+cseLogicalProgramWithMode :: SimplCoreMode -> CoreProgram -> CoreProgram
+cseLogicalProgramWithMode mode = cseProgramWithArgProtection mode True
+
+-- | Configure whether application arguments need the type-aware traversal.
+cseProgramWithArgProtection :: SimplCoreMode -> Bool -> CoreProgram -> CoreProgram
+cseProgramWithArgProtection mode protect_args binds
   = snd (mapAccumL (cseBind TopLevel) init_env binds)
   where
-    init_env  = emptyCSEnv mode (mode == RetainedCore && hasScopedDictionaryProgram binds) $
+    init_env  = emptyCSEnv mode protect_args
+                  (mode == RetainedCore && hasScopedDictionaryProgram binds) $
                 mkInScopeSetList (bindersOfBinds binds)
                 -- Put all top-level binders into scope; it is possible to have
                 -- forward references.  See Note [Glomming] in GHC.Core.Opt.OccurAnal
@@ -739,7 +752,8 @@ try_for_cse env expr
 cseOneExpr :: InExpr -> OutExpr
 cseOneExpr e = cseExpr env e
   where
-    env = emptyCSEnv RetainedCore (hasScopedDictionaryExpr e) (mkInScopeSet (exprFreeVars e))
+    env = emptyCSEnv RetainedCore True (hasScopedDictionaryExpr e)
+            (mkInScopeSet (exprFreeVars e))
 
 cseExpr :: CSEnv -> InExpr -> OutExpr
 cseExpr env (Type t)              = Type (substTyUnchecked (csEnvSubst env) t)
@@ -747,8 +761,8 @@ cseExpr env (Coercion c)          = Coercion (substCo (csEnvSubst env) c)
 cseExpr _   (Lit lit)             = Lit lit
 cseExpr env (Var v)               = lookupSubst env v
 cseExpr env app@(App f a)
-  | cs_mode env == RetainedCore
-  = cseRetainedApp env app
+  | cs_protect_args env
+  = cseProtectedApp env app
     -- See Note [CSE for retained operands and case evidence]
     -- and Note [Fast spine check for retained dependent functions] in GHC.Core.Dependent.
   | otherwise
@@ -769,11 +783,11 @@ cseExpr env (Let bind e)          = let (env', bind') = cseBind NotTopLevel env 
                                     in Let bind' (cseExpr env' e)
 cseExpr env (Case e bndr ty alts) = cseCase env e bndr ty alts
 
--- | Walk a collected application spine once in RetainedCore mode so retained
--- operands skip CSE without calling 'exprType' at every 'App' node.
-cseRetainedApp :: CSEnv -> InExpr -> OutExpr
-cseRetainedApp env app
-  | not (mayHaveNativeDepFunType fun_ty)
+-- | Walk a collected application spine once so retained and logical operands
+-- skip CSE without calling 'exprType' at each 'App' node.
+cseProtectedApp :: CSEnv -> InExpr -> OutExpr
+cseProtectedApp env app
+  | not (mayHaveNativeDepOrLogicalFunType fun_ty)
   = foldl' (\acc arg -> App acc (tryForCSE env arg)) fun' args
   | otherwise
   = go fun' fun_ty args
@@ -791,7 +805,7 @@ cseRetainedApp env app
       = case rest' of
           [] -> acc'
           _  -> let ty' = applyTypeToArgs ty all_ty_args in
-                if mayHaveNativeDepFunType ty'
+                if mayHaveNativeDepOrLogicalFunType ty'
                 then go acc' ty' rest'
                 else foldl' (\e a -> App e (tryForCSE env a)) acc' rest'
       | otherwise = case coreFullView ty of
@@ -799,6 +813,8 @@ cseRetainedApp env app
             step (App acc (substExpr (csEnvSubst env) arg)) (applyTypeToArgs ty [arg]) rest
           DepDictTy{} ->
             step (App acc (substExpr (csEnvSubst env) arg)) (applyTypeToArgs ty [arg]) rest
+          FunTy FTF_Logical _ _ _ res_ty ->
+            go (App acc (substExpr (csEnvSubst env) arg)) res_ty rest
           FunTy _ _ _ _ res_ty ->
             go (App acc (tryForCSE env arg)) res_ty rest
           _ ->
@@ -856,6 +872,13 @@ CSE can usually replace S Z with x. In use (S Z) xs this replacement
 makes the second argument require Vec Int x. A binding for x does not
 supply the nominal equality x ~# S Z. Apply the current substitution
 to the retained operand and keep its index expression.
+
+For a logical application, a constructor operand also proves that the
+value is finite. A case alternative can add a reverse map from the
+constructor to the scrutinee. That map does not prove that the scrutinee
+is finite. Apply only the current substitution to the logical operand.
+Use the module's logical marker to do this in OrdinaryCore as well as in
+RetainedCore.
 
 The forward substitution must also preserve an index. For example, given
 let pair = importedPair in second pair, the local pair can occur in the
@@ -992,6 +1015,7 @@ the case binder is alive; see Note [DataAlt occ info] in GHC.Core.Opt.Simplify.
 
 data CSEnv
   = CS { cs_mode :: !SimplCoreMode
+       , cs_protect_args :: !Bool
        , cs_scoped_dicts :: Bool
        , cs_subst :: Subst  -- Maps InBndrs to OutExprs
             -- The substitution variables to
@@ -1008,9 +1032,10 @@ data CSEnv
             -- See Note [CSE for recursive bindings]
        }
 
-emptyCSEnv :: SimplCoreMode -> Bool -> InScopeSet -> CSEnv
-emptyCSEnv mode scoped_dicts in_scope
+emptyCSEnv :: SimplCoreMode -> Bool -> Bool -> InScopeSet -> CSEnv
+emptyCSEnv mode protect_args scoped_dicts in_scope
     = CS { cs_mode    = mode
+         , cs_protect_args = protect_args
          , cs_scoped_dicts = scoped_dicts
          , cs_map     = emptyCoreMap
          , cs_rec_map = emptyCoreMap
