@@ -65,7 +65,7 @@ import GHC.Core (Alt(..), AltCon(..), Bind(..), CoreExpr, CoreProgram, CoreRule(
                  Expr(..), collectArgs, collectArgsTicks, collectBinders, flattenBinds, isAutoRule,
                  isTypeArg, ltAlt, mkApps, ruleActivation)
 import GHC.Core.Coercion (Role(Nominal, Representational), coercionKind, coercionRole, isReflCo)
-import GHC.Core.Coercion.Axiom (Branched, ClosedTyFam(..), CoAxiom, coAxBranchRHS,
+import GHC.Core.Coercion.Axiom (Branched, ClosedTyFam(..), CoAxiom, CoAxiomRule(UnbranchedAxiom), coAxBranchRHS,
                                 coAxBranchTyVars, coAxiomBranches, fromBranches)
 import GHC.Core.DataCon (DataCon, dataConEqSpecPreds, dataConExTyCoVars, dataConFullSig,
                          dataConInstArgTys, dataConInstOrigArgTys, dataConOrigArgTys,
@@ -109,7 +109,7 @@ import GHC.Core.Positivity
 import GHC.Core.Reduction (reductionReducedType)
 import GHC.Core.TyCo.Compare (eqType, eqTypes)
 import GHC.Core.TyCo.FVs (tyCoVarsOfType, tyCoVarsOfTypes)
-import GHC.Core.TyCo.Rep (Coercion(FunCo, GRefl, Refl, SubCo, SymCo, TransCo, UnivCo, fco_afl,
+import GHC.Core.TyCo.Rep (Coercion(AxiomCo, FunCo, GRefl, Refl, SubCo, SymCo, TransCo, UnivCo, fco_afl,
                                    fco_afr, fco_arg, fco_ma, fco_mult, fco_res, uco_lty, uco_rty),
                           Kind, MCoercion(..), Type(..), UnivCoDeps(NoUnivCoDeps),
                           UnivCoProvenance(SubMultProv), scaledThing)
@@ -122,7 +122,8 @@ import GHC.Core.TyCon (TyCon, closedTypeFamily_maybe,
                        tyConBinders, tyConDataCons, tyConName, tyConResKind, tyConTyVars)
 import GHC.Core.Type (coreFullView, coreView,
                       isManyTy, isNativeClosedIndexType, isOneTy, mkAppTys,
-                      mkVisFunTyManyU, nativeMachineFieldRep_maybe, splitAppTys,
+                      mkVisFunTyManyU, nativeLiftedNewtypeField_maybe, nativeMachineFieldRep_maybe,
+                      splitAppTys,
                       splitFunTy_maybe, splitTyConApp_maybe, substTy, substTyWith)
 import GHC.Core.Utils (applyTypeToArgs_maybe, exprType)
 import GHC.Data.FastString (fsLit)
@@ -233,12 +234,16 @@ finiteLogicalArgument domain_check is_declared is_certified lookup_fn in_scope e
         , exprType field `eqType` rep
         , domain_ok result
         -> check locals field
-      (Var worker, [field], _)
+      (Var worker, args, _)
         | Just con <- isDataConWrapId_maybe worker
         , isNewTyCon (dataConTyCon con), dataConWorkId con == worker
-        , let result = dataConOrigResTy con
-        , isJust (nativeMachineFieldRep_maybe result), domain_ok result
-        , [field_ty] <- dataConOrigArgTys con
+        , let (type_args, fields) = span isTypeArg args
+              actuals = [ty | Type ty <- type_args]
+              univs = dataConUnivTyVars con
+        , univs `equalLength` actuals
+        , let result = substTyWith univs actuals (dataConOrigResTy con)
+        , checkNewtypeField result, domain_ok result
+        , [field] <- fields, [field_ty] <- dataConInstOrigArgTys con actuals
         , fieldType field field_ty
         -> check locals field
       (Var constructor, args, _)
@@ -304,12 +309,32 @@ finiteLogicalArgument domain_check is_declared is_certified lookup_fn in_scope e
         , source_rep `eqType` target_rep
         , domain_ok target
         -> check locals body
+      (Cast body co, [], _)
+        | coercionRole co == Representational
+        , checkedNewtypeFieldCast co
+        , let Pair _ target = coercionKind co
+        , domain_ok target
+        -> check locals body
       (Cast head_expr co, args@(_:_), _)
         | isMultiplicityWeakeningCo co
         -> check locals (mkApps head_expr args)
       _ -> False
 
     is_machine_rep ty = ty `eqType` intPrimTy || ty `eqType` wordPrimTy
+
+    checkNewtypeField ty
+      | isJust (nativeMachineFieldRep_maybe ty) = True
+      | Just (field, _) <- nativeLiftedNewtypeField_maybe ty
+      = isNativeClosedIndexType field
+      | otherwise = False
+
+    checkedNewtypeFieldCast (SymCo co) = checkedNewtypeFieldCast co
+    checkedNewtypeFieldCast co@(AxiomCo (UnbranchedAxiom axiom) args)
+      | all isReflCo args
+      , Pair source target <- coercionKind co
+      , Just (field, expected) <- nativeLiftedNewtypeField_maybe source
+      = axiom == expected && target `eqType` field && isNativeClosedIndexType field
+    checkedNewtypeFieldCast _ = False
 
     checkCallArg locals (needs_finite, domain) arg =
       exprType arg `eqType` domain
@@ -1622,6 +1647,12 @@ constructor may store that field in a nullary newtype. Check the actual
 newtype worker and its field. A representational cast between fields with
 the same primitive representation preserves finiteness. The logical
 arrow still uses the closed data constructor domain.
+
+An ordinary constructor can also use one lifted newtype field whose
+representation is closed structural data. For Core casts, check its
+actual newtype axiom at the instantiated type. Check the represented
+value for finiteness before accepting the cast. The type and cast do
+not supply the value premise.
 
 This check also accepts a saturated GHC constructor wrapper for an
 admitted closed domain. Check the wrapper's source fields and the worker's
