@@ -65,7 +65,8 @@ import GHC.Types.Demand
 import GHC.Types.Unique ( hasKey )
 import GHC.Types.Basic
 import GHC.Types.Tickish
-import GHC.Types.Var    ( isNonCoVarId, isTyCoVar, varMultMaybe )
+import GHC.Types.Var    ( TerminationMode(LogicalMode), isNonCoVarId, isTyCoVar
+                        , varMultMaybe, varTermMode )
 import GHC.Types.Var.Set (VarSet, emptyVarSet, elemVarSet, unionVarSet)
 
 import GHC.Builtin.WiredIn.Prim( realWorldStatePrimTy )
@@ -2627,7 +2628,7 @@ simplNonRecJoinPoint :: SimplEnv -> InId -> InExpr
                      -> SimplM (SimplFloats, OutExpr)
 simplNonRecJoinPoint env bndr rhs body cont
    = assert (isJoinId bndr ) $
-     wrapJoinCont env cont $ \ env cont ->
+     wrapJoinCont env (hasLogicalJoinArgs bndr rhs) cont $ \ env cont ->
      do { -- We push join_cont into the join RHS and the body;
           -- and wrap wrap_cont around the whole thing
         ; let mult   = contHoleScaling cont
@@ -2644,7 +2645,7 @@ simplRecJoinPoint :: SimplEnv -> [(InId, InExpr)]
                   -> InExpr -> SimplCont
                   -> SimplM (SimplFloats, OutExpr)
 simplRecJoinPoint env pairs body cont
-  = wrapJoinCont env cont $ \ env cont ->
+  = wrapJoinCont env (any (uncurry hasLogicalJoinArgs) pairs) cont $ \ env cont ->
     do { let bndrs  = map fst pairs
              mult   = contHoleScaling cont
              res_ty = contResultType cont
@@ -2656,17 +2657,28 @@ simplRecJoinPoint env pairs body cont
        ; return (floats1 `addFloats` floats2, body') }
 
 --------------------
-wrapJoinCont :: SimplEnv -> SimplCont
+-- | Check the value parameters consumed by a jump.
+hasLogicalJoinArgs :: InId -> InExpr -> Bool
+hasLogicalJoinArgs join rhs
+  = any logical_arg params
+  where
+    (params, _) = collectNBinders (idJoinArity join) rhs
+    logical_arg bndr = isNonCoVarId bndr && varTermMode bndr == LogicalMode
+
+wrapJoinCont :: SimplEnv -> Bool -> SimplCont
              -> (SimplEnv -> SimplCont -> SimplM (SimplFloats, OutExpr))
              -> SimplM (SimplFloats, OutExpr)
 -- Deal with making the continuation duplicable if necessary,
--- and with the no-case-of-case situation.
-wrapJoinCont env cont thing_inside
+-- or keep it outside the join if the join cannot take its result type.
+wrapJoinCont env has_logical_args cont thing_inside
   | contIsStop cont        -- Common case; no need for fancy footwork
   = thing_inside env cont
 
   | not (seCaseCase env)
-    -- See Note [Join points with -fno-case-of-case]
+      -- See Note [Join points with -fno-case-of-case].
+  || (typeTypeOrConstraint (contResultType cont) == ConstraintLike
+      && has_logical_args)
+      -- See Note [Logical join point results].
   = do { (floats1, expr1) <- thing_inside env (mkBoringStop (contHoleType cont))
        ; let (floats2, expr2) = wrapJoinFloatsX floats1 expr1
        ; (floats3, expr3) <- rebuild (env `setInScopeFromF` floats2) expr2 cont
@@ -2734,6 +2746,13 @@ optional!
 
 We need to make the continuation E duplicable (since we are duplicating it)
 with mkDupableCont.
+
+Note [Logical join point results]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+A logical runtime arrow has a Type-like result. Pushing a Constraint-valued
+continuation into a join that takes a logical argument would require a
+logical arrow with a Constraint result. Keep the continuation outside the
+join in this case. Check only the arguments consumed by the jump.
 
 Note [Join points with -fno-case-of-case]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
