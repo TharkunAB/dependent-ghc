@@ -78,7 +78,7 @@ import GHC.Types.Literal
 import GHC.Types.Var as Var
 import GHC.Types.Var.Env
 import GHC.Types.Var.Set
-import GHC.Types.Unique.Set ( nonDetEltsUniqSet )
+import GHC.Types.Unique.Set ( elementOfUniqSet, mkUniqSet, nonDetEltsUniqSet )
 import GHC.Types.Name
 import GHC.Types.Name.Env
 import GHC.Types.Id
@@ -2123,11 +2123,21 @@ lintCaseExpr scrut case_bndr alt_ty alts
       | otherwise = scrut
 
     -- See Note [Finite values in Core Lint].
-    finiteCaseAlternative ty (Alt (DataAlt con) [] _)
-      = dataConRepArity con == 0 && tyConAppTyCon_maybe ty == Just (dataConTyCon con)
+    finiteCaseAlternative ty (Alt (DataAlt con) fields _)
+      = fields `lengthIs` dataConRepArity con
+        && tyConAppTyCon_maybe ty == Just (dataConTyCon con)
+        && finiteCaseConstructor con
     finiteCaseAlternative ty (Alt DEFAULT [] _)
-      = maybe False isEnumerationTyCon (tyConAppTyCon_maybe ty)
+      | Just tc <- tyConAppTyCon_maybe ty, isBoxedDataTyCon tc
+      = isEnumerationTyCon tc ||
+          let matched = mkUniqSet [con | Alt (DataAlt con) _ _ <- alts]
+              remaining = filter (not . (`elementOfUniqSet` matched)) (tyConDataCons tc)
+          in not (null remaining) && all finiteCaseConstructor remaining
     finiteCaseAlternative _ _ = False
+
+    finiteCaseConstructor con
+      = null (dataConExTyCoVars con) && all (machineField . scaledThing) (dataConRepArgTys con)
+    machineField ty = ty `eqType` intPrimTy || ty `eqType` wordPrimTy
 
     legacy_constructor_proof (Alt (DataAlt con) args _)
       = isNativeIndexDataAlt con args || isStrictRetainedRecordDataAlt con args
@@ -4849,13 +4859,17 @@ An already finite scrutinee with a closed schema gives evidence for the
 case binder and for supported pattern fields. See Note [Linting retained
 constructor fields].
 
-In a branch that matches a nullary constructor, the case establishes
-finiteness for the scrutinee at a closed structural type. Evaluation also
-establishes finiteness for a closed enumeration in a DEFAULT branch. The
-optimizer can replace a constructor expression with the variable it
+At a closed structural type, a match can establish finiteness for the
+scrutinee when the constructor is nullary or stores only checked machine
+scalars. In a DEFAULT branch, every constructor still possible must
+satisfy this rule. For example, IntSet's DEFAULT after excluding Bin can
+match only Nil or Tip. Nil has no fields and Tip stores two unlifted
+machine scalars. A DEFAULT with no exclusions also permits Bin, so it
+supplies no finite-value fact.
+
+The optimizer can replace a constructor expression with the variable it
 matched. Record the fact for the case binder and for that exact variable
 when the scrutinee is a variable. The fact is available only in the branch.
-A DEFAULT branch over a type with fields supplies no new value fact.
 
 A strict worker field of an ordinary constructor also has a value fact
 when its instantiated type is a closed enumeration. See Note [Strict
