@@ -542,7 +542,8 @@ openTypeSignature allow_nullary local_families function
     tvs = [v | (_, Bndr v _) <- binders]
     binder_tys = map mkTyVarTy tvs
     bound ty = any (tcEqType ty) binder_tys
-    domainKind ty
+    domainKind = openKind False
+    openKind allow_indexed ty
       | bound ty || tcIsLiftedTypeKind ty = Just ty
       | Just (FTF_T_T, ma, mult, a, b) <- splitFunTy_maybe ty
       , ma `tcEqType` unmatchableDataConTy
@@ -552,6 +553,7 @@ openTypeSignature allow_nullary local_families function
       , isLiftedDataOrNewTyCon con
       , tyConArity con == length parameters
       , all openDataCon (tyConDataCons con)
+        || (allow_indexed && isBoxedDataTyCon con)
       = mkTyConApp con <$> traverse paramKind parameters
       | otherwise = Nothing
     paramKind p
@@ -570,17 +572,13 @@ openTypeSignature allow_nullary local_families function
           input <- domainKind domain
           (inputs, output) <- termKinds result
           pure (input : inputs, output)
-      -- A bare constant can use indexed constructor readback.
-      -- See Note [Observing indexed constructor cases] in GHC.Core.OpenWhnf.
-      | allow_nullary
-      , isOpenIndexedConstantKind ty
-      , Just (con, parameters) <- splitTyConApp_maybe ty
-      = ([],) . mkTyConApp con <$> traverse paramKind parameters
       -- See Note [Open primitive literal results] in GHC.Core.OpenWhnf.
       | not allow_nullary
       , isOpenPrimitiveResultKind ty
       = Just ([], ty)
-      | otherwise = ([],) <$> domainKind ty
+      -- A bare constant can use indexed constructor readback.
+      -- See Note [Observing indexed constructor cases] in GHC.Core.OpenWhnf.
+      | otherwise = ([],) <$> openKind allow_nullary ty
 
 -- | Check for a saturated boxed kind that needs indexed constructor readback.
 isOpenIndexedConstantKind :: Kind -> Bool
