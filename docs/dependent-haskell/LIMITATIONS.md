@@ -611,10 +611,14 @@ decisions. Entry E3 there (syntactic unification) also has status Partial.
   `StrictFieldLargeElimFail`). A large elimination matches its rows from left
   to right, as the term does: a call reduces only when the term
   call does not look at a rigid variable first (`LargeElimLeftToRight`,
-  `LargeElimLeftToRightFail`). A nonrecursive large elimination can match
-  several arguments. It inspects the argument columns from left to right
-  (`LargeElimColumns`, `LargeElimColumnsStuck`). Recursive calls and
-  `Strict` require one matched column. A large elimination can match a parameter
+  `LargeElimLeftToRightFail`). A large elimination can match several
+  arguments. It inspects the columns from left to right (`LargeElimColumns`,
+  `LargeElimColumnsStuck`). Recursive calls must decrease the first matched
+  argument and may pass a nullary enumeration constructor as another
+  argument (`LargeElimColumnsRec`). With `Strict`, every source row must
+  match a constructor in every column (`LargeElimColumnsStrict`). In a
+  multi-column table an explicit empty case can follow the productive rows
+  (`LargeElimColumnsAbsurd`). A large elimination can match a parameter
   with a case expression, and it can use an as-pattern (`LargeElimCaseOf`,
   `LargeElimCaseOfFail`). Another module reduces the calls
   (`IndexedLargeElim`, `IndexedLargeElimO1`, `IndexedLargeElimO2`).

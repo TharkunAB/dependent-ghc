@@ -665,6 +665,9 @@ test('MethodLargeElimImport',
      extra_files(['MethodLargeElimLib.hs']),
      multimod_compile, ['MethodLargeElimImport', '-v0 -O1 -dcore-lint'])
 test('LargeElimColumns', normal, compile, ['-dcore-lint'])
+test('LargeElimColumnsRec', normal, compile, ['-dcore-lint -dstg-lint'])
+test('LargeElimColumnsStrict', normal, compile, ['-dcore-lint -dstg-lint'])
+test('LargeElimColumnsAbsurd', normal, compile, ['-dcore-lint -dstg-lint'])
 test('LargeElimLocals', normal, compile, ['-dcore-lint'])
 test('LargeElimLocalsTerm', normal, compile, ['-dcore-lint'])
 test('LargeElimLocalsRec', normal, compile, ['-dcore-lint -dstg-lint'])
