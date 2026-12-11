@@ -691,8 +691,11 @@ shared-type binder groups, and dot or bar delimiters:
   ``c /\ t`` and brings ``c`` into scope across applications, tuples, lists,
   ``if`` conditions, ``case`` scrutinees and patterns, singleton non-recursive
   ``let`` right-hand sides, function equations, and lambdas without forcing
-  unused parameters. Use ``withEvidence``, ``discardEvidence``, or a match on
-  ``MkCPair`` when explicit unpacking is needed.
+  unused parameters. For example, ``let Render x render = packaged in render x``
+  opens a package with a single ordinary constructor when the pattern fields
+  are variables or wildcards. The witness stays within the ``let`` and the
+  source pattern determines demand. Use ``withEvidence``, ``discardEvidence``,
+  or a match on ``MkCPair`` when explicit unpacking is needed.
 - A binding without a signature can infer a function type whose result is an
   implicit existential. For example, ``f xs = fromList xs`` infers
   ``f :: forall a. List a -> exists n. Vec n a`` when

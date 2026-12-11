@@ -342,6 +342,7 @@ test('NativeExistsQualifiedPack', normal, compile_and_run, [''])
 test('NativeExistsQualifiedPackDeep', normal, compile_and_run, [''])
 test('NativeExistsQualifiedOpen', normal, compile_and_run, ['-O2 -dcore-lint -dstg-lint'])
 test('NativeExistsQualifiedOpenQL', normal, compile_and_run, ['-O2 -dcore-lint -dstg-lint'])
+test('NativeExistsLazyProductLet', normal, compile_and_run, ['-dcore-lint -dstg-lint'])
 test('NativeExistsTierB', extra_files(['NativeExistsTierBProv.hs']),
      multimod_compile_and_run, ['NativeExistsTierB', '-O2 -dcore-lint -dstg-lint'])
 test('NativeLocalLowerTypeSynonym', normal, compile_and_run, [''])
