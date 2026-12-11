@@ -5,7 +5,7 @@ import Control.Exception (ErrorCall, evaluate, try)
 import GHC.Exists
 
 data Render a = Render a (a -> String)
-data Nested a = Nested (Render a, a)
+data Nested a = Nested { components :: (Render a, a) }
 
 nestedPackage :: exists a. Show a /\ Nested a
 nestedPackage = Nested (Render (11 :: Int) show, 22)
@@ -20,7 +20,8 @@ rendered :: String
 rendered = let Render x render = package in render x ++ ":" ++ show x
 
 nested :: String
-nested = let Nested (Render x render, y) = nestedPackage in render x ++ ":" ++ show y
+nested = let Nested { components = (Render x render, y) } = nestedPackage
+         in render x ++ ":" ++ show y
 
 unused :: String
 unused = let ~(Render x render) = badPackage in const "unused" (render x ++ show x)

@@ -1840,8 +1840,11 @@ tcLexicalExistsLet original (L bind_loc (HsValBinds ann (XValBindsLR (HsVBG grou
     plain_product (L _ (ParPat _ nested)) = plain_product nested
     plain_product (L _ (AsPat _ _ nested)) = plain_product nested
     plain_product (L _ (TuplePat _ fields Boxed)) = product_fields fields
-    plain_product (L _ ConPat { pat_con = L _ name, pat_args = PrefixCon _ fields }) = do
-      fields_ok <- product_fields fields
+    plain_product (L _ ConPat { pat_con = L _ name, pat_args = args }) = do
+      fields_ok <- case args of
+        PrefixCon _ fields -> product_fields fields
+        RecCon _ fields -> product_fields (map (hfbRHS . unLoc) (rec_flds fields))
+        _ -> Nothing
       return $ do
         con_like <- tcLookupConLike name
         case con_like of
