@@ -761,7 +761,10 @@ example, at finite logical inputs ``n`` and ``m``, a verified transport
 can change two indices ``f n`` and ``f m`` to ``g n`` and ``g m``.
 Ordinary Haskell may call that transport subject to its signature.
 In particular, the provider and a client with only its interface must
-both preserve the argument obligations.
+both preserve the argument obligations. Erasure of a witness requires
+a logical derivation for that witness. If an ordinary caller can supply
+a partial computation of the evidence type, its type alone cannot
+justify erasing the demand for evidence.
 
 The initial rule must not yield an ordinary function equality
 ``f :~: g``. Such a value allows a client to match on ``Refl`` in any
