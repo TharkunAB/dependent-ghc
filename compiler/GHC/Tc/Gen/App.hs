@@ -910,14 +910,16 @@ tcFunExt original args res_ty = do
       , m_grhss = GRHSs _ (L _ (GRHS _ [] body) NE.:| []) (L _ EmptyLocalBinds{})
       }] } -> return (name, body)
     _ -> reject FunExtScope
-  fun_kind <- newFlexiTyVarTy liftedTypeKind
-  f <- liftZonkM . zonkTcType =<< tcHsTypeApp lhs fun_kind
-  g <- liftZonkM . zonkTcType =<< tcHsTypeApp rhs fun_kind
-  k <- liftZonkM (zonkTcType fun_kind)
-  (k1, k2) <- case coreFullView k of
-    FunTy { ft_af = FTF_Logical, ft_arg = k1, ft_res = k2 }
-      | isNativeClosedIndexType k1, isNativeClosedIndexType k2 -> return (k1, k2)
-    _ -> reject (FunExtKind k)
+  domain <- newMetaKindVar
+  range <- newMetaKindVar
+  let fun_kind = FunTy FTF_Logical unmatchableDataConTy ManyTy domain range
+  f_ty <- tcHsTypeApp lhs fun_kind
+  g_ty <- tcHsTypeApp rhs fun_kind
+  (f, g, k1, k2) <- liftZonkM $
+    (,,,) <$> zonkTcType f_ty <*> zonkTcType g_ty
+          <*> zonkTcType domain <*> zonkTcType range
+  unless (isNativeClosedIndexType k1 && isNativeClosedIndexType k2) $
+    reject (FunExtKind (FunTy FTF_Logical unmatchableDataConTy ManyTy k1 k2))
   fam_envs <- tcGetFamInstEnvs
   programmatic <- readTcRef (tcg_programmatic gbl_env)
   trusted <- readTcRef (tcg_trusted_tcs gbl_env)
@@ -989,9 +991,10 @@ funExtParen _ = False
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 A call funext @f @g proof (\w -> body) must occur inside a signed
 logical declaration. Check the endpoints and the pointwise proof before
-checking body. The endpoints have the same
-logical unmatchable arrow kind between closed structural types. Check a
-finite result under a fresh logical index. For a closed enumeration,
+checking body. Check both endpoints against one logical arrow kind.
+This expected kind gives an unannotated type lambda a logical binder.
+The domain and result must be closed structural types. Check a finite
+result under a fresh logical index. For a closed enumeration,
 checking a finite result at each constructor also proves this premise.
 
 The pointwise proof has type foreach (x %L :: k1) -> f x :~: g x.

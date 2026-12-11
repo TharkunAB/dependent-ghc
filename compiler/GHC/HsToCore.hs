@@ -456,8 +456,11 @@ A logical declaration can return the result of one funextAt projection
 under a retained logical binder. The type checker records the proof
 binder with its source declaration. Check that the input to the proof
 has a finite-value premise in that declaration and that the declaration
-returns the proof application itself. The mandatory totality check
-checks the proof and its captures.
+returns the proof application itself. The result can carry a cast
+between applications of the same equality type constructor at the same
+closed structural index kind. This cast can occur when the signature
+expands an endpoint type lambda. The mandatory totality check checks the
+proof and its captures.
 
 This path gives no DeclaredPremisesResult certificate. The return type
 is a dependent equality. An ordinary caller can apply the declaration at
@@ -472,13 +475,25 @@ isFunExtProjection proof_hosts host rhs
   , isId n, varTermMode n == LogicalMode
   , Let (NonRec proof _) projected <- strip body
   , lookupNameEnv proof_hosts (idName proof) == Just host
-  , App fun index <- strip projected
+  , App fun index <- strip_result_cast projected
   , Var applied <- strip fun
   , applied == proof
   = isFiniteLogicalArgument (== n) index
   | otherwise = False
   where
     strip = stripTicksTopE (const True)
+    strip_result_cast expr
+      | Cast e co <- strip expr
+      , coercionRole co == Representational
+      , let lhs_ty = coercionLKind co
+      , exprType e `eqType` lhs_ty
+      , Just (lhs_tc, [lhs_kind, _, _]) <- splitTyConApp_maybe lhs_ty
+      , Just (rhs_tc, [rhs_kind, _, _]) <- splitTyConApp_maybe (coercionRKind co)
+      , lhs_tc == rhs_tc
+      , lhs_kind `eqType` rhs_kind
+      , isNativeClosedIndexType lhs_kind
+      = strip_result_cast e
+      | otherwise = strip expr
 
 combineEvBinds :: [CoreBind] -> [(Id,CoreExpr)] -> [CoreBind]
 -- Top-level bindings can include coercion bindings, but not via superclasses
