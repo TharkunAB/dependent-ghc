@@ -20,6 +20,13 @@
 
 #include <string.h> // for memmove()
 
+#if defined(USE_RUST_RTS) && !defined(TSAN_ENABLED) && \
+    defined(linux_HOST_OS) && defined(x86_64_HOST_ARCH) && \
+    !defined(PROFILING)
+#define GHC_RUST_THREAD_PAUSED 1
+RTS_PRIVATE bool ghc_rust_thread_paused_black_hole_owner(StgTSO *, StgClosure *);
+#endif
+
 /* -----------------------------------------------------------------------------
  * Stack squeezing
  *
@@ -195,6 +202,9 @@ stackSqueeze(Capability *cap, StgTSO *tso, StgPtr bottom)
 static bool
 threadPausedBlackHoleOwner(StgTSO *tso, StgClosure *bh)
 {
+#if defined(GHC_RUST_THREAD_PAUSED)
+    return ghc_rust_thread_paused_black_hole_owner(tso, bh);
+#else
     StgClosure *ind = RELAXED_LOAD(&((StgInd*)bh)->indirectee);
     if (ind == (StgClosure*)tso) {
         return true;
@@ -205,6 +215,7 @@ threadPausedBlackHoleOwner(StgTSO *tso, StgClosure *bh)
         return ((StgBlockingQueue*)UNTAG_CLOSURE(ind))->owner == tso;
     }
     return false;
+#endif
 }
 
 /* -----------------------------------------------------------------------------

@@ -6,7 +6,7 @@ use core::sync::atomic::{AtomicPtr, Ordering};
 include!(env!("HEAP_POINTER_LAYOUT_RS"));
 mod mutable_list;
 core::arch::global_asm!(
-    ".hidden ghc_rust_collect_pointers\n.hidden ghc_rust_heap_view_closure_ptrs"
+    ".hidden ghc_rust_collect_pointers\n.hidden ghc_rust_heap_view_closure_ptrs\n.hidden ghc_rust_thread_paused_black_hole_owner"
 );
 type Closure = *mut u8;
 unsafe extern "C" {
@@ -16,6 +16,8 @@ unsafe extern "C" {
     fn collect_pointers(c: Closure, out: *mut Closure) -> usize;
     fn allocateMutArrPtrs(cap: *mut u8, count: usize, init: Closure, ccs: *mut u8) -> *mut u8;
     static stg_MUT_ARR_PTRS_FROZEN_CLEAN_info: u8;
+    static stg_BLOCKING_QUEUE_CLEAN_info: u8;
+    static stg_BLOCKING_QUEUE_DIRTY_info: u8;
     fn _assertFail(filename: *const c_char, linenum: u32) -> !;
     fn ghc_heap_unknown_type(kind: u32);
     fn barf(format: *const c_char, ...) -> !;
@@ -27,6 +29,35 @@ unsafe extern "C" {
         payload: *const Closure,
         size: usize,
     );
+}
+
+/// Check whether the current thread owns a black hole.
+///
+/// # Safety
+///
+/// `bh` must point to a valid black hole. The caller must own `tso`'s
+/// capability while this function reads the indirectee and queue owner.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ghc_rust_thread_paused_black_hole_owner(
+    tso: Closure,
+    bh: Closure,
+) -> bool {
+    unsafe {
+        let ind = AtomicPtr::from_ptr(bh.add(INDIRECTEE).cast::<Closure>()).load(Ordering::Relaxed);
+        if ind == tso {
+            return true;
+        }
+        let untagged = ind.map_addr(|address| address & !CLOSURE_TAG_MASK);
+        let info = AtomicPtr::from_ptr(untagged.add(CLOSURE_INFO).cast::<Closure>())
+            .load(Ordering::Relaxed);
+        if info == ptr::addr_of!(stg_BLOCKING_QUEUE_CLEAN_info).cast_mut()
+            || info == ptr::addr_of!(stg_BLOCKING_QUEUE_DIRTY_info).cast_mut()
+        {
+            untagged.add(BQ_OWNER).cast::<Closure>().read() == tso
+        } else {
+            false
+        }
+    }
 }
 #[inline]
 unsafe fn bitmap_copy(
