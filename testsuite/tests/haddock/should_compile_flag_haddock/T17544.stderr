@@ -1166,7 +1166,8 @@
                    []
                    (EpUniTok
                     (EpaSpan { T17544.hs:25:10-11 })
-                    (NormalSyntax)))
+                    (NormalSyntax))
+                   (False))
                   []
                   (:|
                    (L
@@ -1564,7 +1565,8 @@
                    []
                    (EpUniTok
                     (EpaSpan { T17544.hs:31:10-11 })
-                    (NormalSyntax)))
+                    (NormalSyntax))
+                   (False))
                   []
                   (:|
                    (L
@@ -1962,7 +1964,8 @@
                    []
                    (EpUniTok
                     (EpaSpan { T17544.hs:37:10-11 })
-                    (NormalSyntax)))
+                    (NormalSyntax))
+                   (False))
                   []
                   (:|
                    (L
@@ -2360,7 +2363,8 @@
                    []
                    (EpUniTok
                     (EpaSpan { T17544.hs:43:10-11 })
-                    (NormalSyntax)))
+                    (NormalSyntax))
+                   (False))
                   []
                   (:|
                    (L
@@ -2758,7 +2762,8 @@
                    []
                    (EpUniTok
                     (EpaSpan { T17544.hs:49:10-11 })
-                    (NormalSyntax)))
+                    (NormalSyntax))
+                   (False))
                   []
                   (:|
                    (L
@@ -3156,7 +3161,8 @@
                    []
                    (EpUniTok
                     (EpaSpan { T17544.hs:55:11-12 })
-                    (NormalSyntax)))
+                    (NormalSyntax))
+                   (False))
                   []
                   (:|
                    (L

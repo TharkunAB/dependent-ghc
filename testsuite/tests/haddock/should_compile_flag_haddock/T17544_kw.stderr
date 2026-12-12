@@ -208,7 +208,8 @@
             []
             (EpUniTok
              (EpaSpan { T17544_kw.hs:14:15-16 })
-             (NormalSyntax)))
+             (NormalSyntax))
+            (False))
            []
            (:|
             (L
@@ -316,7 +317,8 @@
            []
            (EpUniTok
             (EpaSpan { T17544_kw.hs:17:15-16 })
-            (NormalSyntax)))
+            (NormalSyntax))
+           (False))
           []
           (:|
            (L

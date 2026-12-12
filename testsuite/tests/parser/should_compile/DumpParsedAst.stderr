@@ -1901,7 +1901,8 @@
              []
              (EpUniTok
               (EpaSpan { DumpParsedAst.hs:23:7-8 })
-              (NormalSyntax)))
+              (NormalSyntax))
+             (False))
             []
             (:|
              (L
@@ -2240,7 +2241,8 @@
              (EpTok
               (EpaSpan { <no location info> }))
              []
-             []))
+             []
+             (Nothing)))
            (L
             (EpAnn
              (EpaSpan { <no location info> })
