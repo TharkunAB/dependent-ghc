@@ -1444,13 +1444,13 @@ test('TotalityPartialAppRecFail',
 test('LargeElimLeftToRightFail', normal, compile_fail, ['-dcore-lint'])
 test('LargeElimCaseOfFail', normal, compile_fail, ['-dcore-lint'])
 test('GAcoDTsDisabled',
-     [grep_errmsg(r'(A codata observation requires the GAcoDTs extension\.)', [1])],
+     [grep_errmsg(r'(\[GHC-59821\]|A codata observation requires the GAcoDTs extension\.)', [1])],
      compile_fail, [''])
 test('GAcoDTsLocal',
-     [grep_errmsg(r'(Copattern equations must be top-level\.)', [1])],
+     [grep_errmsg(r'(\[GHC-59822\]|Copattern equations must be top-level\.)', [1])],
      compile_fail, [''])
 test('GAcoDTsMissing',
-     [grep_errmsg(r'(Missing copattern for observation) .tl.', [1])],
+     [grep_errmsg(r'(\[GHC-67213\]|Missing copattern for observation .tl.)', [1])],
      compile_fail, [''])
 test('GAcoDTsMixed',
      [grep_errmsg(r'(A named codata constructor must have one plain field for each observation, with matching types in observation order\.)', [1])],
