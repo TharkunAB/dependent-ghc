@@ -872,6 +872,10 @@ data TcGblEnv
           -- See Note [Coinductive datatypes and future SizedTypes] in GHC.Tc.Gen.Totality.
 
         tcg_coinductive_checked :: !(TcRef NameSet),
+
+        -- Written result spans for generated codata observations.
+        -- See Note [Checking codata observation results] in GHC.Tc.Gen.Sig.
+        tcg_codata_result_spans :: !(NameEnv SrcSpan),
           -- ^ Local coinductive datatype declarations that have been checked.
 
         tcg_module_trusted :: !(Maybe SrcSpan),

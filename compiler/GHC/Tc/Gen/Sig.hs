@@ -203,8 +203,13 @@ tcTySig (L _ (XSig (IdSig id)))
 
 tcTySig (L loc (TypeSig _ mods names sig_ty))
   = setSrcSpanA loc $
-    do { sigs <- sequence [ tcUserTypeSig (locA loc) sig_ty (Just name)
-                          | L _ name <- names ]
+    do { obs_results <- tcg_codata_result_spans <$> getGblEnv
+       ; let check_sig (L _ name) = do
+               sig <- tcUserTypeSig (locA loc) sig_ty (Just name)
+               whenIsJust (lookupNameEnv obs_results name) $ \sp ->
+                 setSrcSpan sp (checkCodataObservationResult sig)
+               pure sig
+       ; sigs <- mapM check_sig names
          -- We don't do anything with modifiers, but we do need to make sure
          -- they type check.
        ; _ <- tcModifiersAndWarn mods
@@ -217,6 +222,28 @@ tcTySig (L loc (PatSynSig _ names sig_ty))
        ; return (map TcPatSynSig tpsigs) }
 
 tcTySig _ = return []
+
+{- Note [Checking codata observation results]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+A refined observation stores its result under an equality premise.
+The storage is lifted even when the result is unlifted. Check the original
+result in the typed observer signature. Remove the signature binders and
+one receiver arrow. Binders and arrows in the result are user-written and
+can make that result lifted. See Note [Index refinements in codata
+observations] in GHC.Rename.Codata.
+-}
+
+-- | Check the result of a marked codata observer at its written span.
+checkCodataObservationResult :: TcIdSig -> TcM ()
+checkCodataObservationResult (TcCompleteSig CSig { sig_bndr = observer })
+  | (_, _, body) <- splitInvisPiTys (idType observer)
+  , Just (_, result) <- splitVisibleFunTy_maybe body
+  = unless (isLiftedTypeKind (typeKind result)) $
+      failWithTc (TcRnInvalidGAcoDT
+        (text "A codata observation must return a lifted type." $$ nest 2 (ppr result)))
+checkCodataObservationResult _ =
+  failWithTc (TcRnInvalidGAcoDT
+    (text "A codata observation must have a complete signature with a receiver."))
 
 
 tcUserTypeSig :: SrcSpan -> LHsSigWcType GhcRn -> Maybe Name -> TcM TcIdSig

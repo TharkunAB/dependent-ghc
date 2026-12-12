@@ -50,23 +50,24 @@ observations and copatterns see Ostermann and Jabs, ESOP 2018,
 -}
 
 -- | Expand observations and copattern equations in one declaration group.
-expandCodata :: HsGroup GhcPs -> RnM (HsGroup GhcPs)
+expandCodata :: HsGroup GhcPs -> RnM (HsGroup GhcPs, [(RdrName, SrcSpan)])
 expandCodata group@HsGroup { hs_valds = ValBinds val_ann val_decls } = do
   enabled <- xoptM LangExt.GAcoDTs
-  if not enabled then pure group else do
+  if not enabled then pure (group, []) else do
     strict_data <- xoptM LangExt.StrictData
     (tycl_groups, codata_decls) <- fmap unzip $ mapM (expandGroup strict_data) (hs_tyclds group)
     let (observations_by_type, generated_binds) = unzip (concat codata_decls)
         observations = concat observations_by_type
     grouped <- groupNullaryCopatterns observations val_decls
     val_decls' <- mapM (expandProducer observations) grouped
-    pure group { hs_tyclds = tycl_groups
-               , hs_valds = ValBinds val_ann (concat generated_binds ++ val_decls') }
+    pure (group { hs_tyclds = tycl_groups
+                , hs_valds = ValBinds val_ann (concat generated_binds ++ val_decls') },
+          [(observationName obs, observationResultSpan obs) | obs <- observations])
   where
     expandGroup strict_data tycl_group = do
       (decls, infos) <- fmap unzip $ mapM (expandDecl strict_data) (group_tyclds tycl_group)
       pure (tycl_group { group_tyclds = decls }, concat infos)
-expandCodata group = pure group
+expandCodata group = pure (group, [])
 
 -- | An observer identifies the storage constructor and all observers of its type.
 data Observation = Observation
@@ -74,6 +75,7 @@ data Observation = Observation
   , observationOwner :: RdrName
   , observationStorage :: RdrName
   , observationMembers :: [RdrName]
+  , observationResultSpan :: SrcSpan
   }
 
 -- | Replace observer declarations by a lazy product and projections.
@@ -96,7 +98,7 @@ expandDecl strict_data (L loc decl@DataDecl
       parameters <- case traverse hsLTyVarName (hsQTvExplicit params) of
         Just parameters -> pure parameters
         Nothing -> invalidCodata (locA loc) (text "Codata requires named datatype parameters.")
-      fields <- mapM (observationField owner_name parameters) observations
+      (fields, result_spans) <- unzip <$> mapM (observationField owner_name parameters) observations
       (storage, doc, storage_fields) <-
         case [con | con <- constructors, isNothing (codataObservationSig (unLoc con))] of
           [] -> pure (L (getLoc owner) generated, Nothing, map hsPlainTypeField fields)
@@ -111,7 +113,9 @@ expandDecl strict_data (L loc decl@DataDecl
           decl' = L loc decl { tcdDataDefn = defn { dd_cons = DataTypeCons False [storage_con] } }
           mark = VbSig (L loc (CoinductiveSig (noAnn, NoSourceText) owner))
           projections = concat (zipWith (mkObservation (unLoc storage) (length names)) [0..] observations)
-      pure (decl', [([Observation name owner_name (unLoc storage) names | name <- names], mark : projections)])
+      let infos = [Observation name owner_name (unLoc storage) names sp
+                  | (name, sp) <- zip names result_spans]
+      pure (decl', [(infos, mark : projections)])
   where
     observation (L _ con@ConDeclGADT { con_names = names })
       | [name] <- toList names, Just sig <- codataObservationSig con = Just (name, sig)
@@ -184,7 +188,7 @@ either equality.
 
 -- | Construct storage for a uniform or a singly refined observation.
 observationField :: RdrName -> [RdrName] -> (LocatedN RdrName, LHsSigType GhcPs)
-                 -> RnM (LHsType GhcPs)
+                 -> RnM (LHsType GhcPs, SrcSpan)
 observationField owner params (name, sig)
   | HsSig { sig_bndrs = HsOuterImplicit {}, sig_body = body } <- unLoc sig
   , HsFunTy _ (HsModifiedFunArr _ [] (HsStandardArr _)) receiver result <- unLoc (stripParens body)
@@ -192,7 +196,7 @@ observationField owner params (name, sig)
   , owner == unLoc receiver_name, length params == length args =
       case [(parameter, arg) | (parameter, arg) <- zip params args
                              , typeVariable arg /= Just parameter] of
-        [] -> pure result
+        [] -> pure (result, getLocA result)
         [(index, arg)]
           | (HsTyVar _ IsPromoted _, index_args) <- typeApplication arg []
           , Just variables <- traverse typeVariable index_args
@@ -203,7 +207,8 @@ observationField owner params (name, sig)
                 invalidCodata (getLocA sig) $
                   text "A refined observation requires GADTs or TypeFamilies."
               let uniform = filter (/= index) params
-              refinedField index arg (filter (`notElem` uniform) variables) result
+              field <- refinedField index arg (filter (`notElem` uniform) variables) result
+              pure (field, getLocA result)
         _ -> invalidReceiver
   | otherwise = invalidReceiver
   where

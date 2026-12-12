@@ -462,6 +462,7 @@ initTcGblEnv hsc_env hsc_src keep_rn_syntax mod loc =
           , tcg_funext_proofs       = funext_var
           , tcg_coinductive         = coinductive_var
           , tcg_coinductive_checked = coinductive_chk_var
+          , tcg_codata_result_spans = emptyNameEnv
           , tcg_module_trusted      = Nothing
           , tcg_trusted             = trusted_var
           , tcg_trusted_tcs         = trusted_tcs_var
