@@ -251,7 +251,7 @@ For further changes to compiler-used native RTS paths, compile changed C and Rus
 
 ## Current checkpoint
 
-Matti resumed the port on 12 December 2026 and added Anneal verification to the roadmap. The `rust-rts` branch through `2aff2313d3` was pushed to `origin/rust-rts` as a strict fast-forward. The current local tip `af79a6b531` is nine commits ahead and unpushed. Focus the next work on native RTS paths used by GHC. The allocation-limit race remains open; its former `/tmp` reproducer is absent. The C bug ledger gives a rebuild outline.
+Matti resumed the port on 12 December 2026 and added Anneal verification to the roadmap. The compiler milestone build passed on source tip `af79a6b531`. Check the branch and remote tip before further publication. Focus the next work on native RTS paths used by GHC. The allocation-limit race remains open; its former `/tmp` reproducer is absent. The C bug ledger gives a rebuild outline.
 
 A read-only review raised one unconfirmed C issue: `osTryReserveHeapMemory` may retain an extra megablock when its reservation is already aligned. Reproduce the reservation and release sizes before adding it to the bug ledger or changing the port.
 
