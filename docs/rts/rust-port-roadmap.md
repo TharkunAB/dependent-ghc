@@ -20,12 +20,12 @@ After the RTS C API is covered, move GHC callers to Rust entries in small groups
 
 For RTS-only changes, compile changed C and Rust objects directly for the affected ways. Replace their static archive members or relink the shared RTS from existing objects. Check installed libraries and run Haskell programs through the public entry points. Reserve the next Hadrian build for final integration after C API coverage. Defer full `-O0` and `-O2` comparisons until the C files are covered and the RTS is pure Rust.
 
-At `0b6a4ba728`, 65 of the 181 current RTS C files have no Rust operation. This inventory uses the rebased upstream source list and the current Rust guards; four covered callers use shared headers instead of a guard in their C file. Directory counts include code for other targets and build options.
+At `02df83f0c8`, 64 of the 181 current RTS C files have no Rust operation. This inventory uses the rebased upstream source list and the current Rust guards; four covered callers use shared headers instead of a guard in their C file. Directory counts include code for other targets and build options.
 
 | Source area | Files without a Rust operation | Examples |
 | --- | ---: | --- |
 | RTS root | 15 | `Ticky.c` |
-| Storage and GC (`sm`) | 10 | `Evac.c`, `Scav.c` |
+| Storage and GC (`sm`) | 9 | `Evac.c`, `Scav.c` |
 | Linker | 13 | Mach-O and PE loaders |
 | POSIX | 0 | All 13 POSIX files have at least one Rust operation. |
 | Hooks | 3 | `FlagDefaults.c`, `LongGCSync.c`, `OnExit.c` |
@@ -34,9 +34,9 @@ At `0b6a4ba728`, 65 of the 181 current RTS C files have no Rust operation. This 
 | Primitive operations | 1 | `longlong.c`, used on 32-bit targets |
 | Wasm | 6 | OS memory, threads, and JavaScript FFI |
 | Windows | 13 | I/O managers, OS memory, threads, and signals |
-| **Total** | **65** | |
+| **Total** | **64** | |
 
-Complete the native x86-64 paths first. Then use target builds and running programs for the Windows, Wasm, 32-bit, and architecture-specific linker files. The 116 touched files also need their remaining C operations triaged before the RTS is pure Rust.
+Complete the native x86-64 paths first. Then use target builds and running programs for the Windows, Wasm, 32-bit, and architecture-specific linker files. The 117 touched files also need their remaining C operations triaged before the RTS is pure Rust.
 
 At `c3bc290292`, C resolves the owner of an interior compact closure before its liveness check. At `40e224cf7e`, the Rust liveness path does the same. At `015c081f4e`, C uses owner metadata for nonmoving weak keys and debug checks. The registered static and shared RTS libraries passed the live interior-key regression and the dead-key finalizer witness under copying and nonmoving GC. The direct shared libraries retained their dynamic symbol sets.
 
@@ -214,6 +214,8 @@ At `398198b62d`, the debug `disassemble` entry in `Disassembler.c` calls Rust fo
 At `c7a03a24a6`, Rust provides the 66-entry `closure_type_names` data symbol on native x86-64 Linux. C retains its table for other targets and C-only builds and still uses the symbol in `info_type_by_ip` and heap diagnostics. A direct C caller compared all 66 entries and the lookup result against the saved C output in four static RTS ways. The Rust object defines the same 528-byte symbol that the C object now references. Four static archives and four shared libraries retained their member lists, dynamic symbol sets, and load metadata. Ordinary Haskell programs passed in all four shared ways. C-only, ThreadSanitizer, and profiling syntax passed. The full Hadrian build, other targets, and performance remain unqualified. First-touch coverage rises to **113/181**; `Printer.c` remains partial.
 
 At `8ffe5498ac`, `info_type`, `info_type_by_ip`, and `info_hdr_type` use Rust for name selection and copying. C still extracts the type tag from each closure or info table. A direct C caller checked all three entries for every closure type against the saved C output in four static RTS ways. It also checked the byte after each copied terminator. GDB reached the Rust copy helper from `info_hdr_type` in a threaded debug program. Four archives retained their member lists. Four shared libraries retained their load metadata and gained no dynamic symbols; the two release ways dropped their unused libc `strcpy` import. Ordinary Haskell programs passed in all four shared ways. C-only, ThreadSanitizer, and profiling syntax passed. The full Hadrian build, other targets, and performance remain unqualified. First-touch coverage stays at **113/181**; `Printer.c` remains partial.
+
+At `02df83f0c8`, `sm/Compact.c` calls Rust to copy live closure words in increasing address order during native x86-64 major compaction. C retains pointer threading, block placement, and stack relocation. A direct caller matched the prior C loop in 55,641 small-buffer cases, including both overlap directions and zero length. A Haskell program retained 4,000 lists across three major collections and matched C's `(512000000,4000)` result in vanilla, threaded, threaded shared, and debug RTS ways with `-c -G2 -A128k`. GDB reached the C `compact` entry before the change, then reached Rust from that pass in debug static and threaded shared programs. The trace also found a nonoverlapping destination after its source, so the shared Note no longer repeats the old C comment's unconditional ordering claim. Four archives retained their C and Cmm `Compact` members in order. Four shared libraries retained their dynamic symbols and load metadata. C-only, ThreadSanitizer, and profiling fallback syntax passed. The full Hadrian build, other targets, and performance remain unqualified. First-touch coverage rises to **117/181**; `Compact.c` remains partial.
 
 At `0b6a4ba728`, `MMap.c` delegates native Linux x86-64 page-protection selection to Rust. C passes the `MemoryAccess` value and its `PROT_READ`, `PROT_WRITE`, and `PROT_EXEC` constants. It retains the mapping and protection system calls, zero-length return, invalid-mode diagnostic, and other-target fallbacks. A public C caller checked all six modes through both `mmapForLinker` and `mprotectForLinker`; the 12 normalized `/proc/self/maps` permissions matched C exactly. Zero length returned before an invalid mode, and a nonzero invalid mode aborted with status 134 and the same diagnostic after normalizing the executable name. Public `loadObj` matched the saved `1 1` result through the installed threaded shared RTS. GDB reached Rust from both static public entries and from shared `loadObj`. Four archives and four shared libraries retained their member lists, dynamic symbol sets, and load metadata. C-only, ThreadSanitizer, and profiling fallback syntax passed. The full Hadrian build, other targets, and performance remain unqualified. First-touch coverage rises to **116/181**; `MMap.c` remains partial.
 
