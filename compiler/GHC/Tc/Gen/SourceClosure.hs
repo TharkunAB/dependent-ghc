@@ -1045,10 +1045,14 @@ and callback recovery. An opaque callee does not qualify. Only the outer
 call can use a nullary table. A bare operand must be a row variable.
 
 An indexed owner can have no ordinary arrows when its later retained
-operand kind uses an earlier retained operand. For this telescope the
-builder checks only a direct forwarding body. It does not unwrap workers
-or split cases. An empty axiom is an SCC placeholder, so the direct row
-requires a callee axiom with an equation.
+operand kind uses an earlier retained operand. A sole retained operand
+can instead occur in a parameter of the data result. In either case the
+row checks the nominal kind of the application. The roles of the result
+parameters affect representational coercions.
+
+For these telescopes the builder checks only a forwarding body. It does
+not unwrap workers or split cases. An empty axiom is an SCC placeholder,
+so the forwarding row requires a callee axiom with an equation.
 
 Other rows do not put the left-side type in a later parameter kind. A
 visible foreach binder that no later type uses becomes an ordinary
@@ -1592,8 +1596,14 @@ indexedSigHeader owner = do
         -- See Note [Visible foreach owners of indexed tables].
         let (_, visible) = span (\case { Left (flag, _) -> isInvisiblePiFlag flag; _ -> False }) pis
         retained <- traverse (\case { Left (Required, tv) -> Just tv; _ -> Nothing }) visible
-        let retained_set = mkVarSet retained
-        guard (any (intersectsVarSet retained_set . tyCoVarsOfType . varType) retained)
+        case retained of
+          [tv] -> do
+            (tc, args) <- splitTyConApp_maybe sig_out_ty
+            guard (isRuntimeAlgTyCon tc && length args == tyConArity tc &&
+                   tv `elemVarSet` tyCoVarsOfTypes args)
+          _ -> do
+            let retained_set = mkVarSet retained
+            guard (any (intersectsVarSet retained_set . tyCoVarsOfType . varType) retained)
       val_sig_doms -> do
         guard (all (isLiftedTypeKind . typeKind) val_sig_doms &&
                (hasIndexedShape pis sig_out_ty ||
@@ -2530,7 +2540,8 @@ compileIndexedCore allow_ordinary bindings resolveTable mb_case_names mb_expecte
               checked_forward = do
                 guard (is_prenex && null proofs && not (null foreach_params) &&
                        all (\case { (_, IndexedVariable _) -> True; _ -> False }) row_pats &&
-                       any (intersectsVarSet (mkVarSet foreach_params) . tyCoVarsOfType . varType) val_params)
+                       ((retained_only && length foreach_params == 1) ||
+                        any (intersectsVarSet (mkVarSet foreach_params) . tyCoVarsOfType . varType) val_params))
                 Left leaf <- pure leaf_or_rc
                 let (head_expr, args) = Core.collectArgs (stripNoise leaf)
                 Core.Var callee <- pure head_expr
