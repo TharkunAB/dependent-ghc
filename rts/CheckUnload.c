@@ -134,10 +134,21 @@ GHC_STATIC_ASSERT(sizeof(OCSectionIndex) == 24 &&
                   offsetof(OCSectionIndex, end) == 8 &&
                   offsetof(OCSectionIndex, oc) == 16,
                   "Rust object section index layout");
+GHC_STATIC_ASSERT(sizeof(Section) == 56 &&
+                  offsetof(Section, start) == 0 &&
+                  offsetof(Section, size) == 8 &&
+                  offsetof(Section, kind) == 16 &&
+                  sizeof(SectionKind) == sizeof(int),
+                  "Rust object section layout");
 RTS_PRIVATE int ghc_rust_find_section_idx(const OCSectionIndex *indices,
                                            int n_sections, uintptr_t addr);
 RTS_PRIVATE int ghc_rust_compact_section_indices(OCSectionIndex *indices,
                                                   int n_sections);
+RTS_PRIVATE int ghc_rust_append_native_section_indices(
+    OCSectionIndex *output, const NativeCodeRange *ranges, ObjectCode *oc);
+RTS_PRIVATE int ghc_rust_append_object_section_indices(
+    OCSectionIndex *output, const Section *sections, int n_sections,
+    int other_kind, ObjectCode *oc);
 #endif
 
 // List of currently live objects. Moved to `old_objects` before unload check.
@@ -260,6 +271,12 @@ static void reserveOCSectionIndices(OCSectionIndices *s_indices, int len)
     stgFree(old_indices);
 }
 
+/* Note [Section index insertion]
+ * ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+ * C reserves one slot per native range or object section before Rust writes.
+ * Rust returns the number of entries written. Object sections of kind OTHER
+ * use no slot. C updates n_sections after the call.
+ */
 // Insert object section indices of a single ObjectCode. Invalidates 'sorted'
 // state.
 void insertOCSectionIndices(ObjectCode *oc)
@@ -279,6 +296,11 @@ void insertOCSectionIndices(ObjectCode *oc)
 
         // Now insert the new ranges...
         int s_i = global_s_indices->n_sections;
+#if defined(USE_RUST_RTS) && !defined(TSAN_ENABLED) && \
+    defined(linux_HOST_OS) && defined(x86_64_HOST_ARCH)
+        s_i += ghc_rust_append_native_section_indices(
+            &global_s_indices->indices[s_i], oc->nc_ranges, oc);
+#else
         for (NativeCodeRange *ncr = oc->nc_ranges; ncr != NULL; ncr = ncr->next) {
             OCSectionIndex *ent = &global_s_indices->indices[s_i];
             ent->start = (W_)ncr->start;
@@ -286,11 +308,18 @@ void insertOCSectionIndices(ObjectCode *oc)
             ent->oc = oc;
             s_i++;
         }
+#endif
 
         global_s_indices->n_sections = s_i;
     } else {
         reserveOCSectionIndices(global_s_indices, oc->n_sections);
         int s_i = global_s_indices->n_sections;
+#if defined(USE_RUST_RTS) && !defined(TSAN_ENABLED) && \
+    defined(linux_HOST_OS) && defined(x86_64_HOST_ARCH)
+        s_i += ghc_rust_append_object_section_indices(
+            &global_s_indices->indices[s_i], oc->sections,
+            oc->n_sections, SECTIONKIND_OTHER, oc);
+#else
         for (int i = 0; i < oc->n_sections; i++) {
             if (oc->sections[i].kind != SECTIONKIND_OTHER) {
                 OCSectionIndex *ent = &global_s_indices->indices[s_i];
@@ -300,6 +329,7 @@ void insertOCSectionIndices(ObjectCode *oc)
                 s_i++;
             }
         }
+#endif
 
         global_s_indices->n_sections = s_i;
     }

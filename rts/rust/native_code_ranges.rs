@@ -2,10 +2,10 @@ use core::ffi::{c_char, c_void};
 use core::mem::{offset_of, size_of};
 
 #[repr(C)]
-struct NativeCodeRange {
-    start: *mut c_void,
-    end: *mut c_void,
-    next: *mut NativeCodeRange,
+pub(super) struct NativeCodeRange {
+    pub(super) start: *mut c_void,
+    pub(super) end: *mut c_void,
+    pub(super) next: *mut NativeCodeRange,
 }
 
 const _: () = {
