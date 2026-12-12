@@ -247,8 +247,8 @@ mkTyData loc' is_type_data new_or_data cType (L _ (mcxt, tycl_hdr))
        ; tyvars <- checkTyVars (ppr new_or_data) equalsDots tc tparams
        ; let observations = filter (isObservation . unLoc) data_cons
        ; unless (null observations) $ do
-           when (length observations /= length data_cons) $
-             invalidObservationBlock loc' "A codata declaration cannot mix constructors and observations."
+           when (length data_cons - length observations > 1) $
+             invalidObservationBlock loc' "A codata declaration can have only one explicitly named constructor."
            when (new_or_data == NewType || is_type_data || isJust cType || isJust mcxt || not (null maybe_deriv)) $
              invalidObservationBlock loc' "Codata requires a data declaration without a context, CTYPE, or deriving clauses."
        ; let anns = annsIn {andd_openp = ops, andd_closep = cps}
