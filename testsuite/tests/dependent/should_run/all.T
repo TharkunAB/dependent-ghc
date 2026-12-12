@@ -197,7 +197,8 @@ test('NativeRetainedDollar',
      [only_ways(['normal']),
       extra_files(['NativeRetainedDollar.sh', 'NativeRetainedDollar.hs',
                    'NativeRetainedDollarLib.hs', 'NativeRetainedDollarWrong.hs',
-                   'NativeRetainedDollarRaw.hs'])],
+                   'NativeRetainedDollarRaw.hs', 'NativeRetainedDollarRawWrong.hs',
+                   'NativeRetainedDollarRawLinear.hs'])],
      run_command, ['bash NativeRetainedDollar.sh "{compiler}" "{libdir}"'])
 test('NativeLiftedCallback', extra_files(['NativeLiftedCallbackProvider.hs', 'curried-callback/FamilyCallback.hs', 'NativeLiftedCallbackExtra.hs', 'RuntimeOrdering.hs', 'CompareAt.hs', 'CompareOptional.hs']), multimod_compile_and_run, ['NativeLiftedCallback', ''])
 test('NativeNamedCallback', extra_files(['PreludeMapLengthSize.hs', 'PreludeZipMapRuntime.hs', 'PreludeZipRuntime.hs', 'NativeNamedCallbackOtherSizes.hs', 'NativeNamedCallbackMeasuredZip.hs']), multimod_compile_and_run, ['NativeNamedCallback', ''])
