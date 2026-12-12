@@ -101,7 +101,7 @@ import GHC.Core.Coercion ( CoercionR, MCoercion(MRefl, MCo), mkCoVarCo, mkCoCast
                          , mkTransCo, mkNomReflCo, mkRepReflCo, mkDepFunCo, mkDepFunCoWithVis )
 import GHC.Core.TyCo.FVs ( tyCoVarsOfCoList )
 import GHC.Core.DataCon ( DataCon, dataConCannotMatch, dataConFieldLabels, dataConInStrictRetainedRecord
-                        , dataConFullSig, dataConName, dataConSourceArity, dataConTyCon, dataConUnivTyVars, dataConWorkId
+                        , dataConFullSig, dataConName, dataConOrigArgTys, dataConSourceArity, dataConTyCon, dataConUnivTyVars, dataConWorkId
                         , dataConRepArgBinders, dataConWrapId_maybe, isNativeOpaquePlainCon
                         , isNativeIndexedRetainedCon, isVanillaDataCon )
 import GHC.Types.FieldLabel ( flSelector )
@@ -3947,8 +3947,10 @@ These generated force cases preserve the original argument and its index
 by using a wildcard. This is safe for source arguments known to have
 multiplicity Many. A linear argument needs a new binding for subsequent
 uses. Reject a bang on a linear retained argument when the shortcut would
-discard it. Fields introduced by column specialization still use the
-existing lowerings. See Note [Forcing a linear runtime index] in
+discard it. Field columns inherit unrestricted matching from known
+unrestricted scrutinees. Restrict this to lifted fields of ordinary data
+constructors. Keep a complete enum match together when every earlier row
+already forces its only discriminator. See Note [Forcing a linear runtime index] in
 GHC.HsToCore.Utils.
 -}
 
@@ -4076,8 +4078,8 @@ deferClauseBang ann args columns rows = runMaybeT $ do
   [(con_col, (True, True, index), con_pats)] <-
     pure [column | column@(_, _, pats) <- indexed_cols, any (not . isRetainedVarPat) pats]
   guard (con_col > bang_col && isManyTy (idMult flag))
-  guard (all (is_plain_var . strip_bang) bang_pats)
-  guard (all (\(col, _, pats) -> col == bang_col || col == con_col || all is_plain_var pats) indexed_cols)
+  guard (all (isPlainClauseVariable . strip_bang) bang_pats)
+  guard (all (\(col, _, pats) -> col == bang_col || col == con_col || all isPlainClauseVariable pats) indexed_cols)
   let prefix_len = length (takeWhile (not . hasClausePatBang) bang_pats)
   guard (prefix_len > 0)
   Just (tc, ty_args) <- pure (splitTyConApp_maybe (coreFullView (idType index)))
@@ -4100,27 +4102,16 @@ deferClauseBang ann args columns rows = runMaybeT $ do
         in (pats', forceDepClauseArg ann (idName flag) rhs)
   pure (prefix ++ map force_row suffix)
   where
-    is_plain_var pat = case unLoc (stripParPat pat) of
-      VarPat{}  -> True
-      WildPat{} -> True
-      _         -> False
-
     strip_bang pat
       | L _ (BangPat _ inner) <- stripParPat pat = inner
       | otherwise = pat
 
-    constructor_pat pat = do
-      ConPat { pat_con = name, pat_args = PrefixCon _ fields } <- pure (unLoc (stripParPat pat))
-      RealDataCon con <- liftMaybeT (tcLookupConLike (unLoc name))
-      guard (fields `lengthIs` dataConSourceArity con)
-      pure (con, fields)
-
     constructor_row pat = do
-      (con, fields) <- constructor_pat pat
+      (con, fields) <- clauseConstructorPat pat
       field <- case fields of
         [] -> pure Nothing
         [p] -> do
-          (field_con, []) <- constructor_pat p
+          (field_con, []) <- clauseConstructorPat p
           guard (isEnumerationTyCon (dataConTyCon field_con))
           pure (Just field_con)
         _ -> mzero
@@ -4128,12 +4119,40 @@ deferClauseBang ann args columns rows = runMaybeT $ do
 
     covers_fields rows = case NE.head rows of
       (_, Nothing) -> all (isNothing . snd) rows
-      (_, Just field) ->
-        let tc = dataConTyCon field
-            fields = mapMaybe snd (NE.toList rows)
-        in any fst rows && all (isJust . snd) rows
-           && all ((== tc) . dataConTyCon) fields
-           && all (`elem` fields) (runtimeTyConDataCons tc)
+      (_, Just _) ->
+        any fst rows && all (isJust . snd) rows && completeClauseEnum (mapMaybe snd (NE.toList rows))
+
+-- | Whether a clause pattern is a plain variable or a wildcard.
+isPlainClauseVariable :: LPat GhcRn -> Bool
+isPlainClauseVariable pat = case unLoc (stripParPat pat) of
+  VarPat{}  -> True
+  WildPat{} -> True
+  _         -> False
+
+-- | A resolved positional data constructor and its source fields.
+clauseConstructorPat :: LPat GhcRn -> MaybeT TcM (DataCon, [LPat GhcRn])
+clauseConstructorPat pat = do
+  ConPat { pat_con = name, pat_args = PrefixCon _ fields } <- pure (unLoc (stripParPat pat))
+  RealDataCon con <- liftMaybeT (tcLookupConLike (unLoc name))
+  guard (fields `lengthIs` dataConSourceArity con)
+  pure (con, fields)
+
+-- | Whether the constructor patterns cover a single enumeration.
+completeClauseEnum :: [DataCon] -> Bool
+completeClauseEnum [] = False
+completeClauseEnum cons@(first : _) =
+  isEnumerationTyCon tc && all ((== tc) . dataConTyCon) cons
+    && all (`elem` cons) (runtimeTyConDataCons tc)
+  where
+    tc = dataConTyCon first
+
+-- | Lifted fields available for unrestricted matching.
+clauseForceableFields :: Bool -> DataCon -> [(Name, Bool)] -> [Name]
+clauseForceableFields unrestricted con fields
+  | unrestricted, null (dataConRepArgBinders con), not (isNewTyCon (dataConTyCon con))
+  = [name | ((name, _), field) <- zip fields (dataConOrigArgTys con)
+          , isLiftedTypeKind (typeKind (scaledThing field))]
+  | otherwise = []
 
 -- | Build a clause tree with the supplied fallback expression.
 type DepClauseBuilder = LHsExpr GhcRn -> TcM (LHsExpr GhcRn)
@@ -4162,18 +4181,22 @@ compileDepClauseCols mg_ann mk_join forceable_args linear_args ((v, can_alias) :
       case span (not . has_force v . head . fst . fst) cur_rows of
         (_, []) -> recur cur_rows has_outer_fb
         (prefix, banged) -> do
-          (suffix, suffix_uses) <- recur banged has_outer_fb
-          let force_suffix leaf = forceDepClauseArg mg_ann v <$> suffix leaf
-          case prefix of
-            [] -> pure (force_suffix, suffix_uses)
-            _  -> do
-              (prior, prior_uses) <- recur prefix True
-              case prior_uses of
-                0 -> pure (prior, 0)
-                1 -> pure (\leaf -> force_suffix leaf >>= prior, suffix_uses)
-                _ -> do
-                  share <- maybe mzero pure mk_join
-                  pure (\leaf -> do { fb <- force_suffix leaf; share fb prior }, suffix_uses)
+          defer <- if null prefix then pure False else liftMaybeT (isJust <$> runMaybeT complete_enum_tail)
+          if defer
+            then recur (prefix ++ map force_rhs banged) has_outer_fb
+            else do
+              (suffix, suffix_uses) <- recur banged has_outer_fb
+              let force_suffix leaf = forceDepClauseArg mg_ann v <$> suffix leaf
+              case prefix of
+                [] -> pure (force_suffix, suffix_uses)
+                _  -> do
+                  (prior, prior_uses) <- recur prefix True
+                  case prior_uses of
+                    0 -> pure (prior, 0)
+                    1 -> pure (\leaf -> force_suffix leaf >>= prior, suffix_uses)
+                    _ -> do
+                      share <- maybe mzero pure mk_join
+                      pure (\leaf -> do { fb <- force_suffix leaf; share fb prior }, suffix_uses)
   | null vs
   = do { let prep_last ((p : _, rhs), rh) =
                let as_prs = [(old, v) | old <- collectPatAsNames p, old /= v]
@@ -4227,6 +4250,15 @@ compileDepClauseCols mg_ann mk_join forceable_args linear_args ((v, can_alias) :
       when (name `elemNameSet` linear_args && hasClausePatBang pat) $
         liftMaybeT $ setSrcSpanA (getLoc pat) $
           failWithTc (TcRnRetainedQuantificationError RetainedLinearClauseBang)
+
+    -- The prior rows already test the only remaining discriminator.
+    complete_enum_tail = do
+      [column] <- pure [ps | ps <- transpose [rest | (((_ : rest), _), _) <- cur_rows]
+                           , not (all isPlainClauseVariable ps)]
+      fields <- traverse clauseConstructorPat column
+      guard (all (null . snd) fields && completeClauseEnum (map fst fields))
+
+    force_rhs ((pats, rhs), rh) = ((pats, forceDepClauseArg mg_ann v rhs), rh)
 
     recur rows has_fb = compileDepClauseCols mg_ann mk_join forceable_args linear_args vs (map alias_row rows) has_fb
 
@@ -4332,14 +4364,16 @@ compileDepClauseCols mg_ann mk_join forceable_args linear_args ((v, can_alias) :
       | Just _ <- (cast thing :: Maybe Type)    = []
       | otherwise = concat (gmapQ collect_local_binders thing)
 
-    build_group child_fb (_, (cname1, subs1, rest1, rhs1, rh1) :| more)
+    build_group child_fb (dc, (cname1, subs1, rest1, rhs1, rh1) :| more)
       | null more && all isRetainedVarPat subs1 && null (concatMap collectPatAsNames subs1)
       = do { (plug_b, uses_b) <- compileDepClauseCols mg_ann mk_join forceable_args linear_args vs [((rest1, rhs1), rh1)] child_fb
            ; pure (fmap (con_alt cname (L (con_pat_loc cname) (ConPat noExtField cname (PrefixCon noExtField (map strip_outer_as subs1))))) . plug_b, uses_b) }
       | otherwise
       = do { sub_specs <- liftMaybeT $ zipWithM chooseSubColName [1 .. length subs1] (transpose (subs1 : [s | (_, s, _, _, _) <- more]))
            ; let all_r = ((subs1 ++ rest1, rhs1), rh1) : [((s ++ r, e), rh) | (_, s, r, e, rh) <- more]
-           ; (plug_b, uses_b) <- compileDepClauseCols mg_ann mk_join forceable_args linear_args (sub_specs ++ vs) all_r child_fb
+           ; let forceable = extendNameSetList forceable_args
+                               (clauseForceableFields (v `elemNameSet` forceable_args) dc sub_specs)
+           ; (plug_b, uses_b) <- compileDepClauseCols mg_ann mk_join forceable linear_args (sub_specs ++ vs) all_r child_fb
            ; let cpat = L (con_pat_loc cname) (ConPat noExtField cname (PrefixCon noExtField (map (nlVarPat . fst) sub_specs)))
            ; pure (fmap (con_alt cname cpat) . plug_b, uses_b) }
       where
@@ -4452,7 +4486,8 @@ desugarDepCaseAlts scrut_id raw_alts = do
       | otherwise = do
           let raw_rows = (first_subs, first_rhs) : [(subs, r) | (_, _, subs, r) <- rest_rows]
           sub_specs <- liftMaybeT $ zipWithM chooseSubColName [1 .. dataConSourceArity dc] (transpose (map fst raw_rows))
-          (plug_b, uses_b) <- compileDepClauseCols noAnn (Just mk_untyped_join) emptyNameSet emptyNameSet sub_specs [(r, False) | r <- raw_rows] has_fb
+          let forceable = mkNameSet (clauseForceableFields (isManyTy (idMult scrut_id)) dc sub_specs)
+          (plug_b, uses_b) <- compileDepClauseCols noAnn (Just mk_untyped_join) forceable emptyNameSet sub_specs [(r, False) | r <- raw_rows] has_fb
           let con_pat = L mloc (ConPat noExtField cname (PrefixCon noExtField (map (nlVarPat . fst) sub_specs)))
           pure (fmap (L mloc . unLoc . mkSimpleMatch CaseAlt (noLocA [con_pat])) . plug_b, uses_b)
 
