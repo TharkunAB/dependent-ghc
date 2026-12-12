@@ -1,22 +1,42 @@
 {-# LANGUAGE TypeFamilies #-}
 
-module GHC.Rename.Codata (expandCodata) where
+module GHC.Rename.Codata (expandCodata, recordCodataLayouts) where
 
 import GHC.Prelude
 
 import GHC.Builtin.WiredIn.Types (eqTyCon_RDR)
+import GHC.Core.DataCon (dataConName)
+import GHC.Core.Type (dropForAlls, splitFunTy_maybe, splitTyConApp_maybe)
+import GHC.Core.TyCon (tyConDataCons, tyConName, tyConNamedCodataObservations)
+import GHC.Data.Bag (filterBag)
 import GHC.Data.FastString (fsLit)
 import GHC.Hs
 import qualified GHC.LanguageExtensions as LangExt
+import GHC.Rename.Env (DeprecationWarnings(AllDeprecationWarnings), addUsedGRE, lookupTermOccRn)
+import {-# SOURCE #-} GHC.Rename.Splice (checkThLocalNameNoLift)
 import GHC.Tc.Errors.Types (TcRnMessage(..))
-import GHC.Tc.Utils.Env (isBrackLevel)
-import GHC.Tc.Utils.Monad (RnM, failAt, getThLevel, newNameAt, xoptM)
+import GHC.Tc.Types.TH (thLevelIndex, thLevelIndexFromImportLevel)
+import GHC.Tc.Utils.Env (isBrackLevel, tcLookupGlobal)
+import GHC.Tc.Utils.Monad
+  ( RnM, TcGblEnv(..), CoinductiveOrigin(..), failAt, getGlobalRdrEnv, getThLevel
+  , newNameAt, setSrcSpanA, updTcRef, xoptM )
 import GHC.Types.Basic (Origin(FromSource))
-import GHC.Types.Name.Occurrence (dataName, isTvOcc, mkOccName, occNameString, tvName, varName)
-import GHC.Types.Name.Reader (RdrName, isUnqual, mkUnqual, nameRdrName, rdrNameOcc)
+import GHC.Types.Id (idType)
+import GHC.Types.Name (nameModule_maybe, nameOccName)
+import GHC.Types.Name.Env (alterNameEnv)
+import GHC.Types.Name.Occurrence (OccName, dataName, isTvOcc, mkOccName, occNameString, tvName, varName)
+import GHC.Types.Name.Reader
+  ( GlobalRdrElt, GlobalRdrEltX(gre_imp), ImpDeclSpec(is_isboot)
+  , ImportSpec(is_decl), RdrName, WithUserRdr(..), greName, greQualModName, importSpecLevel
+  , isImportedGRE, isUnqual
+  , lookupGRE_Name, mkRdrQual, mkRdrUnqual, mkUnqual, nameRdrName
+  , rdrNameExactName_maybe, rdrNameOcc )
 import GHC.Types.SourceText (SourceText(..))
 import GHC.Types.SrcLoc
+import GHC.Types.TyThing (TyThing(AnId))
 import GHC.Types.Var (Specificity(SpecifiedSpec))
+import GHC.Unit.Module (IsBootInterface(NotBoot))
+import GHC.Utils.Lexeme (okConOcc)
 import GHC.Utils.Outputable
 
 import Control.Monad (unless, when)
@@ -25,7 +45,7 @@ import Data.Either (partitionEithers)
 import Data.Foldable (toList)
 import Data.List (nub, partition)
 import Data.List.NonEmpty (NonEmpty((:|)))
-import Data.Maybe (isNothing, mapMaybe)
+import Data.Maybe (catMaybes, isJust, isNothing, mapMaybe)
 
 {- Note [Lowering codata observations]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -52,24 +72,43 @@ observations and copatterns see Ostermann and Jabs, ESOP 2018,
 -}
 
 -- | Expand observations and copattern equations in one declaration group.
-expandCodata :: HsGroup GhcPs -> RnM (HsGroup GhcPs, [(RdrName, SrcSpan)])
+expandCodata :: HsGroup GhcPs
+             -> RnM (HsGroup GhcPs, [(RdrName, [OccName])], [(RdrName, SrcSpan)])
 expandCodata group@HsGroup { hs_valds = ValBinds val_ann val_decls } = do
   enabled <- xoptM LangExt.GAcoDTs
-  if not enabled then pure (group, []) else do
+  if not enabled then pure (group, [], []) else do
     strict_data <- xoptM LangExt.StrictData
     (tycl_groups, codata_decls) <- fmap unzip $ mapM (expandGroup strict_data) (hs_tyclds group)
-    let (observations_by_type, generated_binds) = unzip (concat codata_decls)
+    let (observations_by_type, generated_binds, layouts) = unzip3 (concat codata_decls)
         observations = concat observations_by_type
     grouped <- groupNullaryCopatterns observations val_decls
-    val_decls' <- mapM (expandProducer observations) grouped
+    let local_values =
+          [name | VbBind (L _ bind) <- grouped, name <- collectHsBindBinders CollNoDictBinders bind]
+        obs_results = [(observationName obs, observationResultSpan obs) | obs <- observations]
+    val_decls' <- mapM (expandProducer observations local_values) grouped
     pure (group { hs_tyclds = tycl_groups
                 , hs_valds = ValBinds val_ann (concat generated_binds ++ val_decls') },
-          [(observationName obs, observationResultSpan obs) | obs <- observations])
+          catMaybes layouts, obs_results)
   where
     expandGroup strict_data tycl_group = do
       (decls, infos) <- fmap unzip $ mapM (expandDecl strict_data) (group_tyclds tycl_group)
       pure (tycl_group { group_tyclds = decls }, concat infos)
-expandCodata group = pure (group, [])
+expandCodata group = pure (group, [], [])
+
+-- | Give the already allocated datatype names their parsed observation order.
+recordCodataLayouts :: TcGblEnv -> HsGroup GhcRn -> [(RdrName, [OccName])] -> RnM ()
+recordCodataLayouts _ _ [] = pure ()
+recordCodataLayouts env group layouts =
+  updTcRef (tcg_coinductive env) $ \known -> foldl' attach known
+    [ (owner, fields)
+    | decl <- tyClGroupTyClDecls (hs_tyclds group)
+    , let owner = tcdName (unLoc decl)
+    , Just fields <- [lookup (mkRdrUnqual (nameOccName owner)) layouts] ]
+  where
+    attach known (owner, fields) = alterNameEnv (fmap set_layout) known owner
+      where
+        set_layout (name, loc, CodataDeclaration{}) = (name, loc, CodataDeclaration fields)
+        set_layout info = info
 
 -- | An observer identifies the storage constructor and all observers of its type.
 data Observation = Observation
@@ -82,7 +121,7 @@ data Observation = Observation
 
 -- | Replace observer declarations by a lazy product and projections.
 expandDecl :: Bool -> LTyClDecl GhcPs
-           -> RnM (LTyClDecl GhcPs, [([Observation], [ValBind GhcPs GhcPs])])
+           -> RnM (LTyClDecl GhcPs, [([Observation], [ValBind GhcPs GhcPs], Maybe (RdrName, [OccName]))])
 expandDecl strict_data (L loc decl@DataDecl
   { tcdLName = owner, tcdTyVars = params
   , tcdDataDefn = defn@HsDataDefn { dd_cons = DataTypeCons False constructors } })
@@ -104,10 +143,12 @@ expandDecl strict_data (L loc decl@DataDecl
         Just parameters -> pure parameters
         Nothing -> invalidCodata (locA loc) (text "Codata requires named datatype parameters.")
       (fields, result_spans) <- unzip <$> mapM (observationField owner_name parameters) observations
-      (storage, doc, storage_fields) <-
+      (storage, doc, storage_fields, layout) <-
         case [con | con <- constructors, isNothing (codataObservationSig (unLoc con))] of
-          [] -> pure (L (getLoc owner) generated, Nothing, map hsPlainTypeField fields)
-          [con] -> checkNamedStorage owner parameters fields con
+          [] -> pure (L (getLoc owner) generated, Nothing, map hsPlainTypeField fields, Nothing)
+          [con] -> do
+            (storage, doc, storage_fields) <- checkNamedStorage owner parameters fields con
+            pure (storage, doc, storage_fields, Just (owner_name, map rdrNameOcc names))
           _ -> invalidCodata (locA loc) $
             text "A codata declaration can have only one explicitly named constructor."
       let storage_con = L (noAnnSrcSpan (locA loc)) ConDeclH98
@@ -120,7 +161,7 @@ expandDecl strict_data (L loc decl@DataDecl
           projections = concat (zipWith (mkObservation (unLoc storage) (length names)) [0..] observations)
       let infos = [Observation name owner_name (unLoc storage) names sp
                   | (name, sp) <- zip names result_spans]
-      pure (decl', [(infos, mark : projections)])
+      pure (decl', [(infos, mark : projections, layout)])
   where
     observation (L _ con@ConDeclGADT { con_names = names })
       | [name] <- toList names, Just sig <- codataObservationSig con = Just (name, sig)
@@ -364,34 +405,144 @@ groupNullaryCopatterns observations decls = do
               binding = VbBind (L (getLoc clause) (mkFunBind FromSource producer (clause : map snd same)))
           (binding :) <$> collectProducers occupied rest
 
+{- Note [Imported copatterns]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+An imported observation is an ordinary identifier whose first argument is
+the codata type. Resolve the written head through the reader environment.
+The type's interface lists the observation occurrences in storage order.
+The original module and unit of the identifier must also match the owning
+type. Re-exports preserve that identity. Wrappers and lookalike names do not.
+
+A producer requires every observation. An imported producer also requires
+the exact named storage constructor in scope. Importing the type and all
+observations without the constructor still permits clients to observe values.
+Only explicitly named storage has a layout in the interface.
+
+The interface stores occurrences instead of references to the observation
+declarations. The latter would make the datatype fingerprint depend on the
+observations, whose types depend on the datatype. The ordered layout is part
+of the parent declaration fingerprint, which covers constructor uses.
+Record the observation imports through normal lookup and record use of the
+constructor when it allows construction. Remove the observation heads only
+after these checks. The generated constructor occurrence uses the exact Name.
+Check the stage of the written observation and the constructor before inserting
+that occurrence. Exact names do not go through the ordinary stage check.
+
+Expansion takes place before the new value binders enter the reader
+environment. Reject an unqualified imported head when this group binds the
+same value name. Qualified heads use the reader environment directly.
+
+A SOURCE import declares only the boot interface. The loader can return the
+real interface if another import has already loaded it. Require non-SOURCE
+import provenance even then, so that loading order cannot grant construction.
+
+One exact name can have imports at multiple levels. Check the stage and record
+the use on the same import candidates. For the written observer, first look
+up its actual spelling without recording a use. For the generated constructor,
+find only its exact name. Prefer imports at the use level if available. If no
+import is at that level, keep the non-SOURCE candidates for the normal stage
+check, which handles implicit stage persistence and reports stage errors.
+-}
+
+-- | Restrict construction to the imports that can supply an observation layout.
+ordinaryCopatternImport :: LocatedN RdrName -> GlobalRdrElt -> RnM GlobalRdrElt
+ordinaryCopatternImport loc gre
+  | isImportedGRE ordinary = do
+      current <- thLevelIndex <$> getThLevel
+      let here = ordinary { gre_imp = filterBag (at_level current) (gre_imp ordinary) }
+      pure (if isImportedGRE here then here else ordinary)
+  | otherwise = invalidCodata (getLocA loc) $
+      text "A SOURCE import cannot authorize an imported copattern:" <+> quotes (ppr loc)
+  where
+    ordinary = gre { gre_imp = filterBag ((== NotBoot) . is_isboot . is_decl) (gre_imp gre) }
+    at_level current spec = thLevelIndexFromImportLevel (importSpecLevel spec) == current
+
+-- | Resolve a written copattern head to its declared field and storage.
+resolveObservation :: [Observation] -> [RdrName] -> LocatedN RdrName -> RnM Observation
+resolveObservation observations local_values written@(L _ rdr) =
+  case [ob | ob <- observations, observationName ob == rdr] of
+    [ob] -> pure ob
+    [] -> setSrcSpanA (getLoc written) $ do
+      found <- lookupTermOccRn (const (pure ())) rdr
+      case found of
+        Just gre | isImportedGRE gre -> do
+          ordinary <- ordinaryCopatternImport written gre
+          checkThLocalNameNoLift (WithUserRdr rdr ordinary <$ written)
+          let name = greName ordinary
+          thing <- tcLookupGlobal name
+          case thing of
+            AnId identifier
+              | Just (_, _, _, receiver, _) <- splitFunTy_maybe (dropForAlls (idType identifier))
+              , Just (owner, _) <- splitTyConApp_maybe receiver
+              , let owner_name = tyConName owner
+                    fields = tyConNamedCodataObservations owner
+              , nameModule_maybe name == nameModule_maybe owner_name
+              , nameOccName name `elem` fields
+              , [storage] <- tyConDataCons owner -> do
+                  when (isUnqual rdr && rdr `elem` local_values) $
+                    invalidCodata (getLocA written) $
+                      text "A local binding shadows an imported codata observation:" <+> quotes (ppr written)
+                  addUsedGRE AllDeprecationWarnings ordinary
+                  pure (Observation (nameRdrName name) (nameRdrName owner_name)
+                          (nameRdrName (dataConName storage)) (map mkRdrUnqual fields))
+            _ -> notObservation
+        _ -> invalidCodata (getLocA written) $
+          text "Not in scope: codata observation" <+> quotes (ppr written)
+    _ -> invalidCodata (getLocA written) $
+      text "Copattern requires a unique observation:" <+> quotes (ppr written)
+  where
+    notObservation = invalidCodata (getLocA written) $
+      quotes (ppr written) <+> text "is not a codata observation with a named constructor."
+
 -- | Check a producer's observation coverage before making its constructor call.
-expandProducer :: [Observation] -> ValBind GhcPs GhcPs -> RnM (ValBind GhcPs GhcPs)
-expandProducer observations (VbBind (L loc fun@FunBind
+expandProducer :: [Observation] -> [RdrName] -> ValBind GhcPs GhcPs -> RnM (ValBind GhcPs GhcPs)
+expandProducer observations local_values (VbBind (L loc fun@FunBind
   { fun_id = producer, fun_matches = MG { mg_alts = L _ matches } }))
-  | first_observer:_ <- mapMaybe observer matches = do
-      (storage, members) <- case [ob | ob <- observations, observationName ob == first_observer] of
-        [ob] -> pure (observationStorage ob, observationMembers ob)
-        _ -> invalidCodata (locA loc) $
-          text "Copattern requires a unique observation declared in this declaration group:" <+> ppr first_observer
-      alternatives <- mapM parseMatch matches
-      let names = map fst alternatives
-      unless (all (`elem` members) names) $
-        invalidCodata (locA loc) $ text "Copatterns for a producer must use observations of the same codata type."
-      unless (length names == length (nub names)) $
-        invalidCodata (locA loc) $ text "A producer cannot define an observation twice."
-      let arity = case alternatives of
-            (_, (pats, _)) : _ -> length (unLoc pats)
-            [] -> 0
+  | any (isJust . observer) matches
+  , first_match : rest <- matches = do
+      (first_observer, first_equation@(first_pats, _)) <- parseMatch first_match
+      first <- resolveObservation observations local_values first_observer
+      let storage = observationStorage first
+          first_key = rdrNameOcc (observationName first)
+      case rdrNameExactName_maybe storage of
+        Just name -> setSrcSpanA (getLoc first_observer) $ do
+          rdr_env <- getGlobalRdrEnv
+          case lookupGRE_Name rdr_env name of
+            Just gre | isImportedGRE gre, okConOcc (occNameString (nameOccName name)) -> do
+              ordinary <- ordinaryCopatternImport first_observer gre
+              let constructor = mkRdrQual (greQualModName ordinary) (nameOccName name)
+              checkThLocalNameNoLift (WithUserRdr constructor ordinary <$ first_observer)
+              addUsedGRE AllDeprecationWarnings ordinary
+            _ -> invalidCodata (getLocA first_observer) $
+              text "An imported copattern requires the named constructor"
+              <+> quotes (ppr name) <+> text "in scope."
+        Nothing -> pure ()
+      remaining <- checkClauses (observationOwner first) [first_key] rest
+      let alternatives = (first_key, first_equation) : remaining
+          arity = length (unLoc first_pats)
           args = [mkUnqual varName (fsLit ("$copattern" ++ show i)) | i <- [1..arity]]
-      slots <- mapM (slot alternatives args) members
+      slots <- mapM (slot alternatives args) (observationMembers first)
       let pats = L loc [noLocA (LazyPat noAnn (varPat arg)) | arg <- args]
           match = mkSimpleMatch (mkPrefixFunRhs producer noAnn) pats (mkHsApps (var storage) slots)
           fun' = fun { fun_matches = mkMatchGroup FromSource noAnn (L loc [match]) }
       pure (VbBind (L loc fun'))
   where
     observer (L _ Match { m_ctxt = FunRhs { mc_an = ann } })
-      | Just (AnnCopattern name _ _) <- afr_copattern ann = Just (unLoc name)
+      | Just (AnnCopattern name _ _) <- afr_copattern ann = Just name
     observer _ = Nothing
+
+    checkClauses _ _ [] = pure []
+    checkClauses owner seen (match:rest) = do
+      (written, equation) <- parseMatch match
+      observation <- resolveObservation observations local_values written
+      let key = rdrNameOcc (observationName observation)
+      unless (observationOwner observation == owner) $
+        invalidCodata (getLocA written) $
+          text "Copatterns for a producer must use observations of the same codata type."
+      when (key `elem` seen) $
+        invalidCodata (getLocA written) $
+          text "A producer cannot define an observation twice:" <+> quotes (ppr written)
+      ((key, equation) :) <$> checkClauses owner (key : seen) rest
 
     parseMatch match@(L match_loc Match { m_pats = pats, m_grhss = grhss }) =
       case observer match of
@@ -407,13 +558,13 @@ expandProducer observations (VbBind (L loc fun@FunBind
     variablePattern (L _ (LazyPat _ (L _ VarPat{}))) = True
     variablePattern _ = False
 
-    slot alternatives args name = case lookup name alternatives of
-      Nothing -> invalidCodata (locA loc) $ text "Missing copattern for observation" <+> quotes (ppr name)
+    slot alternatives args name = case lookup (rdrNameOcc name) alternatives of
+      Nothing -> invalidCodata (getLocA producer) $ text "Missing copattern for observation" <+> quotes (ppr name)
       Just (pats, rhs)
         | null (unLoc pats), null args -> pure rhs
         | length (unLoc pats) == length args -> pure (mkHsApps (mkHsLam pats rhs) (map var args))
         | otherwise -> invalidCodata (getLocA pats) $ text "Copattern equations for a producer must have the same arity."
-expandProducer _ binding = pure binding
+expandProducer _ _ binding = pure binding
 
 -- | Refer to a producer argument or a generated constructor.
 var :: RdrName -> LHsExpr GhcPs

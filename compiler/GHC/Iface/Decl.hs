@@ -178,7 +178,8 @@ tyConToIfaceDecl env tycon
                   ifParent  = parent,
                   ifFixpoint = tyConFixpoint tycon,
                   ifSizeVariances = tyConSizeVariances tycon,
-                  ifAssumedTrusted = isAssumedTrustedTyCon tycon })
+                  ifAssumedTrusted = isAssumedTrustedTyCon tycon,
+                  ifNamedCodataObservations = tyConNamedCodataObservations tycon })
 
   | otherwise  -- FunTyCon, PrimTyCon, promoted TyCon/DataCon
   -- We only convert these TyCons to IfaceTyCons when we are
@@ -198,7 +199,8 @@ tyConToIfaceDecl env tycon
                   ifParent     = IfNoParent,
                   ifFixpoint   = InductiveData,
                   ifSizeVariances = [],
-                  ifAssumedTrusted = False })
+                  ifAssumedTrusted = False,
+                  ifNamedCodataObservations = [] })
   where
     -- NOTE: Not all TyCons have `tyConTyVars` field. Forcing this when `tycon`
     -- is one of these TyCons (FunTyCon, PrimTyCon, PromotedDataCon) will cause

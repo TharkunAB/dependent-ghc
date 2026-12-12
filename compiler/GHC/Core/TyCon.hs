@@ -81,6 +81,7 @@ module GHC.Core.TyCon(
         isLogicalResultTyCon, setFamilyTyConLogicalResult,
         isInjectiveTyCon, isGenerativeTyCon,
         isCoinductiveTyCon, tyConFixpoint,
+        tyConNamedCodataObservations, setNamedCodataObservations,
         tyConSizeVariances, tyConSizeVariance, isSizedTyCon,
         isTyConAssoc, tyConAssoc_maybe, tyConFlavourAssoc_maybe,
         isImplicitTyCon,
@@ -1213,6 +1214,10 @@ data AlgTyConRhs
                           -- tag (see the tag assignment in mkTyConTagMap)
         data_cons_size :: Int,
                           -- ^ Cached value: length data_cons
+        data_codata_observations :: [OccName],
+                          -- ^ Ordered fields of an explicitly named codata
+                          -- constructor. See Note [Imported copatterns] in
+                          -- GHC.Rename.Codata.
         is_enum :: Bool,  -- ^ Cached value: is this an enumeration type?
                           --   See Note [Enumeration types]
         is_type_data :: Bool,
@@ -1312,6 +1317,7 @@ mkLevPolyDataTyConRhs fixed_lev type_data cons
   = DataTyCon {
         data_cons = cons,
         data_cons_size = length cons,
+        data_codata_observations = [],
         is_enum = not (null cons) && all is_enum_con cons,
                   -- See Note [Enumeration types] in GHC.Core.TyCon
         is_type_data = type_data,
@@ -2795,6 +2801,20 @@ tyConFixpoint (TyCon { tyConDetails = details })
 -- @{-# COINDUCTIVE T #-}@.
 isCoinductiveTyCon :: TyCon -> Bool
 isCoinductiveTyCon tc = tyConFixpoint tc == CoinductiveData
+
+-- | Return the observation order of a named codata constructor.
+tyConNamedCodataObservations :: TyCon -> [OccName]
+tyConNamedCodataObservations (TyCon { tyConDetails = details })
+  | AlgTyCon { algTcRhs = DataTyCon { data_codata_observations = observations } } <- details
+  = observations
+  | otherwise = []
+
+-- | Attach a named codata layout to a checked data declaration.
+setNamedCodataObservations :: [OccName] -> AlgTyConRhs -> AlgTyConRhs
+setNamedCodataObservations [] rhs = rhs
+setNamedCodataObservations observations rhs@DataTyCon{} =
+  rhs { data_codata_observations = observations }
+setNamedCodataObservations _ _ = panic "setNamedCodataObservations"
 
 -- | Return the polarized size variances of an algebraic 'TyCon', 1-to-1 with
 -- 'tyConTyVars', or @[]@ when the 'TyCon' has no @Size@ parameters.

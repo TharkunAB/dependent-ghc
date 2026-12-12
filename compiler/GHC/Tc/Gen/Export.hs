@@ -242,7 +242,7 @@ rnExports explicit_mod exports
               let is_storage gre = isDataConName (greName gre)
                     && maybe False (isCodataDecl coinductive) (greParent_maybe gre)
                     && not (okConOcc (occNameString (greOccName gre)))
-              case [owner | (owner, _, CodataDeclaration) <- nonDetNameEnvElts coinductive] of
+              case [owner | (owner, _, CodataDeclaration{}) <- nonDetNameEnvElts coinductive] of
                 [] -> pure rdr_env
                 _ -> pure (mkGlobalRdrEnv (filter (not . is_storage) (globalRdrEnvElts rdr_env)))
             else pure rdr_env

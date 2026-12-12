@@ -21,7 +21,7 @@ module GHC.Rename.Env (
         lookupGlobalOccRn_maybe,
         rnLookupKnownOccName,
 
-        lookupExprOccRn, warnPunUse, warnGlobalPunUse,
+        lookupExprOccRn, lookupTermOccRn, warnPunUse, warnGlobalPunUse,
         lookupRecFieldOcc,
         lookupRecUpdFields,
         getFieldUpdLbl,
@@ -1829,10 +1829,7 @@ lookupSameOccRn_maybe =
 --
 lookupExprOccRn :: RdrName -> RnM (Maybe GlobalRdrElt)
 lookupExprOccRn rdr_name
-  = do { mb_name <- lookupOccRnX_maybe
-                      lookupGlobalOccRn_overloaded
-                      return
-                      rdr_name
+  = do { mb_name <- lookupTermOccRn (addUsedGRE AllDeprecationWarnings) rdr_name
        ; case mb_name of
            Nothing   -> lookup_promoted rdr_name
                         -- See Note [Promotion].
@@ -1840,6 +1837,12 @@ lookupExprOccRn rdr_name
                         -- type constructor or type variable, if
                         -- we failed to look up the name at the term level.
            p         -> return p }
+
+-- | Look up a term occurrence without trying a promoted name. The caller
+-- controls when to record a unique global result.
+lookupTermOccRn :: (GlobalRdrElt -> RnM ()) -> RdrName -> RnM (Maybe GlobalRdrElt)
+lookupTermOccRn record_use =
+  lookupOccRnX_maybe (lookupGlobalOccRn_overloaded record_use) return
 
 -- | Warn about a written occurrence that relies on separate namespaces.
 warnPunUse :: LocatedN RdrName -> GlobalRdrElt -> RnM ()
@@ -2069,10 +2072,10 @@ lookupFieldGREs env (L loc rdr)
 --
 -- Don't allow any ambiguity: emit a name-clash error if there are multiple
 -- matching GREs.
-lookupGlobalOccRn_overloaded :: RdrName -> RnM (Maybe GlobalRdrElt)
-lookupGlobalOccRn_overloaded rdr_name =
+lookupGlobalOccRn_overloaded :: (GlobalRdrElt -> RnM ()) -> RdrName -> RnM (Maybe GlobalRdrElt)
+lookupGlobalOccRn_overloaded record_use rdr_name =
   lookupExactOrOrig_maybe rdr_name id $
-    do { res <- lookupGreRn_helper (RelevantGREsFOS WantNormal) rdr_name AllDeprecationWarnings
+    do { res <- lookupGreRn_helper (RelevantGREsFOS WantNormal) rdr_name record_use
        ; case res of
            GreNotFound        -> lookupOneQualifiedNameGHCi WantNormal rdr_name
            OneNameMatch gre   -> return $ Just gre
@@ -2303,7 +2306,7 @@ lookupGreRn_maybe :: WhichGREs GREInfo -> RdrName -> RnM (Maybe GlobalRdrElt)
 -- Uses addUsedRdrName to record use and deprecations
 lookupGreRn_maybe which_gres rdr_name
   = do
-      res <- lookupGreRn_helper which_gres rdr_name AllDeprecationWarnings
+      res <- lookupGreRn_helper which_gres rdr_name (addUsedGRE AllDeprecationWarnings)
       case res of
         OneNameMatch gre ->  return $ Just gre
         MultipleNames gres -> do
@@ -2339,12 +2342,12 @@ is enabled then we defer the selection until the typechecker.
 
 
 -- Internal Function
-lookupGreRn_helper :: WhichGREs GREInfo -> RdrName -> DeprecationWarnings -> RnM GreLookupResult
-lookupGreRn_helper which_gres rdr_name warn_if_deprec
+lookupGreRn_helper :: WhichGREs GREInfo -> RdrName -> (GlobalRdrElt -> RnM ()) -> RnM GreLookupResult
+lookupGreRn_helper which_gres rdr_name record_use
   = do  { env <- getGlobalRdrEnv
         ; case lookupGRE env (LookupRdrName rdr_name which_gres) of
             []    -> return GreNotFound
-            [gre] -> do { addUsedGRE warn_if_deprec gre
+            [gre] -> do { record_use gre
                         ; return (OneNameMatch gre) }
             -- Don't record usage for ambiguous names
             -- until we know which is meant
@@ -2356,7 +2359,7 @@ lookupGreAvailRn :: WhatLooking -> RdrName -> RnM (Maybe GlobalRdrElt)
 -- Uses addUsedRdrName to record use and deprecations
 lookupGreAvailRn what_looking rdr_name
   = do
-      mb_gre <- lookupGreRn_helper (RelevantGREsFOS WantNormal) rdr_name ExportDeprecationWarnings
+      mb_gre <- lookupGreRn_helper (RelevantGREsFOS WantNormal) rdr_name (addUsedGRE ExportDeprecationWarnings)
       case mb_gre of
         GreNotFound ->
           do

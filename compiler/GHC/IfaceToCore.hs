@@ -760,7 +760,8 @@ tc_iface_decl _ _
               ifParent = mb_parent,
               ifFixpoint = fixpoint,
               ifSizeVariances = size_vars,
-              ifAssumedTrusted = assumed_trusted })
+              ifAssumedTrusted = assumed_trusted,
+              ifNamedCodataObservations = observations })
   = do { let has_retained = case rdr_cons of
                               IfDataTyCon _ cons -> any (not . null . ifConArgBinders) cons
                               IfNewTyCon _ con   -> not (null (ifConArgBinders con))
@@ -770,6 +771,13 @@ tc_iface_decl _ _
              failIfM (text "Invalid retained constructor fields in interface:"
                        <+> ppr tc_name
                        $$ text "Expected a data parent with an empty context.")
+       ; unless (null observations) $
+           case (fixpoint, mb_parent, rdr_cons) of
+             (CoinductiveData, IfNoParent, IfDataTyCon False [con])
+               | length observations == length (ifConArgTys con)
+               , length observations == length (nub observations)
+               , all isVarOcc observations -> pure ()
+             _ -> failIfM (text "Invalid named codata layout in interface:" <+> ppr tc_name)
        ; kind' <- tcIfaceType kind
        ; shape <- tcIfaceDataDomainShape binders ctxt mb_parent rdr_cons
        ; tycon <- fixM $ \ tycon -> do
@@ -788,7 +796,8 @@ tc_iface_decl _ _
                          setTyConNativeDomainShape
                            (mkAlgTyConWithSizeInfo tc_name kind' binders' nb_eta_binders res_kind'
                                                    roles cType stupid_theta
-                                                   cons parent' gadt_syn fixpoint size_vars) shape) } }
+                                                   (setNamedCodataObservations observations cons)
+                                                   parent' gadt_syn fixpoint size_vars) shape) } }
        ; traceIf (text "tcIfaceDecl4" <+> ppr tycon)
        ; return (ATyCon tycon) }
   where
