@@ -20,8 +20,9 @@ import GHC.Types.Var (Specificity(SpecifiedSpec))
 import GHC.Utils.Outputable
 
 import Control.Monad (unless, when)
+import Data.Either (partitionEithers)
 import Data.Foldable (toList)
-import Data.List (nub)
+import Data.List (nub, partition)
 import Data.Maybe (isNothing, mapMaybe)
 
 {- Note [Lowering codata observations]
@@ -55,8 +56,10 @@ expandCodata group@HsGroup { hs_valds = ValBinds val_ann val_decls } = do
   if not enabled then pure group else do
     strict_data <- xoptM LangExt.StrictData
     (tycl_groups, codata_decls) <- fmap unzip $ mapM (expandGroup strict_data) (hs_tyclds group)
-    let (observations, generated_binds) = unzip (concat codata_decls)
-    val_decls' <- mapM (expandProducer (concat observations)) val_decls
+    let (observations_by_type, generated_binds) = unzip (concat codata_decls)
+        observations = concat observations_by_type
+    grouped <- groupNullaryCopatterns observations val_decls
+    val_decls' <- mapM (expandProducer observations) grouped
     pure group { hs_tyclds = tycl_groups
                , hs_valds = ValBinds val_ann (concat generated_binds ++ val_decls') }
   where
@@ -66,7 +69,12 @@ expandCodata group@HsGroup { hs_valds = ValBinds val_ann val_decls } = do
 expandCodata group = pure group
 
 -- | An observer identifies the storage constructor and all observers of its type.
-type Observation = (RdrName, (RdrName, [RdrName]))
+data Observation = Observation
+  { observationName :: RdrName
+  , observationOwner :: RdrName
+  , observationStorage :: RdrName
+  , observationMembers :: [RdrName]
+  }
 
 -- | Replace observer declarations by a lazy product and projections.
 expandDecl :: Bool -> LTyClDecl GhcPs
@@ -103,7 +111,7 @@ expandDecl strict_data (L loc decl@DataDecl
           decl' = L loc decl { tcdDataDefn = defn { dd_cons = DataTypeCons False [storage_con] } }
           mark = VbSig (L loc (CoinductiveSig (noAnn, NoSourceText) owner))
           projections = concat (zipWith (mkObservation (unLoc storage) (length names)) [0..] observations)
-      pure (decl', [([(name, (unLoc storage, names)) | name <- names], mark : projections)])
+      pure (decl', [([Observation name owner_name (unLoc storage) names | name <- names], mark : projections)])
   where
     observation (L _ con@ConDeclGADT { con_names = names })
       | [name] <- toList names, Just sig <- codataObservationSig con = Just (name, sig)
@@ -254,13 +262,84 @@ mkObservation storage count selected (obs, sig) =
           [ if i == selected then varPat result else noLocA (WildPat noExtField)
           | i <- [0 .. count - 1] ] }
 
+{- Note [Nullary copatterns]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~
+The parser keeps @hd ones = rhs@ as an ordinary function equation. The
+declaration group identifies it as a copattern only when @hd@ is a local
+observation and @ones@ has a unique local signature whose result names that
+codata type. A variable pattern in an ordinary function is unaffected.
+Parenthesized variable patterns also keep their ordinary interpretation.
+
+Collect the nullary equations from all observations before checking producer
+coverage. Ordinary equations are grouped in the parser by their leftmost
+name, which is the observation here. The resulting producer uses the same
+coverage check as a producer that takes arguments.
+-}
+
+-- | Group unambiguous nullary copatterns under their producer.
+groupNullaryCopatterns :: [Observation] -> [ValBind GhcPs GhcPs] -> RnM [ValBind GhcPs GhcPs]
+groupNullaryCopatterns [] decls = pure decls
+groupNullaryCopatterns observations decls = do
+  let (clauses, others) = unzip (map splitBinding decls)
+      ordinary = concat others
+      occupied = concat [collectHsBindBinders CollNoDictBinders bind | VbBind (L _ bind) <- ordinary]
+  nullary <- collectProducers occupied (concat clauses)
+  pure (ordinary ++ nullary)
+  where
+    signed =
+      [ (unLoc name, signatureOwner (sig_body (unLoc (hswc_body wildcard))))
+      | VbSig (L _ (TypeSig _ _ names wildcard)) <- decls
+      , name <- names ]
+
+    signatureOwner :: LHsType GhcPs -> Maybe RdrName
+    signatureOwner (L _ node) = case node of
+      HsTyVar _ NotPromoted name -> Just (unLoc name)
+      HsAppTy _ fun _ -> signatureOwner fun
+      HsParTy _ body -> signatureOwner body
+      _ -> Nothing
+
+    splitBinding binding@(VbBind (L loc fun@FunBind
+      { fun_id = observer, fun_matches = group@MG { mg_alts = L alts_loc matches } }))
+      | [owner] <- [observationOwner ob | ob <- observations, observationName ob == unLoc observer] =
+          let (copatterns, ordinary) = partitionEithers (map (splitMatch observer owner) matches)
+          in case ordinary of
+               [] -> (copatterns, [])
+               _ | null copatterns -> ([], [binding])
+                 | otherwise -> (copatterns,
+                     [VbBind (L loc (fun { fun_matches = group { mg_alts = L alts_loc ordinary } }))])
+    splitBinding binding = ([], [binding])
+
+    splitMatch observer owner (L loc clause@Match
+      { m_ctxt = context@FunRhs
+          { mc_fixity = Prefix, mc_strictness = NoSrcStrict
+          , mc_an = ann@AnnFunRhs { afr_opens = [], afr_closes = [], afr_copattern = Nothing } }
+      , m_pats = L pats_loc [L _ (VarPat _ producer)] })
+      | let candidate = unLoc producer
+      , isUnqual candidate
+      , all ((/= candidate) . observationName) observations
+      , [Just owner] == [target | (name, target) <- signed, name == candidate] =
+          let context' = context
+                { mc_fun = producer, mc_an = ann { afr_copattern = Just (AnnCopattern observer noEpTok noEpTok) } }
+          in Left (producer, L loc (clause { m_ctxt = context', m_pats = L pats_loc [] }))
+    splitMatch _ _ match = Right match
+
+    collectProducers _ [] = pure []
+    collectProducers occupied ((producer, clause):clauses)
+      | unLoc producer `elem` occupied =
+          invalidCodata (getLocA producer) $
+            text "A producer cannot mix nullary copatterns with another definition."
+      | otherwise = do
+          let (same, rest) = partition ((== unLoc producer) . unLoc . fst) clauses
+              binding = VbBind (L (getLoc clause) (mkFunBind FromSource producer (clause : map snd same)))
+          (binding :) <$> collectProducers occupied rest
+
 -- | Check a producer's observation coverage before making its constructor call.
 expandProducer :: [Observation] -> ValBind GhcPs GhcPs -> RnM (ValBind GhcPs GhcPs)
 expandProducer observations (VbBind (L loc fun@FunBind
   { fun_id = producer, fun_matches = MG { mg_alts = L _ matches } }))
   | first_observer:_ <- mapMaybe observer matches = do
-      (storage, members) <- case [owner | (name, owner) <- observations, name == first_observer] of
-        [owner] -> pure owner
+      (storage, members) <- case [ob | ob <- observations, observationName ob == first_observer] of
+        [ob] -> pure (observationStorage ob, observationMembers ob)
         _ -> invalidCodata (locA loc) $
           text "Copattern requires a unique observation declared in this declaration group:" <+> ppr first_observer
       alternatives <- mapM parseMatch matches
@@ -300,6 +379,7 @@ expandProducer observations (VbBind (L loc fun@FunBind
     slot alternatives args name = case lookup name alternatives of
       Nothing -> invalidCodata (locA loc) $ text "Missing copattern for observation" <+> quotes (ppr name)
       Just (pats, rhs)
+        | null (unLoc pats), null args -> pure rhs
         | length (unLoc pats) == length args -> pure (mkHsApps (mkHsLam pats rhs) (map var args))
         | otherwise -> invalidCodata (getLocA pats) $ text "Copattern equations for a producer must have the same arity."
 expandProducer _ binding = pure binding

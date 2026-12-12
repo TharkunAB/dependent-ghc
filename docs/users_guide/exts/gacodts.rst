@@ -39,10 +39,14 @@ The codata type and each observation result must have lifted types.
 Define the producer and its observations in the same declaration group.
 Write one unguarded equation per observation and use the same number of
 producer arguments in each equation. Argument patterns may be variables or
-wildcards. The producer must have at least one argument. To define a producer
-with no input, use an ignored unit argument. With :extension:`Strict`, the
+wildcards. With :extension:`Strict`, the
 selected equation follows the usual strict argument rules. Mark a variable
 pattern with ``~`` to keep that argument lazy.
+
+A producer with no arguments must have a signature that names the codata
+type in this declaration group. For example, write ``ones :: Stream Int``,
+``hd ones = 1`` and ``tl ones = ones``. In these equations, use the producer
+name without parentheses.
 
 An observation block can include one named constructor. Give it one plain
 field for each observation, in observation order, and return the codata type
