@@ -1120,7 +1120,7 @@ matchWrapper source_ctxt scrs (MG { mg_alts = L _ matches
     mk_eqn_info (L _ (Match { m_pats = L _ pats, m_grhss = grhss })) (pat_nablas, rhss_nablas)
       = do { dflags <- getDynFlags
            ; let (pats', alias_bind) = evaluated_alias dflags pats
-                 upats = map (decideBangHood dflags) pats'
+                 upats = map (decideMatchBangHood origin dflags) pats'
            -- pat_nablas is the covered set *after* matching the pattern, but
            -- before any of the GRHSs. We extend the environment with pat_nablas
            -- (via updPmNablas) so that the where-clause of 'grhss' can profit
