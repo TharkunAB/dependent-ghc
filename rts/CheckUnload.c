@@ -376,6 +376,12 @@ void insertOCSectionIndices(ObjectCode *oc)
 
 static int findSectionIdx(OCSectionIndices *s_indices, const void *addr);
 
+/* Note [Native object section index removal]
+ * ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+ * A native object has code ranges but no Section entries. Remove its indices
+ * by owner before freeObjectCode releases the ObjectCode. The table stays
+ * sorted until the next preparation, so later lookup must see a null owner.
+ */
 static void removeOCSectionIndices(OCSectionIndices *s_indices, ObjectCode *oc)
 {
     // To avoid quadratic behavior in checkUnload we set `oc` fields of indices
@@ -383,6 +389,15 @@ static void removeOCSectionIndices(OCSectionIndices *s_indices, ObjectCode *oc)
     // `sortOCSectionIndices`.
 
     s_indices->unloaded = true;
+
+    if (oc->type == DYNAMIC_OBJECT) {
+        for (int i = 0; i < s_indices->n_sections; i++) {
+            if (s_indices->indices[i].oc == oc) {
+                s_indices->indices[i].oc = NULL;
+            }
+        }
+        return;
+    }
 
     for (int i = 0; i < oc->n_sections; i++) {
         if (oc->sections[i].kind != SECTIONKIND_OTHER) {
