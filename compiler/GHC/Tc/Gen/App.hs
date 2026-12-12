@@ -1981,10 +1981,10 @@ tcOrdinaryAppScoped fields checked_prefix rn_expr rn_head@(rn_fun, fun_lspan) tc
        ; tcRetainedAppEvidence dep_ev $ withLocalSynthFunIds $
          do { known_dollar <- case head_ql of
                   DoQL | native_app, null checked_prefix ->
-                    tcKnownRetainedDollar tc_fun0 fun_sigma0 rn_args
+                    tcKnownRetainedDollar rn_head exp_res_ty tc_fun0 fun_sigma0 rn_args
                   _ -> return Nothing
             ; (prefix, do_ql, fun_sigma, remaining_args) <- case known_dollar of
-                Just (tys, body) ->
+                Just (tys, body, _) ->
                   return ([EWrap (EHsWrap (mkWpTyApps tys))], NoQL, body, rn_args)
                 Nothing ->
                   tcPrepareNativeQLApp native_app has_logical head_ql exp_res_ty rn_head tc_fun0 fun_sigma0 rn_args
@@ -2007,7 +2007,10 @@ tcOrdinaryAppScoped fields checked_prefix rn_expr rn_head@(rn_fun, fun_lspan) tc
             ; -- Step 2: Instantiate the function type, then take a quick look
               -- at value arguments. Preserve the checked leading prefix.
               -- See Note [Quick Look for particular Ids].
-              retained_state_ref <- newTcRef ([], [])
+              let dollar_cache = case known_dollar of
+                    Just (_, _, cache) -> cache
+                    Nothing -> []
+            ; retained_state_ref <- newTcRef ([], dollar_cache)
             ; let instantiate =
                     tcInstFunWithPrefix quickLookArg False (checked_prefix ++ prefix)
                       (Just retained_state_ref) expected_rho Nothing
@@ -2551,27 +2554,52 @@ container inference or dependent case refinement. It does not assign a native
 type to a mutable metavariable. See Note [Retained application evidence].
 -}
 
--- | Read all of the wired-in operator's type arguments from a declared function.
+-- | Read all of the wired-in operator's type arguments from a fixed left operand.
 -- See Note [Application of declared retained callbacks].
-tcKnownRetainedDollar :: HsExpr GhcTc -> TcSigmaType -> [HsExprArg 'TcpRn]
-                      -> TcM (Maybe ([Type], TcRhoType))
-tcKnownRetainedDollar (HsVar _ (L _ op)) sigma [EValArg { ea_arg = left }, EValArg{}]
+tcKnownRetainedDollar :: (HsExpr GhcRn, SrcSpan) -> ExpRhoType
+                      -> HsExpr GhcTc -> TcSigmaType -> [HsExprArg 'TcpRn]
+                      -> TcM (Maybe ([Type], TcRhoType, RetainedArgCache))
+tcKnownRetainedDollar rn_head expected (HsVar _ (L _ op)) sigma
+                     [EValArg { ea_arg = left }, EValArg{}]
   | getUnique op == dollarIdKey
-  , Just (_, L _ (HsVar _ name)) <- retainedNamedCallback left
   , (binders@[_, _, _, _], body) <- tcSplitForAllInvisTyVars sigma
-  = runMaybeT $ do
-      fun <- MaybeT $ tcLookupIdMaybe (unLocWithUserRdr name)
-      ty <- liftMaybeT $ zonkAppTypeIfNeeded (varType fun)
+  = case retainedNamedCallback left of
+      Just (_, L _ (HsVar _ name)) -> runMaybeT $ do
+        fun <- MaybeT $ tcLookupIdMaybe (unLocWithUserRdr name)
+        (tys, rho) <- dollar_type binders body isManyTy (varType fun)
+        return (tys, rho, [])
+      _ | Check res <- expected -> do
+        plan <- tcRawRetainedDollarLeft res left
+        case plan of
+          Nothing -> return Nothing
+          Just (choices, residual) -> addArgCtxt 1 rn_head left $ setSrcSpanA (getLoc left) $ do
+            (usage, (con, checked, actual)) <- tcCollectingUsage $ do
+              (fun, args) <- splitHsApps (unLoc left)
+              fun_span <- getFunSrcSpan args
+              let head_ctxt = (fun, fun_span)
+              (con, _) <- tcInferAppHead head_ctxt
+              let prefix = [EWrap (EHsWrap (mkWpTyApps choices))]
+              (checked, actual) <- runInferSigma $
+                tcOrdinaryAppWithPrefix prefix (unLoc left) head_ctxt con residual args
+              return (con, checked, actual)
+            mb_dollar <- runMaybeT (dollar_type binders body (\m -> isOneTy m || isManyTy m) actual)
+            case mb_dollar of
+              Just (tys, rho)
+                | Just (_, Scaled _ wanted, _) <- tcSplitFunTy_maybe rho -> do
+                    wrap <- tcSubTypeApp (unLoc left) con actual (mkCheckExpType wanted)
+                    let operand = L (getLoc left) (mkHsWrap wrap checked)
+                    return (Just (tys, rho, [(1, (operand, wanted, usage))]))
+              _ -> failWithTc $ TcRnRetainedQuantificationError (RetainedQuickLook actual)
+      _ -> return Nothing
+  where
+    dollar_type binders body multiplicity left_ty = do
+      ty <- liftMaybeT $ zonkAppTypeIfNeeded left_ty
       guard (not (canZonkChangeAppType ty))
       (arg, res) <- case coreFullView ty of
         FunTy FTF_T_T ma mult arg res
-          | ma `eqType` unmatchableDataConTy, isManyTy mult -> pure (arg, res)
+          | ma `eqType` unmatchableDataConTy, multiplicity mult -> pure (arg, res)
         _ -> mzero
-      let (_, theta, callback) = tcRetainedInstTelescope arg
-      guard (null theta)
-      case coreFullView callback of
-        DepFunTy DepFunVisible _ _ -> guard (isRetainedValueType callback)
-        _ -> mzero
+      guard (isDeclaredRetainedDollarCallback arg)
       guard (isTauTy res && supportsQuickLookType res)
       guard (typeKind arg `eqType` liftedTypeKind && typeKind res `eqType` liftedTypeKind)
       valid <- liftMaybeT $ tcRetainedInstScope [ty]
@@ -2581,7 +2609,52 @@ tcKnownRetainedDollar (HsVar _ (L _ op)) sigma [EValArg { ea_arg = left }, EValA
           subst = Subst.zipTvSubst tvs tys
       guard (and (zipWith (substKindAgrees subst) tvs tys))
       return (tys, substTy subst body)
-tcKnownRetainedDollar _ _ _ = return Nothing
+tcKnownRetainedDollar _ _ _ _ _ = return Nothing
+
+-- | Admit the same callback telescope before and after the retained argument.
+isDeclaredRetainedDollarCallback :: Type -> Bool
+isDeclaredRetainedDollarCallback arg
+  | (_, [], callback) <- tcRetainedInstTelescope arg
+  , DepFunTy DepFunVisible _ _ <- coreFullView callback
+  = isRetainedValueType callback
+  | otherwise = False
+
+-- | Read a complete constructor plan without checking its written operand.
+-- See Note [Application of declared retained callbacks].
+tcRawRetainedDollarLeft :: TcRhoType -> LHsExpr GhcRn -> TcM (Maybe ([Type], TcRhoType))
+tcRawRetainedDollarLeft expected left
+  | HsApp _ fun _ <- unLoc (stripParensLHsExpr left)
+  , HsVar _ name <- unLoc (stripParensLHsExpr fun)
+  , let con_name = unLocWithUserRdr name
+  , isDataOcc (nameOccName con_name)
+  = runMaybeT $ do
+      Nothing <- liftMaybeT getAppUnpackState
+      res <- liftMaybeT $ zonkAppTypeIfNeeded expected
+      guard (not (canZonkChangeAppType res) && isTauTy res && supportsQuickLookType res)
+      (tc, _) <- MaybeT (pure (tcSplitTyConApp_maybe res))
+      RealDataCon con <- liftMaybeT $ tcLookupConLike (unLoc name)
+      guard (tc == dataConTyCon con)
+      let (binders, prefix) = splitForAllForAllTyBinders (idType (dataConWrapId con))
+      tvs <- forM binders $ \(_, Bndr tv vis) -> case vis of
+        InvisibleForAll ProgrammaticMode _ -> pure tv
+        _ -> mzero
+      DepFunTy DepFunVisible tracker body <- pure (coreFullView prefix)
+      guard (isManyTy (idMult tracker))
+      FunTy FTF_T_T ma mult arg result <- pure (coreFullView body)
+      guard (ma `eqType` unmatchableDataConTy && (isOneTy mult || isManyTy mult))
+      guard (not (anyFreeVarsOfType (== tracker) result))
+      subst <- MaybeT (pure (matchOuterTyKi tvs Subst.emptySubst result res))
+      choices <- MaybeT (pure (traverse (Subst.lookupTyVar subst) tvs))
+      guard (and (zipWith (substKindAgrees subst) tvs choices))
+      guard (substTy subst result `eqType` res)
+      let callback = substTy subst arg
+          residual = substTy subst prefix
+      guard (isDeclaredRetainedDollarCallback callback)
+      guard (typeKind callback `eqType` liftedTypeKind && typeKind res `eqType` liftedTypeKind)
+      valid <- liftMaybeT $ tcRetainedInstScope [residual]
+      guard valid
+      return (choices, residual)
+tcRawRetainedDollarLeft _ _ = return Nothing
 
 {- Note [Application of declared retained callbacks]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -2591,8 +2664,20 @@ A named left operand can already declare its retained callback and its
 ordinary result. Read the declaration without checking the operand.
 Use only fixed lifted types and check the scope of any runtime indices.
 The usual application checker still checks both operands, including usage
-and subsumption, and rebuilds the original operator application. See Note
-[QuickLook: arguments before result].
+and subsumption, and rebuilds the original operator application.
+
+A constructor applied to one retained value can also have a fixed result.
+Match its nominal result against the checked type before checking the value.
+Require a complete match that does not depend on the retained binder. Leave
+applications with an implicit package scope on the usual path. Check
+the constructor application once with those instantiations. Infer its exact
+type without deep instantiation, which can replace the linear field arrow's
+multiplicity with a fresh metavariable. Use ordinary constructor application
+subsumption at the operator's expected operand type. This keeps the original
+multiplicity and its normal subsumption wrapper. The ordinary argument cache
+emits the saved usage at the operator's multiplicity. After checking the
+constructor operand, report failure if its type does not meet the scope and
+representation checks. See Note [QuickLook: arguments before result].
 -}
 
 -- | Select ordinary checking when Quick Look is enabled on a supported native
