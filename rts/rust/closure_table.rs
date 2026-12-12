@@ -9,6 +9,8 @@ core::arch::global_asm!(
     ".hidden ghc_rust_closure_table_mark",
     ".hidden ghc_rust_closure_table_insert",
     ".hidden ghc_rust_closure_table_insert_debug",
+    ".hidden ghc_rust_grow_io_table",
+    ".hidden ghc_rust_remove_io_entry",
 );
 
 // See Note [Closure table Rust layout] in rts/ClosureTable.c.
@@ -52,6 +54,61 @@ unsafe extern "C" {
     fn recordClosureMutated(cap: *mut c_void, array: *mut c_void);
     static mut nonmoving_write_barrier_enabled: usize;
     fn updateRemembSetPushClosure(cap: *mut c_void, closure: *mut c_void);
+    fn enlargeClosureTable(cap: *mut c_void, table: *mut ClosureTable, capacity: c_int) -> bool;
+    fn removeCompactClosureTable(
+        cap: *mut c_void,
+        table: *mut ClosureTable,
+        index: c_int,
+        from: *mut c_int,
+        to: *mut c_int,
+    );
+}
+
+/// Double a full I/O table. Return the new capacity or zero on failure.
+///
+/// # Safety
+///
+/// The capability owns the full compact table. Its capacity is nonnegative.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn ghc_rust_grow_io_table(cap: *mut c_void, table: *mut ClosureTable) -> c_int {
+    let old = unsafe { (*table).capacity };
+    // Both managers reserve space in the descriptor count for one interrupt.
+    if old > (c_int::MAX - 1) / 2 {
+        return 0;
+    }
+    let new = if old == 0 { 1 } else { old * 2 };
+    if unsafe { enlargeClosureTable(cap, table, new) } {
+        new
+    } else {
+        0
+    }
+}
+
+/// Remove a request and update the index of the request that fills the gap.
+/// Return the source index so poll can move the corresponding descriptor.
+///
+/// # Safety
+///
+/// The capability owns the compact table and the request at `index`.
+/// C supplies the array payload and StgAsyncIOOp index offsets for this way.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn ghc_rust_remove_io_entry(
+    cap: *mut c_void,
+    table: *mut ClosureTable,
+    index: c_int,
+    slots_offset: usize,
+    index_offset: usize,
+) -> c_int {
+    let (mut from, mut to) = (0, 0);
+    unsafe {
+        removeCompactClosureTable(cap, table, index, &mut from, &mut to);
+        if from != to {
+            let slots = (*table).arr.byte_add(slots_offset).cast::<*mut c_void>();
+            let moved = slots.add(to as usize).read();
+            moved.byte_add(index_offset).cast::<u32>().write(to as u32);
+        }
+    }
+    from
 }
 
 /// Grow both heap arrays. Publish them only after initialization and GC registration.

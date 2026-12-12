@@ -143,6 +143,18 @@ GHC_STATIC_ASSERT(offsetof(struct pollfd, fd) == 0 &&
 int ghc_rust_poll_process_ready(CapIOManager *iomgr, struct pollfd *slots,
                                 int count, int ready);
 void ghc_rust_poll_complete_slot(CapIOManager *iomgr, int index, short revents);
+#if !defined(TSAN_ENABLED) && defined(linux_HOST_OS) && defined(x86_64_HOST_ARCH)
+#define GHC_RUST_POLL_TABLE 1
+struct pollfd *ghc_rust_poll_new(int fd, short events);
+void ghc_rust_poll_free(struct pollfd *full);
+struct pollfd *ghc_rust_poll_grow(Capability *cap, ClosureTable *table,
+                                  struct pollfd *full, int old);
+int ghc_rust_poll_insert(Capability *cap, ClosureTable *table, StgAsyncIOOp *op,
+                         struct pollfd *slots, int fd, short events);
+void ghc_rust_poll_remove(Capability *cap, ClosureTable *table, int index,
+                          size_t slots_offset, size_t index_offset,
+                          struct pollfd *slots);
+#endif
 #include "EndPrivate.h"
 #endif
 
@@ -161,6 +173,13 @@ void initCapabilityIOManagerPoll(CapIOManager *iomgr)
     newFdWakeup(&iomgr->interrupt_fd_r, &iomgr->interrupt_fd_w);
 #endif
 
+#if defined(GHC_RUST_POLL_TABLE)
+#if defined(HAVE_PREEMPTION)
+    iomgr->full_poll_table = ghc_rust_poll_new(iomgr->interrupt_fd_r, POLLIN);
+#else
+    iomgr->full_poll_table = ghc_rust_poll_new(-1, 0);
+#endif
+#else
     iomgr->full_poll_table = stgMallocBytes(sizeof(struct pollfd) /* size 1 */,
                                             "initCapabilityIOManagerPoll");
     iomgr->full_poll_table[0] = (struct pollfd) {
@@ -173,13 +192,18 @@ void initCapabilityIOManagerPoll(CapIOManager *iomgr)
 #endif
                                   .revents = 0
                                 };
+#endif
     iomgr->aiop_poll_table = iomgr->full_poll_table+1; /* hence empty */
 }
 
 
 void freeCapabilityIOManagerPoll(CapIOManager *iomgr)
 {
+#if defined(GHC_RUST_POLL_TABLE)
+    ghc_rust_poll_free(iomgr->full_poll_table);
+#else
     stgFree(iomgr->full_poll_table);
+#endif
 #if defined(HAVE_PREEMPTION)
     closeFdWakeup(iomgr->interrupt_fd_r, iomgr->interrupt_fd_w);
 #endif
@@ -211,7 +235,13 @@ IOSubmitResult asyncIOWaitReadyPoll(CapIOManager *iomgr, StgAsyncIOOp *aiop,
         if (RTS_UNLIKELY(!ok)) return IOSubmitResultHeapOverflow;
     }
 
+#if defined(GHC_RUST_POLL_TABLE)
+    int ix = ghc_rust_poll_insert(iomgr->cap, &iomgr->aiop_table, aiop,
+                                  iomgr->aiop_poll_table, fd,
+                                  rw == IORead ? POLLIN : POLLOUT);
+#else
     int ix = insertClosureTable(iomgr->cap, &iomgr->aiop_table, aiop);
+#endif
 
     /* We use the aiop_table and aiop_poll_table densely. */
     ASSERT(ix == sizeClosureTable(&iomgr->aiop_table) - 1);
@@ -225,12 +255,14 @@ IOSubmitResult asyncIOWaitReadyPoll(CapIOManager *iomgr, StgAsyncIOOp *aiop,
     aiop->operation = convIOReadOrWriteToIOOpCode(rw);
     aiop->fd        = fd;
 
+#if !defined(GHC_RUST_POLL_TABLE)
     /* Fill in the corresponding entry in the aiop_poll_table */
     iomgr->aiop_poll_table[ix] = (struct pollfd) {
                                    .fd      = fd,
                                    .events  = rw == IORead ? POLLIN : POLLOUT,
                                    .revents = 0
                                  };
+#endif
     return IOSubmitResultAsyncContinue;
 }
 
@@ -612,6 +644,13 @@ void interruptIOManagerPoll(CapIOManager *iomgr USED_IF_PREEMPTION)
 static bool enlargeTables(CapIOManager *iomgr)
 {
     int oldcapacity = capacityClosureTable(&iomgr->aiop_table);
+#if defined(GHC_RUST_POLL_TABLE)
+    struct pollfd *full = ghc_rust_poll_grow(iomgr->cap, &iomgr->aiop_table,
+                                             iomgr->full_poll_table, oldcapacity);
+    if (RTS_UNLIKELY(full == NULL)) return false;
+    iomgr->full_poll_table = full;
+    iomgr->aiop_poll_table = full + 1;
+#else
     if (oldcapacity > (INT_MAX - 1) / 2) return false;
     int newcapacity = (oldcapacity == 0) ? 1 : (oldcapacity * 2);
     if ((size_t)(newcapacity + 1) > SIZE_MAX / sizeof(struct pollfd)) return false;
@@ -637,6 +676,7 @@ static bool enlargeTables(CapIOManager *iomgr)
                                .revents = 0
                              };
     }
+#endif
     return true;
 }
 
@@ -646,6 +686,13 @@ static bool enlargeTables(CapIOManager *iomgr)
  */
 static void removeFromTables(CapIOManager *iomgr, int ix)
 {
+#if defined(GHC_RUST_POLL_TABLE)
+    ghc_rust_poll_remove(iomgr->cap, &iomgr->aiop_table, ix,
+                         offsetof(StgMutArrPtrs, payload),
+                         offsetof(StgAsyncIOOp, index), iomgr->aiop_poll_table);
+    ASSERT(ix == sizeClosureTable(&iomgr->aiop_table) ||
+           ((StgAsyncIOOp *)indexClosureTable(&iomgr->aiop_table, ix))->index == (uint32_t)ix);
+#else
     int ix_from; int ix_to;
     removeCompactClosureTable(iomgr->cap, &iomgr->aiop_table, ix,
                               &ix_from, &ix_to);
@@ -654,6 +701,7 @@ static void removeFromTables(CapIOManager *iomgr, int ix)
         aiop_to->index = ix_to;
         iomgr->aiop_poll_table[ix_to] = iomgr->aiop_poll_table[ix_from];
     }
+#endif
 }
 
 #endif /* IOMGR_ENABLED_POLL */

@@ -132,8 +132,12 @@ static void removeFromTables(CapIOManager *iomgr, int i);
 static bool fdInSelectRange(int fd);
 #if defined(USE_RUST_RTS) && !defined(TSAN_ENABLED) && \
     defined(linux_HOST_OS) && defined(x86_64_HOST_ARCH)
-#define GHC_RUST_SELECTBIS_FD_RANGE 1
+#define GHC_RUST_SELECTBIS 1
 RTS_PRIVATE bool ghc_rust_selectbis_fd_in_range(int fd, int max);
+RTS_PRIVATE int ghc_rust_grow_io_table(Capability *cap, ClosureTable *table);
+RTS_PRIVATE int ghc_rust_remove_io_entry(Capability *cap, ClosureTable *table,
+                                         int index, size_t slots_offset,
+                                         size_t index_offset);
 #endif
 static int  collectFdSets(CapIOManager *iomgr);
 static void processBadFds(CapIOManager *iomgr);
@@ -600,6 +604,9 @@ void interruptIOManagerSelectBis(CapIOManager *iomgr USED_IF_PREEMPTION)
  */
 static bool enlargeTables(CapIOManager *iomgr)
 {
+#if defined(GHC_RUST_SELECTBIS)
+    return ghc_rust_grow_io_table(iomgr->cap, &iomgr->aiop_table) != 0;
+#else
     int oldcapacity = capacityClosureTable(&iomgr->aiop_table);
     if (oldcapacity > INT_MAX / 2) return false;
     int newcapacity = (oldcapacity == 0) ? 1 : (oldcapacity * 2);
@@ -608,6 +615,7 @@ static bool enlargeTables(CapIOManager *iomgr)
     if (RTS_UNLIKELY(!ok)) return false;
 
     return true;
+#endif
 }
 
 
@@ -615,6 +623,13 @@ static bool enlargeTables(CapIOManager *iomgr)
  */
 static void removeFromTables(CapIOManager *iomgr, int ix)
 {
+#if defined(GHC_RUST_SELECTBIS)
+    ghc_rust_remove_io_entry(iomgr->cap, &iomgr->aiop_table, ix,
+                             offsetof(StgMutArrPtrs, payload),
+                             offsetof(StgAsyncIOOp, index));
+    ASSERT(ix == sizeClosureTable(&iomgr->aiop_table) ||
+           ((StgAsyncIOOp *)indexClosureTable(&iomgr->aiop_table, ix))->index == (uint32_t)ix);
+#else
     int ix_from; int ix_to;
     removeCompactClosureTable(iomgr->cap, &iomgr->aiop_table, ix,
                               &ix_from, &ix_to);
@@ -622,6 +637,7 @@ static void removeFromTables(CapIOManager *iomgr, int ix)
         StgAsyncIOOp *aiop_to = indexClosureTable(&iomgr->aiop_table, ix_to);
         aiop_to->index = ix_to;
     }
+#endif
 }
 
 /* In preparation for calling select(), set the iomgr->rfds and iomgr->wfds
@@ -674,7 +690,7 @@ static int collectFdSets(CapIOManager *iomgr)
  */
 static bool fdInSelectRange(int fd)
 {
-#if defined(GHC_RUST_SELECTBIS_FD_RANGE)
+#if defined(GHC_RUST_SELECTBIS)
     return ghc_rust_selectbis_fd_in_range(fd, (int)FD_SETSIZE);
 #else
     /* On older FreeBSDs, FD_SETSIZE is unsigned. Cast it to signed int
