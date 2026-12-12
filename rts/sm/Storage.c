@@ -1428,13 +1428,19 @@ RTS_PRIVATE void ghc_rust_dirty_tvar(Capability *cap, StgTVar *tvar,
                                      const StgInfoTable *clean_info,
                                      const StgInfoTable *dirty_info,
                                      int nonmoving_possible);
+RTS_PRIVATE void ghc_rust_mvar_barrier(Capability *cap, StgMVar *mvar,
+                                       StgClosure *old, size_t head_offset,
+                                       size_t tail_offset, int nonmoving_possible,
+                                       int record_mutation);
 
 /* Note [Rust mutable-variable barriers]
  * ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
  * MutVar callers check the clean tag before this entry. Rust writes its
  * dirty tag without another check. Rust checks the TVar clean tag here.
- * Both paths record the mutation after the tag write. C supplies the tag
- * addresses and field offsets for each RTS way.
+ * Both paths record the mutation after the tag write. MVar callers hold
+ * the lock and check the clean tag. Rust records the old value, head, and
+ * tail before it records the MVar as mutated. C supplies the tag addresses
+ * and field offsets for each RTS way.
  */
 #endif
 
@@ -1645,6 +1651,11 @@ void
 update_MVAR(StgRegTable *reg, StgClosure *p, StgClosure *old_val)
 {
     Capability *cap = regTableToCapability(reg);
+#if defined(GHC_RUST_MUT_VAR_BARRIERS)
+    ghc_rust_mvar_barrier(cap, (StgMVar *) p, old_val,
+                          offsetof(StgMVar, head), offsetof(StgMVar, tail),
+                          GHC_RUST_NONMOVING_POSSIBLE, 0);
+#else
     IF_NONMOVING_WRITE_BARRIER_ENABLED {
         // See Note [Dirty flags in the non-moving collector] in NonMoving.c
         StgMVar *mvar = (StgMVar *) p;
@@ -1652,6 +1663,7 @@ update_MVAR(StgRegTable *reg, StgClosure *p, StgClosure *old_val)
         updateRemembSetPushClosure(cap, (StgClosure *) mvar->head);
         updateRemembSetPushClosure(cap, (StgClosure *) mvar->tail);
     }
+#endif
 }
 
 /*
@@ -1666,8 +1678,14 @@ void
 dirty_MVAR(StgRegTable *reg, StgClosure *p, StgClosure *old_val)
 {
     Capability *cap = regTableToCapability(reg);
+#if defined(GHC_RUST_MUT_VAR_BARRIERS)
+    ghc_rust_mvar_barrier(cap, (StgMVar *) p, old_val,
+                          offsetof(StgMVar, head), offsetof(StgMVar, tail),
+                          GHC_RUST_NONMOVING_POSSIBLE, 1);
+#else
     update_MVAR(reg, p, old_val);
     recordClosureMutated(cap, p);
+#endif
 }
 
 /* -----------------------------------------------------------------------------
