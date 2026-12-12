@@ -124,6 +124,7 @@ import GHC.Iface.Decl    ( coAxiomToIfaceDecl )
 import GHC.Iface.Env     ( externaliseName )
 import GHC.Iface.Load
 
+import GHC.Builtin.WiredIn.Prim (isArrowTyCon)
 import GHC.Builtin.WiredIn.Types ( mkListTy, anyTypeOfKind, manyDataConTy, matchableDataConTy, unmatchableDataConTy )
 import GHC.Builtin.Modules( mAIN_NAME, gHC_PRIM, gHC_INTERNAL_DATA_TYPE_EQUALITY
                            , gHC_INTERNAL_SIZE, rOOT_MAIN, isWiredInOnlyModule )
@@ -153,7 +154,7 @@ import GHC.Core.Reduction ( Reduction(..) )
 import GHC.Core.TyCo.Ppr( debugPprType )
 import GHC.Core.TyCo.Tidy( tidyTopType )
 import GHC.Core.FamInstEnv
-   ( FamInst, pprFamInst, famInstsRepTyCons, orphNamesOfFamInst
+   ( FamInst, FamInstEnvs, pprFamInst, famInstsRepTyCons, orphNamesOfFamInst
    , famInstEnvElts, extendFamInstEnvList, emptyFamInstEnvs, normaliseType, normaliseTypeWithFuel )
 
 import GHC.Parser.Header       ( mkImplicitImports, mkUnresolvedImport )
@@ -1339,6 +1340,7 @@ checkLogicalModuleSource hsc_env hsc_src trusted decls = do
       SigD _ ProgrammaticSig{} -> pure ()
       SigD _ FixSig{} -> pure ()
       TyClD _ DataDecl{tcdDataDefn = HsDataDefn{dd_derivs = []}} -> pure ()
+      TyClD _ SynDecl{} -> pure () -- See Note [Structural type synonyms in Logical].
       DocD{} -> pure ()
       _ -> logicalModuleError (text "Logical does not support this declaration.")
 
@@ -1415,10 +1417,56 @@ checkLogicalDatatypes = do
     for_ (tcg_tcs env) $ \tc ->
       when (isAlgDataTyCon tc && not (tyConName tc `elemNameSet` programmatic)) $
         setSrcSpan (nameSrcSpan (tyConName tc)) $
-          case checkLogicalDomainType fam_envs (trusted_tcs `unionNameSet` programmatic)
-                                      (mkTyConApp tc (mkTyVarTys (tyConTyVars tc))) of
-            Right () -> pure ()
-            Left err -> failWithTc (TcRnLogicalArrowRestriction (LogicalArrowSoundness err))
+          checkLogicalDomain fam_envs (trusted_tcs `unionNameSet` programmatic)
+            (mkTyConApp tc (mkTyVarTys (tyConTyVars tc)))
+
+-- | Check source aliases after ordinary synonym validity checking.
+-- See Note [Structural type synonyms in Logical].
+checkLogicalSynonyms :: [TyClGroup GhcRn] -> TcM ()
+checkLogicalSynonyms groups =
+  whenXOptM LangExt.Logical $ unless (null aliases) $ do
+    env <- getGblEnv
+    programmatic <- readTcRef (tcg_programmatic env)
+    trusted_tcs <- readTcRef (tcg_trusted_tcs env)
+    fam_envs <- tcGetFamInstEnvs
+    for_ aliases $ \name -> setSrcSpan (nameSrcSpan name) $ do
+      tc <- tcLookupTyCon name
+      case synTyConRhs_maybe tc of
+        Just rhs
+          | tyConArity tc == 0
+          , isConcreteType rhs
+          , isNativeClosedIndexType rhs
+          , not (any forbidden_tycon (nonDetEltsUniqSet (tyConsOfType rhs))) ->
+              checkLogicalDomain fam_envs (trusted_tcs `unionNameSet` programmatic) rhs
+        _ -> logicalModuleError
+          (text "Logical type synonyms must have no parameters and name a closed structural type.")
+  where
+    aliases = [tcdName decl | g <- groups, L _ decl@SynDecl{} <- group_tyclds g]
+    forbidden_tycon tc = isTypeSynonymTyCon tc || isArrowTyCon tc
+
+checkLogicalDomain :: FamInstEnvs -> NameSet -> Type -> TcM ()
+checkLogicalDomain fam_envs trusted_tcs ty =
+  case checkLogicalDomainType fam_envs trusted_tcs ty of
+    Right () -> pure ()
+    Left err -> failWithTc (TcRnLogicalArrowRestriction (LogicalArrowSoundness err))
+
+{- Note [Structural type synonyms in Logical]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+Permit a source declaration such as @type Path = [Nat]@ after ordinary
+synonym checking. The type environment contains its zonked right-hand side.
+Use the source groups to identify the aliases. The type environment can also
+contain aliases that GHC generates for type cases and other expressions.
+Each source alias must be nullary and concrete.
+The closed index check requires a structural representation. The expanded
+TyCon check also excludes an arrow inside a phantom type argument, which the
+representation check does not inspect. An unexpanded synonym is outside this
+fragment.
+
+Check each right-hand side for logical domain formation. This also follows
+synonyms and rejects programmatic or TRUSTED datatype dependencies. An alias
+supplies no logical evidence of its own. Its use still has the same checks as
+the type it names.
+-}
 
 logicalModuleError :: SDoc -> TcM a
 logicalModuleError = failWithTc . TcRnLogicalModuleRestriction
@@ -1489,6 +1537,7 @@ tc_rn_src_decls ds
       ; restoreEnvs (tcg_env, tcl_env) $ do
           checkCoinductiveDatatypes (hs_tyclds rn_decls)
           checkSizedDatatypes (hs_tyclds rn_decls)
+          checkLogicalSynonyms (hs_tyclds rn_decls)
 
         -- If there is no splice, we're nearly done
       ; restoreEnvs (tcg_env, tcl_env) $
