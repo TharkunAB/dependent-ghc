@@ -18,6 +18,7 @@ module GHC.Tc.Gen.SourceTable
   , hasUnverifiedSourceMethodRule, hasUnverifiedSourceMethodRuleAt, coreRuleTrustedOrVerified
   , withholdSourceBodies, withheldBodyUses, coreFamilyReductions, sourceEquationOwnerOcc, isImportedTableWithoutEquations
   , sourceTableCallees, sourceTableDependencies, sourceTableTypeUses, sourceTableFamilyUse
+  , sourceTableCompanions, maybeResultSourceSccs
   , sourceTableFamilyAppUse, sourceTableReferenceUse, sourceCaseKindUse, sourceCaseVisibleArity
   , isSourceConstructorCase, sourceTableOwner, monomorphicEnumCaseArity, groundFirstHead
   , sourceLocalBooleanCases, isFinalStructuralSource, isStructuralSourceTable
@@ -52,7 +53,8 @@ import GHC.Builtin.Modules (gHC_CLASSES, gHC_INTERNAL_BASE, gHC_INTERNAL_NUM_INT
 import GHC.Builtin.PrimOps (PrimOp(DataToTagLargeOp, DataToTagSmallOp))
 import GHC.Builtin.WiredIn.Types
   ( nilDataCon, consDataCon, boolTy, falseDataCon, trueDataCon, charTy, intDataCon, integerTy, integerTyConName
-  , listTyCon, manyDataConTy, matchableDataConTy, mkListTy, mkTupleTy, promotedTupleDataCon, tupleDataCon, tupleTyCon
+  , justDataCon, listTyCon, manyDataConTy, matchableDataConTy, maybeTyCon, mkListTy, mkTupleTy
+  , nothingDataCon, promotedTupleDataCon, tupleDataCon, tupleTyCon
   , unboxedUnitTy, unitDataConId, unmatchableDataConTy )
 import GHC.Core (CoreRule(..), isAutoRule, maybeUnfoldingTemplate, ruleActivation)
 import qualified GHC.Core as Core
@@ -202,6 +204,7 @@ import Control.Applicative ((<|>))
 import Control.Monad (filterM, foldM, forM, forM_, guard, unless, when, zipWithM, zipWithM_)
 import Control.Monad.IO.Class (liftIO)
 import Data.Data (Data, cast, gmapQ)
+import Data.Functor.Const (Const(..))
 import Data.Functor.Identity (Identity(..))
 import Data.Foldable (asum)
 import Data.List (elemIndex, find, findIndex, isPrefixOf, nubBy, sortBy, stripPrefix, transpose, unsnoc)
@@ -652,6 +655,8 @@ sourceTableOwner table
         guard (tyConName actual == tyConName table ||
                ((finalCoreMapperOwner fun || isNominalSourceOwner fun) && isFilterGuardFor actual table &&
                 maybe False (any ((== tyConName table) . tyConName)) (sourceTableCallees actual)) ||
+               (isNominalSourceOwner fun && isMaybeResultCompanionFor actual table &&
+                maybe False (any ((== tyConName table) . tyConName)) (sourceTableCallees actual)) ||
                (isNominalStructuralSource fun && booleanSelector actual == Just table))
         pure fun
   | otherwise = pure Nothing
@@ -663,7 +668,8 @@ sourceTableOwner table
 sourceEquationOwnerOcc :: OccName -> Maybe OccName
 sourceEquationOwnerOcc occ = do
     term <- sourceTableTermOcc occ
-    pure (maybe term mkVarOcc (stripPrefix "#guard:" (occNameString term)))
+    let spelling = occNameString term
+    pure (maybe term mkVarOcc (stripPrefix "#guard:" spelling <|> stripPrefix "#maybe-result:" spelling))
 
 importedSourceOwnerAbsent :: TyCon -> TcM Bool
 importedSourceOwnerAbsent table = do
@@ -828,10 +834,14 @@ withholdSourceBodies withheld type_env
       | hasDeclaredLogicalResult (idInfo v) = v
       | logicalResultInfo (idInfo v) = setIdInfo v (setLogicalResultInfo (idInfo v) False)
       | otherwise                    = v
-    tables = [ t | AnId v <- typeEnvElts type_env
-                 , idName v `elemNameSet` withheld
-                 , function_table v
-                 , Just t <- [sourceTableId_maybe v <|> uninterpTableId_maybe v] ]
+    function_tables = [ (v, t) | AnId v <- typeEnvElts type_env
+                               , function_table v
+                               , Just t <- [sourceTableId_maybe v <|> uninterpTableId_maybe v] ]
+    requested = [t | (v, t) <- function_tables, idName v `elemNameSet` withheld]
+    requested_names = mkNameSet (map tyConName requested)
+    tables = requested ++ concat
+      [ group | group <- maybeResultSourceSccs (map snd function_tables)
+              , any ((`elemNameSet` requested_names) . tyConName) group ]
     function_table v = case idDetails v of
       SourceTableId {}                      -> True
       CheckedClosureSourceTableId {}        -> True
@@ -948,7 +958,8 @@ sourceTableDependencies root = do
           case sequence found of
             Nothing -> pure Nothing
             Just callees -> do
-              let separate called fun = not (maybe False (`isFilterGuardFor` called) (sourceTableId_maybe fun))
+              let separate called fun = not (maybe False (ownsCompanion called) (sourceTableId_maybe fun))
+                  ownsCompanion called root = isFilterGuardFor root called || isMaybeResultCompanionFor root called
                   new_owners = [fun | (called, fun) <- zip wanted callees, separate called fun]
                   closure_hs = [h | fun <- new_owners, CheckedClosureSourceTableId _ _ hs <- [idDetails fun], h <- hs]
               mb_chs <- traverse tcLookupIdMaybe closure_hs
@@ -1092,7 +1103,8 @@ sourceTableFamilyUseAt table first
                 absent <- importedSourceOwnerAbsent table
                 let local_synth = nameModule_maybe (tyConName table) == Just (tcg_semantic_mod env)
                 case sourceTableCallees table of
-                  Just [] | absent, not (isSourceFilterGuard table) -> recordSourceTableUse env (tyConName table)
+                  Just [] | absent, not (isSourceFilterGuard table || isMaybeResultCompanion table) ->
+                    recordSourceTableUse env (tyConName table)
                   Just callees
                     | absent || local_synth
                     , Just _ <- stripPrefix "T:$depfun$" (occNameString (nameOccName (tyConName table))) -> do
@@ -4807,6 +4819,49 @@ isFilterGuardFor primary candidate =
   where
     root = tyConName primary; guard_name = tyConName candidate
 
+-- | Name the private continuation for one nominal Maybe result case.
+maybeResultOcc :: OccName -> OccName
+maybeResultOcc = mkVarOcc . ("#maybe-result:" ++) . occNameString
+
+isMaybeResultCompanion :: TyCon -> Bool
+isMaybeResultCompanion tc = isJust (sourceTableTermOcc (nameOccName (tyConName tc)) >>=
+                                  stripPrefix "#maybe-result:" . occNameString)
+
+isMaybeResultCompanionFor :: TyCon -> TyCon -> Bool
+isMaybeResultCompanionFor primary candidate =
+    isMaybeResultCompanion candidate && nameModule_maybe root == nameModule_maybe target &&
+    maybe False ((== nameOccName target) . mkSourceTableOcc . maybeResultOcc)
+      (sourceTableTermOcc (nameOccName root)) &&
+    case dropWhile isInvisibleTyConBinder (tyConBinders candidate) of
+      b : _ | Just (tc, [_]) <- caseDatatype (varType (binderVar b)) -> tc == maybeTyCon
+      _ -> False
+  where
+    root = tyConName primary
+    target = tyConName candidate
+
+-- | Private tables to register along with a nominal source table.
+sourceTableCompanions :: TyCon -> [TyCon]
+sourceTableCompanions root = filter (\tc -> isSourceFilterGuard tc || isMaybeResultCompanionFor root tc)
+    (fromMaybe [] (sourceTableCallees root))
+
+-- | Recover the recursive groups that own a Maybe continuation.
+maybeResultSourceSccs :: [TyCon] -> [[TyCon]]
+maybeResultSourceSccs tables =
+    [ group | CyclicSCC group <- stronglyConnCompFromEdgedVerticesUniq nodes
+            , let names = mkNameSet (map tyConName group)
+            , any (hasCompanion names) group ]
+  where
+    hasCompanion names tc = any (\g -> tyConName g `elemNameSet` names && isMaybeResultCompanionFor tc g)
+      (fromMaybe [] (sourceTableCallees tc))
+    nodes = sourceSccNodes (collect emptyNameSet tables)
+    local_modules = nubBy (==) (map (nameModule_maybe . tyConName) tables)
+    collect _ [] = []
+    collect seen (tc : rest)
+      | name `elemNameSet` seen || nameModule_maybe name `notElem` local_modules = collect seen rest
+      | otherwise = tc : collect (extendNameSet seen name)
+                           (fromMaybe [] (sourceTableCallees tc) ++ rest)
+      where name = tyConName tc
+
 finalCoreSourceFamilies :: Id -> [TyCon]
 finalCoreSourceFamilies owner = do
     primary <- maybeToList (sourceTableId_maybe owner)
@@ -4820,8 +4875,9 @@ finalCoreMappers = filter finalCoreMapperOwner . concatMap Core.bindersOf
 
 isFinalCoreCaseTable :: TyCon -> Bool
 isFinalCoreCaseTable table =
-    isFinalCoreListCaseTable table || isTwoStructuralCaseTable table ||
-    isPartialConstructorCaseTable table || isJust (booleanSelector table)
+    not (isMaybeResultCompanion table) &&
+    (isFinalCoreListCaseTable table || isTwoStructuralCaseTable table ||
+     isPartialConstructorCaseTable table || isJust (booleanSelector table))
 
 isFinalCoreListCaseTableBase :: TyCon -> Bool
 isFinalCoreListCaseTableBase table =
@@ -4835,7 +4891,8 @@ isFinalSourceListTable :: TyCon -> Bool
 isFinalSourceListTable table = isJust $ do
     guard (hasSourceTableAxiom True (not . hasArrowDomain) table &&
            not (isFinalCoreListCaseTableBase table || isTwoStructuralCaseTable table ||
-                isPartialConstructorCaseTable table || isJust (booleanSelector table) || isSourceFilterGuard table))
+                isPartialConstructorCaseTable table || isJust (booleanSelector table) ||
+                isSourceFilterGuard table || isMaybeResultCompanion table))
     branches <- fromBranches . coAxiomBranches <$> closedFamilyTyConCoAxiom_maybe table
     let tcs = tyConsOfTypes (map coAxBranchRHS branches)
     guard (lengthAtLeast branches 2 && not (isAppendBranches table branches) &&
@@ -4878,6 +4935,7 @@ isSourceConstructorCase = isJust . sourceCaseVisibleArity
 
 sourceCaseVisibleArity :: TyCon -> Maybe Int
 sourceCaseVisibleArity table
+  | isMaybeResultCompanion table = Nothing
   | isJust (reverseWrapperWorker table) = Just 1
   | isListFoldTable table = Just 3
   | not (hasSourceTableAxiom True (const True) table) = Nothing
@@ -8962,6 +9020,11 @@ sourceTableTyCons local final_exports raw_binds = do
     let struct_names = mkNameSet (map (idName . fst) structural)
         remaining = [c | c@(f, _, _) <- prepared, not (idName f `elemNameSet` struct_names)]
         cand_names = extendNameSetList struct_names [idName f | (f, _, _) <- remaining]
+        installed_maybe_tables = mkNameSet . map tyConName . concat . maybeResultSourceSccs $
+          mapMaybe (\owner -> sourceTableOccurrence env owner >>= sourceTableId_maybe) bind_owners
+        stagedMaybeOwner owner = dep_types && final_exports && fromMaybe False (do
+          table <- sourceTableOccurrence env owner >>= sourceTableId_maybe
+          pure (tyConName table `elemNameSet` installed_maybe_tables))
         calleeClean c = not (idName c `elemNameSet` local_rules) &&
           (if finalCoreMapperOwner c
              then maybe True (\vis -> isNothing (finalCoreRuleConflict units vis unloaded_rules local_rules c)) visible_rules
@@ -9056,7 +9119,8 @@ sourceTableTyCons local final_exports raw_binds = do
                             , ccs_allow_call_self = True, ccs_check_kind_public = False }
                           mb_ccts = [ compileCoreEquations spec o opt_r >>= checkNominalCoreShapeWithSct False False
                                     | (o, _, opt_r, _) <- members ]
-                      case sequence mb_ccts of
+                      let staged_maybe = any (\(o, _, _, _) -> stagedMaybeOwner o) members
+                      case if staged_maybe then Nothing else sequence mb_ccts of
                         Just ccts | all (\(o, _, _, _) -> asserted o) members
                                     || checkMutualSizeChangeTermination (zip ph_tcs ccts) -> do
                           mb_raw_pubs <- zipWithM (\(o, _, _, _) cct ->
@@ -9077,13 +9141,58 @@ sourceTableTyCons local final_exports raw_binds = do
                                                _ -> o, tbl)
                                           | ((o, _, _, _), cct, tbl) <- zip3 members ccts tied_tcs ]
                             _ -> pure []
+                        Nothing -> certifyMaybeScc ext_pairs [(o, rhs) | (o, _, rhs, _) <- members]
                         _ -> pure []
                     _ -> pure []
+        certifyMaybeScc ext_pairs original = do
+          let owners = map fst original
+          lifted <- liftSccMaybeCase original
+          case lifted of
+            Nothing -> pure []
+            Just (rewritten, continuation) -> do
+              let members = rewritten ++ [continuation]
+              placeholders <- traverse (mkPlaceholderFamily . fst) members
+              case sequence placeholders of
+                Nothing -> pure []
+                Just phs -> do
+                  let spec = (defaultCoreSpec (const True))
+                        { ccs_helper = (`lookup` (zip (map fst members) phs ++ ext_pairs))
+                        , ccs_allow_zero_cases = True, ccs_allow_empty_root = True
+                        , ccs_allow_tail_self = True, ccs_allow_sct_self = True
+                        , ccs_allow_top_apply = True, ccs_allow_call_self = True
+                        , ccs_check_kind_public = False }
+                      compile (o, rhs) = compileCoreEquations spec o rhs >>= checkNominalCoreShapeWithSct False False
+                  case traverse compile members of
+                    Just ccts | all (not . cct_used_build) ccts
+                              , checkMutualSizeChangeTermination (zip phs ccts) -> do
+                      raw <- zipWithM (publishCompiledWithGuard . fst) members ccts
+                      pure $ fromMaybe [] $ do
+                        raw_pubs <- sequence raw
+                        guard (all (null . snd) raw_pubs)
+                        let raw_tcs = map fst raw_pubs
+                            subst t = fromMaybe t (lookupNameEnv tied (tyConName t))
+                            tables = map (rebuildSourceFamilyWith subst) raw_tcs
+                            tied = mkNameEnv (zip (map tyConName phs) tables)
+                            staged = map (lookupTypeEnv (tcg_type_env env) . tyConName) tables
+                            staged_owners = map installedOwnerTable owners
+                        guard (singleSourceScc tables)
+                        when final_exports (guard (all (publicTableTypes env) tables))
+                        unless (all isNothing staged && all isNothing staged_owners) $
+                          guard (and (zipWith sameTableName tables staged_owners) &&
+                                 matchesStagedMaybeScc (zip tables ccts) staged &&
+                                 matchesStagedMaybeScc (zip tables ccts) (map (fmap ATyCon) staged_owners))
+                        pure (zip owners tables)
+                    _ -> pure []
+        installedOwnerTable owner = sourceTableOccurrence env owner >>= \fn -> case idDetails fn of
+          SourceTableId _ table NominalSourceTable -> Just table
+          _ -> Nothing
+        sameTableName table = maybe False ((== tyConName table) . tyConName)
         sccs = stronglyConnCompFromEdgedVerticesUniq
           [ DigraphNode cand (idName owner) [idName c | c <- cs, idName c `elemNameSet` cand_names]
           | cand@(owner, _, cs) <- remaining ]
         stepScc (available, checked) (AcyclicSCC (owner, payload, cs))
-          | all (\f -> not (idName f `elemNameSet` cand_names) || idName f `elemNameSet` available) cs = do
+          | not (stagedMaybeOwner owner)
+          , all (\f -> not (idName f `elemNameSet` cand_names) || idName f `elemNameSet` available) cs = do
               mb_tbl <- case payload of
                 Left (emb, emb_calls) -> do
                   fam_envs <- tcGetFamInstEnvs
@@ -9106,6 +9215,107 @@ sourceTableTyCons local final_exports raw_binds = do
           where
             grp_set = mkNameSet [idName o | (o, _, _) <- group]
     snd <$> foldM stepScc (struct_names, structural) sccs
+
+{- Note [Maybe result continuations in nominal source SCCs]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+This retry changes only the Core expression that the source checker reads.
+It replaces one tail case on a peer call with one saturated call to a
+private continuation. The continuation matches its first argument. Inlining
+that argument gives the original scrutinee at the original demand point.
+The two explicit, disjoint Maybe alternatives keep their original bodies.
+The continuation takes only lifted, unrestricted local captures. Use Core
+Ids for the capture list and for the replacement, so shadowing is safe.
+
+The continuation is a member of the same size-change check as the source
+owners. The peer call stays in a continuation operand. The call collector
+visits operands and the continuation rows, and sees all recursive calls.
+The retry uses no guarded or build rules. All members must pass. If any
+table is already installed in the final pass, the complete group must match
+the recompiled tables before any member can be reused.
+-}
+
+-- | Give one tail Maybe case its own source checker input.
+-- See Note [Maybe result continuations in nominal source SCCs].
+liftSccMaybeCase :: [(Id, Core.CoreExpr)]
+                 -> TcM (Maybe ([(Id, Core.CoreExpr)], (Id, Core.CoreExpr)))
+liftSccMaybeCase members = case candidates of
+    [(owner, binder, scrut, result, alts, captures)] -> do
+      name <- newImplicitBinder (idName owner) maybeResultOcc
+      arg <- mkSysLocalM (fsLit "scrut") ManyTy (varType binder)
+      let params = arg : captures
+          body = Core.mkLams params (Core.Case (Core.Var arg) binder result alts)
+          helper = mkLocalId name ManyTy (exprType body)
+          replace e | isJust (candidate owner e) =
+            pure (Core.mkApps (Core.Var helper) (scrut : map Core.Var captures))
+          replace e = pure e
+          rewrite (o, rhs)
+            | o == owner = (o, runIdentity (mapSourceTailCases replace rhs))
+            | otherwise = (o, rhs)
+      pure (Just (map rewrite members, (helper, body)))
+    _ -> pure Nothing
+  where
+    member_ids = mkVarSet (map fst members)
+    candidates = concat
+      [ getConst (mapSourceTailCases (\e -> Const (maybeToList (candidate owner e))) rhs)
+      | (owner, rhs) <- members ]
+
+    candidate owner (Core.Case scrut binder result
+                     alts@[Core.Alt (Core.DataAlt no) [] _, Core.Alt (Core.DataAlt yes) [field] _]) = do
+      guard (isExternalName (idName owner))
+      ([], _, owner_result) <- splitCoreSignature (varType owner)
+      (Core.Var peer, args) <- pure (Core.collectArgs scrut)
+      guard (peer /= owner && peer `elemVarSet` member_ids)
+      ([], domains, peer_result) <- splitCoreSignature (varType peer)
+      (tc, [payload]) <- caseDatatype peer_result
+      guard (tc == maybeTyCon && no == nothingDataCon && yes == justDataCon &&
+             isId field && varType field `eqType` payload &&
+             varType binder `eqType` peer_result && result `eqType` owner_result &&
+             not (any Core.isTyCoArg args) && eqTypes domains (map exprType args))
+      let as_case = Core.Case (Core.Var binder) binder result alts
+          captures = exprSomeFreeVarsList (\v -> v /= binder && not (isExternalName (varName v))) as_case
+          captured v = isId v && not (isJoinId v) && isManyTy (idMult v) && definitelyLiftedType (varType v)
+          bodies = [e | Core.Alt _ _ e <- alts]
+      guard (not (binder `elemVarSet` exprsFreeVars bodies) && all captured captures)
+      pure (owner, binder, scrut, result, alts, captures)
+    candidate _ _ = Nothing
+
+-- | Visit computed cases at the tail of ordinary Core decision-tree arms.
+mapSourceTailCases :: Applicative f => (Core.CoreExpr -> f Core.CoreExpr) -> Core.CoreExpr -> f Core.CoreExpr
+mapSourceTailCases visit = go
+  where
+    go (Core.Lam b e) = Core.Lam b <$> go e
+    go (Core.Let bind e) = Core.Let bind <$> go e
+    go (Core.Case scrut@Core.Var{} b ty alts) = Core.Case scrut b ty <$> traverse alt alts
+    go e@Core.Case{} = visit e
+    go e = pure e
+    alt (Core.Alt con bs e) = Core.Alt con bs <$> go e
+
+-- | Test the closed equations from the whole group after tying its references.
+singleSourceScc :: [TyCon] -> Bool
+singleSourceScc tables = case stronglyConnCompFromEdgedVerticesUniq (sourceSccNodes tables) of
+    [CyclicSCC _] -> True
+    _ -> False
+
+sourceSccNodes :: [TyCon] -> [Node Name TyCon]
+sourceSccNodes tables =
+    [ DigraphNode tc (tyConName tc) (map tyConName (fromMaybe [] (sourceTableCallees tc)))
+    | tc <- tables ]
+
+-- | Compare the installed group, including the private continuation, with the
+-- rows from the final source check.
+matchesStagedMaybeScc :: [(TyCon, CompiledCoreTable)] -> [Maybe TyThing] -> Bool
+matchesStagedMaybeScc expected staged = fromMaybe False $ do
+    actual <- traverse onlyTable staged
+    pure (all matches actual && all (all matches . localCallees) actual)
+  where
+    by_name = mkNameEnv [(tyConName tc, (tc, cct)) | (tc, cct) <- expected]
+    matches tc = case lookupNameEnv by_name (tyConName tc) of
+      Just (planned, cct) -> tyConKind planned `eqType` tyConKind tc && matchesCompiledTable tc Nothing cct
+      Nothing -> False
+    localCallees tc = [callee | callee <- fromMaybe [] (sourceTableCallees tc),
+                              tyConName callee `elemNameEnv` by_name]
+    onlyTable (Just (ATyCon tc)) = Just tc
+    onlyTable _ = Nothing
 
 -- | Check that every promoted datatype mentioned in a published source table
 -- and its local callee tables is publicly visible and not from an hs-boot

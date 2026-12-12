@@ -1045,3 +1045,9 @@ test('LogicalEqualityPremises',
       extra_files(['LogicalEqualityPremises.sh', 'LogicalEqualityPremisesBasis.hs',
                    'LogicalEqualityPremisesProvider.hs', 'LogicalEqualityPremisesClient.hs'])],
      run_command, ['bash LogicalEqualityPremises.sh "{compiler}" "{libdir}"'])
+
+test('MaybeResultContinuation',
+     [only_ways(['normal']),
+      extra_files(['MaybeResultContinuation.sh', 'MaybeResultContinuationProvider.hs',
+                   'MaybeResultContinuationClient.hs', 'MaybeResultContinuationWithheld.hs'])],
+     run_command, ['bash MaybeResultContinuation.sh "{compiler}" "{libdir}"'])
