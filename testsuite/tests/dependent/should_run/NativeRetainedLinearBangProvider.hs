@@ -19,6 +19,7 @@ data Fork scope where
   LeftChoice :: Choice -> Fork (Bounds d n)
   RightChoice :: Choice -> Fork (Bounds d n)
   Neither :: Fork (Bounds d n)
+  OnlyZeroFork :: Fork (Bounds Zero n)
 
 consume :: foreach (b %1 :: Bool) -> (Bool, b :~: b)
 consume b = (b, Refl)

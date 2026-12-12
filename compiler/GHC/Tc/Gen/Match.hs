@@ -3927,6 +3927,15 @@ See Note [Grouping equations] in "GHC.HsToCore.Match". Use the same fallback
 sharing as for constructor cases. A shared catch-all row can also force its
 arguments. Put these forces inside its continuation, in source argument order.
 
+If the earlier rows already force every discriminator and the whole matrix
+covers every constructor on those paths, keep one constructor match. The
+first earlier row forces the outer tag. At each unary constructor, an earlier
+row for that constructor forces its enum field. All other patterns are plain
+variables or wildcards. When the prefix fails, these tests have already run.
+Force the argument in every suffix RHS, even when the row that wrote the
+bang has a different constructor. There is no uncovered path on which
+the force could be skipped.
+
 Share a fallback that uses a linear variable by passing that variable as a
 linear parameter. A local function that captures the variable would have
 multiplicity Many because some paths return without calling that function.
@@ -4046,6 +4055,86 @@ mkDepJoinBinds dep_vars raw_preds res_ty fb_rhs = do
       args    = if null dep_vars then [genLHsVar (dataConName unitDataCon)] else [genLHsVar (idName v) | (_, v) <- dep_vars]
   pure (binds, wrapGenSpan (genHsApps join_nm args))
 
+-- | Force a source argument at an already selected clause-tree entry.
+forceDepClauseArg :: MatchGroupAnn -> Name -> LHsExpr GhcRn -> LHsExpr GhcRn
+forceDepClauseArg ann nm body =
+  noLocA (HsCase CaseAlt (nlHsVar nm)
+    (MG (Generated OtherExpansion SkipPmc, ann)
+        (noLocA [mkSimpleMatch CaseAlt (noLocA [noLocA (BangPat noExtField nlWildPatName)]) body])))
+
+-- | Keep the constructor match intact when earlier rows already force its
+-- discriminators. See Note [Dependent clause-tree compilation with join points].
+deferClauseBang
+  :: MatchGroupAnn -> [(Bool, Bool, Id)] -> [[LPat GhcRn]]
+  -> [([LPat GhcRn], LHsExpr GhcRn)]
+  -> TcM (Maybe [([LPat GhcRn], LHsExpr GhcRn)])
+deferClauseBang ann args columns rows = runMaybeT $ do
+  guard (args `equalLength` columns)
+  let indexed_cols = zip3 [0..] args columns
+  [(bang_col, (_, False, flag), bang_pats)] <-
+    pure [column | column@(_, _, pats) <- indexed_cols, any hasClausePatBang pats]
+  [(con_col, (True, True, index), con_pats)] <-
+    pure [column | column@(_, _, pats) <- indexed_cols, any (not . isRetainedVarPat) pats]
+  guard (con_col > bang_col && isManyTy (idMult flag))
+  guard (all (is_plain_var . strip_bang) bang_pats)
+  guard (all (\(col, _, pats) -> col == bang_col || col == con_col || all is_plain_var pats) indexed_cols)
+  let prefix_len = length (takeWhile (not . hasClausePatBang) bang_pats)
+  guard (prefix_len > 0)
+  Just (tc, ty_args) <- pure (splitTyConApp_maybe (coreFullView (idType index)))
+  guard (isAlgTyCon tc && not (isNewTyCon tc) && not (isAbstractTyCon tc)
+         && ty_args `lengthIs` tyConArity tc)
+  pat_cons <- traverse constructor_row con_pats
+  let reachable_cons = filter (not . dataConCannotMatch ty_args) (runtimeTyConDataCons tc)
+      by_con = groupByDataCon
+        [(con, (in_prefix, field)) | (in_prefix, (con, field)) <- zip (replicate prefix_len True ++ repeat False) pat_cons]
+  guard (any (isJust . snd) pat_cons)
+  guard (all ((== tc) . dataConTyCon . fst) by_con
+         && all (`elem` map fst by_con) reachable_cons
+         && all (covers_fields . snd) by_con)
+  let (prefix, suffix) = splitAt prefix_len rows
+      force_row (pats, rhs) =
+        let (before, at_and_after) = splitAt bang_col pats
+            pats' = before ++ case at_and_after of
+              p : ps -> strip_bang p : ps
+              []     -> []
+        in (pats', forceDepClauseArg ann (idName flag) rhs)
+  pure (prefix ++ map force_row suffix)
+  where
+    is_plain_var pat = case unLoc (stripParPat pat) of
+      VarPat{}  -> True
+      WildPat{} -> True
+      _         -> False
+
+    strip_bang pat
+      | L _ (BangPat _ inner) <- stripParPat pat = inner
+      | otherwise = pat
+
+    constructor_pat pat = do
+      ConPat { pat_con = name, pat_args = PrefixCon _ fields } <- pure (unLoc (stripParPat pat))
+      RealDataCon con <- liftMaybeT (tcLookupConLike (unLoc name))
+      guard (fields `lengthIs` dataConSourceArity con)
+      pure (con, fields)
+
+    constructor_row pat = do
+      (con, fields) <- constructor_pat pat
+      field <- case fields of
+        [] -> pure Nothing
+        [p] -> do
+          (field_con, []) <- constructor_pat p
+          guard (isEnumerationTyCon (dataConTyCon field_con))
+          pure (Just field_con)
+        _ -> mzero
+      pure (con, field)
+
+    covers_fields rows = case NE.head rows of
+      (_, Nothing) -> all (isNothing . snd) rows
+      (_, Just field) ->
+        let tc = dataConTyCon field
+            fields = mapMaybe snd (NE.toList rows)
+        in any fst rows && all (isJust . snd) rows
+           && all ((== tc) . dataConTyCon) fields
+           && all (`elem` fields) (runtimeTyConDataCons tc)
+
 -- | Build a clause tree with the supplied fallback expression.
 type DepClauseBuilder = LHsExpr GhcRn -> TcM (LHsExpr GhcRn)
 
@@ -4074,7 +4163,7 @@ compileDepClauseCols mg_ann mk_join forceable_args linear_args ((v, can_alias) :
         (_, []) -> recur cur_rows has_outer_fb
         (prefix, banged) -> do
           (suffix, suffix_uses) <- recur banged has_outer_fb
-          let force_suffix leaf = force_arg v <$> suffix leaf
+          let force_suffix leaf = forceDepClauseArg mg_ann v <$> suffix leaf
           case prefix of
             [] -> pure (force_suffix, suffix_uses)
             _  -> do
@@ -4108,7 +4197,7 @@ compileDepClauseCols mg_ann mk_join forceable_args linear_args ((v, can_alias) :
                          pairs = [(old, tgt) | (p, (tgt, _)) <- cols_here, old <- collect_var_and_as p, old /= tgt]
                          wrap_arg (p, (tgt, ca)) body =
                            let aliased = bind_hole_alias tgt ca rh p body
-                           in if has_force tgt p then force_arg tgt aliased else aliased
+                           in if has_force tgt p then forceDepClauseArg mg_ann tgt aliased else aliased
                          aliased = foldr wrap_arg (renameRetainedMatch pairs rhs) cols_here
                      in (reverse rev_rest, Just (ps, aliased))
                _ -> (cur_rows, Nothing)
@@ -4148,11 +4237,6 @@ compileDepClauseCols mg_ann mk_join forceable_args linear_args ((v, can_alias) :
     alias_row (([], rhs), rh) = (([], rhs), rh)
 
     has_force nm pat = nm `elemNameSet` forceable_args && hasClausePatBang pat
-
-    force_arg nm body =
-      noLocA (HsCase CaseAlt (nlHsVar nm)
-        (MG (Generated OtherExpansion SkipPmc, mg_ann)
-            (noLocA [mkSimpleMatch CaseAlt (noLocA [noLocA (BangPat noExtField nlWildPatName)]) body])))
 
     collect_var_and_as p = collectPatAsNames p ++ case unLoc (stripClausePatWrappers p) of
       VarPat _ (L _ nm) -> [nm]
@@ -4440,9 +4524,10 @@ desugarDepClauseTree mctxt arity gadt_cols ty group@(MG { mg_alts = L loc rows }
             (jb, jc) <- mkDepJoinBinds dep_vars [] rhs_ty local_fb
             branch <- plug jc
             pure (wrapGenSpan (genHsLet (wrapGenSpan jb) branch))
+      deferred <- liftMaybeT $ deferClauseBang (snd (mg_ext group)) peeled_args col_pats_by_c parsed
       (plug_body, _) <- compileDepClauseCols (snd (mg_ext group))
                           (if has_leading_req then Nothing else Just mk_join) forceable_args linear_args arg_specs
-                          [(r, has_hole (snd r)) | r <- parsed] False
+                          [(r, has_hole (snd r)) | r <- fromMaybe parsed deferred] False
       body <- liftMaybeT (plug_body (panic "desugarDepClauseTree: no outer fb"))
       let vis_arg_pats = map (nlVarPat . fst) arg_specs
           all_arg_pats = lead_invis ++ vis_arg_pats
@@ -4459,6 +4544,7 @@ desugarDepClauseTree mctxt arity gadt_cols ty group@(MG { mg_alts = L loc rows }
               else mark_match index (Generated OtherExpansion DoPmc) body
             | otherwise = body
           has_prior_bang col =
+            isNothing deferred &&
             or [ index `elemNameSet` forceable_args && any hasClausePatBang ps
                | ((index, _), ps) <- take col (zip arg_specs col_pats_by_c) ]
           outer = mkSimpleMatch mctxt (L loc all_arg_pats) checked_body
