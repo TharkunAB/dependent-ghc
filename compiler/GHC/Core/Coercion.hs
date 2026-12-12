@@ -130,7 +130,7 @@ module GHC.Core.Coercion (
         tidyCo, tidyCos,
 
         -- * Other
-        promoteCoercion, buildCoercion,
+        promoteCoercion, buildCoercion, buildCoercion_maybe,
 
         multToCo, mkRuntimeRepCo,
 
@@ -2969,75 +2969,59 @@ mkCoercionType Phantom          = \ty1 ty2 ->
                                                    $$ ppr ty2 <+> dcolon <+> ppr ki2) $
      TyConApp eqPhantPrimTyCon [ki1, ty1, ty2]
 
--- | Assuming that two types are the same, ignoring coercions, find
--- a nominal coercion between the types. This is useful when optimizing
--- transitivity over coercion applications, where splitting two
--- AppCos might yield different kinds. See Note [EtaAppCo] in
--- "GHC.Core.Coercion.Opt".
+-- | Build nominal evidence, assuming that the types agree up to kind casts
+-- and that the required coercion can be constructed.
 buildCoercion :: HasDebugCallStack => Type -> Type -> CoercionN
-buildCoercion orig_ty1 orig_ty2 = go orig_ty1 orig_ty2
+buildCoercion ty1 ty2
+  | Just co <- buildCoercion_maybe ty1 ty2 = co
+  | otherwise = pprPanic "buildKindCoercion" (ppr ty1 $$ ppr ty2)
+
+-- | Try to build nominal evidence for two types that agree up to kind casts.
+-- See Note [EtaAppCo] in GHC.Core.Coercion.Opt.
+buildCoercion_maybe :: HasDebugCallStack => Type -> Type -> Maybe CoercionN
+buildCoercion_maybe = go
   where
     go ty1 ty2 | Just ty1' <- coreView ty1 = go ty1' ty2
                | Just ty2' <- coreView ty2 = go ty1 ty2'
 
-    go (CastTy ty1 co) ty2
-      = let co' = go ty1 ty2
-            r = coercionRole co'
-        in  mkCoherenceLeftCo r ty1 co co'
+    go (CastTy ty1 co) ty2 = mkCoherenceLeftCo Nominal ty1 co <$> go ty1 ty2
+    go ty1 (CastTy ty2 co) = mkCoherenceRightCo Nominal ty2 co <$> go ty1 ty2
 
-    go ty1 (CastTy ty2 co)
-      = let co' = go ty1 ty2
-            r = coercionRole co'
-        in  mkCoherenceRightCo r ty2 co co'
-
-    go ty1@(TyVarTy tv1) _tyvarty
-      = assert (case _tyvarty of
-                  { TyVarTy tv2 -> tv1 == tv2
-                  ; _           -> False      }) $
-        mkNomReflCo ty1
+    go ty1@(TyVarTy tv1) (TyVarTy tv2)
+      | tv1 == tv2 = Just (mkNomReflCo ty1)
 
     go (TermAppTy f arg1) (TermAppTy g arg2)
-      | f == g = mkTermAppCo f (go arg1 arg2)
-    go ty1@(TermAppTy {}) ty2
-      = pprPanic "buildCoercion: different native function heads" (ppr ty1 $$ ppr ty2)
+      | f == g = mkTermAppCo f <$> go arg1 arg2
 
     go ty1@(TermVarTy {}) ty2
-      | ty1 `eqType` ty2 = mkNomReflCo ty1
-      | otherwise = pprPanic "buildCoercion: native term-index congruence not implemented"
-                      (ppr ty1 $$ ppr ty2)
+      | ty1 `eqType` ty2 = Just (mkNomReflCo ty1)
 
-    go (ExistsTy flag1 tv1 body1) (ExistsTy flag2 tv2 body2)
-      = assertPpr (flag1 == flag2) (vcat [ ppr orig_ty1, ppr orig_ty2 ]) $
-        let scoped = go (existsCoScope tv1 body1) (existsCoScope tv2 body2)
-        in if isReflCo scoped
-           then mkNomReflCo (ExistsTy flag1 tv1 body1)
-           else mkExistsCo flag1 Nominal scoped
+    go ty1@(ExistsTy flag1 tv1 body1) (ExistsTy flag2 tv2 body2)
+      | flag1 == flag2
+      = do { scoped <- go (existsCoScope tv1 body1) (existsCoScope tv2 body2)
+           ; pure $ if isReflCo scoped then mkNomReflCo ty1
+                    else mkExistsCo flag1 Nominal scoped }
 
-    go (ClassAppTy sel1 insts1 (TermVarTy dict1) op1 kind1)
+    go ty1@(ClassAppTy sel1 insts1 (TermVarTy dict1) op1 kind1)
        (ClassAppTy sel2 insts2 (TermVarTy dict2) op2 kind2)
       | sel1 == sel2
       , dict1 == dict2
       , all2 eqType insts1 insts2
       , kind1 `eqType` kind2
-      = let op_co = go op1 op2
-        in if isReflCo op_co
-           then mkNomReflCo (ClassAppTy sel1 insts1 (TermVarTy dict1) op1 kind1)
-           else mkClassAppCongCo sel1 insts1 dict1 op_co kind1
+      = do { op_co <- go op1 op2
+           ; pure $ if isReflCo op_co then mkNomReflCo ty1
+                    else mkClassAppCongCo sel1 insts1 dict1 op_co kind1 }
 
     go ty1@(ClassAppTy {}) ty2
-      | ty1 `eqType` ty2 = mkNomReflCo ty1
-      | otherwise = pprPanic "buildCoercion: class application changed"
-                      (ppr ty1 $$ ppr ty2)
+      | ty1 `eqType` ty2 = Just (mkNomReflCo ty1)
 
     go ty1@(DepDictTy {}) ty2
-      | ty1 `eqType` ty2 = mkNomReflCo ty1
-      | otherwise = pprPanic "buildCoercion: dependent dictionary changed"
-                      (ppr ty1 $$ ppr ty2)
+      | ty1 `eqType` ty2 = Just (mkNomReflCo ty1)
 
     go ty1@(DepFunTy vis1 b1 body1) ty2@(DepFunTy vis2 b2 body2)
       | vis1 `eqDepFunVis` vis2
       , idMult b1 `eqType` idMult b2
-      , let dom_co = go (varType b1) (varType b2)
+      , Just dom_co <- go (varType b1) (varType b2)
       , isReflCo dom_co || isNativeIndexDomainConversion (varType b1) (varType b2)
       = let argument
               | isReflCo dom_co = varToCoreExpr b1
@@ -3046,81 +3030,61 @@ buildCoercion orig_ty1 orig_ty2 = go orig_ty1 orig_ty2
             scope = mkInScopeSet $
                       extendVarSet (tyCoVarsOfType body2 `unionVarSet` tyCoVarsOfCo dom_co) b1
             body2' = substTy (mkIdSubst scope (unitVarEnv b2 argument)) body2
-        in mkDepFunCoWithVis vis1 vis2 b1 (coToMCo dom_co) (go body1 body2')
-      | ty1 `eqType` ty2 = mkNomReflCo ty1
-      | otherwise = pprPanic "buildCoercion: native dependent congruence not implemented"
-                      (ppr ty1 $$ ppr ty2)
+        in mkDepFunCoWithVis vis1 vis2 b1 (coToMCo dom_co) <$> go body1 body2'
+      | ty1 `eqType` ty2 = Just (mkNomReflCo ty1)
 
     go (FunTy { ft_af = af1, ft_ma = ma1, ft_mult = w1, ft_arg = arg1, ft_res = res1 })
        (FunTy { ft_af = af2, ft_ma = ma2, ft_mult = w2, ft_arg = arg2, ft_res = res2 })
-      = assert (af1 == af2) $
-        mkFunCo Nominal af1 (go ma1 ma2) (go w1 w2) (go arg1 arg2) (go res1 res2)
+      | af1 == af2
+      = mkFunCo Nominal af1 <$> go ma1 ma2 <*> go w1 w2 <*> go arg1 arg2 <*> go res1 res2
 
     go (TyConApp tc1 args1) (TyConApp tc2 args2)
-      = assertPpr (tc1 == tc2) (vcat [ ppr tc1 <+> ppr tc2
-                                     , text "orig_ty1:" <+> ppr orig_ty1
-                                     , text "orig_ty2:" <+> ppr orig_ty2
-                                     ]) $
-        mkTyConAppCo Nominal tc1 (zipWith go args1 args2)
+      | tc1 == tc2 = mkTyConAppCo Nominal tc1 <$> go_args args1 args2
 
     go (AppTy ty1a ty1b) ty2
       | Just (ty2a, ty2b) <- splitAppTyNoView_maybe ty2
-      = mkAppCo (go ty1a ty2a) (go ty1b ty2b)
+      = mkAppCo <$> go ty1a ty2a <*> go ty1b ty2b
 
     go ty1 (AppTy ty2a ty2b)
       | Just (ty1a, ty1b) <- splitAppTyNoView_maybe ty1
-      = mkAppCo (go ty1a ty2a) (go ty1b ty2b)
+      = mkAppCo <$> go ty1a ty2a <*> go ty1b ty2b
 
     go (ForAllTy ma1 (Bndr tv1 flag1) ty1) (ForAllTy ma2 (Bndr tv2 flag2) ty2)
-      | isTyVar tv1
-      = assert (isTyVar tv2) $
-        mkForAllCo tv1 flag1 flag2 (go ma1 ma2) (kindCoToMKindCo kind_co) (go ty1 ty2')
-      where kind_co  = go (tyVarKind tv1) (tyVarKind tv2)
-            in_scope = mkInScopeSet $ tyCoVarsOfType ty2 `unionVarSet` tyCoVarsOfCo kind_co
-            ty2'     = substTyWithInScope in_scope [tv2]
-                         [mkTyVarTy tv1 `mkCastTy` kind_co]
-                         ty2
+      | isTyVar tv1, isTyVar tv2, flag1 `eqForAllVis` flag2
+      = do { kind_co <- go (tyVarKind tv1) (tyVarKind tv2)
+           ; let in_scope = mkInScopeSet $ tyCoVarsOfType ty2 `unionVarSet` tyCoVarsOfCo kind_co
+                 ty2' = substTyWithInScope in_scope [tv2] [mkTyVarTy tv1 `mkCastTy` kind_co] ty2
+           ; ma_co <- go ma1 ma2
+           ; mkForAllCo tv1 flag1 flag2 ma_co (kindCoToMKindCo kind_co) <$> go ty1 ty2' }
 
     go (ForAllTy ma1 (Bndr cv1 flag1) ty1) (ForAllTy ma2 (Bndr cv2 flag2) ty2)
-      = assert (isCoVar cv1 && isCoVar cv2) $
-        mkForAllCo cv1 flag1 flag2 (go ma1 ma2) (kindCoToMKindCo kind_co) (go ty1 ty2')
-      where s1 = varType cv1
-            s2 = varType cv2
-            kind_co = go s1 s2
+      | isCoVar cv1, isCoVar cv2, flag1 `eqForAllVis` flag2
+      = do { kind_co <- go (varType cv1) (varType cv2)
+           ; let -- kind_co :: (t1 ~r t2) ~N (t3 ~r t4)
+                 -- eta1 :: t1 ~r t3, eta2 :: t2 ~r t4
+                 r = coVarRole cv1
+                 kind_co' = downgradeRole r Nominal kind_co
+                 eta1 = mkSelCo (SelTyCon 1 r) kind_co'
+                 eta2 = mkSelCo (SelTyCon 2 r) kind_co'
+                 subst = mkEmptySubst $ mkInScopeSet $
+                           tyCoVarsOfType ty2 `unionVarSet` tyCoVarsOfCo kind_co
+                 -- Transport the left CoVar to the kind of the right binder.
+                 cv2_co = mkSymCo eta1 `mkTransCo` mkCoVarCo cv1 `mkTransCo` eta2
+                 ty2' = substTy (extendCvSubst subst cv2 cv2_co) ty2
+           ; ma_co <- go ma1 ma2
+           ; mkForAllCo cv1 flag1 flag2 ma_co (kindCoToMKindCo kind_co) <$> go ty1 ty2' }
 
-            -- s1 = t1 ~r t2
-            -- s2 = t3 ~r t4
-            -- kind_co :: (t1 ~r t2) ~N (t3 ~r t4)
-            -- eta1 :: t1 ~r t3
-            -- eta2 :: t2 ~r t4
-
-            r    = coVarRole cv1
-            kind_co' = downgradeRole r Nominal kind_co
-            eta1 = mkSelCo (SelTyCon 1 r) kind_co'
-            eta2 = mkSelCo (SelTyCon 2 r) kind_co'
-
-            subst = mkEmptySubst $ mkInScopeSet $
-                    tyCoVarsOfType ty2 `unionVarSet` tyCoVarsOfCo kind_co
-            ty2'  = substTy (extendCvSubst subst cv2 $ mkSymCo eta1 `mkTransCo`
-                                                       mkCoVarCo cv1 `mkTransCo`
-                                                       eta2)
-                            ty2
-
-    go ty1@(LitTy lit1) _lit2
-      = assert (case _lit2 of
-                  { LitTy lit2 -> lit1 == lit2
-                  ; _          -> False        }) $
-        mkNomReflCo ty1
+    go ty1@(LitTy lit1) (LitTy lit2)
+      | lit1 == lit2 = Just (mkNomReflCo ty1)
 
     go (CoercionTy co1) (CoercionTy co2)
-      = mkProofIrrelCo Nominal kind_co co1 co2
-      where
-        kind_co = go (coercionType co1) (coercionType co2)
+      = (\kind_co -> mkProofIrrelCo Nominal kind_co co1 co2) <$> go (coercionType co1) (coercionType co2)
 
-    go ty1 ty2
-      = pprPanic "buildKindCoercion" (vcat [ ppr orig_ty1, ppr orig_ty2
-                                           , ppr ty1, ppr ty2 ])
+    go _ _ = Nothing
 
+    go_args [] [] = Just []
+    go_args (ty1:ts1) (ty2:ts2) = (:) <$> go ty1 ty2 <*> go_args ts1 ts2
+    go_args _ _ = Nothing
 
 {-
 %************************************************************************
