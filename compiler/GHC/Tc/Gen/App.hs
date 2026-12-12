@@ -102,7 +102,7 @@ import GHC.Core.UsageEnv ( UsageEnv, popUE, singleUsageUE, zeroUE )
 import GHC.Core.Coercion
 import GHC.Core.Coercion.Axiom (coAxiomBranches, coAxBranchLHS, coAxBranchRHS, coAxBranchCoVars, fromBranches)
 
-import GHC.Builtin.WiredIn.Types ( boolTy, charTy, doubleDataCon, doubleTy, eqClass, floatDataCon, floatTy, heqClass, intDataCon, integerTy, intTy, matchabilityTy, multiplicityTy, runtimeRepTy, nilDataCon, consDataCon, mkListTy, tupleDataCon, unitDataCon, unmatchableDataConTy, wordDataCon, wordTy )
+import GHC.Builtin.WiredIn.Types ( boolTy, charTy, doubleDataCon, doubleTy, eqClass, floatDataCon, floatTy, heqClass, intDataCon, integerTy, intTy, matchabilityTy, multiplicityTy, runtimeRepTy, liftedRepTy, nilDataCon, consDataCon, mkListTy, tupleDataCon, unitDataCon, unmatchableDataConTy, wordDataCon, wordTy )
 import GHC.Builtin.PrimOps( tagToEnumKey )
 import GHC.Builtin.KnownKeys
 import GHC.Builtin.KnownOccs ( composeIdOcc, fromIntegerClassOpOcc, negateClassOpOcc )
@@ -1979,8 +1979,15 @@ tcOrdinaryAppScoped fields checked_prefix rn_expr rn_head@(rn_fun, fun_lspan) tc
                                  ; if l then return True else tcHasLogicalImports }
            _ -> return False
        ; tcRetainedAppEvidence dep_ev $ withLocalSynthFunIds $
-         do { (prefix, do_ql, fun_sigma, remaining_args) <-
-                tcPrepareNativeQLApp native_app has_logical head_ql exp_res_ty rn_head tc_fun0 fun_sigma0 rn_args
+         do { known_dollar <- case head_ql of
+                  DoQL | native_app, null checked_prefix ->
+                    tcKnownRetainedDollar tc_fun0 fun_sigma0 rn_args
+                  _ -> return Nothing
+            ; (prefix, do_ql, fun_sigma, remaining_args) <- case known_dollar of
+                Just (tys, body) ->
+                  return ([EWrap (EHsWrap (mkWpTyApps tys))], NoQL, body, rn_args)
+                Nothing ->
+                  tcPrepareNativeQLApp native_app has_logical head_ql exp_res_ty rn_head tc_fun0 fun_sigma0 rn_args
             ; let tc_fun = tc_fun0
                   expected_rho = case exp_res_ty of
                                    Check rho -> Just rho
@@ -2542,6 +2549,50 @@ guarded paths in tcRetainedCallbackArgs also capture evidence at each callback
 instantiation or result check. This change does not enable source type syntax,
 container inference or dependent case refinement. It does not assign a native
 type to a mutable metavariable. See Note [Retained application evidence].
+-}
+
+-- | Read all of the wired-in operator's type arguments from a declared function.
+-- See Note [Application of declared retained callbacks].
+tcKnownRetainedDollar :: HsExpr GhcTc -> TcSigmaType -> [HsExprArg 'TcpRn]
+                      -> TcM (Maybe ([Type], TcRhoType))
+tcKnownRetainedDollar (HsVar _ (L _ op)) sigma [EValArg { ea_arg = left }, EValArg{}]
+  | getUnique op == dollarIdKey
+  , Just (_, L _ (HsVar _ name)) <- retainedNamedCallback left
+  , (binders@[_, _, _, _], body) <- tcSplitForAllInvisTyVars sigma
+  = runMaybeT $ do
+      fun <- MaybeT $ tcLookupIdMaybe (unLocWithUserRdr name)
+      ty <- liftMaybeT $ zonkAppTypeIfNeeded (varType fun)
+      guard (not (canZonkChangeAppType ty))
+      (arg, res) <- case coreFullView ty of
+        FunTy FTF_T_T ma mult arg res
+          | ma `eqType` unmatchableDataConTy, isManyTy mult -> pure (arg, res)
+        _ -> mzero
+      let (_, theta, callback) = tcRetainedInstTelescope arg
+      guard (null theta)
+      case coreFullView callback of
+        DepFunTy DepFunVisible _ _ -> guard (isRetainedValueType callback)
+        _ -> mzero
+      guard (isTauTy res && supportsQuickLookType res)
+      guard (typeKind arg `eqType` liftedTypeKind && typeKind res `eqType` liftedTypeKind)
+      valid <- liftMaybeT $ tcRetainedInstScope [ty]
+      guard valid
+      let tys = [liftedRepTy, liftedRepTy, arg, res]
+          tvs = map snd binders
+          subst = Subst.zipTvSubst tvs tys
+      guard (and (zipWith (substKindAgrees subst) tvs tys))
+      return (tys, substTy subst body)
+tcKnownRetainedDollar _ _ _ = return Nothing
+
+{- Note [Application of declared retained callbacks]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+The wired-in ($) normally uses Quick Look to infer its argument and result
+types. Quick Look cannot instantiate a variable with a retained type.
+A named left operand can already declare its retained callback and its
+ordinary result. Read the declaration without checking the operand.
+Use only fixed lifted types and check the scope of any runtime indices.
+The usual application checker still checks both operands, including usage
+and subsumption, and rebuilds the original operator application. See Note
+[QuickLook: arguments before result].
 -}
 
 -- | Select ordinary checking when Quick Look is enabled on a supported native
