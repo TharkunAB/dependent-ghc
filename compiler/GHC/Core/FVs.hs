@@ -696,6 +696,17 @@ Wrinkles:
 
        To support `:info (->)` we need to ensure that (->) is treated as an orphName
        of FunTy, which is a bit messy since the "real" TyCon is `FUN`
+
+ (ON3) A dependent dictionary binder matches its predicate and its body.
+       Follow these types. The dictionary itself is a bound variable.
+
+       A scoped class application is opaque to the Core matcher. Two
+       applications can match by rigid equality, but the matcher does not
+       decompose them. See 'unify_ty' in GHC.Core.Unify. Do not select an
+       anchor from a scoped class application. In particular, its dictionary
+       is evidence and its result kind is derived. This can cause an extra
+       orphan warning and interface load. It keeps a rule or instance
+       available when its only potential anchor is inside the application.
 -}
 
 orphNamesOfTyCon :: TyCon -> NameSet
@@ -713,6 +724,10 @@ orphNamesOfType (TermAppTy f arg)    = orphNamesOfType (varType f)
 orphNamesOfType (ExistsTy _ v ty) = orphNamesOfType (varType v) `unionNameSet` orphNamesOfType ty
 orphNamesOfType (DepFunTy _ v res)     = orphNamesOfType (varType v)
                                        `unionNameSet` orphNamesOfType res
+-- Scoped dictionaries: see wrinkle (ON3) of Note [Finding orphan names].
+orphNamesOfType (DepDictTy v res)    = orphNamesOfType (varType v)
+                                       `unionNameSet` orphNamesOfType res
+orphNamesOfType (ClassAppTy {})      = emptyNameSet
 orphNamesOfType (LitTy {})           = emptyNameSet
 orphNamesOfType (ForAllTy ma bndr res) = orphNamesOfType ma `unionNameSet`
                                      orphNamesOfType (binderType bndr)
