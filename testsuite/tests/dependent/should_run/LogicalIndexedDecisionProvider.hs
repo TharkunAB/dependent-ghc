@@ -1,6 +1,7 @@
 {-# LANGUAGE DataKinds, DependentTypes, EmptyCase, GADTs, ListTuplePuns, Logical #-}
 
-module LogicalIndexedDecisionProvider (Dec (..), Member (..), find, forceEmpty, forceInhabited) where
+module LogicalIndexedDecisionProvider
+  (Dec (..), Member (..), Choice (..), choose, find, forceEmpty, forceInhabited) where
 
 import Data.Type.Equality ((:~:) (Refl))
 import LogicalIndexedDecisionData (Dec (..))
@@ -21,15 +22,21 @@ decide l r = case l of
     True -> Yes Refl
 
 find :: foreach (t %L :: Bool) (ts %L :: [Bool]) -> Dec (Member t ts)
-find t ts = case ts of
-  [] -> No (\ix -> case ix of {})
-  u : us -> case decide t u of
-    Yes Refl -> Yes (Here Refl)
-    No different -> case find t us of
-      Yes present -> Yes (There present)
-      No absent -> No (\ix -> case ix of
-        Here eq -> different eq
-        There later -> absent later)
+find _ [] = No (\ix -> case ix of {})
+find t (u : us) = case decide t u of
+  Yes Refl -> Yes (Here Refl)
+  No different -> case find t us of
+    Yes present -> Yes (There present)
+    No absent -> No (\ix -> case ix of
+      Here eq -> different eq
+      There later -> absent later)
+
+data Choice (b :: Bool) (ts :: [Bool]) = Absent | Present Bool
+
+{-# PROGRAMMATIC choose #-}
+choose :: foreach (b %P :: Bool) (ts %L :: [Bool]) -> Choice b ts
+choose _ [] = Absent
+choose b (_ : _) = Present b
 
 {-# PROGRAMMATIC forceEmpty #-}
 forceEmpty :: Member True '[] %P -> Bool

@@ -15,8 +15,19 @@ position (Yes proof) = walk proof
     walk (Here Refl) = 0
     walk (There p) = 1 + walk p
 
+emptyChoice :: Bool -> Bool
+emptyChoice b = case choose b [] of
+  Absent -> True
+  Present p -> p
+
+nonemptyChoice :: Bool -> Bool
+nonemptyChoice b = case choose b (True : []) of
+  Absent -> False
+  Present p -> p
+
 main :: IO ()
 main = do
+  print (emptyChoice (error "unused first column"), nonemptyChoice False, nonemptyChoice True)
   print ( position (find False [])
         , position (find True ((:) True []))
         , position (find False ((:) True ((:) False [])))
