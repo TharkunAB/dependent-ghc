@@ -21,6 +21,19 @@
 
 #include <string.h>
 
+#if defined(USE_RUST_RTS) && !defined(TSAN_ENABLED) && \
+    defined(linux_HOST_OS) && defined(x86_64_HOST_ARCH)
+#define GHC_RUST_TASK_API_NATIVE 1
+RTS_PRIVATE void ghc_rust_rts_set_incall_capability(int *preferred_slot,
+                                                    int preferred,
+                                                    bool apply_affinity,
+                                                    uint32_t cap_count);
+RTS_PRIVATE void ghc_rust_rts_pin_numa_node(uint32_t *node_slot, int node,
+                                            uint32_t node_count,
+                                            const uint32_t *node_map,
+                                            bool apply_node);
+#endif
+
 #if HAVE_SIGNAL_H
 #include <signal.h>
 #endif
@@ -558,6 +571,19 @@ void rts_setInCallCapability (
     int affinity USED_IF_THREADS)
 {
     Task *task = getMyTask();
+#if defined(GHC_RUST_TASK_API_NATIVE)
+    bool apply_affinity = false;
+    uint32_t cap_count = 0;
+#if defined(THREADED_RTS)
+    apply_affinity = affinity && RtsFlags.ParFlags.setAffinity;
+    if (apply_affinity) {
+        cap_count = getNumCapabilities();
+    }
+#endif
+    ghc_rust_rts_set_incall_capability(&task->preferred_capability,
+                                       preferred_capability, apply_affinity,
+                                       cap_count);
+#else
     task->preferred_capability = preferred_capability;
 
 #if defined(THREADED_RTS)
@@ -567,6 +593,7 @@ void rts_setInCallCapability (
         }
     }
 #endif
+#endif
 }
 
 void rts_pinThreadToNumaNode (
@@ -575,10 +602,16 @@ void rts_pinThreadToNumaNode (
 #if defined(THREADED_RTS)
     if (RtsFlags.GcFlags.numa) {
         Task *task = getMyTask();
+#if defined(GHC_RUST_TASK_API_NATIVE)
+        ghc_rust_rts_pin_numa_node(&task->node, node, n_numa_nodes,
+                                   numa_map,
+                                   !DEBUG_IS_ON || !RtsFlags.DebugFlags.numa);
+#else
         task->node = capNoToNumaNode(node);
         if (!DEBUG_IS_ON || !RtsFlags.DebugFlags.numa) { // faking NUMA
             setThreadNode(numa_map[task->node]);
         }
+#endif
     }
 #endif
 }

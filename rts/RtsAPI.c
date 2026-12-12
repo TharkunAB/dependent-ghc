@@ -45,6 +45,8 @@ RTS_PRIVATE HaskellObj ghc_rust_rts_make_application(Capability *cap,
                                                       HaskellObj argument,
                                                       const StgInfoTable *info);
 #endif
+RTS_PRIVATE HaskellObj ghc_rust_rts_make_string(Capability *cap, char *text,
+                                                HaskellObj unpack);
 GHC_STATIC_ASSERT(sizeof(HsFunPtr) == sizeof(void *), "HsFunPtr size");
 GHC_STATIC_ASSERT(sizeof(StgWord) == sizeof(uint64_t), "RTS payload word size");
 GHC_STATIC_ASSERT(sizeof(SchedulerStatus) == sizeof(int) &&
@@ -453,7 +455,11 @@ rts_mkBool (Capability *cap STG_UNUSED, HsBool b)
 HaskellObj
 rts_mkString (Capability *cap, char *s)
 {
+#if defined(GHC_RUST_RTS_API_NATIVE)
+  return ghc_rust_rts_make_string(cap, s, (StgClosure *)unpackCString_closure);
+#else
   return rts_apply(cap, (StgClosure *)unpackCString_closure, rts_mkPtr(cap,s));
+#endif
 }
 
 HaskellObj

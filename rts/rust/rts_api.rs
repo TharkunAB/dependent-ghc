@@ -18,6 +18,9 @@ unsafe extern "C" {
     fn stgMallocBytes(size: usize, description: *const c_char) -> *mut c_void;
     fn stgFree(pointer: *mut c_void);
     fn allocate(cap: *mut c_void, words: usize) -> *mut u8;
+    fn rts_mkPtr(cap: *mut c_void, pointer: *mut c_void) -> *mut c_void;
+    fn setThreadAffinity(capability: u32, count: u32);
+    fn setThreadNode(node: u32);
     fn performTryPutMVar(cap: *mut c_void, mvar: *mut c_void, value: *mut c_void) -> bool;
     fn freeStablePtr(mvar: *mut c_void);
     fn threadStableNameTable(
@@ -69,6 +72,9 @@ core::arch::global_asm!(
     ".hidden ghc_rust_rts_list_misc_roots",
     ".hidden ghc_rust_rts_make_boxed",
     ".hidden ghc_rust_rts_make_application",
+    ".hidden ghc_rust_rts_make_string",
+    ".hidden ghc_rust_rts_set_incall_capability",
+    ".hidden ghc_rust_rts_pin_numa_node",
     ".hidden ghc_rust_rts_push_gen",
     ".hidden ghc_rust_rts_push_io",
     ".hidden ghc_rust_rts_push_strict_io",
@@ -646,6 +652,67 @@ unsafe extern "C" fn ghc_rust_rts_make_application(
         payload.write(function);
         payload.add(1).write(argument);
         thunk.cast()
+    }
+}
+
+/// Build a Haskell string from a C string pointer.
+///
+/// # Safety
+///
+/// `cap` owns the allocation capability. `text` remains valid until the
+/// resulting Haskell expression evaluates it.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn ghc_rust_rts_make_string(
+    cap: *mut c_void,
+    text: *mut c_char,
+    unpack: *mut c_void,
+) -> *mut c_void {
+    unsafe { rts_apply(cap, unpack, rts_mkPtr(cap, text.cast())) }
+}
+
+/// Store a task's preferred capability and apply its requested affinity.
+///
+/// # Safety
+///
+/// `preferred_slot` belongs to the current task.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn ghc_rust_rts_set_incall_capability(
+    preferred_slot: *mut c_int,
+    preferred: c_int,
+    apply_affinity: bool,
+    cap_count: u32,
+) {
+    unsafe {
+        preferred_slot.write(preferred);
+        if apply_affinity {
+            setThreadAffinity(preferred as u32, cap_count);
+        }
+    }
+}
+
+/// Select a task's NUMA node and apply its OS thread placement.
+///
+/// # Safety
+///
+/// `node_slot` belongs to the current task. `node_map` has `node_count`
+/// entries.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn ghc_rust_rts_pin_numa_node(
+    node_slot: *mut u32,
+    node: c_int,
+    node_count: u32,
+    node_map: *const u32,
+    apply_node: bool,
+) {
+    let Some(node_count) = core::num::NonZeroU32::new(node_count) else {
+        return;
+    };
+    let selected = (node as u32) % node_count;
+    unsafe {
+        node_slot.write(selected);
+        if apply_node {
+            setThreadNode(node_map.add(selected as usize).read());
+        }
     }
 }
 
