@@ -5,7 +5,7 @@
 -- In terms of the paper, this module is concerned with Sections 3.1, Figure 4,
 -- in particular.
 module GHC.HsToCore.Pmc.Desugar (
-      desugarPatBind, desugarGRHSs, desugarMatches, desugarEmptyCase
+      desugarPatBind, desugarGRHSs, desugarMatches, desugarMatchesWithOrigin, desugarEmptyCase
     ) where
 
 import GHC.Prelude
@@ -19,7 +19,7 @@ import GHC.Driver.DynFlags
 import GHC.Hs
 import GHC.Hs.Syn.Type (hsPatType)
 import GHC.Tc.Utils.TcMType (shortCutLit)
-import GHC.Types.Basic (Origin)
+import GHC.Types.Basic (Origin(FromSource))
 import GHC.Types.Id
 import GHC.Core.ConLike
 import GHC.Types.Name
@@ -409,9 +409,14 @@ desugarEmptyCase var = pure PmEmptyCase { pe_var = var }
 
 -- | Desugar the non-empty 'Match'es of a 'MatchGroup'.
 -- See Note [Suppress warnings in PMC desugaring]
-desugarMatches :: Origin -> [Id] -> NonEmpty (LMatch GhcTc (LHsExpr GhcTc))
+desugarMatches :: [Id] -> NonEmpty (LMatch GhcTc (LHsExpr GhcTc))
                -> DsM (PmMatchGroup Pre)
-desugarMatches origin vars matches = discardWarningsDs $
+desugarMatches = desugarMatchesWithOrigin FromSource
+
+-- | Also account for the original depth of a lowered pattern.
+desugarMatchesWithOrigin :: Origin -> [Id] -> NonEmpty (LMatch GhcTc (LHsExpr GhcTc))
+                         -> DsM (PmMatchGroup Pre)
+desugarMatchesWithOrigin origin vars matches = discardWarningsDs $
   PmMatchGroup <$> traverse (desugarMatch origin vars) matches
 
 -- Desugar a single match

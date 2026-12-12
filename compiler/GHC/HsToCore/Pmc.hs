@@ -233,7 +233,7 @@ pmcMatchesWithMode report_mode origin ctxt arg_tys vars matches = {-# SCC "pmcMa
         return []
       Just matches_ne -> do
         matches <- {-# SCC "desugarMatches" #-}
-                   dontDoPmc $ desugarMatches origin vars matches_ne
+                   dontDoPmc $ desugarMatchesWithOrigin origin vars matches_ne
         tracePm "desugared matches" (ppr matches)
         result0 <- {-# SCC "checkMatchGroup" #-}
                    unCA (checkMatchGroup matches) missing
@@ -295,7 +295,7 @@ pmcMatchesTotalityOnly tot_ref origin ctxt vars matches = {-# SCC "pmcMatchesTot
         liftIO (writeIORef tot_ref True)
       pure []
     Just matches_ne -> do
-      ds_matches <- dontDoPmc $ desugarMatches origin vars matches_ne
+      ds_matches <- dontDoPmc $ desugarMatchesWithOrigin origin vars matches_ne
       result0 <- unCA (checkMatchGroup ds_matches) missing
       let retained_forced = retainedAbsurdForcedVars vars (NE.toList matches_ne)
       result <- case retained_forced of
