@@ -89,7 +89,7 @@ import GHC.Tc.Gen.SourceClosure
 import {-# SOURCE #-} GHC.Tc.Gen.ClosedEval (checkClosedCallLocalRules)
 import GHC.Tc.Gen.SourceTable (hasExprHole, hasPendingTypedSplice, sourceTableTyCons, sourceCaseTables, uninterpEquationTables, sourceMapperType, sourceMapperTable, sourceCharacterTables, sourceRetainedWitnessTables, sourceLocalBooleanCases, checkLocalRetainedWitnessExports, isMonomorphicRetainedWitness,
                                isStructuralSourceTable, isNominalStructuralSource, isSimpleNominalTable, isLargeElimTable, pruneDeadNonRecLets, rebuildSourceFamilyWith,
-                               isSourceFilterGuard, sourceTableCallees, sourceTableCompanions, maybeResultSourceSccs, sourceTableFamilyUse,
+                               isSourceFilterGuard, sourceTableCallees, sourceTableCompanions, isMaybeResultCompanion, maybeResultSourceSccs, sourceTableFamilyUse,
                                sourceRuleOwners, sourceRuleOwnersAt, unverifiedLocalRuleOwners, visibleSourceMethodRules, unloadedSourceRuleHeads,
                                hasSourceMethodRule, hasSourceMethodRuleAt, hasUnverifiedSourceMethodRule, sourceLiteralWorkers, checkSourceMethodUses,
                                commitOptionalSourceUses, checkOptionalSourceUses, checkAndInstallSourceProofs,
@@ -745,25 +745,20 @@ tcRnSrcDecls explicit_mod_hdr export_ies decls
                 | v <- typeEnvIds (tcg_type_env tcg_env')
                 , Just tbl <- [sourceTableId_maybe v]
                 , tyConName tbl `elemNameSet` local_used_tables ]
-          tables <- if tables_enabled || write_equations
-                    then sourceTableTyCons False True binds else pure []
-          let staged_source_ids =
-                [ fn | bind <- binds, owner <- collectHsBindBinders CollNoDictBinders (unLoc bind)
-                     , Just (AnId fn) <- [lookupTypeEnv (tcg_type_env tcg_env') (idName owner)] ]
-              scc_names tcs
-                | tables_enabled = mkNameSet (map tyConName (concat (maybeResultSourceSccs tcs)))
-                | otherwise = emptyNameSet
-              staged_maybe_sccs = scc_names (mapMaybe sourceTableId_maybe staged_source_ids)
-              final_maybe_sccs = scc_names (map snd tables)
-          -- If the final replay rejects part of an installed group, the
-          -- earlier equations can already occur in local proofs. Reject the
+          (tables, final_maybe_sccs, lost_maybe_owners) <-
+            if tables_enabled || write_equations
+              then sourceTableTyCons False True binds
+              else pure ([], emptyNameSet, emptyNameSet)
+          -- Earlier equations can already occur in local proofs. Reject the
           -- module before the ordinary fallback can keep part of the group.
-          when (tables_enabled && not (isEmptyNameSet staged_maybe_sccs)) $ do
-            for_ staged_source_ids $ \owner ->
-              for_ (sourceTableId_maybe owner) $ \table ->
-                when (tyConName table `elemNameSet` staged_maybe_sccs &&
-                      not (tyConName table `elemNameSet` final_maybe_sccs)) $
-                  setSrcSpan (nameSrcSpan (idName owner)) (addErr (TcRnNoSourceTable (idName owner)))
+          unless (isEmptyNameSet lost_maybe_owners) $ do
+            for_ binds $ \bind ->
+              for_ (collectHsBindBinders CollNoDictBinders (unLoc bind)) $ \owner ->
+                case lookupTypeEnv (tcg_type_env tcg_env') (idName owner) of
+                  Just (AnId fn) | Just table <- sourceTableId_maybe fn
+                                , tyConName table `elemNameSet` lost_maybe_owners ->
+                    setSrcSpan (nameSrcSpan (idName owner)) (addErr (TcRnNoSourceTable (idName owner)))
+                  _ -> pure ()
             failIfErrsM
           -- Keep complete single-column source equations and already-staged
           -- local tables ahead of final-Core equations for the same owner.
@@ -1030,21 +1025,26 @@ installSourceTables tables = do
                   VanillaId -> setIdDetails fun target_details
                   _ -> fun
       let candidate_tables = [tbl | (_, tbl, _, _) <- prepared]
-          companions = map tyConName (concatMap sourceTableCompanions candidate_tables)
+          table_companions = map sourceTableCompanions candidate_tables
+          companions = concat table_companions
           checked_tables = [tyConName tbl | (tbl, fn) <- zip candidate_tables checked_ids
                                           , isJust (sourceTableId_maybe fn)]
-          checked_names = mkNameSet (companions ++ checked_tables)
+          checked_names = mkNameSet (map tyConName companions ++ checked_tables)
           rejected_maybe_sccs = mkNameSet
-            [ tyConName tc | maybe_continuations, group <- maybeResultSourceSccs candidate_tables
+            [ tyConName tc | maybe_continuations
+                           , any isMaybeResultCompanion companions || any isMaybeResultCompanion (tcg_tcs env)
+                           , group <- maybeResultSourceSccs candidate_tables
                            , any (not . (`elemNameSet` checked_names) . tyConName) group
                            , tc <- group ]
-      ids <- forM (zip prepared checked_ids) $ \((fun, tbl, _, _), checked_fun) ->
-        if tyConName tbl `elemNameSet` rejected_maybe_sccs
-          then do
-            when (isJust (lookupTypeEnv types (tyConName tbl))) $
-              setSrcSpan (nameSrcSpan (idName fun)) (addErr (TcRnNoSourceTable (idName fun)))
-            pure fun
-          else pure checked_fun
+      ids <- if isEmptyNameSet rejected_maybe_sccs
+        then pure checked_ids
+        else forM (zip prepared checked_ids) $ \((fun, tbl, _, _), checked_fun) ->
+          if tyConName tbl `elemNameSet` rejected_maybe_sccs
+            then do
+              when (isJust (lookupTypeEnv types (tyConName tbl))) $
+                setSrcSpan (nameSrcSpan (idName fun)) (addErr (TcRnNoSourceTable (idName fun)))
+              pure fun
+            else pure checked_fun
       let accepted = mkNameSet
             [ tyConName tbl
             | ((_, tbl, _, _), fn') <- zip prepared ids
@@ -1052,9 +1052,9 @@ installSourceTables tables = do
           existing_new_set = mkNameSet (map tyConName new_tables)
           accepted_guards =
             [ g
-            | ((_, tbl, _, _), fn') <- zip prepared ids
+            | (comps, fn') <- zip table_companions ids
             , isJust (sourceTableId_maybe fn')
-            , g <- sourceTableCompanions tbl
+            , g <- comps
             , nameIsLocalOrFrom (tcg_semantic_mod env) (tyConName g)
             , not (tyConName g `elemNameSet` existing_new_set)
             , isNothing (lookupTypeEnv (tcg_type_env env) (tyConName g)) ]
@@ -1064,8 +1064,10 @@ installSourceTables tables = do
         if null accepted_new_tables then getGblEnv else fst <$> addTyConsToGblEnv accepted_new_tables
 
 -- | Check only the bindings in the declaration group that is now in scope.
-sourceTablesFor :: Bool -> NameSet -> TcGblEnv -> TcM [(Id, TyCon)]
-sourceTablesFor structural names env = sourceTableTyCons structural False (filter requested (tcg_binds env))
+sourceTablesFor :: Bool -> NameSet -> TcGblEnv -> TcM ([(Id, TyCon)], NameSet)
+sourceTablesFor structural names env = do
+    (tables, maybe_members, _) <- sourceTableTyCons structural False (filter requested (tcg_binds env))
+    pure (tables, maybe_members)
   where
     requested bind = any ((`elemNameSet` names) . idName)
                          (collectHsBindBinders CollNoDictBinders (unLoc bind))
@@ -1133,7 +1135,7 @@ mention a U: head. So no published row keeps a U: head.
 sourceTablesWithMappers :: Bool -> NameSet -> Bag EvBind -> TcGblEnv
                         -> TcM ([(Id, TyCon)], [TyCon], [Id])
 sourceTablesWithMappers structural names evidence env = do
-    ordinary <- sourceTablesFor structural names env
+    (ordinary, _) <- sourceTablesFor structural names env
     let ordinary_owners = mkNameSet (map (idName . fst) ordinary)
         ordinary_ids = [ case idDetails fn of
                            VanillaId -> setIdDetails fn (SourceTableId (idName fn) tbl NominalSourceTable)
@@ -1220,8 +1222,8 @@ callerTables structural dus owners closure_cands definitions = go
           tcExtendGlobalValEnv (new_helpers ++ new_ids) $ do
             env1 <- if null new_tcs then getGblEnv else fst <$> addTyConsToGblEnv new_tcs
             setGblEnv env1 $ do
-              ordinary <- if isEmptyNameSet ord_names then pure []
-                          else sourceTablesFor structural ord_names env1
+              (ordinary, _) <- if isEmptyNameSet ord_names then pure ([], emptyNameSet)
+                               else sourceTablesFor structural ord_names env1
               let ord_new = mkNameSet (map (idName . fst) ordinary)
                   ord_ids = [ case idDetails fn of
                                 VanillaId -> setIdDetails fn (SourceTableId (idName fn) tbl NominalSourceTable)
@@ -1248,8 +1250,7 @@ installEarlyTables :: ([(Id, TyCon)], [TyCon], [Id]) -> TcM TcGblEnv
 installEarlyTables (tables, companions, helpers) = do
     env0 <- getGblEnv
     let missing_helpers = [h | h <- helpers, isNothing (lookupTypeEnv (tcg_type_env env0) (idName h))]
-        maybe_members = mkNameSet (map tyConName (concat (maybeResultSourceSccs (map snd tables))))
-        missing_companions = [tc | tc <- companions, not (tyConName tc `elemNameSet` maybe_members),
+        missing_companions = [tc | tc <- companions, not (isMaybeResultCompanion tc),
                                    isNothing (lookupTypeEnv (tcg_type_env env0) (tyConName tc))]
     tcExtendGlobalValEnv missing_helpers $ do
       env1 <- if null missing_companions then getGblEnv else fst <$> addTyConsToGblEnv missing_companions
@@ -3760,7 +3761,7 @@ tcMutualLargeElimStageCont group_names early_fam_deps has_open_demands prev_deri
       failM
 
     certify_owners env = do
-      certified <- sourceTablesFor True (mkNameSet (map leo_term owners)) env
+      (certified, _) <- sourceTablesFor True (mkNameSet (map leo_term owners)) env
       let by_owner = extendNameEnvList_C const emptyNameEnv
             [(idName owner, pair) | pair@(owner, _) <- certified]
       forM owners $ \req ->
@@ -4692,9 +4693,8 @@ tcSourceValueBindsWithInsts stages dm_ids late_class_names deferred_names init_i
               restoreEnvs envs $ do
                 evs <- withLaterHoleSigIds (hsGroupTopSigs rest) wanteds (simplifyTop wanteds)
                 let names = mkNameSet (collectHsValBinders CollNoDictBinders (hs_valds first))
-                tables <- sourceTablesFor False names first_env
-                let maybe_members = mkNameSet (map tyConName (concat (maybeResultSourceSccs (map snd tables))))
-                    new_tcs = [ tc | (_, tbl) <- tables
+                (tables, maybe_members) <- sourceTablesFor False names first_env
+                let new_tcs = [ tc | (_, tbl) <- tables
                                    , tc <- tbl : [g | g <- fromMaybe [] (sourceTableCallees tbl), isSourceFilterGuard g]
                                    , not (tyConName tc `elemNameSet` maybe_members)
                                    , isNothing (lookupTypeEnv (tcg_type_env first_env) (tyConName tc)) ]
@@ -4902,7 +4902,7 @@ tcTopSrcDeclGroupWithMethods deferred_val_names previous_deriving group@(HsGroup
                     [ goptM Opt_DeferTypeErrors
                     , goptM Opt_DeferTypedHoles
                     , goptM Opt_DeferOutOfScopeVariables ] ;
-                  meth_tables0 <- sourceTableTyCons True False zonked_staged ;
+                  (meth_tables0, _, _) <- sourceTableTyCons True False zonked_staged ;
                   g3 <- installSourceTables meth_tables0 ;
                   (inst_defs, extra_meth_binds, extra_meth_tables, extra_dfuns) <-
                     if not defer_on && not (null staged_binds)
