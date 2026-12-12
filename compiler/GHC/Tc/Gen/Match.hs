@@ -129,7 +129,7 @@ import GHC.Types.Name.Set
 import GHC.Types.Unique (getUnique)
 import GHC.Types.Unique.Set (sizeUniqSet)
 import GHC.Types.Id
-import GHC.Types.Var ( binderFlag, EvVar, DepFunTyFlag(..), ExistsTyFlag(ImplicitExists), Specificity(SpecifiedSpec), VarBndr(Bndr), varType, tyVarKind, isCoVar, isTyVar, isVisibleFunArg, isInferredForAllTyFlag )
+import GHC.Types.Var ( binderFlag, EvVar, DepFunTyFlag(..), FunTyFlag(FTF_T_T), ExistsTyFlag(ImplicitExists), Specificity(SpecifiedSpec), VarBndr(Bndr), varType, tyVarKind, isCoVar, isTyVar, isVisibleFunArg, isInferredForAllTyFlag )
 import GHC.Types.Var.Env ( elemVarEnv, mkInScopeSetList, unitVarEnv )
 import GHC.Types.Var.Set ( mkVarSet )
 import GHC.Types.SrcLoc
@@ -954,7 +954,50 @@ tcRetainedMatches herald ctxt mctxt arity invis_pat_tys ty raw_matches = do
                _ -> tc_retained_general gadt_cols matches }
       | otherwise = tc_retained_general gadt_cols matches
 
-    tc_retained_general gadt_cols matches
+    tc_retained_general gadt_cols matches = do
+      in_place <- isJust <$> runMaybeT (leading_witness_rows matches)
+      if in_place
+        then tcRetainedConArgs herald ctxt arity ty $ \pat_tys plan rhs_ty ->
+          case plan of
+            [RetainedConIndex index, RetainedConValue] ->
+              tcRetainedLaterMatches (0, index) invis_pat_tys pat_tys plan rhs_ty matches
+            _ -> function_pattern_error
+        else tc_retained_tree gadt_cols matches
+
+    -- Keep the source row order when the two columns can be checked in place.
+    -- A wildcard on the index contributes no constructor equality. Its
+    -- witness can refine the index without first evaluating the index value.
+    leading_witness_rows gp@(MG { mg_alts = L _ rows })
+      | arity == 2
+      , DepFunTy DepFunVisible index body <- coreFullView ty
+      , isNativeIndexId index, isManyTy (idMult index)
+      , FunTy FTF_T_T _ mult domain _ <- coreFullView body
+      , isManyTy mult, anyFreeVarsOfType (== index) domain
+      , has_mixed_matrix_wildcards [0] gp
+      , not (retainedCaseHasQuote gp)
+      = do
+          strict <- liftMaybeT (xoptM LangExt.Strict)
+          guard (not strict)
+          (False, index_cons@(_:_)) <- liftMaybeT (lookupMatchDataCons (varType index))
+          (False, witness_cons@(_:_)) <- liftMaybeT (lookupMatchDataCons domain)
+          guard (any (not . isVanillaDataCon) witness_cons
+                 && all (null . dataConRepArgBinders) witness_cons)
+          forM_ rows $ \row -> do
+            Just (_, [], [index_pat, witness_pat], _) <- pure (parseDepClauseRow 2 row)
+            plain_index_pat index_cons index_pat
+            unless (isPlainClauseVariable witness_pat) $ do
+              (con, fields) <- clauseConstructorPat witness_pat
+              guard (con `elem` witness_cons && all isPlainClauseVariable fields)
+      | otherwise = mzero
+
+    plain_index_pat domain pat
+      | isPlainClauseVariable pat = pure ()
+      | otherwise = do
+          (con, fields) <- clauseConstructorPat pat
+          guard (con `elem` domain)
+          mapM_ (plain_index_pat domain) fields
+
+    tc_retained_tree gadt_cols matches
       | arity >= 1
       , all_fun_cols_are_vars matches
       , let ret_or_gadt = nub (retained_columns 0 ty ++ gadt_cols)
