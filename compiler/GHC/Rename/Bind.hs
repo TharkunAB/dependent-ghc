@@ -1744,10 +1744,10 @@ renameSig _ctxt (CoinductiveSig (_, st) tc)
             { sized_enabled <- xoptM LangExt.SizedTypes
             ; codata_enabled <- xoptM LangExt.GAcoDTs
             ; let origin = case st of
-                      NoSourceText -> CodataDeclaration
+                      NoSourceText -> CodataDeclaration []
                       SourceText _ -> CoinductivePragma
                   enabled = case origin of
-                      CodataDeclaration -> codata_enabled
+                      CodataDeclaration{} -> codata_enabled
                       CoinductivePragma -> sized_enabled
             ; if not enabled
                 then addErrAt sp (TcRnIllegalCoinductivePragma nm CoinductiveRequiresSizedTypes)

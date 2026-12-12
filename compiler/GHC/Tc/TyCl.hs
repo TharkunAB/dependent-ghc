@@ -4742,9 +4742,13 @@ tcDataDefn err_ctxt roles_info size_vars_info tc_name
                    ; return (kind, bndrs, stupid_theta, res_kind) }
 
        ; coind_env <- readTcRef (tcg_coinductive tcg_env)
-       ; let fixpoint = case lookupNameEnv coind_env tc_name of
+       ; let coinductive = lookupNameEnv coind_env tc_name
+             fixpoint = case coinductive of
                Just _ | DataTypeCons False _ <- cons -> CoinductiveData
                _                                     -> InductiveData
+             observations = case coinductive of
+               Just (_, _, CodataDeclaration names) -> names
+               _                                    -> []
 
        ; tycon <- fixM $ \ rec_tycon -> do
              { data_cons <- tcConDecls DDataType rec_tycon tc_bndrs res_kind cons
@@ -4755,7 +4759,7 @@ tcDataDefn err_ctxt roles_info size_vars_info tc_name
                                               res_kind
                                               (roles_info tc_name)
                                               (fmap (typeCheckCType . unLoc) cType)
-                                              stupid_theta tc_rhs
+                                              stupid_theta (setNamedCodataObservations observations tc_rhs)
                                               (VanillaAlgTyCon tc_rep_nm)
                                               gadt_syntax
                                               fixpoint

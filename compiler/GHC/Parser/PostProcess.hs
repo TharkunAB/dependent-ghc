@@ -1665,15 +1665,14 @@ checkValDef loc lhs Nothing grhss
          ([], Just (fun, is_infix, pats, ops, cps)) -> do
               enabled <- getBit GAcoDTsBit
               case (enabled, is_infix, ops, cps, pats) of
-                (True, Prefix, [], [], [L _ (PatBuilderPar open inner close)])
-                  | isUnqual (unLoc fun) -> do
-                      producer <- isFunLhs inner
-                      case producer of
-                        Just (name, Prefix, args@(_:_), [], [])
-                          | isUnqual (unLoc name) ->
-                              let ann = noAnn { afr_copattern = Just (AnnCopattern fun open close) }
-                              in checkFunBind loc ann name Prefix (L (listLocation args) args) grhss
-                        _ -> ordinary fun is_infix pats ops cps
+                (True, Prefix, [], [], [L _ (PatBuilderPar open inner close)]) -> do
+                  producer <- isFunLhs inner
+                  case producer of
+                    Just (name, Prefix, args@(_:_), [], [])
+                      | isUnqual (unLoc name) ->
+                          let ann = noAnn { afr_copattern = Just (AnnCopattern fun open close) }
+                          in checkFunBind loc ann name Prefix (L (listLocation args) args) grhss
+                    _ -> ordinary fun is_infix pats ops cps
                 _ -> ordinary fun is_infix pats ops cps
          _ -> do
               lhs'' <- checkPattern lhs'

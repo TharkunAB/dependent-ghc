@@ -724,12 +724,14 @@ emptySourceCheckState = SourceCheckState
   }
 
 -- | How a local datatype acquired its coinductive mark.
-data CoinductiveOrigin = CoinductivePragma | CodataDeclaration
+data CoinductiveOrigin
+  = CoinductivePragma
+  | CodataDeclaration [OccName] -- ^ Observation order for a named constructor.
 
 -- | Check for a codata declaration with observations and private storage.
 isCodataDecl :: NameEnv (Name, SrcSpan, CoinductiveOrigin) -> Name -> Bool
 isCodataDecl declarations name = case lookupNameEnv declarations name of
-  Just (_, _, CodataDeclaration) -> True
+  Just (_, _, CodataDeclaration{}) -> True
   _ -> False
 
 -- | 'TcGblEnv' describes the top-level of the module at the

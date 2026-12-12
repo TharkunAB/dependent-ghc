@@ -596,6 +596,7 @@ rnIfaceDecl = \case
     , ifFixpoint   = fixpoint
     , ifSizeVariances = size_vars
     , ifAssumedTrusted = assumed_trusted
+    , ifNamedCodataObservations = observations
     } -> do
     name     <- rnIfaceGlobal name0
     binders  <- mapM rnIfaceTyConBinder binders0
@@ -620,6 +621,7 @@ rnIfaceDecl = \case
         , ifFixpoint   = fixpoint
         , ifSizeVariances = size_vars
         , ifAssumedTrusted = assumed_trusted
+        , ifNamedCodataObservations = observations
         }
   IfaceSynonym
     { ifName    = name0
