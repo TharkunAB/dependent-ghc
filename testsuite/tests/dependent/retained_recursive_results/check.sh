@@ -62,6 +62,30 @@ for opt in 0 2; do (
         cat RepeatLocalRule.log >&2
         exit 1
     fi
+    for mode in native no-code; do (
+        base=$(realpath ../provider)
+        mkdir -p "hidden-$mode/"{provider,client}
+        cd "hidden-$mode"
+        mode_flags=()
+        if [[ $mode == no-code ]]; then
+            mode_flags=(-fno-code -fwrite-interface)
+            mkdir basis
+            "${ghc[@]}" "${flags[@]}" "${mode_flags[@]}" -c "$src/RepeatProvider.hs" -outputdir basis
+            base=$(realpath basis)
+        fi
+        "${ghc[@]}" "${flags[@]}" "${mode_flags[@]}" "-i$base" -c "$src/RepeatHiddenProvider.hs" -ohi provider/RepeatHiddenProvider.hi -o provider/RepeatHiddenProvider.o
+        "${ghc[@]}" --show-iface provider/RepeatHiddenProvider.hi >provider/RepeatHiddenProvider.iface
+        grep -Fq 'SourceTable T:shown' provider/RepeatHiddenProvider.iface
+        cd client
+        cp "$src/RepeatHiddenProof.hs" .
+        compile() {
+            "${ghc[@]}" "${flags[@]}" "${mode_flags[@]}" "-i$base" -i../provider -c "$@"
+        }
+        compile RepeatHiddenProof.hs
+        sed -e 's/module RepeatHiddenProof where/module RepeatHiddenWrong where/' \
+            -e 's/VCons Z (S Z (S Z Z))/VCons Z Z/' RepeatHiddenProof.hs >RepeatHiddenWrong.hs
+        reject RepeatHiddenWrong 'law _ = Refl'
+    ); done
     compile RepeatRun.hs
     "${ghc[@]}" -no-user-package-db -package-env - -v0 -rtsopts RepeatRun.o ../provider/RepeatProvider.o -o probe
     timeout 30 ./probe +RTS -M512m -RTS >Run.stdout
