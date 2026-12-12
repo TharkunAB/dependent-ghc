@@ -121,6 +121,7 @@ import Data.Data
 import Data.Maybe
 import qualified Data.Semigroup as Semi
 import GHC.Data.FastString (FastString)
+import GHC.Types.SrcLoc (SrcSpan)
 import GHC.Types.Unique (Unique)
 
 {-
@@ -548,6 +549,8 @@ data GenReason = DoExpansion HsDoFlavour
                  -- ^ Force the original field or argument of a lowered clause.
                | DepClauseNewtype
                  -- ^ Match a lifted newtype in a nested source pattern.
+               | DepClauseMissingOuter SrcSpan FastString [FastString]
+                 -- ^ Span, function name and omitted constructors of the source equations.
                deriving (Eq, Data)
 
 instance Outputable GenReason where
@@ -557,6 +560,7 @@ instance Outputable GenReason where
   ppr DepClauseCoverage{} = text "DepClauseCoverage"
   ppr DepClauseForce = text "DepClauseForce"
   ppr DepClauseNewtype = text "DepClauseNewtype"
+  ppr DepClauseMissingOuter{} = text "DepClauseMissingOuter"
 
 doExpansionFlavour :: Origin -> Maybe HsDoFlavour
 doExpansionFlavour (Generated (DoExpansion f) _) = Just f

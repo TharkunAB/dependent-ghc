@@ -4275,6 +4275,10 @@ pprRetainedQuantificationError reason = case reason of
          ,text "One final equation can use bare variables or wildcards in both columns."]
   RetainedCasePatterns ->
     text "Dependent case refinement requires one unguarded match for each constructor, with variables or wildcards as fields."
+  RetainedCaseMissingOuter fun missing ->
+    vcat [ text "Cannot refine the retained argument of" <+> quotes (ftext fun)
+             <+> text "after the earlier bang pattern."
+         , text "The source equations omit" <+> pprWithCommas (quotes . ftext) missing <> dot ]
   RetainedCaseQuotation ->
     text "Dependent case refinement does not support Template Haskell quotations."
   RetainedConstructorQuotation ->
