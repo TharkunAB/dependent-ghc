@@ -130,6 +130,8 @@ checkNativeDefinition env summary = do
         Right _ -> pure ()
         Left (LogicalNonPositiveDatatype _) ->
           reject "checked native logical transport cannot use a non-strictly-positive datatype"
+        Left (LogicalCoinductiveDatatype _) ->
+          reject "checked native logical transport cannot use a coinductive datatype"
         Left (LogicalTrustedDatatype _) ->
           reject "checked native logical transport cannot rely on a TRUSTED datatype"
         Left (LogicalAssumedTotalBinding _) ->

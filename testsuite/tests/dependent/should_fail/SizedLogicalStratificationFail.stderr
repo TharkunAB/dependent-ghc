@@ -49,7 +49,7 @@ SizedLogicalStratificationFail.hs:49:22: error: [GHC-93017]
             = reflectEq (Refl :: BadRank2Size :~: BadRank2Size) x
 
 SizedLogicalStratificationFail.hs:53:16: error: [GHC-93017]
-    • Logical types cannot use the non-strictly-positive datatype ‘Stream’.
+    • Logical types cannot use the coinductive datatype ‘Stream’.
     • In the expression:
         reflectEq (Refl :: Stream Infty Bool :~: Stream Infty Bool) x
       In an equation for ‘reflStream’:

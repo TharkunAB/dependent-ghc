@@ -509,6 +509,7 @@ logicalLevel1 = LogicalLevel 1
 -- See Note [Logical sorts and universe stratification].
 data LogicalSoundnessFailure
   = LogicalNonPositiveDatatype !Name
+  | LogicalCoinductiveDatatype !Name
   | LogicalTrustedDatatype !Name
   | LogicalAssumedTotalBinding !Name
   | LogicalUniverseViolation !Type
@@ -976,7 +977,7 @@ checkLogicalTypeWithState fam_envs trusted_tcs init_cache root_ty
     check_alg_or_class_tycon :: NameSet -> TyCon -> LC NameSet
     check_alg_or_class_tycon active_tcs tc
       | is_trusted_tc tc = failLC (LogicalTrustedDatatype (tyConName tc))
-      | isCoinductiveTyCon tc = failLC (LogicalNonPositiveDatatype (tyConName tc))
+      | isCoinductiveTyCon tc = failLC (LogicalCoinductiveDatatype (tyConName tc))
       | isAbstractTyCon tc || isTcTyCon tc = failLC (LogicalNonPositiveDatatype (tyConName tc))
       | otherwise = do
           cache <- getCache
@@ -1000,7 +1001,7 @@ checkLogicalTypeWithState fam_envs trusted_tcs init_cache root_ty
                               when (is_trusted_tc m) $
                                 failLC (LogicalTrustedDatatype (tyConName m))
                               when (isCoinductiveTyCon m) $
-                                failLC (LogicalNonPositiveDatatype (tyConName m))
+                                failLC (LogicalCoinductiveDatatype (tyConName m))
                               when_newtype_guarded (unitNameSet (tyConName m)) default_fuel m
                               unless (isStrictlyPositiveDatatypeWith isLogicalAlgOrClassTyCon
                                         defaultLogicalPosFamEnv fam_cache fam_envs eq_clean scc_names m) $

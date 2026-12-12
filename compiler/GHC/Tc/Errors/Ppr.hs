@@ -4135,6 +4135,8 @@ pprLogicalSoundnessFailure :: LogicalSoundnessFailure -> SDoc
 pprLogicalSoundnessFailure = \case
   LogicalNonPositiveDatatype nm ->
     text "Logical types cannot use the non-strictly-positive datatype" <+> quotes (ppr nm) <> dot
+  LogicalCoinductiveDatatype nm ->
+    text "Logical types cannot use the coinductive datatype" <+> quotes (ppr nm) <> dot
   LogicalTrustedDatatype nm ->
     text "Logical types cannot rely on the TRUSTED datatype" <+> quotes (ppr nm) <> dot
   LogicalAssumedTotalBinding nm ->
