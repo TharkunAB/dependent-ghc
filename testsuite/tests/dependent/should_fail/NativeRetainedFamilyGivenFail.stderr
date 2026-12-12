@@ -1,6 +1,6 @@
 NativeRetainedFamilyGivenFail.hs:17:23: error: [GHC-05617]
-    • Could not deduce ‘W (f3 n3) ~ W (g n3)’
-      from the context: f3 n3 ~ Count n3
+    • Could not deduce ‘W (f2 n3) ~ W (g n3)’
+      from the context: f2 n3 ~ Count n3
         bound by a pattern with constructor:
                    Refl :: forall {k} (a :: k). a :~: a,
                  in an equation for ‘callHead’
@@ -12,28 +12,28 @@ NativeRetainedFamilyGivenFail.hs:17:23: error: [GHC-05617]
       In an equation for ‘callHead’: callHead _ _ _ Refl = Refl
 
 NativeRetainedFamilyGivenFail.hs:21:22: error: [GHC-05617]
-    • Could not deduce ‘W (f2 n2) ~ W (f2 m)’
-      from the context: f2 n2 ~ Count n2
+    • Could not deduce ‘W (f1 n2) ~ W (f1 m)’
+      from the context: f1 n2 ~ Count n2
         bound by a pattern with constructor:
                    Refl :: forall {k} (a :: k). a :~: a,
                  in an equation for ‘callArg’
         at NativeRetainedFamilyGivenFail.hs:21:15-18
-      Expected: W (Count n2) :~: W (f2 m)
+      Expected: W (Count n2) :~: W (f1 m)
         Actual: W (Count n2) :~: W (Count n2)
       Note: ‘W’ is a non-injective type family.
     • In the expression: Refl
       In an equation for ‘callArg’: callArg _ _ _ Refl = Refl
 
 NativeRetainedFamilyGivenFail.hs:25:25: error: [GHC-05617]
-    • Could not deduce ‘W (f1 n1) ~ W (Count n1)’
-      from the context: Coercible (Count n1) (f1 n1)
+    • Could not deduce ‘W (f n1) ~ W (Count n1)’
+      from the context: Coercible (Count n1) (f n1)
         bound by a pattern with constructor:
                    Coercion :: forall {k} (a :: k) (b :: k).
                                Coercible a b =>
                                Coercion a b,
                  in an equation for ‘callRole’
         at NativeRetainedFamilyGivenFail.hs:25:14-21
-      Expected: W (Count n1) :~: W (f1 n1)
+      Expected: W (Count n1) :~: W (f n1)
         Actual: W (Count n1) :~: W (Count n1)
       Note: ‘W’ is a non-injective type family.
     • In the expression: Refl
