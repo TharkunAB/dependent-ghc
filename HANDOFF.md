@@ -201,6 +201,8 @@ The stage1 compiler in this worktree reports `10.1.20261202`. Its four installed
 
 The full compiler build at the current tip remains pending. The `sm/Storage.c` and Rust objects and all eight installed RTS libraries were updated directly through `00e42af00f`. A targeted `stage1:lib:rts` build passed with a 36 GiB job limit at `121b2ce8cc`; this build preceded the final integration point. Do not run another Hadrian build until that point. The matching stage1 compiler worker for tests is `_build/worker/ghc`. Build a separate worker if Hadrian uses a different compiler for the final full build. The generated stage1 compiler, libraries, and RTS outputs are in this worktree's `_build` directory. The [C bug ledger](docs/rts/c-bug-ledger.md) records triggers and reproduction limits for fixes found during the port.
 
+Compile direct C drivers with the same `THREADED_RTS` and `DEBUG` defines as the linked RTS way. A mismatched driver read incorrect `generation` fields even though it linked and ran.
+
 For a direct rebuild of the debug interpreter object, use `-Og -g3 -D_FORTIFY_SOURCE=3`. The installed debug object imports `__memcpy_chk`; a direct `-O2 -D_FORTIFY_SOURCE=2` build removed that import and changed the shared library's dynamic symbol set. The corrected direct builds retained the previous dynamic symbols. `fourmolu` and `cabal-gild` still reject their full files before and after the additions in this batch; do not reformat those files wholesale for this change.
 
 ## Open correctness work
