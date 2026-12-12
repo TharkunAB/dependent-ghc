@@ -29,6 +29,7 @@ for opt in 0 2; do
   provider="$out/provider-$opt"
   client="$out/client-$opt"
   mkdir "$provider" "$client"
+  compile -c -i -O"$opt" "$here/NamedObserverEquations.hs" -outputdir "$provider"
   compile -c -i -O"$opt" -fwrite-totality -Wno-non-total -ddump-totality \
     "$here/NamedProvider.hs" -outputdir "$provider" >"$provider/compile.log" 2>&1
   grep -Fq -- 'repeatS: unknown (recursion does not decrease' "$provider/compile.log"

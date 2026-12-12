@@ -152,7 +152,7 @@ import GHC.Tc.Zonk.TcType (zonkTcType, zonkTcTypes, zonkTyCoVarKind)
 import GHC.Tc.Zonk.Type (withReadOnlyFinalZonk, zonkTopDecls)
 import GHC.Types.Literal (Literal(LitNumber), LitNumType(LitNumInt))
 import GHC.Types.Avail (availsToNameSet)
-import GHC.Types.Basic (ConSourceOrder(LegacyConOrder), LeftOrRight(..), Origin(..), SourceTableOrigin(..), UnfoldingSource(VanillaSrc), isMarkedCbv, mkIntWithInf, pickLR)
+import GHC.Types.Basic (ConSourceOrder(LegacyConOrder), DoPmc(SkipPmc), GenReason(OtherExpansion), LeftOrRight(..), Origin(..), SourceTableOrigin(..), UnfoldingSource(VanillaSrc), isMarkedCbv, mkIntWithInf, pickLR)
 import GHC.Types.Error (Messages, errorsFound)
 import GHC.Types.Id
   ( globaliseId, idArity, idCbvMarks_maybe, idCoreRules, idInfo, idInlineActivation, idInlinePragma, idJoinArity, idMult, idName
@@ -7928,13 +7928,13 @@ eliminations].
 -}
 
 readEmbSpec :: HsBind GhcTc -> Maybe EmbSpec
-readEmbSpec binding = sourceMatches binding >>= readEmbMatches
+readEmbSpec binding = sourceMatches Nothing binding >>= readEmbMatches
 
 -- | Certify a lexical binding, with an explicit parameter for its capture.
 -- See Note [Closed local functions in types] in GHC.Tc.Gen.Bind.
 certifyLocalSourceTable :: Maybe Id -> LHsBind GhcTc -> TcM (Maybe (Id, TyCon))
 certifyLocalSourceTable capture located@(L _ binding)
-  | Just matches@(fun, _, [], evs, _) <- checkedSourceMatches False binding
+  | Just matches@(fun, _, [], evs, _) <- checkedSourceMatches Nothing False binding
   , noFreeVarsOfType (varType fun)
   , not (hasPendingTypedSplice binding || hasExprHole binding)
   = do env <- getGblEnv
@@ -8656,14 +8656,14 @@ certifyEmbSpec fam_envs strict final_exports env lookup_callee emb_callees (EmbS
 
 type SourceMatches = (Id, Id, [TyVar], [TcEvBinds], [LMatch GhcTc (LHsExpr GhcTc)])
 
-sourceMatches :: HsBind GhcTc -> Maybe SourceMatches
-sourceMatches binding = do
-    matches@(fun, _, _, _, _) <- checkedSourceMatches False binding
+sourceMatches :: Maybe Module -> HsBind GhcTc -> Maybe SourceMatches
+sourceMatches codata_module binding = do
+    matches@(fun, _, _, _, _) <- checkedSourceMatches codata_module False binding
     matches <$ guard (isExternalName (varName fun))
 
-checkedSourceMatches :: Bool -> HsBind GhcTc -> Maybe SourceMatches
-checkedSourceMatches nested binding = do
-    (fun, mono, body_tvs, MG { mg_ext = MatchGroupTc { mg_origin = FromSource }, mg_alts = L _ matches }, evidence) <-
+checkedSourceMatches :: Maybe Module -> Bool -> HsBind GhcTc -> Maybe SourceMatches
+checkedSourceMatches codata_module nested binding = do
+    (fun, mono, body_tvs, MG { mg_ext = MatchGroupTc { mg_origin = origin }, mg_alts = L _ matches }, evidence) <-
       case binding of
         XHsBindsLR (AbsBinds { abs_tvs = outer_tvs, abs_ev_vars = givens, abs_ev_binds = evs
                              , abs_exports = [ABE { abe_poly = fun, abe_mono = mono, abe_wrap = WpHole }]
@@ -8676,6 +8676,9 @@ checkedSourceMatches nested binding = do
         _ -> do
           (f, [], wrap_evs, ms) <- funBind binding
           pure (f, f, [], ms, wrap_evs)
+    guard (origin == FromSource ||
+           (origin == Generated OtherExpansion SkipPmc &&
+            maybe False (\here -> isNamedCodataProjection here fun matches) codata_module))
     pure (fun, mono, body_tvs, evidence, matches)
   where
     innerBind (XHsBindsLR AbsBinds{abs_tvs = [], abs_ev_vars = [], abs_ev_binds = evs
@@ -9000,9 +9003,46 @@ isStrictConPat (L _ p) = case p of
     not (isNewTyCon (dataConTyCon dc))
   _                           -> False
 
-nominalBindPrecheck :: HsBind GhcTc -> Maybe (Id, [TyVar], [TcEvBinds])
-nominalBindPrecheck binding = do
-    (fun, _, body_tvs, evs, matches) <- sourceMatches binding
+{- Note [Generated named codata projections in nominal tables]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+The renamer makes one ordinary projection for each observation. The final
+Core case pass can certify that projection. The earlier nominal pass needs
+its table when it checks a function that calls the projection.
+
+Use the named layout on the checked receiver TyCon and the exact typed match
+to identify the projection. Require the local constructor, the uniform
+receiver telescope and the unique observation slot. The match returns just
+that slot. Keep the generated origin and its pattern-match checking policy.
+
+This exception only admits a candidate to sourceTableTyCons. The evidence,
+desugared Core, termination, visibility and rule checks still apply.
+-}
+
+-- | Recognize the typed projection of a uniform named codata observation.
+isNamedCodataProjection :: Module -> Id -> [LMatch GhcTc (LHsExpr GhcTc)] -> Bool
+isNamedCodataProjection here fun matches = isJust $ do
+    guard (nameModule_maybe (idName fun) == Just here)
+    (binders, [receiver], _) <- splitCoreSignature (varType fun)
+    (tc, args) <- splitTyConApp_maybe receiver
+    guard (nameModule_maybe (tyConName tc) == Just here &&
+           eqTypes args (mkTyVarTys (binderVars binders)))
+    let names = tyConNamedCodataObservations tc
+    [selected] <- pure [i | (i, name) <- zip [0 :: Int ..] names, name == nameOccName (idName fun)]
+    [L _ Match
+      { m_pats = L _ [L _ (ConPat (ConPatTc _ [] [] _ WpHole [])
+                               (L _ (RealDataCon con)) (PrefixCon _ fields))]
+      , m_grhss = GRHSs _ (L _ (GRHS _ [] (L _ (HsVar _ (L _ result)))) :| [])
+                         (L _ (EmptyLocalBinds _)) }] <- pure matches
+    let selects i (L _ (VarPat _ (L _ field))) = i == selected && field == result
+        selects i (L _ WildPat{})              = i /= selected
+        selects _ _                           = False
+    guard (nameModule_maybe (dataConName con) == Just here &&
+           tyConDataCons tc == [con] && equalLength names fields &&
+           and (zipWith selects [0..] fields))
+
+nominalBindPrecheck :: Maybe Module -> HsBind GhcTc -> Maybe (Id, [TyVar], [TcEvBinds])
+nominalBindPrecheck codata_module binding = do
+    (fun, _, body_tvs, evs, matches) <- sourceMatches codata_module binding
     guard (not (null matches) && not (hasPendingTypedSplice binding) && not (hasExprHole binding))
     (\pevs -> (fun, body_tvs, evs ++ concat pevs)) <$> traverse checkMatch matches
   where
@@ -9132,7 +9172,7 @@ sourceTableTyCons local final_exports raw_binds = do
                                            (sourceTableTermOcc (nameOccName tn)))
                                   (nonDetEltsUniqSet (tyConsOfTypes emb_tys)) ]
         pure (Just (fun, Left (emb, emb_calls), emb_calls))
-      Nothing -> case nominalBindPrecheck (unLoc bind) of
+      Nothing -> case nominalBindPrecheck (Just (tcg_semantic_mod env)) (unLoc bind) of
         Nothing -> pure Nothing
         Just (fun, _, evs) -> do
           ty <- liftZonkM (zonkTcType (varType fun))
@@ -9563,7 +9603,7 @@ uninterpEquationTables final_exports getUninterp raw_binds = do
         prepared <- fmap catMaybes $ forM binds $ \bind ->
           case readEmbSpec (unLoc bind) of
             Just {} -> pure Nothing
-            Nothing -> case nominalBindPrecheck (unLoc bind) of
+            Nothing -> case nominalBindPrecheck Nothing (unLoc bind) of
               Nothing -> pure Nothing
               Just (fun, _, evs)
                 | already_has fun
@@ -10011,7 +10051,7 @@ certifyLocalInstanceMethods env0 checked_binds pairs
       [ (idName fun, (mono, tvs, evs, matches))
       | L _ b@(XHsBindsLR AbsBinds{abs_exports = [ABE{abe_poly = owner}]}) <- checked_binds
       , InstMethId{} <- [idDetails owner]
-      , Just (fun, mono, tvs, evs, matches) <- [checkedSourceMatches True b] ]
+      , Just (fun, mono, tvs, evs, matches) <- [checkedSourceMatches Nothing True b] ]
 
     certify_emb fam_envs strict env dfun cls sel dfun_tvs dfun_theta pred_args meth_id =
       case lookupNameEnv checked_methods (idName meth_id) of
