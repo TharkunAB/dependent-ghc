@@ -890,6 +890,26 @@ splitInteriorForAllMatches arity ty group@(MG { mg_alts = L loc rows, mg_ext = e
       ConPat { pat_args = PrefixCon _ subs } -> concatMap pat_vars subs
       _ -> []
 
+{- Note [Two retained columns with logical patterns]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+A visible logical binder keeps its mode when the clause tree introduces a
+variable for it. The programmatic constructor-equation path cannot do this
+for both columns. Route the rows below through the same checking path as
+written retained cases.
+
+The generated cases can skip pattern-match checking. Admit only complete
+constructor partitions over two closed native data types. At each decision,
+either every pattern names a distinct constructor or the column contains
+only plain variables and wildcards. A constructor's fields must be plain
+variables or wildcards too. Therefore no row is cloned and no constructor
+test is inserted in front of an irrefutable pattern. In particular, for
+@f _ [] = ...; f t (u : us) = ...@, check the list before either right-hand
+side without forcing @t@. A constructor in the first column makes it the
+first test. Its branch may omit a second test with one irrefutable pattern.
+
+Keep strict-by-default, guarded, linear, and mixed rows on the old path.
+-}
+
 -- | Check source patterns against an expected retained function telescope.
 -- See Note [Checked retained lambdas].
 tcRetainedMatches :: ExpectedFunTyCtxt -> UserTypeCtxt -> HsMatchContextRn
@@ -952,7 +972,55 @@ tcRetainedMatches herald ctxt mctxt arity invis_pat_tys ty raw_matches = do
                        tcMatches mctxt check_case (invis_pat_tys ++ pat_tys) rhs_ty
                          (matches { mg_alts = L loc [outer] })
                _ -> tc_retained_general gadt_cols matches }
+      -- See Note [Two retained columns with logical patterns].
+      | arity == 2
+      , DepFunTy (VisibleDepFun mode1) index1 rest <- coreFullView ty
+      , DepFunTy (VisibleDepFun mode2) index2 result <- coreFullView rest
+      , mode1 == LogicalMode || mode2 == LogicalMode
+      , isManyTy (idMult index1), isManyTy (idMult index2)
+      , Just (result_tc, _) <- splitTyConApp_maybe (coreFullView result)
+      , isBoxedDataTyCon result_tc
+      , FromSource <- fst (mg_ext matches), FunRhs{} <- mctxt
+      , not (null (constructor_columns matches))
+      , not (retainedCaseHasQuote matches)
+      = do { covered <- runMaybeT (complete_logical_rows (varType index1) (varType index2) matches)
+           ; case covered of
+               Just () -> tc_retained_clause_tree gadt_cols matches
+               Nothing -> tc_retained_general gadt_cols matches }
       | otherwise = tc_retained_general gadt_cols matches
+
+    complete_logical_rows domain1 domain2 (MG { mg_alts = L _ rows }) = do
+      strict <- liftMaybeT (xoptM LangExt.Strict)
+      guard (not strict)
+      cons1 <- domain_cons domain1
+      cons2 <- domain_cons domain2
+      columns <- forM rows $ \row -> do
+        Just (_, [], [p1, p2], _) <- pure (parseDepClauseRow 2 row)
+        (,) <$> classify cons1 p1 <*> classify cons2 p2
+      if all (isNothing . fst) columns
+        then complete cons2 (map snd columns)
+        else do
+          first <- traverse first_constructor columns
+          let groups = groupByDataCon first
+          complete cons1 (map (Just . fst) groups)
+          forM_ groups $ \(_, pats) -> case pats of
+            Nothing :| [] -> pure ()
+            _             -> complete cons2 (NE.toList pats)
+      where
+        domain_cons domain = do
+          guard (isNativeClosedIndexType domain)
+          (False, cons@(_ : _)) <- liftMaybeT (lookupMatchDataCons domain)
+          guard (all isVanillaDataCon cons)
+          pure cons
+        classify _ pat | isPlainClauseVariable pat = pure Nothing
+        classify cons pat = do
+          (con, fields) <- clauseConstructorPat (retainedConPat pat)
+          guard (con `elem` cons && all isPlainClauseVariable fields)
+          pure (Just con)
+        first_constructor (Just con, pat) = pure (con, pat)
+        first_constructor (Nothing, _)    = mzero
+        complete cons pats =
+          guard (equalLength cons pats && all (\con -> Just con `elem` pats) cons)
 
     tc_retained_general gadt_cols matches = do
       in_place <- isJust <$> runMaybeT (leading_witness_rows matches)
@@ -963,6 +1031,18 @@ tcRetainedMatches herald ctxt mctxt arity invis_pat_tys ty raw_matches = do
               tcRetainedLaterMatches (0, index) invis_pat_tys pat_tys plan rhs_ty matches
             _ -> function_pattern_error
         else tc_retained_tree gadt_cols matches
+
+    tc_retained_clause_tree gadt_cols matches
+      = do { mb_desugared <- desugarDepClauseTree mctxt arity gadt_cols ty matches
+           ; case mb_desugared of
+               Just (arg_pats, single_group) ->
+                 tcRetainedVarMatches herald ctxt ty arg_pats $ \pat_tys rhs_ty boundary names ->
+                   do { let L g_loc [L m_loc m0@(Match { m_pats = L p_loc ps0 })] = mg_alts single_group
+                            m1 = m0 { m_pats = L p_loc (bindRetainedWildcards names ps0) }
+                            prepared = single_group { mg_alts = L g_loc [L m_loc m1] }
+                      ; group' <- maybe (pure prepared) (\(prefix, erased, indices) -> splitRetainedSuffix prefix erased indices prepared) boundary
+                      ; tcExprMatchesWithWhereFrom id mctxt (invis_pat_tys ++ pat_tys) rhs_ty group' }
+               Nothing -> failWithTc (TcRnRetainedQuantificationError RetainedConstructorArguments) }
 
     -- Keep the source row order when the two columns can be checked in place.
     -- A wildcard on the index contributes no constructor equality. Its
@@ -1010,16 +1090,7 @@ tcRetainedMatches herald ctxt mctxt arity invis_pat_tys ty raw_matches = do
                 || has_multi_arg_indexed_gadt_matches gadt_cols ret_or_gadt matches
                 || has_mixed_matrix_wildcards (retained_columns 0 ty) matches))
       , not (retainedCaseHasQuote matches)
-      = do { mb_desugared <- desugarDepClauseTree mctxt arity gadt_cols ty matches
-           ; case mb_desugared of
-               Just (arg_pats, single_group) ->
-                 tcRetainedVarMatches herald ctxt ty arg_pats $ \pat_tys rhs_ty boundary names ->
-                   do { let L g_loc [L m_loc m0@(Match { m_pats = L p_loc ps0 })] = mg_alts single_group
-                            m1 = m0 { m_pats = L p_loc (bindRetainedWildcards names ps0) }
-                            prepared = single_group { mg_alts = L g_loc [L m_loc m1] }
-                      ; group' <- maybe (pure prepared) (\(prefix, erased, indices) -> splitRetainedSuffix prefix erased indices prepared) boundary
-                      ; tcExprMatchesWithWhereFrom id mctxt (invis_pat_tys ++ pat_tys) rhs_ty group' }
-               Nothing -> failWithTc (TcRnRetainedQuantificationError RetainedConstructorArguments) }
+      = tc_retained_clause_tree gadt_cols matches
       | [source_column] <- filter (`elem` constructor_columns matches) (retained_columns 0 ty)
       , source_column > 0
       , all_fun_cols_are_vars matches
