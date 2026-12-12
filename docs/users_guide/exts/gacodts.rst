@@ -75,6 +75,25 @@ logical result. Copattern syntax alone gives no productivity proof. The
 totality checker can certify recursion that decreases on inductive inputs.
 With :extension:`SizedTypes` it can also check sized corecursion.
 
+For example, ``delay`` gives the tail equation a size ``j`` smaller than
+the current size ``i``. The ``TOTAL`` pragma requires GHC to verify the
+producer. It accepts the recursive call at ``j``::
+
+    {-# LANGUAGE DependentTypes, GAcoDTs, SizedTypes #-}
+    import GHC.Size
+
+    data SizedStream (s :: ExtSize) a where
+      shead :: SizedStream s a -> a
+      stail :: SizedStream s a -> Delayed s (\j -> SizedStream (Fin j) a)
+
+    {-# TOTAL repeatS #-}
+    repeatS :: forall (i :: Size) a. a -> SizedStream (Fin i) a
+    shead (repeatS x) = x
+    stail (repeatS x) = delay @(Fin i) (\ @j -> repeatS @j x)
+
+The tail equation ``stail (repeatS x) = stail (repeatS @i x)`` calls the
+producer at the same size, so the check fails.
+
 The observation equations follow Agda coinductive records. See also
 `Dualizing Generalized Algebraic Data Types by Matrix Transposition
 <https://doi.org/10.1007/978-3-319-89884-1_3>`_.
