@@ -13,6 +13,7 @@ main = do
   print (tagNat (Succ Zero) :: Proxy ('Succ 'Zero),
          forwardSucc (Succ Zero) :: Proxy ('Succ ('Succ 'Zero)))
   print (tagList [] :: Proxy ('[] :: [[Nat]]),
-         tagList [[Succ Zero], []] :: Proxy '[ '[ 'Succ 'Zero], '[]])
+         tagList [[Succ Zero], []] :: Proxy '[ '[ 'Succ 'Zero], '[]],
+         tagList ([Succ Zero] : []) :: Proxy '[ '[ 'Succ 'Zero]])
   case (plusZero (Succ (Succ Zero)), plusZeroRows (Succ (Succ Zero))) of
     (Refl, Refl) -> putStrLn "right identity"

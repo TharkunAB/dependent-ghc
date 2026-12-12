@@ -71,6 +71,12 @@ HASKELL
 reject 89317 <<'HASKELL'
 bad = tagList [[Succ undefined]]
 HASKELL
+reject 89317 <<'HASKELL'
+bad = tagList ([Succ undefined] : [])
+HASKELL
+reject 89317 <<'HASKELL'
+bad = tagList ([] : undefined)
+HASKELL
 reject 89317 -XOverloadedLists -XRebindableSyntax <<'HASKELL'
 import Prelude
 

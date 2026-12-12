@@ -6847,6 +6847,11 @@ logicalSourceArgument ordinary_arrow allow_forcing dom arg = setSrcSpanA (getLoc
           | not ordinary_arrow, null args
           , Just tree <- logicalListConstructorTree arg_expr ->
               witness locals expected [] tree
+        OpApp _ left op right
+          | not ordinary_arrow, null args
+          , HsVar _ (L _ (WithUserRdr _ name)) <- unLoc op
+          , name == dataConName consDataCon ->
+              witness locals expected [left, right] op
         HsLit _ (HsIntPrim _ n)
           | ordinary_arrow, null args, expected `tcEqType` intPrimTy -> do
               platform <- liftMaybeT getPlatform
@@ -7087,6 +7092,9 @@ Keep the written list for diagnostic context. A build application does
 not supply finite constructor evidence.
 Overloaded lists rename to an application of fromListN and do not enter
 this expansion. Other lists keep their normal desugaring and fusion.
+For a retained operand written with infix cons, use the same witness as
+for its saturated prefix application. Compare the resolved name with the
+wired cons constructor. Its spelling and qualification supply no proof.
 
 For an ordinary if-expression, construct the same Boolean case as the
 desugarer. Check the guard and both branches. A rebindable conditional
