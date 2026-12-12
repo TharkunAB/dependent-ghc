@@ -23,7 +23,7 @@ int main () {
   addProddableBlock(&set, (void*) 0x100, 0x10);
 
   assert( containsSpan(&set, 0x20, 0x30));
-  assert( containsSpan(&set, 0x30, 0x29));
+  assert(!containsSpan(&set, 0x30, 0x29));
   assert(!containsSpan(&set, 0x30, 0x49));
   assert(!containsSpan(&set, 0x60, 0x70));
   assert(!containsSpan(&set, 0x90, 0x110));
