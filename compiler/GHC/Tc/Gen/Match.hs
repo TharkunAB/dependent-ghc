@@ -87,7 +87,7 @@ import GHC.Core.TyCo.Rep ( Type(DepDictTy, DepFunTy, ExistsTy, ForAllTy, FunTy, 
                          , Coercion(SubCo) )
 import GHC.Core.Subst ( extendIdSubstWithClone )
 import qualified GHC.Core.TyCo.Subst as Subst
-import GHC.Core.Type ( coreFullView, expandTypeSynonyms, isFamFreeTy, isManyTy, splitTyConApp_maybe
+import GHC.Core.Type ( coreFullView, expandTypeSynonyms, isFamFreeTy, isManyTy, isOneTy, splitTyConApp_maybe
                      , anyFreeVarsOfType, typeKind, isNativeIndexFunctionId, isNativeOpaqueValueId
                      , isNativeOpaqueValueType, isNativeIndexType, isNativeClosedIndexType, isStrictRetainedRecordType
                      , isInvisibleForAllTyFlag, isNativeIndexId, nativeIndexDataConTyArgs
@@ -3912,6 +3912,13 @@ bang in the last column of a single row in the ordinary case below. That
 case preserves the force when matching reaches the selected row. A generated
 case on a bang variable or wildcard adds no constructor equality. Keep the
 original index in scope and check the case without motive refinement.
+
+A bang in an earlier variable column or a hoisted catch-all row would be
+discarded when the lowering replaces its pattern with aliases. Reject this
+for linear retained arguments. The ordinary force would use the variable
+as the scrutinee and would need to make an evaluated binder available to
+the remaining rows. That binder can have a different index from the outer
+argument. See Note [Forcing a linear runtime index] in GHC.HsToCore.Utils.
 -}
 
 -- | Test whether a pattern is a nested constructor pattern whose subpatterns
@@ -4023,23 +4030,25 @@ mkDepJoinBinds dep_vars raw_preds res_ty fb_rhs = do
 compileDepClauseCols
   :: MatchGroupAnn
   -> (LHsExpr GhcRn -> (LHsExpr GhcRn -> LHsExpr GhcRn) -> MaybeT TcM (LHsExpr GhcRn))
+  -> NameSet
   -> [(Name, Bool)]
   -> [(([LPat GhcRn], LHsExpr GhcRn), Bool)]
   -> Bool
   -> MaybeT TcM (LHsExpr GhcRn -> LHsExpr GhcRn, Int)
-compileDepClauseCols _ _ [] (((_, rhs), _) : _) _ = pure (const rhs, 0)
-compileDepClauseCols _ _ [] [] _ = mzero
-compileDepClauseCols mg_ann mk_join ((v, can_alias) : vs) cur_rows has_outer_fb
+compileDepClauseCols _ _ _ [] (((_, rhs), _) : _) _ = pure (const rhs, 0)
+compileDepClauseCols _ _ _ [] [] _ = mzero
+compileDepClauseCols mg_ann mk_join linear_args ((v, can_alias) : vs) cur_rows has_outer_fb
   | not (null vs) || case cur_rows of
       [((p : _, _), _)] -> not (hasClausePatBang p)
       _                 -> False
   , all (isRetainedVarPat . head . fst . fst) cur_rows
-  = let step ((p : ps, rhs), rh) =
-          let old_nms = collect_var_and_as p
-              pairs   = [(old, v) | old <- old_nms, old /= v]
-          in ((renameRetainedMatch pairs ps, bind_hole_alias v can_alias rh p (renameRetainedMatch pairs rhs)), rh)
-        step (([], rhs), rh) = (([], rhs), rh)
-    in compileDepClauseCols mg_ann mk_join vs (map step cur_rows) has_outer_fb
+  = do { let step ((p : ps, rhs), rh) =
+                 let old_nms = collect_var_and_as p
+                     pairs   = [(old, v) | old <- old_nms, old /= v]
+                 in ((renameRetainedMatch pairs ps, bind_hole_alias v can_alias rh p (renameRetainedMatch pairs rhs)), rh)
+             step (([], rhs), rh) = (([], rhs), rh)
+       ; mapM_ (check_dropped_bang v . head . fst . fst) cur_rows
+       ; compileDepClauseCols mg_ann mk_join linear_args vs (map step cur_rows) has_outer_fb }
   | null vs
   = do { let prep_last ((p : _, rhs), rh) =
                let as_prs = [(old, v) | old <- collectPatAsNames p, old /= v]
@@ -4062,7 +4071,7 @@ compileDepClauseCols mg_ann mk_join ((v, can_alias) : vs) cur_rows has_outer_fb
                      let cols_here = (v, can_alias) : vs
                          pairs = [(old, tgt) | (p, (tgt, _)) <- zip ps cols_here, old <- collect_var_and_as p, old /= tgt]
                          aliased = foldr (\(p, (tgt, ca)) -> bind_hole_alias tgt ca rh p) (renameRetainedMatch pairs rhs) (zip ps cols_here)
-                     in (reverse rev_rest, Just aliased)
+                     in (reverse rev_rest, Just (ps, aliased))
                _ -> (cur_rows, Nothing)
              child_has_fb = isJust mb_local_fb || has_outer_fb
        ; groups <- specialize_column init_r
@@ -4075,10 +4084,18 @@ compileDepClauseCols mg_ann mk_join ((v, can_alias) : vs) cur_rows has_outer_fb
                  [b leaf | b <- alt_builders] ++ [mkSimpleMatch CaseAlt (noLocA [nlWildPatName]) leaf | need_extra]
        ; case mb_local_fb of
            Nothing -> pure (build_case, total_uses)
-           Just local_fb
-             | total_uses <= 1 -> pure (const (build_case local_fb), 0)
-             | otherwise       -> (, 0) . const <$> mk_join local_fb build_case }
+           Just (pats, local_fb) -> do
+             when (total_uses > 0) $
+               zipWithM_ check_dropped_bang (v : map fst vs) pats
+             if total_uses <= 1
+               then pure (const (build_case local_fb), 0)
+               else (, 0) . const <$> mk_join local_fb build_case }
   where
+    check_dropped_bang name pat =
+      when (name `elemNameSet` linear_args && hasClausePatBang pat) $
+        liftMaybeT $ setSrcSpanA (getLoc pat) $
+          failWithTc (TcRnRetainedQuantificationError RetainedLinearClauseBang)
+
     collect_var_and_as p = collectPatAsNames p ++ case unLoc (stripClausePatWrappers p) of
       VarPat _ (L _ nm) -> [nm]
       _                 -> []
@@ -4175,12 +4192,12 @@ compileDepClauseCols mg_ann mk_join ((v, can_alias) : vs) cur_rows has_outer_fb
 
     build_group child_fb (_, (cname1, subs1, rest1, rhs1, rh1) :| more)
       | null more && all isRetainedVarPat subs1 && null (concatMap collectPatAsNames subs1)
-      = do { (plug_b, uses_b) <- compileDepClauseCols mg_ann mk_join vs [((rest1, rhs1), rh1)] child_fb
+      = do { (plug_b, uses_b) <- compileDepClauseCols mg_ann mk_join linear_args vs [((rest1, rhs1), rh1)] child_fb
            ; pure (con_alt cname (L (con_pat_loc cname) (ConPat noExtField cname (PrefixCon noExtField (map strip_outer_as subs1)))) . plug_b, uses_b) }
       | otherwise
       = do { sub_specs <- liftMaybeT $ zipWithM chooseSubColName [1 .. length subs1] (transpose (subs1 : [s | (_, s, _, _, _) <- more]))
            ; let all_r = ((subs1 ++ rest1, rhs1), rh1) : [((s ++ r, e), rh) | (_, s, r, e, rh) <- more]
-           ; (plug_b, uses_b) <- compileDepClauseCols mg_ann mk_join (sub_specs ++ vs) all_r child_fb
+           ; (plug_b, uses_b) <- compileDepClauseCols mg_ann mk_join linear_args (sub_specs ++ vs) all_r child_fb
            ; let cpat = L (con_pat_loc cname) (ConPat noExtField cname (PrefixCon noExtField (map (nlVarPat . fst) sub_specs)))
            ; pure (con_alt cname cpat . plug_b, uses_b) }
       where
@@ -4290,7 +4307,7 @@ desugarDepCaseAlts scrut_id raw_alts = do
       | otherwise = do
           let raw_rows = (first_subs, first_rhs) : [(subs, r) | (_, _, subs, r) <- rest_rows]
           sub_specs <- liftMaybeT $ zipWithM chooseSubColName [1 .. dataConSourceArity dc] (transpose (map fst raw_rows))
-          (plug_b, uses_b) <- compileDepClauseCols noAnn mk_untyped_join sub_specs [(r, False) | r <- raw_rows] has_fb
+          (plug_b, uses_b) <- compileDepClauseCols noAnn mk_untyped_join emptyNameSet sub_specs [(r, False) | r <- raw_rows] has_fb
           let con_pat = L mloc (ConPat noExtField cname (PrefixCon noExtField (map (nlVarPat . fst) sub_specs)))
           pure (L mloc . unLoc . mkSimpleMatch CaseAlt (noLocA [con_pat]) . plug_b, uses_b)
 
@@ -4334,6 +4351,7 @@ desugarDepClauseTree mctxt arity gadt_cols ty group@(MG { mg_alts = L loc rows }
           col_has_con   = map (any (not . isRetainedVarPat)) col_pats_by_c
       arg_specs <- liftMaybeT $ zipWith3M choose_col_name [1 .. arity] col_pats_by_c (col_ty_infos arity ty)
       let (peeled_args, rhs_ty) = peel_dep_sig (zip arg_specs col_has_con) ty
+          linear_args = mkNameSet [idName arg | (True, _, arg) <- peeled_args, isOneTy (idMult arg)]
           has_leading_req = case coreFullView ty of
             ForAllTy _ (Bndr _ Required) _ -> True
             _                              -> False
@@ -4345,7 +4363,7 @@ desugarDepClauseTree mctxt arity gadt_cols ty group@(MG { mg_alts = L loc rows }
             | otherwise = do
                 (jb, jc) <- liftMaybeT $ mkDepJoinBinds dep_vars [] rhs_ty local_fb
                 pure (wrapGenSpan (genHsLet (wrapGenSpan jb) (plug jc)))
-      (plug_body, _) <- compileDepClauseCols (snd (mg_ext group)) mk_join arg_specs
+      (plug_body, _) <- compileDepClauseCols (snd (mg_ext group)) mk_join linear_args arg_specs
                           [(r, has_hole (snd r)) | r <- parsed] False
       let vis_arg_pats = map (nlVarPat . fst) arg_specs
           all_arg_pats = lead_invis ++ vis_arg_pats

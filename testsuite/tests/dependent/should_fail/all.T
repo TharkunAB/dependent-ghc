@@ -956,6 +956,10 @@ test('NativeRetainedPackageShiftedWorker', extra_files(['../should_run/PackedVec
 test('NativeRetainedPackageWorkersBad', extra_files(['../should_run/PackedVecLibrary.hs', '../should_run/PackedLength.hs', 'NativeRetainedPackageProjRule.hs']), multimod_compile_fail, ['NativeRetainedPackageWorkersBad', '-v0 -O1 -fenable-rewrite-rules -Wno-orphans -Wno-inline-rule-shadowing'])
 test('NativeCertifiedSplitReject', extra_files(['../should_run/PackedVecLibrary.hs', '../should_run/CertifiedSplit.hs']), multimod_compile_fail, ['NativeCertifiedSplitReject', '-v0 -fwrite-source-equations'])
 test('NativeAppUnderRetainedEqualityReject', extra_files(['../should_run/app-under-retained-equality/Provider.hs']), multimod_compile_fail, ['NativeAppUnderRetainedEqualityReject', '-v0'])
+test('NativeRetainedLinearBangEarly', extra_files(['../should_run/NativeRetainedLinearBangProvider.hs']),
+     multimod_compile_fail, ['NativeRetainedLinearBangEarly', '-v0'])
+test('NativeRetainedLinearBangAlias', extra_files(['../should_run/NativeRetainedLinearBangProvider.hs']),
+     multimod_compile_fail, ['NativeRetainedLinearBangAlias', '-v0'])
 test('NativeLinearRetainedPackageReject', extra_files(['../should_run/NativeLinearRetainedPackageProvider.hs']), multimod_compile_fail, ['NativeLinearRetainedPackageReject', '-v0 -Werror=incomplete-patterns'])
 test('NativeLinearRetainedPackageFallthroughReject', extra_files(['../should_run/NativeLinearRetainedPackageProvider.hs']), multimod_compile_fail, ['NativeLinearRetainedPackageFallthroughReject', '-v0 -Werror=incomplete-patterns'])
 test('NativeLinearRetainedPackageEvidenceReject', extra_files(['../should_run/NativeLinearRetainedPackageProvider.hs']), multimod_compile_fail, ['NativeLinearRetainedPackageEvidenceReject', '-v0 -Werror=incomplete-patterns'])

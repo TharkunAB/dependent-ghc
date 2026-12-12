@@ -207,6 +207,7 @@ type family GhcDiagnosticCode c = n | n -> c where
   -- Desugarer diagnostic codes
   GhcDiagnosticCode "DsRetainedPackagePatterns"                     = Outdated 94726
   GhcDiagnosticCode "DsLinearRetainedPackageRows"                  = 47619
+  GhcDiagnosticCode "DsLinearRetainedIndexBang"                    = 47620
   GhcDiagnosticCode "DsRetainedInlinePragma"                        = 92256
   GhcDiagnosticCode "DsEmptyEnumeration"                            = 10190
   GhcDiagnosticCode "DsIdentitiesFound"                             = 04214

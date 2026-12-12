@@ -69,6 +69,7 @@ import GHC.Types.Id
 import GHC.Types.Literal
 import GHC.Types.SrcLoc
 import GHC.Types.Var.Env (mkInScopeSet, extendInScopeSetList)
+import GHC.Types.Var.Set (elemVarSet)
 
 import GHC.Data.Maybe
 import GHC.Utils.Misc
@@ -82,7 +83,7 @@ import GHC.Types.Unique
 import GHC.Types.Unique.DFM
 import GHC.Types.Unique.Set ( mkUniqSet, elementOfUniqSet )
 
-import Control.Monad ( zipWithM, unless )
+import Control.Monad ( zipWithM, unless, when )
 import Data.Foldable ( find )
 import Data.List.NonEmpty (NonEmpty(..), nonEmpty)
 import qualified Data.List.NonEmpty as NE
@@ -349,10 +350,14 @@ matchVariables (_ :| vars) ty eqns = match vars ty $ NE.toList $ shiftEqns eqns
 
 matchBangs :: NonEmpty MatchId -> Type -> NonEmpty EquationInfoNE -> DsM (MatchResult CoreExpr)
 -- See (GE1) in Note [Grouping equations]
-matchBangs (var :| vars) ty eqns
-  = do  { match_result <- match (var:vars) ty $ NE.toList $
+matchBangs (var :| vars) ty eqns@(first :| _)
+  = do  { indices <- getRuntimeIndices
+        -- See Note [Forcing a linear runtime index] in GHC.HsToCore.Utils.
+        ; when (isOneTy (matchIdMult var) && matchId var `elemVarSet` indices) $
+            putSrcSpanDsA (getLoc (getBangPat (eqn_pat first))) $
+              failWithDs DsLinearRetainedIndexBang
+        ; match_result <- match (var:vars) ty $ NE.toList $
             decomposeFirstPat getBangPat <$> eqns
-        ; indices <- getRuntimeIndices
         ; return (mkEvalMatchResult indices (matchId var) match_result) }
 
 matchCoercion :: NonEmpty MatchId -> Type -> NonEmpty EquationInfoNE -> DsM (MatchResult CoreExpr)

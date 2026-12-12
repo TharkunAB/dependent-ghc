@@ -321,8 +321,23 @@ A forcing case uses an unused binder for these indices so that references
 still name the outer Id. Ordinary matches have no such index. This check does not traverse
 nested Core bodies at each strict binder.
 
-Linear variables still need the shadowing case binder. See Wrinkle 1 in
-Note [Desugar Strict binds] in GHC.HsToCore.Binds.
+Linear variables still need the shadowing case binder. See
+Note [Forcing a linear runtime index].
+-}
+
+{- Note [Forcing a linear runtime index]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+The case that forces a linear variable must make the evaluated binder
+available to the body. See Wrinkle 1 in Note [Desugar Strict binds] in
+GHC.HsToCore.Binds. If the variable also occurs in the result type, shadowing
+it changes the type of a retained call in the body. The new binder is not
+in scope in the type of the case. A wildcard binder would leave the body
+using the original linear variable after the case had consumed it.
+
+In matchBangs, reject this combination before emitting the forcing case.
+A force on a separate local binder can still use the original index in
+erased types. Its match variable does not occur in the set of runtime
+indices.
 -}
 
 mkCoLetMatchResult :: HasDebugCallStack => CoreBind -> MatchResult CoreExpr -> MatchResult CoreExpr

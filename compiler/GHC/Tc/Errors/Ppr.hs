@@ -4282,6 +4282,9 @@ pprRetainedQuantificationError reason = case reason of
   RetainedConstructorArguments ->
     vcat [text "Retained constructor fields and later retained variables require bare variable patterns or wildcards."
          ,text "For this combination of patterns, use unrestricted arguments or match the remaining arguments inside the constructor branch."]
+  RetainedLinearClauseBang ->
+    vcat [ text "This retained clause cannot preserve a bang on a linear argument."
+         , text "Use an exhaustive constructor case to force the argument in the required order." ]
   RetainedPatternType ty ->
     vcat [ text "Retained constructor refinement does not support this type yet:"
          , ppr ty ]

@@ -30,6 +30,10 @@ instance Diagnostic DsMessage where
       -> mkSimpleDecorated $
            vcat [ text "These equations require separate matches of a linear retained package."
                 , text "Match each retained constructor once, then match the remaining fields inside that branch." ]
+    DsLinearRetainedIndexBang
+      -> mkSimpleDecorated $
+           vcat [ text "A bang pattern cannot force this linear argument while its value is used as a retained index."
+                , text "Use an exhaustive constructor case to force the argument and refine the index in each branch." ]
     DsRetainedInlinePragma binding pragma
       -> mkSimpleDecorated $
            text "The" <+> inlinePragmaName pragma <+> text "unfolding of"
@@ -328,6 +332,7 @@ instance Diagnostic DsMessage where
   diagnosticReason = \case
     DsUnknownMessage m          -> diagnosticReason m
     DsLinearRetainedPackageRows -> ErrorWithoutFlag
+    DsLinearRetainedIndexBang  -> ErrorWithoutFlag
     DsRetainedInlinePragma{}    -> ErrorWithoutFlag
     DsEmptyEnumeration          -> WarningWithFlag Opt_WarnEmptyEnumerations
     DsIdentitiesFound{}         -> WarningWithFlag Opt_WarnIdentities
@@ -366,6 +371,7 @@ instance Diagnostic DsMessage where
   diagnosticHints = \case
     DsUnknownMessage m          -> diagnosticHints m
     DsLinearRetainedPackageRows -> noHints
+    DsLinearRetainedIndexBang  -> noHints
     DsRetainedInlinePragma{}    -> noHints
     DsEmptyEnumeration          -> noHints
     DsIdentitiesFound{}         -> noHints
