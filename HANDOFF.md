@@ -1,6 +1,6 @@
 # Rust RTS handoff · 12 December 2026
 
-The latest runtime change is `c1aa209bd0` on `rust-rts` after a rebase onto upstream GHC `56abdcf4b1`. It targets x86-64 GNU/Linux with Rust 1.100.0. Enable the mixed RTS with `./configure --enable-rust-rts`. [Pull request #2](https://github.com/TharkunAB/dependent-ghc/pull/2) · [Port roadmap](docs/rts/rust-port-roadmap.md)
+The latest runtime change is `c1aa209bd0` on `rust-rts` after a rebase onto upstream GHC `56abdcf4b1`. The last coverage commit before this handoff is `93d2ebcffb`. The port targets x86-64 GNU/Linux with Rust 1.100.0. Enable the mixed RTS with `./configure --enable-rust-rts`. [Pull request #2](https://github.com/TharkunAB/dependent-ghc/pull/2) · [Port roadmap](docs/rts/rust-port-roadmap.md)
 
 ## Verified work
 
@@ -213,9 +213,9 @@ Compile changed RTS C and Rust objects directly for each affected way. Replace t
 
 ## Current checkpoint
 
-Matti resumed this work on 11 December 2026. The `rust-rts` branch has local commits that are not pushed. The allocation-limit race remains open; its former `/tmp` reproducer is absent. The C bug ledger gives a rebuild outline.
+Matti paused the port before a reset on 12 December 2026 and requested a handoff and push. Check the branch and remote tip before resuming. The allocation-limit race remains open; its former `/tmp` reproducer is absent. The C bug ledger gives a rebuild outline.
 
-The stage1 compiler in this worktree reports `10.1.20261202`. Its four installed static RTS archives and four shared RTS libraries contain the changes through `c1aa209bd0`. The next first-touch area is the 15 untouched RTS-root files. Continue in batches of independent operations before each direct object build. The POSIX files still have C operations after first-touch coverage. Keep each batch's build products in one task-owned `/tmp` directory and remove that directory after verification. Finish the C API before considering more Cmm ports.
+The stage1 compiler in this worktree reports `10.1.20261202`. Its four installed static RTS archives and four shared RTS libraries contain the changes through `c1aa209bd0`. The 15 untouched RTS-root files mostly require profiling, ticky, ThreadSanitizer, libdw, or other target builds. The installed stage1 RTS has no profiling archive. For the next native batch, inspect remaining operations in partially ported files. Candidate POSIX operations include timeout selection in `Timeout.c`, poll-table growth in `Poll.c`, and selectbis table growth in `SelectBis.c`; these candidates have not been qualified. Continue with four or five independent operations per direct-object build. Keep each batch's products in one task-owned `/tmp` directory and remove it after verification. Finish the C API before considering more Cmm ports.
 
 The full compiler build at the current tip remains pending. The changed C and Rust objects were installed directly in all eight RTS libraries through `c1aa209bd0`. A targeted `stage1:lib:rts` build passed with a 36 GiB job limit at `121b2ce8cc`; this build preceded the final integration point. Do not run another Hadrian build until that point. The matching stage1 compiler worker for tests is `_build/worker/ghc`. Build a separate worker if Hadrian uses a different compiler for the final full build. The generated stage1 compiler, libraries, and RTS outputs are in this worktree's `_build` directory. The [C bug ledger](docs/rts/c-bug-ledger.md) records triggers and reproduction limits for fixes found during the port.
 
