@@ -1,1 +1,2 @@
+[GHC-59822]
 Copattern equations must be top-level.
