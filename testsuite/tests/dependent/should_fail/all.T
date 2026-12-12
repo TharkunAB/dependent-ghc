@@ -1084,6 +1084,8 @@ test('NativeSameModStrictSubst', normal, compile_fail, ['-O2'])
 test('NativeSameModWrongSubst', normal, compile_fail, ['-O2'])
 test('NativeSameModWrongPlug', normal, compile_fail, ['-O2'])
 test('NativeSameModHpcReject', normal, compile_fail, ['-fhpc'])
+test('LogicalHpcOperand', [only_ways(['normal'])], compile_fail,
+     ['-fhpc -fno-diagnostics-show-caret'])
 test('NativeSameModBadCaptureTarget', normal, compile_fail, [''])
 test('NativeSameModOrphanBootRule', extra_files(['NativeSameModOrphanBootRule.hs-boot', 'NativeSameModOrphanBootRule_Orphan.hs']), multimod_compile_fail, ['NativeSameModOrphanBootRule', '-v0'])
 test('NativeRetainedPolyWrongAnnotDomain', extra_files(['../should_run/NativeRetainedPolyAndInlineGadtProvider.hs']), multimod_compile_fail, ['NativeRetainedPolyWrongAnnotDomain', '-v0'])

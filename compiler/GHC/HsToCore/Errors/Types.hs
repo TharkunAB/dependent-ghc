@@ -203,6 +203,9 @@ data DsMessage
   -- | A bang would shadow a linear binder still used as a runtime index.
   | DsLinearRetainedIndexBang
 
+  -- | A logical operand carries a counting coverage tick.
+  | DsLogicalHpcOperand
+
   deriving Generic
 
 -- | Subject reported by 'DsAssumedTrusted'.

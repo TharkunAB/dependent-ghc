@@ -225,6 +225,7 @@ type family GhcDiagnosticCode c = n | n -> c where
   GhcDiagnosticCode "DsLazyPatCantBindVarsOfUnliftedType"           = 17879
   GhcDiagnosticCode "DsNotYetHandledByTH"                           = 65904
   GhcDiagnosticCode "DsLogicalDefinition"                          = 77138
+  GhcDiagnosticCode "DsLogicalHpcOperand"                          = 55837
   GhcDiagnosticCode "DsAggregatedViewExpressions"                   = 19551
   GhcDiagnosticCode "DsUnbangedStrictPatterns"                      = 21030
   GhcDiagnosticCode "DsCannotMixPolyAndUnliftedBindings"            = 20036
