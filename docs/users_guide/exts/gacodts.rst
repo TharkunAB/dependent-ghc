@@ -42,8 +42,16 @@ producer arguments in each equation. Argument patterns may be variables or
 wildcards. The producer must have at least one argument. To define a producer
 with no input, use an ignored unit argument.
 
-The declaration must use either observation signatures or ordinary data
-constructors throughout the block. Put the receiver first in each observation
+An observation block can include one named constructor. Give it one plain
+field for each observation, in observation order, and return the codata type
+at its declared parameters. Use the same type syntax in each constructor
+field and its observation result. For example, put
+``Cons :: a -> Stream a -> Stream a`` alongside ``hd`` and ``tl`` above.
+An explicitly named constructor can be exported and matched like an ordinary
+data constructor. Its fields remain lazy and do not provide structural
+decreases. A refined observation block uses a private constructor.
+
+Put the receiver first in each observation
 signature and use implicit outer quantification. The receiver lists the
 declared codata parameters in order. With :extension:`GADTs` or
 :extension:`TypeFamilies`, one parameter can be replaced by a promoted

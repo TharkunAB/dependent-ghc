@@ -28,6 +28,7 @@ import GHC.Core.TyCon
 import GHC.Utils.Outputable
 import GHC.Utils.Panic
 import GHC.Utils.Misc (fuzzyLookup)
+import GHC.Utils.Lexeme (okConOcc)
 import GHC.Core.ConLike
 import GHC.Core.PatSyn
 import GHC.Data.Maybe
@@ -240,6 +241,7 @@ rnExports explicit_mod exports
               coinductive <- readTcRef (tcg_coinductive tcg_env)
               let is_storage gre = isDataConName (greName gre)
                     && maybe False (isCodataDecl coinductive) (greParent_maybe gre)
+                    && not (okConOcc (occNameString (greOccName gre)))
               case [owner | (owner, _, CodataDeclaration) <- nonDetNameEnvElts coinductive] of
                 [] -> pure rdr_env
                 _ -> pure (mkGlobalRdrEnv (filter (not . is_storage) (globalRdrEnvElts rdr_env)))

@@ -21,13 +21,14 @@ import GHC.Utils.Outputable
 import Control.Monad (unless)
 import Data.Foldable (toList)
 import Data.List (nub)
-import Data.Maybe (mapMaybe)
+import Data.Maybe (isNothing, mapMaybe)
 
 {- Note [Lowering codata observations]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 A data declaration with observation signatures uses one lifted constructor.
-Each constructor field holds one observation. The constructor name contains
-a character sequence that source cannot use as a constructor identifier.
+Each constructor field holds one observation. An explicit constructor must
+declare exactly these fields and the uniform result type. Otherwise the
+generated constructor name cannot occur in source as a constructor identifier.
 An observation matches this constructor and returns its field. The match
 demands the receiver. The other fields remain lazy, including with StrictData.
 
@@ -73,7 +74,7 @@ expandDecl strict_data (L loc decl@DataDecl
   | observations@(_:_) <- mapMaybe observation constructors = do
       let owner_name = unLoc owner
           names = map (unLoc . fst) observations
-          storage = mkUnqual dataName (fsLit ("$GAcoDT:" ++ occNameString (rdrNameOcc owner_name)))
+          generated = mkUnqual dataName (fsLit ("$GAcoDT:" ++ occNameString (rdrNameOcc owner_name)))
           strictness = if strict_data then SrcLazy else NoSrcStrict
       unless (length names == length (nub names)) $
         invalidCodata (locA loc) (text "Codata observations must have distinct names.")
@@ -81,20 +82,69 @@ expandDecl strict_data (L loc decl@DataDecl
         Just parameters -> pure parameters
         Nothing -> invalidCodata (locA loc) (text "Codata requires named datatype parameters.")
       fields <- mapM (observationField owner_name parameters) observations
+      (storage, doc, storage_fields) <-
+        case [con | con <- constructors, isNothing (codataObservationSig (unLoc con))] of
+          [] -> pure (L (getLoc owner) generated, Nothing, map hsPlainTypeField fields)
+          [con] -> checkNamedStorage owner parameters fields con
+          _ -> invalidCodata (locA loc) $
+            text "A codata declaration can have only one explicitly named constructor."
       let storage_con = L (noAnnSrcSpan (locA loc)) ConDeclH98
-            { con_ext = noExtField, con_name = L (getLoc owner) storage
-            , con_modifiers = [], con_telescope = [], con_doc = Nothing
+            { con_ext = noExtField, con_name = storage
+            , con_modifiers = [], con_telescope = [], con_doc = doc
             , con_args = PrefixCon noExtField
-                [ (hsPlainTypeField field) { cdf_bang = strictness } | field <- fields ] }
+                [ field { cdf_bang = strictness } | field <- storage_fields ] }
           decl' = L loc decl { tcdDataDefn = defn { dd_cons = DataTypeCons False [storage_con] } }
           mark = VbSig (L loc (CoinductiveSig (noAnn, NoSourceText) owner))
-          projections = concat (zipWith (mkObservation storage (length names)) [0..] observations)
-      pure (decl', [([(name, (storage, names)) | name <- names], mark : projections)])
+          projections = concat (zipWith (mkObservation (unLoc storage) (length names)) [0..] observations)
+      pure (decl', [([(name, (unLoc storage, names)) | name <- names], mark : projections)])
   where
     observation (L _ con@ConDeclGADT { con_names = names })
       | [name] <- toList names, Just sig <- codataObservationSig con = Just (name, sig)
     observation _ = Nothing
 expandDecl _ decl = pure (decl, [])
+
+-- | Validate an explicitly named codata constructor against its observations.
+checkNamedStorage :: LocatedN RdrName -> [RdrName] -> [LHsType GhcPs] -> LConDecl GhcPs
+                  -> RnM (LocatedN RdrName, Maybe (LHsDoc GhcPs), [HsConDeclField GhcPs])
+checkNamedStorage owner params fields (L loc decl)
+  | ConDeclGADT { con_names = names, con_modifiers = []
+                , con_outer_bndrs = L _ HsOuterImplicit{}, con_telescope = []
+                , con_g_args = PrefixConGADT _ args, con_res_ty = result
+                , con_doc = doc } <- decl
+  , [name] <- toList names = do
+      unless (samePlainType (mkHsAppTys (tyVar (unLoc owner)) (map tyVar params)) result) $
+        invalidCodata (getLocA result) $
+          text "A named codata constructor must return the codata type with its declared parameters in order."
+      unless (length args == length fields && and (zipWith sameField args fields)) $
+        invalidCodata (locA loc) $
+          text "A named codata constructor must have one plain field for each observation, with matching types in observation order."
+      pure (name, doc, args)
+  | otherwise = invalidCodata (locA loc) $
+      text "A named codata constructor requires a single prefix name and implicit quantification."
+  where
+    sameField CDF{ cdf_type = slot, cdf_unpack = NoSrcUnpack, cdf_bang = NoSrcStrict
+                 , cdf_multiplicity = HsModifiedFunArr _ [] (HsStandardArr _) } obs =
+      samePlainType slot obs
+    sameField _ _ = False
+    tyVar name = noLocA (HsTyVar noAnn NotPromoted (noLocA name))
+
+-- | Compare the permitted uniform constructor types before renaming.
+-- Ignore parentheses. Require both types to have the same source names.
+samePlainType :: LHsType GhcPs -> LHsType GhcPs -> Bool
+samePlainType lhs rhs = case (unLoc lhs, unLoc rhs) of
+  (HsParTy _ ty, _) -> samePlainType ty rhs
+  (_, HsParTy _ ty) -> samePlainType lhs ty
+  (HsTyVar _ promoted1 name1, HsTyVar _ promoted2 name2) ->
+    promoted1 == promoted2 && unLoc name1 == unLoc name2
+  (HsAppTy _ fun1 arg1, HsAppTy _ fun2 arg2) ->
+    samePlainType fun1 fun2 && samePlainType arg1 arg2
+  (HsFunTy _ (HsModifiedFunArr _ [] (HsStandardArr _)) arg1 res1,
+   HsFunTy _ (HsModifiedFunArr _ [] (HsStandardArr _)) arg2 res2) ->
+    samePlainType arg1 arg2 && samePlainType res1 res2
+  (HsListTy _ ty1, HsListTy _ ty2) -> samePlainType ty1 ty2
+  (HsTupleTy _ HsBoxedOrConstraintTuple tys1, HsTupleTy _ HsBoxedOrConstraintTuple tys2) ->
+    length tys1 == length tys2 && and (zipWith samePlainType tys1 tys2)
+  _ -> False
 
 {- Note [Index refinements in codata observations]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~

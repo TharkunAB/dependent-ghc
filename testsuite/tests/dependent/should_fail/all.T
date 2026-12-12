@@ -1453,7 +1453,7 @@ test('GAcoDTsMissing',
      [grep_errmsg(r'(Missing copattern for observation) .tl.', [1])],
      compile_fail, [''])
 test('GAcoDTsMixed',
-     [grep_errmsg(r'(A codata declaration cannot mix constructors and observations\.)', [1])],
+     [grep_errmsg(r'(A named codata constructor must have one plain field for each observation, with matching types in observation order\.)', [1])],
      compile_fail, [''])
 test('GAcoDTsUnlifted',
      [grep_errmsg(r'(A codata observation must return a lifted type\.)', [1])],
