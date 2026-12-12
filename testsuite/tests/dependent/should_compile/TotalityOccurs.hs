@@ -80,3 +80,33 @@ inhabited =
   , kindOnly @Bool @ConstBool @True Refl
   , matchableKindFamily @(Holder True) @Holder @True Refl
   )
+
+-- A retained callback can ignore the erased index.
+{-# TOTAL callback #-}
+callback :: forall (b :: Bool). foreach (f :: Bool -> Bool) -> f b :~: b -> Bool
+callback _ Refl = True
+
+always :: Bool -> Bool
+always True = True
+always False = True
+
+class Choose (b :: Bool) where
+  choose :: Bool -> Bool
+
+instance Choose True where
+  choose _ = True
+
+-- The index occurs in the class parameter.
+{-# TOTAL method #-}
+method :: forall (b :: Bool). Choose b => foreach (x :: Bool) -> choose @b x :~: b -> Bool
+method _ Refl = True
+
+inhabitedCalls :: (Bool, Bool)
+inhabitedCalls = (callback @True always Refl, method @True True Refl)
+
+data Tree = Leaf | Branch Tree Tree
+
+-- The second field still contains a rigid occurrence.
+{-# TOTAL rigidSibling #-}
+rigidSibling :: forall (t :: Tree). foreach (f :: Tree -> Tree) -> Branch (f t) t :~: t -> Bool
+rigidSibling _ p = case p of {}

@@ -5490,6 +5490,12 @@ appOccursProblems fun_kind prob
   , not (isMatchableFunTy fun_kind) = cterSetOccursCheckSoluble prob
   | otherwise                     = prob
 
+-- | Keep the failure, but allow a retained call to discard an occurrence.
+-- See Note [Occurs checks under type applications].
+opaqueCallResult :: PuResult a b -> PuResult a b
+opaqueCallResult (PuFail prob) = PuFail (cterSetOccursCheckSoluble prob)
+opaqueCallResult ok            = ok
+
 -- | Classify the failures in an oversaturated family application.
 -- See Note [Occurs checks under type applications].
 appSpineProblems :: Kind -> CheckTyEqResult -> [(Type, PuResult a Reduction)]
@@ -5512,6 +5518,13 @@ example, f may later be instantiated with an identity synonym. A rigid
 occurrence in either operand of an application may disappear when the
 applied function reduces. This includes occurrences in the kind of f.
 An unresolved matchability can also admit such an instantiation.
+
+TermAppTy and ClassAppTy represent calls outside the AppTy path. A
+retained callback can ignore its argument. A class method can return a
+constant even when its class parameter mentions the variable. For
+example, both b ~ f b and b ~ get @b x can hold at b = True when the
+call returns True. Classify the combined failure of the call before
+combining it with failures from other parts of the enclosing type.
 
 The RHS checks still reject a recursive metavariable assignment or a
 cyclic rewrite. After the ordinary checks, downgrade only the insoluble
@@ -5660,7 +5673,8 @@ check_ty_eq_rhs_bvs under_pi bound_ids flags ty
            else do
              { head_res <- check_runtime_id f
              ; arg_res  <- check_ty_eq_rhs_bvs False bound_ids flags arg
-             ; return $ (\f' (Reduction co arg') ->
+             ; return $ opaqueCallResult $
+                        (\f' (Reduction co arg') ->
                           mkReduction (mkTermAppCo f' co) (TermAppTy f' arg'))
                         <$> head_res <*> arg_res }
         | otherwise
@@ -5742,7 +5756,8 @@ check_ty_eq_rhs_bvs under_pi bound_ids flags ty
                         co     = mkClassAppCongCo sel insts' dict' (reductionCoercion r3) kind'
                     in return $ PuOK (c1 S.<> c2 S.<> c3 S.<> c4) $
                          mkReduction co (ClassAppTy sel insts' (TermVarTy dict') op' kind')
-                  _ -> return $ ((\_ _ _ _ -> mkReflRedn Nominal ty) <$> insts_r <*> dict_r <*> op_r <*> kind_r)
+                  _ -> return $ opaqueCallResult $
+                         ((\_ _ _ _ -> mkReflRedn Nominal ty) <$> insts_r <*> dict_r <*> op_r <*> kind_r)
                          `seq_fail` PuFail (cteProblem cteSkolemEscape) }
         | otherwise
         -> return $ PuFail (cteProblem cteSkolemEscape)

@@ -41,3 +41,18 @@ kindOnly p = case p of {}
 matchableKindFamily :: forall a (f :: Domain a %M -> Type) (x :: Domain a).
   f x :~: a -> Bool
 matchableKindFamily p = case p of {}
+
+-- The callback can return True when b is True.
+{-# TOTAL callback #-}
+callback :: forall (b :: Bool). foreach (f :: Bool -> Bool) -> f b :~: b -> Bool
+callback _ p = case p of {}
+
+class Choose (b :: Bool) where
+  choose :: Bool -> Bool
+
+instance Choose True where
+  choose _ = True
+
+{-# TOTAL method #-}
+method :: forall (b :: Bool). Choose b => foreach (x :: Bool) -> choose @b x :~: b -> Bool
+method _ p = case p of {}
