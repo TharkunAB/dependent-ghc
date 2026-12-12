@@ -1,4 +1,4 @@
-use core::ffi::{c_int, c_void};
+use core::ffi::{c_char, c_int, c_void};
 use core::mem::{offset_of, size_of};
 
 #[repr(C)]
@@ -26,6 +26,7 @@ core::arch::global_asm!(
     ".hidden ghc_rust_add_init_fini",
     ".hidden ghc_rust_free_init_fini_list",
     ".hidden ghc_rust_sort_init_fini_list",
+    ".hidden ghc_rust_run_init_fini",
 );
 
 #[unsafe(no_mangle)]
@@ -90,4 +91,70 @@ unsafe extern "C" fn ghc_rust_free_init_fini_list(mut node: *mut InitFiniList) {
             node = next;
         }
     }
+}
+
+/// Run initializer and finalizer entries in list order.
+///
+/// Return 1 for an unknown kind and 2 for a null function entry. C reports
+/// these errors. The caller owns the list and keeps its sections valid.
+/// See Note [Initializers and finalizers (PEi386/ELF)] in InitFini.c.
+///
+/// # Safety
+///
+/// `node` must start a readable list. Each section must contain the supplied
+/// start and size fields. Array sections must contain complete function
+/// pointers. Each non-sentinel entry must use its kind's callback ABI.
+/// `argv` and `envv` must be valid for every initializer call.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn ghc_rust_run_init_fini(
+    mut node: *const InitFiniList,
+    argc: c_int,
+    argv: *mut *mut c_char,
+    envv: *mut *mut c_char,
+    start_offset: usize,
+    size_offset: usize,
+) -> c_int {
+    unsafe {
+        while !node.is_null() {
+            let kind = (*node).kind;
+            if kind < 0 || kind > 5 {
+                return 1;
+            }
+            let section = (*node).section.cast::<u8>();
+            let start = section
+                .add(start_offset)
+                .cast::<*const *const c_void>()
+                .read();
+            let count = if kind == 0 || kind == 1 {
+                1
+            } else {
+                section.add(size_offset).cast::<usize>().read() / size_of::<*const c_void>()
+            };
+            if count > 0 && start.is_null() {
+                return 2;
+            }
+            let backwards = kind == 2 || kind == 5;
+            for index in 0..count {
+                let slot = if backwards { count - 1 - index } else { index };
+                let address = start.add(slot).read();
+                if kind == 2 || kind == 3 {
+                    if address.is_null() || address as usize == usize::MAX {
+                        continue;
+                    }
+                } else if address.is_null() {
+                    return 2;
+                }
+                if kind == 0 || kind == 2 || kind == 4 {
+                    let callback: unsafe extern "C" fn(c_int, *mut *mut c_char, *mut *mut c_char) =
+                        core::mem::transmute(address);
+                    callback(argc, argv, envv);
+                } else {
+                    let callback: unsafe extern "C" fn() = core::mem::transmute(address);
+                    callback();
+                }
+            }
+            node = (*node).next;
+        }
+    }
+    0
 }

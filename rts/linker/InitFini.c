@@ -12,6 +12,12 @@ GHC_STATIC_ASSERT(sizeof(struct InitFiniList) == 24 &&
                   offsetof(struct InitFiniList, kind) == 12 &&
                   offsetof(struct InitFiniList, next) == 16,
                   "Rust initializer list layout");
+GHC_STATIC_ASSERT(sizeof(init_t) == sizeof(uintptr_t) &&
+                  sizeof(fini_t) == sizeof(uintptr_t) &&
+                  INITFINI_INIT == 0 && INITFINI_FINI == 1 &&
+                  INITFINI_CTORS == 2 && INITFINI_DTORS == 3 &&
+                  INITFINI_INIT_ARRAY == 4 && INITFINI_FINI_ARRAY == 5,
+                  "Rust initializer callback ABI");
 RTS_PRIVATE void ghc_rust_add_init_fini(struct InitFiniList **head,
                                        Section *section,
                                        enum InitFiniKind kind,
@@ -19,6 +25,9 @@ RTS_PRIVATE void ghc_rust_add_init_fini(struct InitFiniList **head,
 RTS_PRIVATE void ghc_rust_free_init_fini_list(struct InitFiniList *slist);
 RTS_PRIVATE void ghc_rust_sort_init_fini_list(struct InitFiniList **head,
                                                bool increasing);
+RTS_PRIVATE int ghc_rust_run_init_fini(const struct InitFiniList *head,
+                                       int argc, char **argv, char **envv,
+                                       size_t start_offset, size_t size_offset);
 #endif
 
 /*
@@ -142,6 +151,16 @@ static bool runInitFini(struct InitFiniList **head)
     getProgArgv(&argc, &argv);
     getProgEnvv(&envc, &envv);
 
+#if defined(USE_RUST_RTS) && !defined(TSAN_ENABLED) && \
+    defined(linux_HOST_OS) && defined(x86_64_HOST_ARCH)
+    int status = ghc_rust_run_init_fini(*head, argc, argv, envv,
+                                        offsetof(Section, start),
+                                        offsetof(Section, size));
+    CHECK(status != 2);
+    if (status != 0) {
+        barf("unknown InitFiniKind");
+    }
+#else
     for (struct InitFiniList *slist = *head;
            slist != NULL;
            slist = slist->next)
@@ -204,6 +223,7 @@ static bool runInitFini(struct InitFiniList **head)
         default: barf("unknown InitFiniKind");
         }
     }
+#endif
     freeInitFiniList(*head);
     *head = NULL;
 
