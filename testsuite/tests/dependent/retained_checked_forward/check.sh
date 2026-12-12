@@ -17,7 +17,8 @@ for opt in 0 2; do
             if [[ $exposure == opaque ]]; then
                 sed 's/produce (\.\.)/produce/' "$src/Callee.hs" >Callee.hs
                 sed -e 's/produceAll (\.\.)/produceAll/' -e 's/tag (\.\.)/tag/' "$src/AllCallee.hs" >AllCallee.hs
-                sed 's/invert (\.\.)/invert/' "$src/NestedProvider.hs" >NestedProvider.hs
+                sed -e 's/invert (\.\.)/invert/' -e 's/flipBit (\.\.)/flipBit/' \
+                    "$src/NestedProvider.hs" >NestedProvider.hs
             else
                 cp "$src/"{Callee,AllCallee,NestedProvider}.hs .
             fi
@@ -101,22 +102,31 @@ for opt in 0 2; do
                 reject AllProof.hs '05617|83605|83865'
                 reject DropProof.hs '05617|83605|83865'
             fi
-            for owner in seed produce producePair; do
+            grep -Fq 'type role Indexed nominal' ../NestedProvider.iface
+            grep -Fq 'type role Out phantom' ../NestedProvider.iface
+            for owner in seed produce producePair pickIndexed pickPhantom; do
                 grep -Eq "^[[:space:]]+axiom D:(early:)?T:$owner$" ../NestedProvider.iface
             done
-            for owner in known ordered; do
+            for owner in known ordered soleDirect soleGhostDirect; do
                 grep -Eq "^[[:space:]]+axiom D:(early:)?T:$owner$" ../NestedCaller.iface
             done
             if [[ $exposure == checked ]]; then
                 grep -Eq '^[[:space:]]+axiom D:(early:)?T:invert$' ../NestedProvider.iface
-                grep -Eq '^[[:space:]]+axiom D:(early:)?T:computed$' ../NestedCaller.iface
+                grep -Eq '^[[:space:]]+axiom D:(early:)?T:flipBit$' ../NestedProvider.iface
+                for owner in computed soleComputed soleGhostComputed; do
+                    grep -Eq "^[[:space:]]+axiom D:(early:)?T:$owner$" ../NestedCaller.iface
+                done
                 for fixture in NestedProof NestedRuleProof; do
                     compile -i../provider "$fixture.hs" >"$fixture.log" 2>&1 || { cat "$fixture.log" >&2; exit 1; }
                 done
                 reject NestedWrong.hs 83865
                 grep -Fq 'wrongPayload _ _ = Refl' NestedWrong.hs.log
                 grep -Fq 'wrongOrder _ _ _ = Refl' NestedWrong.hs.log
+                grep -Fq 'wrongSolePayload _ = Refl' NestedWrong.hs.log
+                grep -Fq 'wrongSoleGhostPayload _ = Refl' NestedWrong.hs.log
                 reject NestedWrongKind.hs '18872|25897|83865'
+                wrong_kind=$(tr '\n' ' ' <NestedWrongKind.hs.log | tr -s ' ')
+                grep -Fq 'Expected kind ‘NestedProvider.Out b’, but ‘pickPhantom True (flipBit b)’ has kind ‘NestedProvider.Out True’' <<<"$wrong_kind"
                 compile -i../provider "$src/NestedRules.hs" -ohi ../rules/NestedRules.hi -o ../rules/NestedRules.o
                 "${ghc[@]}" --show-iface ../rules/NestedRules.hi >nested-rules.iface
                 grep -Fq 'change-invert' nested-rules.iface
@@ -127,8 +137,8 @@ for opt in 0 2; do
                 grep -Fq 'NestedProvider.invert' RuledNestedProof.hs.log
             else
                 reject NestedProof.hs '05617|83605|83865'
-                if grep -Eq '^[[:space:]]+axiom D:(early:)?T:invert$' ../NestedProvider.iface ||
-                   grep -Eq '^[[:space:]]+axiom D:(early:)?T:computed$' ../NestedCaller.iface; then
+                if grep -Eq '^[[:space:]]+axiom D:(early:)?T:(invert|flipBit)$' ../NestedProvider.iface ||
+                   grep -Eq '^[[:space:]]+axiom D:(early:)?T:(computed|soleComputed|soleGhostComputed)$' ../NestedCaller.iface; then
                     cat ../NestedProvider.iface ../NestedCaller.iface >&2
                     exit 1
                 fi
@@ -138,6 +148,7 @@ for opt in 0 2; do
                 NestedRun.o ../provider/{NestedProvider,NestedCaller}.o -o nested-probe
             timeout 30 ./nested-probe +RTS -M1G -RTS >nested.stdout
             grep -Fxq '(True,(False,False),(True,True),(True,True),(False,False),(True,False),(False,True))' nested.stdout
+            grep -Fxq '(False,True,(True,True),(False,True))' nested.stdout
             for owner in allForward dropFromResult; do
                 if grep -Eq "^[[:space:]]+axiom D:(early:)?T:$owner$" ../AllCaller.iface; then
                     [[ $exposure == checked ]] || { cat ../AllCaller.iface >&2; exit 1; }
