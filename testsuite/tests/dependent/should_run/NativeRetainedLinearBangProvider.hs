@@ -14,5 +14,11 @@ data Wrapped scope where
   OnlyZero :: Wrapped (Bounds Zero n)
   Other :: Wrapped (Bounds d n)
 
+type Fork :: Scope -> Type
+data Fork scope where
+  LeftChoice :: Choice -> Fork (Bounds d n)
+  RightChoice :: Choice -> Fork (Bounds d n)
+  Neither :: Fork (Bounds d n)
+
 consume :: foreach (b %1 :: Bool) -> (Bool, b :~: b)
 consume b = (b, Refl)

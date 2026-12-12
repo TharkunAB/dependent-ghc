@@ -3927,6 +3927,13 @@ See Note [Grouping equations] in "GHC.HsToCore.Match". Use the same fallback
 sharing as for constructor cases. A shared catch-all row can also force its
 arguments. Put these forces inside its continuation, in source argument order.
 
+Share a fallback that uses a linear variable by passing that variable as a
+linear parameter. A local function that captures the variable would have
+multiplicity Many because some paths return without calling that function.
+Pass linear source arguments whose columns contain only variables and
+wildcards. The clause tree has not consumed those arguments at the call.
+Include later parameters whose types depend on a parameter of the fallback.
+
 These generated force cases preserve the original argument and its index
 by using a wildcard. This is safe for source arguments known to have
 multiplicity Many. A linear argument needs a new binding for subsequent
@@ -4014,7 +4021,7 @@ mkDepJoinBinds dep_vars raw_preds res_ty fb_rhs = do
       in_scope = mkInScopeSetList (tyCoVarsOfTypesList (res_ty : preds ++ map (varType . snd) dep_vars))
       clone_one sub (is_dep, v) = do
         nm <- newSysName (nameOccName (idName v))
-        let fv = mkLocalId nm ManyTy (Subst.substTy sub (varType v))
+        let fv = mkLocalId nm (idMult v) (Subst.substTy sub (varType v))
         pure (extendIdSubstWithClone sub v fv, (is_dep, fv))
   (final_sub, fresh_deps) <- mapAccumLM clone_one (Subst.mkEmptySubst in_scope) dep_vars
   join_nm <- newSysName (mkVarOcc "dep_join")
@@ -4421,8 +4428,14 @@ desugarDepClauseTree mctxt arity gadt_cols ty group@(MG { mg_alts = L loc rows }
             ForAllTy _ (Bndr _ Required) _ -> True
             _                              -> False
           root_ids = [aid | (True, True, aid) <- peeled_args, anyFreeVarsOfType (== aid) rhs_ty]
-          dep_vars = [(is_dep, aid) | not (null root_ids), (is_dep, _, aid) <- peeled_args
-                                    , aid `elem` root_ids || anyFreeVarsOfType (`elem` root_ids) (varType aid)]
+                  ++ [aid | (True, False, aid) <- peeled_args, isOneTy (idMult aid)]
+          dep_vars = select_deps root_ids peeled_args
+          select_deps [] _ = []
+          select_deps _ [] = []
+          select_deps needed ((is_dep, _, aid) : args)
+            | aid `elem` needed || anyFreeVarsOfType (`elem` needed) (varType aid)
+            = (is_dep, aid) : select_deps (aid : needed) args
+            | otherwise = select_deps needed args
           mk_join local_fb plug = do
             (jb, jc) <- mkDepJoinBinds dep_vars [] rhs_ty local_fb
             branch <- plug jc

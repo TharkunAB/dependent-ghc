@@ -16,6 +16,20 @@ viaCall _ (Wrap A) flag = consume flag
 viaCall _ (Wrap _) flag = consume flag
 viaCall _ Other flag = consume flag
 
+lazyFallback :: Bool -> foreach (d :: Nat) (e :: Fork (Bounds (Succ d) Zero)) (b %1 :: Bool) -> (Bool, e :~: e, b :~: b)
+lazyFallback _ _ (LeftChoice A) b = (b, Refl, Refl)
+lazyFallback _ _ (RightChoice A) b = (b, Refl, Refl)
+lazyFallback _ _ (LeftChoice _) b = (b, Refl, Refl)
+lazyFallback _ _ (RightChoice _) b = (b, Refl, Refl)
+lazyFallback _ _ Neither b = (b, Refl, Refl)
+
+strictFallback :: Bool -> foreach (d :: Nat) (e :: Fork (Bounds (Succ d) Zero)) (b %1 :: Bool) -> (Bool, e :~: e, b :~: b)
+strictFallback _ _ (LeftChoice A) b = (b, Refl, Refl)
+strictFallback _ _ (RightChoice A) b = (b, Refl, Refl)
+strictFallback !_ _ (LeftChoice _) b = (b, Refl, Refl)
+strictFallback _ _ (RightChoice _) b = (b, Refl, Refl)
+strictFallback _ _ Neither b = (b, Refl, Refl)
+
 observe :: String -> a -> IO ()
 observe tag expression = do
   result <- try (evaluate (expression `seq` ())) :: IO (Either SomeException ())
@@ -33,3 +47,11 @@ main = do
   observe "fresh binder B" (withErased Zero (Wrap B) flag)
   observe "fresh binder B field" (case withErased Zero (Wrap B) flag of (b, _, _) -> b)
   observe "lazy retained call" (viaCall Zero (Wrap A) flag)
+  observe "lazy fallback" (lazyFallback flag Zero (LeftChoice B) True)
+  observe "shared fallback left A" (strictFallback flag Zero (LeftChoice A) True)
+  observe "shared fallback right A" (strictFallback flag Zero (RightChoice A) True)
+  observe "shared fallback partial" (strictFallback flag Zero (LeftChoice B))
+  observe "shared fallback left B" (strictFallback flag Zero (LeftChoice B) True)
+  observe "shared fallback right B" (strictFallback flag Zero (RightChoice B) True)
+  observe "shared fallback neither" (strictFallback flag Zero Neither True)
+  observe "shared fallback finite" (strictFallback True Zero Neither True)
