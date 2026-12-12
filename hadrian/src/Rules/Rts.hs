@@ -58,6 +58,7 @@ rtsRules = priority 3 $ do
                 , "rts/rust/clone_stack.rs"
                 , "rts/rust/continuation.rs"
                 , "rts/rust/disassembler.rs"
+                , "rts/rust/dirty_tso_stack.rs"
                 , "rts/rust/closure_flags.rs"
                 , "rts/rust/arena.rs"
                 , "rts/rust/encode.rs"

@@ -1462,14 +1462,18 @@ dirty_TVAR(Capability *cap, StgTVar *p,
 
 #if defined(USE_RUST_RTS) && defined(linux_HOST_OS) && \
     defined(x86_64_HOST_ARCH) && !defined(PROFILING) && !defined(TSAN_ENABLED)
-#define GHC_RUST_TSO_LINKS 1
+#define GHC_RUST_TSO_STORAGE 1
 #endif
 
-#if defined(GHC_RUST_TSO_LINKS)
+#if defined(GHC_RUST_TSO_STORAGE)
 RTS_PRIVATE void ghc_rust_set_tso_link(Capability *cap, StgTSO *tso,
                                        StgTSO *target, size_t dirty_offset,
                                        size_t link_offset,
                                        void (*barrier)(Capability *, StgTSO *));
+RTS_PRIVATE void ghc_rust_dirty_tso(Capability *cap, StgTSO *tso,
+                                    size_t dirty_offset);
+RTS_PRIVATE void ghc_rust_dirty_stack(Capability *cap, StgStack *stack,
+                                      size_t dirty_offset);
 
 /* Note [Rust TSO link write barrier]
  * ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -1479,6 +1483,8 @@ RTS_PRIVATE void ghc_rust_set_tso_link(Capability *cap, StgTSO *tso,
  */
 GHC_STATIC_ASSERT(sizeof(((StgTSO *)0)->dirty) == sizeof(uint32_t),
                   "Rust TSO dirty size");
+GHC_STATIC_ASSERT(sizeof(((StgStack *)0)->dirty) == sizeof(uint8_t),
+                  "Rust stack dirty size");
 
 static void recordTSOLinkWrite(Capability *cap, StgTSO *tso)
 {
@@ -1505,7 +1511,7 @@ static void recordTSOPrevWrite(Capability *cap, StgTSO *tso)
 void
 setTSOLink (Capability *cap, StgTSO *tso, StgTSO *target)
 {
-#if defined(GHC_RUST_TSO_LINKS)
+#if defined(GHC_RUST_TSO_STORAGE)
     ghc_rust_set_tso_link(cap, tso, target, offsetof(StgTSO, dirty),
                           offsetof(StgTSO, _link), recordTSOLinkWrite);
 #else
@@ -1523,7 +1529,7 @@ setTSOLink (Capability *cap, StgTSO *tso, StgTSO *target)
 void
 setTSOPrev (Capability *cap, StgTSO *tso, StgTSO *target)
 {
-#if defined(GHC_RUST_TSO_LINKS)
+#if defined(GHC_RUST_TSO_STORAGE)
     ghc_rust_set_tso_link(cap, tso, target, offsetof(StgTSO, dirty),
                           offsetof(StgTSO, block_info.prev), recordTSOPrevWrite);
 #else
@@ -1538,9 +1544,19 @@ setTSOPrev (Capability *cap, StgTSO *tso, StgTSO *target)
 #endif
 }
 
+/* Note [Rust TSO and stack dirtying]
+ * ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+ * TSO dirtying records a clean TSO before it checks the nonmoving barrier.
+ * Stack dirtying checks the barrier before it changes the dirty flag.
+ * The collector can mark a stack at the same time. Rust keeps this order
+ * and calls the existing C collector entries.
+ */
 void
 dirty_TSO (Capability *cap, StgTSO *tso)
 {
+#if defined(GHC_RUST_TSO_STORAGE)
+    ghc_rust_dirty_tso(cap, tso, offsetof(StgTSO, dirty));
+#else
     if (RELAXED_LOAD(&tso->dirty) == 0) {
         RELAXED_STORE(&tso->dirty, 1);
         recordClosureMutated(cap,(StgClosure*)tso);
@@ -1549,11 +1565,15 @@ dirty_TSO (Capability *cap, StgTSO *tso)
     IF_NONMOVING_WRITE_BARRIER_ENABLED {
         updateRemembSetPushTSO(cap, tso);
     }
+#endif
 }
 
 void
 dirty_STACK (Capability *cap, StgStack *stack)
 {
+#if defined(GHC_RUST_TSO_STORAGE)
+    ghc_rust_dirty_stack(cap, stack, offsetof(StgStack, dirty));
+#else
     // First push to upd_rem_set before we set stack->dirty since we
     // the nonmoving collector may already be marking the stack.
     IF_NONMOVING_WRITE_BARRIER_ENABLED {
@@ -1564,7 +1584,7 @@ dirty_STACK (Capability *cap, StgStack *stack)
         RELAXED_STORE(&stack->dirty, 1);
         recordClosureMutated(cap,(StgClosure*)stack);
     }
-
+#endif
 }
 
 /*

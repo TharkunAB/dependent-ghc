@@ -20,6 +20,8 @@ mod continuation;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 mod disassembler;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+mod dirty_tso_stack;
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 mod closure_flags;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 mod closure_type_names;
