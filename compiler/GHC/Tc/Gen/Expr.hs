@@ -1132,7 +1132,13 @@ tcExpr expr@(HsCase ctxt scrut matches) res_ty
               --     case id        of {..}
               --     case (\v -> v) of {..}
               -- This design choice is discussed in #17790
-              ; (operand, operand_ty) <- tcScalingUsage mult $ tcInferRhoFRR FRRCase source
+              ; let infer_case
+                      | (Generated DepClauseForce SkipPmc, _) <- mg_ext matches
+                      -- An original bang forces the field itself. Keep any
+                      -- quantified type and dictionary arguments on the field.
+                      = tc_infer_expr (IFRR_Check FRRCase) IIF_Sigma
+                      | otherwise = tcInferRhoFRR FRRCase
+              ; (operand, operand_ty) <- tcScalingUsage mult $ infer_case source
               -- Clear AppUnpackState before checking alternatives so pattern
               -- binders stay inside their branch while still inheriting Givens
               -- opened by the scrutinee.
