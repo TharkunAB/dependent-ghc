@@ -84,6 +84,7 @@ extra-source-files:
     rust/thread_label.rs
     rust/timeout_queue.rs
     rust/top_handler.rs
+    rust/tso_links.rs
     rust/wsdeque.rs
 
 extra-tmp-files:

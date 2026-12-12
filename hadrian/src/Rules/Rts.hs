@@ -115,6 +115,7 @@ rtsRules = priority 3 $ do
                 , "rts/rust/unique_globals.rs"
                 , "rts/rust/timeout_queue.rs"
                 , "rts/rust/top_handler.rs"
+                , "rts/rust/tso_links.rs"
                 , "rts/rust/vector_quot_rem.rs"
                 ] rustCfg output
         buildPath -/- "rust-rts-prim-bits.o" %>

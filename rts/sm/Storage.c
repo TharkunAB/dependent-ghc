@@ -1460,6 +1460,43 @@ dirty_TVAR(Capability *cap, StgTVar *p,
     }
 }
 
+#if defined(USE_RUST_RTS) && defined(linux_HOST_OS) && \
+    defined(x86_64_HOST_ARCH) && !defined(PROFILING) && !defined(TSAN_ENABLED)
+#define GHC_RUST_TSO_LINKS 1
+#endif
+
+#if defined(GHC_RUST_TSO_LINKS)
+RTS_PRIVATE void ghc_rust_set_tso_link(Capability *cap, StgTSO *tso,
+                                       StgTSO *target, size_t dirty_offset,
+                                       size_t link_offset,
+                                       void (*barrier)(Capability *, StgTSO *));
+
+/* Note [Rust TSO link write barrier]
+ * ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+ * Rust checks and sets the dirty word with relaxed atomic operations.
+ * It calls C to record the mutated TSO and the old link before it writes
+ * the new link. C supplies field offsets for each RTS way.
+ */
+GHC_STATIC_ASSERT(sizeof(((StgTSO *)0)->dirty) == sizeof(uint32_t),
+                  "Rust TSO dirty size");
+
+static void recordTSOLinkWrite(Capability *cap, StgTSO *tso)
+{
+    recordClosureMutated(cap, (StgClosure *) tso);
+    IF_NONMOVING_WRITE_BARRIER_ENABLED {
+        updateRemembSetPushClosure(cap, (StgClosure *) tso->_link);
+    }
+}
+
+static void recordTSOPrevWrite(Capability *cap, StgTSO *tso)
+{
+    recordClosureMutated(cap, (StgClosure *) tso);
+    IF_NONMOVING_WRITE_BARRIER_ENABLED {
+        updateRemembSetPushClosure(cap, (StgClosure *) tso->block_info.prev);
+    }
+}
+#endif
+
 // Setting a TSO's link field with a write barrier.
 // It is *not* necessary to call this function when
 //    * setting the link field to END_TSO_QUEUE
@@ -1468,6 +1505,10 @@ dirty_TVAR(Capability *cap, StgTVar *p,
 void
 setTSOLink (Capability *cap, StgTSO *tso, StgTSO *target)
 {
+#if defined(GHC_RUST_TSO_LINKS)
+    ghc_rust_set_tso_link(cap, tso, target, offsetof(StgTSO, dirty),
+                          offsetof(StgTSO, _link), recordTSOLinkWrite);
+#else
     if (RELAXED_LOAD(&tso->dirty) == 0) {
         RELAXED_STORE(&tso->dirty, 1);
         recordClosureMutated(cap,(StgClosure*)tso);
@@ -1476,11 +1517,16 @@ setTSOLink (Capability *cap, StgTSO *tso, StgTSO *target)
         }
     }
     tso->_link = target;
+#endif
 }
 
 void
 setTSOPrev (Capability *cap, StgTSO *tso, StgTSO *target)
 {
+#if defined(GHC_RUST_TSO_LINKS)
+    ghc_rust_set_tso_link(cap, tso, target, offsetof(StgTSO, dirty),
+                          offsetof(StgTSO, block_info.prev), recordTSOPrevWrite);
+#else
     if (RELAXED_LOAD(&tso->dirty) == 0) {
         RELAXED_STORE(&tso->dirty, 1);
         recordClosureMutated(cap,(StgClosure*)tso);
@@ -1489,6 +1535,7 @@ setTSOPrev (Capability *cap, StgTSO *tso, StgTSO *target)
         }
     }
     tso->block_info.prev = target;
+#endif
 }
 
 void

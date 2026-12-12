@@ -139,6 +139,8 @@ mod unique_globals;
 #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
 mod timeout_queue;
 mod top_handler;
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+mod tso_links;
 mod vector_quot_rem;
 
 mod hash_api {
