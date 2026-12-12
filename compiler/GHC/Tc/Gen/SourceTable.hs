@@ -18,7 +18,7 @@ module GHC.Tc.Gen.SourceTable
   , hasUnverifiedSourceMethodRule, hasUnverifiedSourceMethodRuleAt, coreRuleTrustedOrVerified
   , withholdSourceBodies, withheldBodyUses, coreFamilyReductions, sourceEquationOwnerOcc, isImportedTableWithoutEquations
   , sourceTableCallees, sourceTableDependencies, sourceTableTypeUses, sourceTableFamilyUse
-  , sourceTableCompanions, isMaybeResultCompanion, maybeResultSourceSccs
+  , sourceTableCompanions, isMaybeResultCompanion, isWitnessCompanion, witnessCompanion_maybe, maybeResultSourceSccs
   , sourceTableFamilyAppUse, sourceTableReferenceUse, sourceCaseKindUse, sourceCaseVisibleArity
   , isSourceConstructorCase, sourceTableOwner, monomorphicEnumCaseArity, groundFirstHead
   , sourceLocalBooleanCases, isFinalStructuralSource, isStructuralSourceTable
@@ -182,7 +182,7 @@ import GHC.Types.Unique (hasKey, minLocalUnique)
 import GHC.Types.Unique.FM (plusUFM_C)
 import GHC.Types.Unique.Set (addOneToUniqSet, elementOfUniqSet, emptyUniqSet, mkUniqSet, nonDetEltsUniqSet, sizeUniqSet)
 import GHC.Types.Unique.Supply (UniqSupply)
-import GHC.Types.Var (CoVar, ForAllTyFlag(Invisible), Id, VarBndr(..), forAllTermMode, funTyShape, idDetails, isCoVar, isFUNArg, isGlobalId, isId, mkCoVar, mkTyVar, setIdDetails, setVarType, varName)
+import GHC.Types.Var (CoVar, ForAllTyFlag(Invisible,Specified), Id, VarBndr(..), forAllTermMode, funTyShape, idDetails, isCoVar, isFUNArg, isGlobalId, isId, mkCoVar, mkTyVar, setIdDetails, setVarType, varName)
 import GHC.Types.Var.Env (InScopeSet, VarEnv, elemVarEnv, emptyVarEnv, extendInScopeSet, extendVarEnv, extendVarEnvList, lookupVarEnv, mkInScopeSet, uniqAway)
 import GHC.Types.Var.Set (TyCoVarSet, VarSet, delVarSet, elemVarSet, emptyVarSet, extendVarSet, extendVarSetList, intersectVarSet, isEmptyVarSet, mkVarSet, subVarSet, unionVarSet, unionVarSets)
 import GHC.Unit.External (eps_PIT, eps_PTE, eps_rule_base)
@@ -652,12 +652,14 @@ sourceTableOwner table
         actual <- sourceTableId_maybe fun
         guard (not (finalCoreMapperOwner fun && isJust (indexedProjectionType (varType fun))) ||
                isJust (indexedProjectionSource fun))
-        guard (tyConName actual == tyConName table ||
-               ((finalCoreMapperOwner fun || isNominalSourceOwner fun) && isFilterGuardFor actual table &&
-                maybe False (any ((== tyConName table) . tyConName)) (sourceTableCallees actual)) ||
-               (isNominalSourceOwner fun && isMaybeResultCompanionFor actual table &&
-                maybe False (any ((== tyConName table) . tyConName)) (sourceTableCallees actual)) ||
-               (isNominalStructuralSource fun && booleanSelector actual == Just table))
+        if isWitnessCompanion table
+          then guard (isNominalSourceOwner fun && isWitnessCompanionFor actual table)
+          else guard (tyConName actual == tyConName table ||
+                      ((finalCoreMapperOwner fun || isNominalSourceOwner fun) && isFilterGuardFor actual table &&
+                       maybe False (any ((== tyConName table) . tyConName)) (sourceTableCallees actual)) ||
+                      (isNominalSourceOwner fun && isMaybeResultCompanionFor actual table &&
+                       maybe False (any ((== tyConName table) . tyConName)) (sourceTableCallees actual)) ||
+                      (isNominalStructuralSource fun && booleanSelector actual == Just table))
         pure fun
   | otherwise = pure Nothing
   where
@@ -669,7 +671,8 @@ sourceEquationOwnerOcc :: OccName -> Maybe OccName
 sourceEquationOwnerOcc occ = do
     term <- sourceTableTermOcc occ
     let spelling = occNameString term
-    pure (maybe term mkVarOcc (stripPrefix "#guard:" spelling <|> stripPrefix "#maybe-result:" spelling))
+    pure (maybe term mkVarOcc (stripPrefix "#guard:" spelling <|> stripPrefix "#maybe-result:" spelling <|>
+                               stripPrefix "#witness:" spelling))
 
 importedSourceOwnerAbsent :: TyCon -> TcM Bool
 importedSourceOwnerAbsent table = do
@@ -844,7 +847,7 @@ withholdSourceBodies withheld type_env
     requested = reverse requested_rev
     requested_names = mkNameSet (map tyConName requested)
     -- A requested member reaches its whole SCC through its tied equations.
-    tables = requested ++
+    tables = requested ++ mapMaybe witnessCompanion_maybe requested ++
       [ table | has_maybe_continuation, not (null requested)
               , group <- maybeResultSourceSccs requested
               , any ((`elemNameSet` requested_names) . tyConName) group
@@ -966,7 +969,8 @@ sourceTableDependencies root = do
             Nothing -> pure Nothing
             Just callees -> do
               let separate called fun = not (maybe False (ownsCompanion called) (sourceTableId_maybe fun))
-                  ownsCompanion called root = isFilterGuardFor root called || isMaybeResultCompanionFor root called
+                  ownsCompanion called root = isFilterGuardFor root called || isMaybeResultCompanionFor root called ||
+                                              isWitnessCompanionFor root called
                   new_owners = [fun | (called, fun) <- zip wanted callees, separate called fun]
                   closure_hs = [h | fun <- new_owners, CheckedClosureSourceTableId _ _ hs <- [idDetails fun], h <- hs]
               mb_chs <- traverse tcLookupIdMaybe closure_hs
@@ -1110,14 +1114,14 @@ sourceTableFamilyUseAt table first
                 absent <- importedSourceOwnerAbsent table
                 let local_synth = nameModule_maybe (tyConName table) == Just (tcg_semantic_mod env)
                 case sourceTableCallees table of
-                  Just [] | absent, not (isSourceFilterGuard table || isMaybeResultCompanion table) ->
+                  Just [] | absent, not (isSourceFilterGuard table || isMaybeResultCompanion table || isWitnessCompanion table) ->
                     recordSourceTableUse env (tyConName table)
                   Just callees
                     | absent || local_synth
                     , Just _ <- stripPrefix "T:$depfun$" (occNameString (nameOccName (tyConName table))) -> do
                         mapM_ (`sourceTableFamilyUseAt` Nothing) callees
                         recordSourceTableUse env (tyConName table)
-                  _ | local_synth, not (isMaybeResultCompanion table)
+                  _ | local_synth, not (isMaybeResultCompanion table || isWitnessCompanion table)
                     , isJust (closedFamilyTyConCoAxiom_maybe table) ->
                         recordSourceTableUse env (tyConName table)
                   _ -> failWithTc (TcRnRetainedQuantificationError
@@ -3928,6 +3932,21 @@ directRetainedWitnessType ty =
       guard (isJust (getTyVar_maybe result) && isRetainedCaseRoot domain tc && all witness_matches cons)
       pure (cons, sig)
 
+-- See Note [Specialized retained witness projections].
+specializedRetainedWitnessType :: Type -> Maybe (DataCon, [Type], Type, Type)
+specializedRetainedWitnessType ty = do
+    (domain, result) <- caseArrow ty
+    (tc, args) <- caseDatatype domain
+    [con] <- pure (tyConDataCons tc)
+    (tvs, [], [], [], _, _) <- pure (dataConFullSig con)
+    Just witness : _ <- pure (dataConRepArgBinders con)
+    guard (any (not . isTyFamFree) args && noFreeVarsOfType ty &&
+           dataConHasPromotedRetained con && isRetainedCaseRoot domain tc &&
+           isLazyDataConRep con && dataConUserTyVars con == tvs &&
+           lengthIs args (length tvs) &&
+           substTyWith tvs args (varType witness) `eqType` result)
+    pure (con, args, domain, result)
+
 monomorphicRetainedWitnessType :: Type -> Maybe ([DataCon], ConstructorCaseType)
 monomorphicRetainedWitnessType ty = do
     res@(_, ConstructorCaseType [] _ _ _ _ _) <- retainedWitnessType ty
@@ -4849,10 +4868,68 @@ isMaybeResultCompanionFor primary candidate =
     root = tyConName primary
     target = tyConName candidate
 
+witnessCompanionOcc :: OccName -> OccName
+witnessCompanionOcc = mkSourceTableOcc . mkVarOcc . ("#witness:" ++) . occNameString
+
+-- | Identify the reserved family name. The name alone grants no permission
+-- to use its equations.
+isWitnessCompanion :: TyCon -> Bool
+isWitnessCompanion tc =
+    isJust (sourceTableTermOcc (nameOccName (tyConName tc)) >>= stripPrefix "#witness:" . occNameString)
+
+-- | Verify both nominal equations and their specialization, using the exact
+-- owner table. See Note [Specialized retained witness projections].
+isWitnessCompanionFor :: TyCon -> TyCon -> Bool
+isWitnessCompanionFor primary candidate = isWitnessCompanion candidate && isJust (do
+    term <- sourceTableTermOcc (nameOccName root)
+    guard (nameModule_maybe root == nameModule_maybe target && witnessCompanionOcc term == nameOccName target)
+    (con, args, domain, result) <- specializedRetainedWitnessType (tyConKind primary)
+    forward <- nominalRow primary
+    [arg] <- traverse getTyVar_maybe (coAxBranchLHS forward)
+    guard (coAxBranchTyVars forward == [arg] && varType arg `eqType` domain &&
+           coAxBranchRHS forward `eqType` mkTyConApp candidate (args ++ [mkTyVarTy arg]))
+    row <- nominalRow candidate
+    let arity = length args
+        (param_pats, patterns) = splitAt arity (coAxBranchLHS row)
+        (binders, body) = splitForAllForAllTyBinders (tyConKind candidate)
+    [pat] <- pure patterns
+    params <- traverse getTyVar_maybe param_pats
+    tele <- traverse ordinaryCaseBinder binders
+    guard (tyConArity primary == 1 && tyConArity candidate == arity + 1 &&
+           lengthIs params arity && lengthIs tele arity)
+    (actual, con_args) <- splitPromotedDataConApp pat
+    witness : fields <- traverse getTyVar_maybe (drop arity con_args)
+    let generic = mkTyVarTys params
+        instantiate = substTyWith params args
+    (generic_domain, generic_result) <- caseArrow (substTyWith (binderVars tele) generic body)
+    guard (actual == con && coAxBranchTyVars row == params ++ (witness : fields) &&
+           eqTypes (take arity con_args) generic &&
+           Core.nativeIndexArgKinds con generic (mkTyVarTys (witness : fields)) &&
+           typeKind pat `eqType` generic_domain && varType witness `eqType` generic_result &&
+           instantiate generic_domain `eqType` domain && instantiate generic_result `eqType` result &&
+           coAxBranchRHS row `eqType` mkTyVarTy witness))
+  where
+    root = tyConName primary
+    target = tyConName candidate
+    nominalRow table = do
+      ax <- closedFamilyTyConCoAxiom_maybe table
+      [row] <- pure (fromBranches (coAxiomBranches ax))
+      row <$ guard (coAxiomRole ax == Nominal && null (coAxBranchCoVars row) &&
+                    all (== Nominal) (coAxBranchRoles row) && all isTyFamFree (coAxBranchLHS row))
+
+-- | Find the owned witness companion without traversing unrelated calls.
+witnessCompanion_maybe :: TyCon -> Maybe TyCon
+witnessCompanion_maybe root = do
+    ax <- closedFamilyTyConCoAxiom_maybe root
+    [row] <- pure (fromBranches (coAxiomBranches ax))
+    TyConApp candidate _ <- pure (coAxBranchRHS row)
+    candidate <$ guard (isWitnessCompanionFor root candidate)
+
 -- | Private tables to register along with a nominal source table.
 sourceTableCompanions :: TyCon -> [TyCon]
-sourceTableCompanions root = filter (\tc -> isSourceFilterGuard tc || isMaybeResultCompanionFor root tc)
-    (fromMaybe [] (sourceTableCallees root))
+sourceTableCompanions root =
+    filter (\tc -> isSourceFilterGuard tc || isMaybeResultCompanionFor root tc)
+      (fromMaybe [] (sourceTableCallees root)) ++ maybeToList (witnessCompanion_maybe root)
 
 -- | Recover the recursive groups that own a Maybe continuation. Call this
 -- only when a local companion exists. Reuse each table's outgoing edges
@@ -4889,7 +4966,7 @@ finalCoreMappers = filter finalCoreMapperOwner . concatMap Core.bindersOf
 
 isFinalCoreCaseTable :: TyCon -> Bool
 isFinalCoreCaseTable table =
-    not (isMaybeResultCompanion table) &&
+    not (isMaybeResultCompanion table || isWitnessCompanion table) &&
     (isFinalCoreListCaseTable table || isTwoStructuralCaseTable table ||
      isPartialConstructorCaseTable table || isJust (booleanSelector table))
 
@@ -4906,7 +4983,7 @@ isFinalSourceListTable table = isJust $ do
     guard (hasSourceTableAxiom True (not . hasArrowDomain) table &&
            not (isFinalCoreListCaseTableBase table || isTwoStructuralCaseTable table ||
                 isPartialConstructorCaseTable table || isJust (booleanSelector table) ||
-                isSourceFilterGuard table || isMaybeResultCompanion table))
+                isSourceFilterGuard table || isMaybeResultCompanion table || isWitnessCompanion table))
     branches <- fromBranches . coAxiomBranches <$> closedFamilyTyConCoAxiom_maybe table
     let tcs = tyConsOfTypes (map coAxBranchRHS branches)
     guard (lengthAtLeast branches 2 && not (isAppendBranches table branches) &&
@@ -4949,10 +5026,11 @@ isSourceConstructorCase = isJust . sourceCaseVisibleArity
 
 sourceCaseVisibleArity :: TyCon -> Maybe Int
 sourceCaseVisibleArity table
-  | isMaybeResultCompanion table = Nothing
+  | isMaybeResultCompanion table || isWitnessCompanion table = Nothing
   | isJust (reverseWrapperWorker table) = Just 1
   | isListFoldTable table = Just 3
   | not (hasSourceTableAxiom True (const True) table) = Nothing
+  | isJust (witnessCompanion_maybe table) = Just 1
   | Just axiom <- closedFamilyTyConCoAxiom_maybe table =
       let branches = fromBranches (coAxiomBranches axiom)
           kind = tyConKind table
@@ -6831,7 +6909,81 @@ sourceRetainedWitnessTables definitions = do
       \(owner, rhs) -> case directRetainedWitnessType (varType owner) >>= \(cons, _) ->
                             compileCoreEquations ((defaultCoreSpec public) { ccs_witness_root = Just cons }) owner rhs of
         Just cct -> Just . (owner,) <$> publishCompiledTable owner cct
-        Nothing  -> pure Nothing
+        Nothing  -> fmap (owner,) <$> publishSpecializedWitness public owner rhs
+
+{- Note [Specialized retained witness projections]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+A direct projection from @Sigma Bool P@ can return the first field of
+@Pair@ without demanding the second field. Its exact source-table kind
+must have domain @Sigma Bool P@. An equation that matches @Pair@ at that
+domain would put the type family @P@ on the left-hand side.
+
+Check the specialized Core body before publishing either equation. Give
+the exact owner a variable-only row. It calls a private companion whose
+constructor row quantifies the datatype parameters. Both equations are
+nominal and have family-free left-hand sides. The implementation uses
+only the direct, complete, lazy constructor case and the identity of its
+first retained field. It does not depend on any other term or selector.
+
+The companion has no runtime binding. Install it with the checked owner.
+An importer uses the companion from the defining module's interface.
+It does not synthesize one from an unfolding. Verify its shape and exact
+owner on use. Withhold or withdraw its equations with the owner's
+equations. Never use the fallback for an unowned source family for this
+companion.
+-}
+
+-- | Publish the source table for an exact, specialized first-field case.
+-- See Note [Specialized retained witness projections].
+publishSpecializedWitness :: (TyCon -> Bool) -> Id -> Core.CoreExpr -> TcM (Maybe TyCon)
+publishSpecializedWitness public owner original
+  | Just (con, args, domain, result) <- specializedRetainedWitnessType (varType owner)
+  , public (dataConTyCon con)
+  , let clean = stripTicksE isSourceBreakpoint original
+  , ([arg], Core.Case (Core.Var scrutinee) _ rhs_type [Core.Alt (Core.DataAlt actual) fields (Core.Var selected)])
+      <- Core.collectBinders clean
+  , first : _ <- fields
+  , actual == con, arg == scrutinee, selected == first, isId arg
+  , all isNativeOpaqueValueId fields, lengthIs fields (dataConRepArity con)
+  , varType arg `eqType` domain, varType first `eqType` result, rhs_type `eqType` result
+  , exprType clean `eqType` varType owner
+  , Core.nativeIndexArgKinds con args (map TermVarTy fields) = do
+      (_, params) <- freshenTyVarBndrs (dataConUnivTyVars con)
+      let generic = mkTyVarTys params
+          generic_domain = mkTyConApp (dataConTyCon con) generic
+          telescope = typeKind (mkPromotedDataConApp con generic)
+      mb_fields <- genericFields telescope fields
+      case mb_fields of
+        Just field_vars@(witness : _) -> do
+          let ty_fields = mkTyVarTys field_vars
+              lhs = mkPromotedDataConApp con (generic ++ ty_fields)
+              result_kind = varType witness
+              instantiate = substTyWith params args
+          if not (isTyFamFree lhs && Core.nativeIndexArgKinds con generic ty_fields &&
+                  typeKind lhs `eqType` generic_domain && instantiate generic_domain `eqType` domain &&
+                  instantiate result_kind `eqType` result)
+            then pure Nothing
+            else do
+              generic_arg <- freshSysTyVar "arg" generic_domain
+              operand <- freshSysTyVar "arg" domain
+              let term = idName owner
+                  branch vars pats rhs _ =
+                    mkCoAxBranch vars [] [] pats rhs (map (const Nominal) vars) (nameSrcSpan term)
+              companion <- makeSourceFamilyWithOcc witnessCompanionOcc term
+                             (mkNamedTyConBinders Specified params ++ [mkAnonTyConBinder generic_arg]) result_kind
+                             [branch (params ++ field_vars) (generic ++ [lhs]) (mkTyVarTy witness)]
+              let input = mkTyVarTy operand
+              Just <$> makeSourceFamily term [mkAnonTyConBinder operand] result
+                         [branch [operand] [input] (mkTyConApp companion (args ++ [input]))]
+        _ -> pure Nothing
+  | otherwise = pure Nothing
+  where
+    genericFields _ [] = pure (Just [])
+    genericFields kind (_ : rest)
+      | Just (_, binder, _) <- splitPiTy_maybe kind = do
+          field <- freshSysTyVar "field" (piTyBinderType binder)
+          fmap (field :) <$> genericFields (piResultTy kind (mkTyVarTy field)) rest
+      | otherwise = pure Nothing
 
 publishRetainedRecordWitness :: [DataCon] -> Id -> TcM TyCon
 publishRetainedRecordWitness cons owner
@@ -7053,7 +7205,10 @@ sourceEquationDatatypes tables =
                                            ++ map varType (coAxBranchCoVars br)]
 
 isMonomorphicRetainedWitness :: Id -> Bool
-isMonomorphicRetainedWitness = isJust . directRetainedWitnessType . varType
+isMonomorphicRetainedWitness owner =
+    isJust (directRetainedWitnessType ty) || isJust (specializedRetainedWitnessType ty)
+  where
+    ty = varType owner
 
 -- | Whether a published table can mention a datatype: a local one, or an
 -- imported one that passes the given test.
@@ -10177,6 +10332,7 @@ sourceCaseTables nominal_owners binds = do
       scope = CaseTableScope
         { cts_public     = publicCaseType env (ordinaryImport rdr_env)
         , cts_characters = char_tables
+        , cts_witness_companions = True
         , cts_final_core = generates_code || (no_code_structural && produces_iface &&
                                               gopt Opt_WriteSourceEquations dflags && not (gopt Opt_Hpc dflags))
         , cts_structural = generates_code || no_code_structural
@@ -10197,6 +10353,7 @@ sourceCaseTables nominal_owners binds = do
 data CaseTableScope = CaseTableScope
   { cts_public     :: TyCon -> Bool -- ^ The datatypes that a table can mention.
   , cts_characters :: Bool          -- ^ Certify 'Char' cases and literal pair fields.
+  , cts_witness_companions :: Bool   -- ^ Publish owned witness companions in the defining module.
   , cts_final_core :: Bool          -- ^ The Core is the final Core of the module.
   , cts_structural :: Bool          -- ^ Certify structural and partial cases.
   , cts_changed    :: Maybe (Id -> Bool)
@@ -10221,6 +10378,8 @@ caseTablesFromCore scope callee nominal_owners owners = do
         | Just kinds <- monomorphicEnumCaseKinds (varType owner) =
             all (maybe False (public . fst) . caseDatatype) kinds
         | Just (con : _, _) <- monomorphicRetainedWitnessType (varType owner) = public (dataConTyCon con)
+        | cts_witness_companions scope
+        , Just (con, _, _, _) <- specializedRetainedWitnessType (varType owner) = public (dataConTyCon con)
         | Just sig@(ConstructorCaseType _ tc _ domains pos _) <- constructorCaseType (varType owner)
         , not (isBinaryListCase sig || isTwoStructuralCase sig || isSizeListCase sig) =
             (pos == 1 && (tc == listTyCon || public tc)) || (isPermutingConstructorCase sig && public tc) ||
@@ -10375,6 +10534,9 @@ caseTablesFromCore scope callee nominal_owners owners = do
         isEnumBinRow _ = False
         certifyRoot (o, rhs)
           | Just build <- checkedPairBuilder char_tables o rhs = build
+          | cts_witness_companions scope
+          , isJust (specializedRetainedWitnessType (varType o)) =
+              (, []) . fmap (o,) <$> publishSpecializedWitness public o rhs
           | otherwise = (, []) <$> case rhs of
               Core.Var target | Just res <- charCaseResultType (varType o) -> forwardSourceCharacter env res o target
               _ | isJust (pairCaseType (varType o)), Just cct <- compilePairCase o rhs ->

@@ -255,6 +255,7 @@ certifyImportedModule hsc_env mod
                     things = mkNameEnv [(n, t) | n <- names, Just t <- [lookupTypeEnv (eps_PTE eps) n]]
                     scope = CaseTableScope
                       { cts_public = const True, cts_characters = False
+                      , cts_witness_companions = False
                       , cts_final_core = True, cts_structural = True
                       , cts_changed = Just (\o -> idName o `elemNameSet` heads
                                                || (is_boot && idName o `elemNameSet` rule_heads
