@@ -31,11 +31,12 @@ Dependent types
     The result of either function can diverge.
 
     Use ``GHC.TerminationMode.reflectEq proof body`` to check a proof before
-    using its equality in the body. An ordinary case on ``Refl`` still
-    evaluates the witness. A client can call an imported logical function
-    with either extension disabled. Its argument must satisfy the mode in
-    the interface. Add :extension:`DependentTypes` to write a ``foreach``
-    binder with a logical argument.
+    using its equality in the body. An ordinary case on ``Refl`` brings the
+    equality into scope. The proof call is subject to
+    :ghc-flag:`-ferase-total-proofs`. A client can call an imported logical
+    function with either extension disabled. Its argument must satisfy the
+    mode in the interface. Add :extension:`DependentTypes` to write a
+    ``foreach`` binder with a logical argument.
 
     In a programmatic module with :extension:`LogicalTypes`, a fully applied
     unary call to a named, monomorphic function with no class constraints
@@ -102,9 +103,13 @@ Dependent types
     and ``foreach`` signatures.
 
     A checked declaration can return a lifted equality over a closed
-    enumeration without an equality parameter. Enable :extension:`DependentTypes`
-    for the optional single retained index. Import ``(:~:)(Refl)`` from
-    ``Data.Type.Equality``::
+    enumeration without an equality parameter. With :extension:`DependentTypes`,
+    the declaration can take one retained logical index. For example::
+
+        {-# LANGUAGE DependentTypes, Logical #-}
+        module CheckedBoolProof where
+
+        import Data.Type.Equality ((:~:)(Refl))
 
         boolReflexive :: %L foreach (b %L :: Bool) -> b :~: b
         boolReflexive _ = Refl
@@ -1772,14 +1777,16 @@ Under :extension:`DependentTypes`, two per-binding pragmas complement
     :default: off, enabled by :ghc-flag:`-O` and :ghc-flag:`-O2`.
     :since: 10.2
 
-    Erase saturated ``case`` scrutinees that call statically verified total
-    functions returning a single-constructor, coercion-carrying, zero-payload
-    proof type (such as ``(:~:)``, ``(:~~:)``, or ``Eq#``). GHC enables this
-    flag by default at ``-O1`` (:ghc-flag:`-O`) and :ghc-flag:`-O2`, using the
-    same precedence model as :ghc-flag:`-fenable-rewrite-rules` and
-    :ghc-flag:`-fignore-asserts`. Pass :ghc-flag:`-fno-erase-total-proofs` to
-    disable proof erasure and keep exact :ghc-flag:`-O0` strictness on partial
-    spines.
+    Erase saturated calls to statically verified total functions that return
+    a single-constructor, coercion-carrying, zero-payload proof type (such as
+    ``(:~:)``, ``(:~~:)``, or ``Eq#``). This includes calls in ``case``
+    scrutinees. GHC enables this flag by default at ``-O1`` (:ghc-flag:`-O`)
+    and :ghc-flag:`-O2`, using the same precedence model as
+    :ghc-flag:`-fenable-rewrite-rules` and :ghc-flag:`-fignore-asserts`.
+    This optimization assumes finite, bottom-free
+    arguments. On partial inputs, GHC can remove a call that would demand
+    part of its argument. Pass :ghc-flag:`-fno-erase-total-proofs` to disable
+    this optimization.
 
     GHC erases only bindings that carry a statically verified ``total`` verdict
     (either core-verified or certified by a ``totalityCheckPlugin``) from a
