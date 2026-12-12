@@ -110,13 +110,17 @@ GHC_STATIC_ASSERT(offsetof(struct timespec, tv_nsec) == sizeof(int64_t),
                   "timespec nanosecond offset");
 GHC_STATIC_ASSERT(TIME_RESOLUTION == 1000000000, "Time resolution");
 RTS_PRIVATE void ghc_rust_condition_deadline(struct timespec *ts, Time timeout);
+RTS_PRIVATE int ghc_rust_condition_init(void *cond, void *attr, int *clock,
+                                         int realtime, int monotonic);
 RTS_PRIVATE int ghc_rust_condition_close(void *cond);
 RTS_PRIVATE int ghc_rust_condition_broadcast(void *cond);
 RTS_PRIVATE int ghc_rust_condition_signal(void *cond);
 RTS_PRIVATE void ghc_rust_yield_thread(void);
 RTS_PRIVATE OSThreadId ghc_rust_os_thread_id(void);
 RTS_PRIVATE bool ghc_rust_os_thread_is_alive(void);
+RTS_PRIVATE int ghc_rust_mutex_init(void *mutex, const void *attr);
 RTS_PRIVATE void ghc_rust_mutex_close(void *mutex);
+RTS_PRIVATE int ghc_rust_interrupt_os_thread(OSThreadId id, int sig);
 #endif
 
 /*
@@ -130,6 +134,12 @@ void
 initCondition( Condition* pCond )
 {
   pthread_condattr_t attr;
+#if defined(GHC_RUST_OSTHREAD_OPS) && defined(HAVE_CLOCK_GETTIME) && \
+    defined(HAVE_PTHREAD_CONDATTR_SETCLOCK)
+  GHC_STATIC_ASSERT(sizeof(clockid_t) == sizeof(int), "clock ID size");
+  CHECK(ghc_rust_condition_init(&pCond->cond, &attr, &pCond->timeout_clk,
+                                 CLOCK_REALTIME, CLOCK_MONOTONIC) == 0);
+#else
   CHECK(pthread_condattr_init(&attr) == 0);
 #if defined(HAVE_CLOCK_GETTIME) && defined(HAVE_PTHREAD_CONDATTR_SETCLOCK)
   pCond->timeout_clk = CLOCK_REALTIME;
@@ -139,6 +149,7 @@ initCondition( Condition* pCond )
 #endif
   CHECK(pthread_cond_init(&pCond->cond, &attr) == 0);
   CHECK(pthread_condattr_destroy(&attr) == 0);
+#endif
 }
 
 void
@@ -171,6 +182,12 @@ signalCondition ( Condition* pCond )
 #endif
 }
 
+/* Note [Pthread cancellation calls stay in C]
+ * ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+ * pthread_cond_wait, pthread_cond_timedwait, and pthread_join can cancel a
+ * thread. glibc pthread_exit can unwind the stack. Keep these calls in C so
+ * that cancellation cannot unwind across a Rust extern "C" function.
+ */
 void
 waitCondition ( Condition* pCond, Mutex* pMut )
 {
@@ -225,6 +242,7 @@ yieldThread(void)
 void
 shutdownThread(void)
 {
+  // See Note [Pthread cancellation calls stay in C].
   pthread_exit(NULL);
 }
 
@@ -350,9 +368,17 @@ initMutex(Mutex* pMut)
     pthread_mutexattr_t attr;
     pthread_mutexattr_init(&attr);
     pthread_mutexattr_settype(&attr,PTHREAD_MUTEX_ERRORCHECK);
+#if defined(GHC_RUST_OSTHREAD_OPS)
+    ghc_rust_mutex_init(pMut, &attr);
+#else
     pthread_mutex_init(pMut,&attr);
+#endif
+#else
+#if defined(GHC_RUST_OSTHREAD_OPS)
+    ghc_rust_mutex_init(pMut, NULL);
 #else
     pthread_mutex_init(pMut,NULL);
+#endif
 #endif
     return;
 }
@@ -574,12 +600,17 @@ void releaseThreadNode (void) { /* nothing */ }
 void
 interruptOSThread (OSThreadId id)
 {
+#if defined(GHC_RUST_OSTHREAD_OPS)
+    ghc_rust_interrupt_os_thread(id, SIGPIPE);
+#else
     pthread_kill(id, SIGPIPE);
+#endif
 }
 
 void
 joinOSThread (OSThreadId id)
 {
+    // See Note [Pthread cancellation calls stay in C].
     int ret = pthread_join(id, NULL);
     if (ret != 0) {
         sysErrorBelch("joinOSThread: error %d", ret);
