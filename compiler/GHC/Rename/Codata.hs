@@ -505,7 +505,8 @@ resolveObservation observations local_values written@(L _ rdr) =
                       text "A local binding shadows an imported codata observation:" <+> quotes (ppr written)
                   addUsedGRE AllDeprecationWarnings ordinary
                   pure (Observation (nameRdrName name) (nameRdrName owner_name)
-                          (nameRdrName (dataConName storage)) (map mkRdrUnqual fields))
+                          (nameRdrName (dataConName storage)) (map mkRdrUnqual fields)
+                          (getLocA written))
             _ -> notObservation
         _ -> invalidCodata (getLocA written) $
           text "Not in scope: codata observation" <+> quotes (ppr written)
