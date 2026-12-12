@@ -95,11 +95,21 @@ RTS_PRIVATE void ghc_rust_rts_eval_stable_io(Capability **cap, HaskellObj p,
 RTS_PRIVATE void ghc_rust_rts_list_threads(StgTSO *head, StgTSO *end,
                                            size_t link_offset,
                                            ListThreadsCb cb, void *user);
-RTS_PRIVATE void ghc_rust_rts_queue_putmvar(PutMVar **queue,
-                                             PutMVar *entry,
-                                             HsStablePtr *mvar_slot,
-                                             PutMVar **link_slot,
-                                             HsStablePtr mvar);
+RTS_PRIVATE uint32_t ghc_rust_rts_choose_putmvar_capability(int requested,
+                                                              int preferred,
+                                                              uint32_t enabled);
+RTS_PRIVATE void ghc_rust_rts_try_putmvar(Task *task, Capability *cap,
+                                           HsStablePtr mvar,
+                                           StgClosure *value,
+                                           StgStablePtr value_ptr,
+                                           spEntry **stable_table,
+                                           Task **running_task,
+                                           Capability **task_cap,
+                                           PutMVar **queue,
+                                           bool threaded,
+                                           void (*acquire)(Capability *),
+                                           void (*release)(Capability *),
+                                           void (*release_cap)(Capability *));
 RTS_PRIVATE Capability *ghc_rust_rts_lock(Task *task, bool running_finalizers,
                                            bool already_paused);
 RTS_PRIVATE void ghc_rust_rts_unlock(Capability *cap,
@@ -1428,6 +1438,44 @@ void rts_done (void)
    User's Guide.
    -------------------------------------------------------------------------- */
 
+#if defined(GHC_RUST_RTS_API_NATIVE)
+GHC_STATIC_ASSERT(sizeof(spEntry) == sizeof(void *) &&
+                  offsetof(spEntry, addr) == 0,
+                  "Rust stable pointer entry layout");
+GHC_STATIC_ASSERT(sizeof(PutMVar) == 3 * sizeof(void *) &&
+                  offsetof(PutMVar, mvar) == 0 &&
+                  offsetof(PutMVar, value) == sizeof(void *) &&
+                  offsetof(PutMVar, link) == 2 * sizeof(void *),
+                  "Rust putMVar queue entry layout");
+
+static void acquireTryPutMVarLock(Capability *cap)
+{
+#if defined(THREADED_RTS)
+    ACQUIRE_LOCK(&cap->lock);
+#else
+    (void)cap;
+#endif
+}
+
+static void releaseTryPutMVarLock(Capability *cap)
+{
+#if defined(THREADED_RTS)
+    RELEASE_LOCK(&cap->lock);
+#else
+    (void)cap;
+#endif
+}
+
+static void releaseTryPutMVarCapability(Capability *cap)
+{
+#if defined(THREADED_RTS)
+    releaseCapability(cap);
+#else
+    (void)cap;
+#endif
+}
+#endif
+
 void hs_try_putmvar (/* in */ int capability,
                      /* in */ HsStablePtr mvar)
 {
@@ -1438,6 +1486,28 @@ void hs_try_putmvar_with_value (/* in */ int capability,
                                 /* in */ HsStablePtr mvar,
                                 /* in */ StgClosure *value)
 {
+#if defined(GHC_RUST_RTS_API_NATIVE)
+    Task *task = getMyTask();
+    StgStablePtr value_ptr = NULL;
+#if defined(THREADED_RTS)
+    // Keep the value live if the request waits in the capability queue.
+    value_ptr = getStablePtr((StgPtr)value);
+#endif
+    uint32_t cap_no = ghc_rust_rts_choose_putmvar_capability(
+        capability, task->preferred_capability, enabled_capabilities);
+    Capability *cap = getCapability(cap_no);
+    PutMVar **queue = NULL;
+    bool threaded = false;
+#if defined(THREADED_RTS)
+    queue = &cap->putMVars;
+    threaded = true;
+#endif
+    ghc_rust_rts_try_putmvar(task, cap, mvar, value, value_ptr,
+                             &stable_ptr_table, &cap->running_task,
+                             &task->cap, queue, threaded,
+                             acquireTryPutMVarLock, releaseTryPutMVarLock,
+                             releaseTryPutMVarCapability);
+#else
     Task *task = getMyTask();
     Capability *cap;
     Capability *task_old_cap USED_IF_THREADS;
@@ -1483,16 +1553,12 @@ void hs_try_putmvar_with_value (/* in */ int capability,
         // We cannot deref the StablePtr if we don't have a capability,
         // so we have to store it and deref it later.
         p->value = value_ptr;
-#if defined(GHC_RUST_RTS_API_NATIVE)
-        ghc_rust_rts_queue_putmvar(&cap->putMVars, p, &p->mvar, &p->link,
-                                   mvar);
-#else
         p->mvar = mvar;
         p->link = cap->putMVars;
         cap->putMVars = p;
-#endif
         RELEASE_LOCK(&cap->lock);
     }
 
+#endif
 #endif
 }
