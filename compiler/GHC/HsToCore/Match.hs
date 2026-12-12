@@ -354,8 +354,11 @@ matchBangs (var :| vars) ty eqns@(first :| _)
   = do  { indices <- getRuntimeIndices
         -- See Note [Forcing a linear runtime index] in GHC.HsToCore.Utils.
         ; when (isOneTy (matchIdMult var) && matchId var `elemVarSet` indices) $
-            putSrcSpanDsA (getLoc (getBangPat (eqn_pat first))) $
-              failWithDs DsLinearRetainedIndexBang
+            let report = failWithDs DsLinearRetainedIndexBang
+            in case first of
+                 EqnMatch { eqn_pat = pat } ->
+                   putSrcSpanDsA (getLoc (getBangPat pat)) report
+                 _ -> report
         ; match_result <- match (var:vars) ty $ NE.toList $
             decomposeFirstPat getBangPat <$> eqns
         ; return (mkEvalMatchResult indices (matchId var) match_result) }
