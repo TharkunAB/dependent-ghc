@@ -4,6 +4,8 @@
 -- bindings, and bindings carrying both TOTAL and PARTIAL.
 module TotalityPragmasFail where
 
+import Data.Type.Equality ((:~:) (Refl))
+
 data Nat = Zero | Succ Nat
 
 {-# TOTAL badRec #-}
@@ -39,3 +41,7 @@ callPartial n = intPartial n
 {-# PARTIAL bothPrags #-}
 bothPrags :: Nat -> Nat
 bothPrags n = n
+
+-- This call selects the defined branch. The TOTAL check still rejects badMissing.
+observeMissing :: foreach (n :: Nat) -> badMissing (Succ n) :~: n
+observeMissing _ = Refl
