@@ -101,9 +101,23 @@ Dependent types
     logical results. Programmatic declarations can use general ``forall``
     and ``foreach`` signatures.
 
-    A checked proof can take retained indices over closed enumerations and an
-    equality witness. For example, suppose a module exports these equations
-    with ``andBool (..)``::
+    A checked declaration can return a lifted equality over a closed
+    enumeration without an equality parameter. Enable :extension:`DependentTypes`
+    for the optional single retained index. Import ``(:~:)(Refl)`` from
+    ``Data.Type.Equality``::
+
+        boolReflexive :: %L foreach (b %L :: Bool) -> b :~: b
+        boolReflexive _ = Refl
+
+        trueReflexive :: %L True :~: True
+        trueReflexive = boolReflexive True
+
+    GHC checks both declarations under their own premises. The body of
+    ``trueReflexive`` can use the checked result of ``boolReflexive True``.
+
+    A checked proof can also take retained indices over closed enumerations
+    and an equality witness. For example, suppose a module exports the
+    following equations with ``andBool (..)``::
 
         andBool :: Bool -> Bool -> Bool
         andBool True b  = b
@@ -129,9 +143,9 @@ Dependent types
     caller can use both equalities when the provider hides the proof body.
     For example, it can match the pair and then match each field on ``Refl``.
     A provider that exports only an ordinary totality verdict cannot supply
-    this checked result. An equality argument can be ``Refl`` or a variable
-    bound by a logical arrow. To pass a returned equality to another proof,
-    match the witness on ``Refl`` and pass ``Refl`` inside that branch.
+    this checked result. A logical equality argument still requires ``Refl``
+    or a variable bound by a logical arrow. To pass a named proof such as
+    ``trueReflexive``, match it on ``Refl`` and pass ``Refl`` in that branch.
 
     A signed logical declaration can also return a pointwise equality at
     a retained logical index. For example, suppose ``plus`` recurses on

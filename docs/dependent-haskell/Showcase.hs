@@ -1424,6 +1424,8 @@ main = do
     observe "pass matched aliases to a Logical module and transport a vector using funext"
         (map checkMatchedOrder [LT, EQ, GT],
          toList (transportPointwise (S (S Z)) (VCons True (VCons False VNil))))
+    observe "return and reuse a checked Boolean equality"
+        (LogicalConjunctionProof.boolReflexive False, LogicalConjunctionProof.trueReflexive)
     observe "recover both True inputs from a checked conjunction"
         (readConjuncts (LogicalConjunctionProof.andBoolSound True True Refl))
     observe "reflect the equality checked in a GADT branch"

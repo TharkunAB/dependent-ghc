@@ -362,6 +362,14 @@ a logical use of ``idP True`` and supplies no evidence for
 interface. A change to the result guarantee must invalidate dependent
 clients even when the ordinary type stays the same.
 
+The current declaration checker accepts a single lifted nominal equality
+result over a closed enumeration without a proof parameter. The signature
+can have one retained logical index, for example
+``%L foreach (b %L :: Bool) -> b :~: b``. A checked body can use a named
+proof result when the callee has checked evidence and its actual arguments
+meet its premises. A direct logical equality argument still requires
+``Refl`` or a variable bound by a logical arrow.
+
 **Scope of totality analysis.** Logical checking is a type obligation.
 Every definition selected as logical must pass, including unused definitions.
 Programmatic Haskell retains advisory analysis. The proposed build option

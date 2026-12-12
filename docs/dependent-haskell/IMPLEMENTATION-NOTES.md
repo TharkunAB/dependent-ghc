@@ -661,12 +661,15 @@ boxed equality keeps its normal evaluation behavior. Only an explicit
 `reflectEq` can request checked reflection. The native producer also
 requires `-fchecked-native-nat-transport`.
 
-With `Logical`, a checked proof can take retained logical arguments over
-closed enumerations, then a logical lifted equality witness. It returns a
-lifted equality or a boxed pair of equalities. The checker verifies each
-field under the declared premises. A client can use the proof contract
-when its interface hides the source body. The equations used in its
-indices must be available to clients that reduce those indices.
+With `Logical`, a declaration can return a single lifted equality over a
+closed enumeration, with zero or one retained logical index and no proof
+parameter. A checked body can use the checked result of another declaration.
+A proof with a logical equality parameter can take several retained indices
+and return a lifted equality or a boxed pair of equalities. The checker
+verifies each result under the declared premises. A client can use the proof
+contract when its interface hides the source body. Clients that reduce its
+indices still need the equations for those indices. A direct logical equality
+argument still requires `Refl` or a variable bound by a logical arrow.
 See Note [Logical equality premises] in `GHC.Core.Termination` and the
 [logical declaration examples](../users_guide/exts/dependent_types.rst).
 
