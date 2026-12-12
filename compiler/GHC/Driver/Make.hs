@@ -110,6 +110,7 @@ import GHC.Types.Unique.Set
 import Control.Concurrent.STM ( STM, atomically )
 import Control.Monad
 import qualified Control.Monad.Catch as MC
+import Data.Containers.ListUtils (nubOrdOn)
 import Data.IORef
 import Data.Maybe
 import Data.List (sort, sortOn, groupBy, sortBy)
@@ -130,7 +131,6 @@ import GHC.Iface.Errors.Types
 import Data.Function
 import qualified GHC.Data.Maybe as M
 
-import GHC.Data.Graph.Directed.Reachability
 import qualified GHC.Unit.Home.Graph as HUG
 import GHC.Unit.Home.PackageTable
 
@@ -1425,8 +1425,14 @@ topSortModules keep_boot drop_hs_boot_nodes summaries mb_root_mod
                 = seq node node
                 | otherwise
                 = throwGhcException (ProgramError "module does not exist")
-              roots = fmap findNodeForModule mods
-            in graphFromEdgedVerticesUniq (seq roots (roots ++ allReachableMany (graphReachability graph) roots))
+              -- Boot edges can be collapsed here, so the input can contain cycles.
+              -- Keep the roots in request order, then retain the original graph order.
+              roots = nubOrdOn summaryNodeKey (map findNodeForModule mods)
+              root_keys = Set.fromList (map summaryNodeKey roots)
+              dependencies = sortOn summaryNodeKey
+                [ node | node <- reachablesG graph roots
+                       , summaryNodeKey node `Set.notMember` root_keys ]
+            in graphFromEdgedVerticesUniq (roots ++ dependencies)
 
 newtype ModNodeMap a = ModNodeMap { unModNodeMap :: Map.Map ModNodeKey a }
   deriving (Functor, Traversable, Foldable)

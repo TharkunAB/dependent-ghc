@@ -51,6 +51,8 @@ main = do
     file "Target.hi-boot" True
     artifacts "Dep" True
     artifacts "Target" False
+    loadOk (LoadUpTo [root])
+    artifacts "Target" True
 
   run "source import without its real module"
     [ ("Target.hs", "module Target where\nimport {-# SOURCE #-} Dep\nanswer = value\n")
@@ -67,12 +69,14 @@ main = do
 
   run "closed dependency loop" [closer, intermediate, boot,
       ("Outer.hs", "module Outer where\nimport Target\nouter = answer\n")] $ do
-    root <- select ["Outer.hs"] "Outer"
+    root@(Module unit _) <- select ["Outer.hs"] "Outer"
     loadOk (LoadDependenciesOf root)
     file "Target.hi-boot" True
     artifacts "Target" True
     artifacts "Dep" True
     artifacts "Outer" False
+    loadOk (LoadUpTo [root, Module unit (mkModuleName "Target"), root])
+    artifacts "Outer" True
 
   run "unresolved cycle through requested module"
     [ ("Target.hs", "module Target where\nimport Dep\nanswer = value\n")
@@ -84,11 +88,12 @@ main = do
                           Just info <- [mgNodeIsModule node]]
             in all (`elem` names) (map mkModuleName ["Target", "Dep"])
           wanted _ = False
-      handleSourceError (\err -> unless
-        (any (wanted . errMsgDiagnostic) (bagToList (getMessages (srcErrorMessages err))))
-        (fail "wrong module cycle diagnostic")) $ do
-        _ <- load (LoadDependenciesOf root)
-        fail "the cycle did not raise a SourceError"
+          reject selection = handleSourceError (\err -> unless
+            (any (wanted . errMsgDiagnostic) (bagToList (getMessages (srcErrorMessages err))))
+            (fail "wrong module cycle diagnostic")) $ do
+              _ <- load selection
+              fail "the cycle did not raise a SourceError"
+      mapM_ reject [LoadUpTo [root], LoadDependenciesOf root]
       artifacts "Target" False
       artifacts "Dep" False
 
