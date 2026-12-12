@@ -4307,6 +4307,7 @@ tcLocalOpenGroupWith prev_deriv demands group@HsGroup
                   ++ getOccString dep ++ " before it can be observed.")
         | otherwise -> Right (mkNameSet (localUses group_names tau))
       InlineSig{} -> Right emptyNameSet
+      TotalSig{} -> Right emptyNameSet
       _ -> Left ("The local dependency " ++ getOccString name
                  ++ " has a signature or pragma that cannot be checked early.")
 

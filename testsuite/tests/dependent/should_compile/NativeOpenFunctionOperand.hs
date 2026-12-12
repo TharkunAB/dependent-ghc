@@ -58,3 +58,14 @@ identity = idAt @(myId finSucc) FZ
 
 partial :: Fin One
 partial = idAt @(apply finSucc) FZ
+
+{-# TOTAL i #-}
+i :: a -> a
+i x = x
+
+{-# TOTAL once #-}
+once :: (a -> a) -> a -> a
+once f x = i f x
+
+oneStep :: foreach (f :: a -> a) -> foreach (x :: a) -> once f x :~: f x
+oneStep _ _ = Refl
