@@ -114,10 +114,12 @@ does NOT assume that anything is in scope already
 -}
 rnSrcDecls :: HsGroup GhcPs -> RnM (TcGblEnv, HsGroup GhcRn)
 -- Rename a top-level HsGroup; used for normal source files *and* hs-boot files
-rnSrcDecls group = expandCodata group >>= rnSrcDeclsExpanded
+rnSrcDecls group = do
+  (expanded, obs_results) <- expandCodata group
+  rnSrcDeclsExpanded obs_results expanded
 
-rnSrcDeclsExpanded :: HsGroup GhcPs -> RnM (TcGblEnv, HsGroup GhcRn)
-rnSrcDeclsExpanded group@(HsGroup { hs_valds   = val_decls,
+rnSrcDeclsExpanded :: [(RdrName, SrcSpan)] -> HsGroup GhcPs -> RnM (TcGblEnv, HsGroup GhcRn)
+rnSrcDeclsExpanded obs_results group@(HsGroup { hs_valds   = val_decls,
                             hs_splcds  = splice_decls,
                             hs_tyclds  = tycl_decls,
                             hs_derivds = deriv_decls,
@@ -192,7 +194,14 @@ rnSrcDeclsExpanded group@(HsGroup { hs_valds   = val_decls,
    let { table_names = map snd tables
        ; rdr_env = foldl' extendGlobalRdrEnv (tcg_rdr_env gbl_env)
                      (map (mkLocalVanillaGRE NoParent) table_names) } ;
-   restoreEnvs (gbl_env { tcg_rdr_env = rdr_env }, lcl_env) $ do {
+   obs_result_spans <- restoreEnvs (gbl_env, lcl_env) $
+     forM obs_results $ \(obs, sp) -> do {
+       obs' <- lookupLocatedTopBndrRnN WL_TermVariable (L (noAnnSrcSpan sp) obs) ;
+       pure (unLoc obs', sp) } ;
+   let { renamed_env = gbl_env { tcg_rdr_env = rdr_env
+                               , tcg_codata_result_spans = extendNameEnvList
+                                   (tcg_codata_result_spans gbl_env) obs_result_spans } } ;
+   restoreEnvs (renamed_env, lcl_env) $ do {
 
    -- (E) Rename type and class decls
    --     (note that value LHSes need to be in scope for default methods)

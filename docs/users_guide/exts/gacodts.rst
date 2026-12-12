@@ -39,6 +39,7 @@ The projection leaves the other fields lazy, including under
 :extension:`StrictData`. Evaluating ``repeatS x`` to weak head normal form
 leaves ``x`` and both observation bodies unevaluated.
 The codata type and each observation result must have lifted types.
+An observation can return a function whose own result is unlifted.
 
 Write copattern equations at the top level. For local codata, put the type
 declaration and its producers in the same declaration group. Keep the
