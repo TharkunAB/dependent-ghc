@@ -1033,11 +1033,14 @@ The builder treats the argument as follows:
      expression.
 
 A variable-only row can forward to a saturated call of a checked source
-function. A value argument in that call can be a row variable or another
-such call. buildRowLhs substitutes each foreach operand into the kinds of
-later operands. appliedKind then checks the nominal kind at each step of
-applying the owner and each callee. The row records every callee for the
-usual source closure and rule checks.
+function. A value argument can be a row variable, another such call, or
+a closed tree of saturated lazy constructors in scope. Check the kind of
+each constructor. Do not follow bindings inside the tree.
+
+buildRowLhs substitutes each foreach operand into the kinds of later
+operands. appliedKind checks the nominal kind at each application of the
+owner and each callee. The row records every callee for the usual source
+closure and rule checks.
 
 A structurally decreasing self call can return a value indexed by its
 actual foreach operand. For example, the result of `replicateVec n x` in
@@ -1052,10 +1055,10 @@ field's row variable where the kind mentions this exact Id. The row
 still checks the cast against the in-scope proof and requires its
 specialized endpoints to agree. The field keeps its original demand.
 
-The forwarding walk accepts only these variable and application forms.
+The forwarding walk accepts only these forms.
 Keep it out of cases, local helper expansion, casts that change a kind,
 and callback recovery. An opaque callee does not qualify. Only the outer
-call can use a nullary table. A bare operand must be a row variable.
+call can use a nullary table. A bare variable must be a row variable.
 
 An indexed owner can have no ordinary arrows when its later retained
 operand kind uses an earlier retained operand. A sole retained operand
@@ -2260,7 +2263,7 @@ compileIndexedCore allow_ordinary bindings resolveTable mb_case_names mb_expecte
                     if callee == owner || (isJust mb_pack && Just callee == mb_worker)
                       then guard allow_self *> compileSelf fl uc callee expr args
                       else compileVarOrCb fl callee expr args <|>
-                           compileCon fl callee expr args <|>
+                           compileCon False fl callee expr args <|>
                            compileTableCall fl callee expr args <|>
                            (guard (isJust (lookupVarEnv fl callee)) *> go emptyVarEnv uc (expandTypeHelper fl expr))
 
@@ -2277,9 +2280,13 @@ compileIndexedCore allow_ordinary bindings resolveTable mb_case_names mb_expecte
                   guard (res_kind `eqType` specialize (exprType expr))
                   pure (or s_flags, concat t_lists, res)
 
-              compileCon fl callee expr args = do
+              compileCon ground fl callee expr args = do
                 (con, supplied, val_args, tele_cos) <- MaybeT (pure (indexedConstructor specialize callee args))
                 guard (tableConstructor con && all (conProofCoercion proofs) [co | Core.Coercion co <- args])
+                when ground $ do
+                  guard (lazyConstructor con)
+                  rdr <- lift getGlobalRdrEnv
+                  guard (ordinaryImport rdr (DC.dataConName con))
                 compiled_tele <- MaybeT (pure (traverse compileTeleProof tele_cos))
                 let tele = DC.dataConTeleBndrs con
                     n_mid = length val_args + length tele
@@ -2294,6 +2301,7 @@ compileIndexedCore allow_ordinary bindings resolveTable mb_case_names mb_expecte
                             map Just exp_vals
                       _ -> map (const Nothing) val_args
                     child exp_field
+                      | ground = compileGroundOperand fl
                       | isJust exp_field =
                           compileExpr allow_self row_pats param_lhs_env fl val_env co_env specialize proofs exp_field True
                       | otherwise = go fl True
@@ -2302,11 +2310,20 @@ compileIndexedCore allow_ordinary bindings resolveTable mb_case_names mb_expecte
                 _ <- MaybeT (pure (checkedPromoted con (specialize (exprType expr)) supplied (interleaveTele [f header | f <- fns])))
                 pure (or s_flags, concat t_lists, \fam -> DC.mkPromotedDataConApp con (supplied ++ interleaveTele [f fam | f <- fns]))
 
+              compileGroundOperand fl operand = do
+                let expr = stripNoise operand
+                let (head_expr, args) = Core.collectArgs expr
+                Core.Var callee <- pure head_expr
+                compileCon True fl callee expr args
+
               compileTableCall fl callee expr args = do
                 guard (callee /= owner)
                 callee_tc <- MaybeT $ pure $
                   if checked_call then checkedTableCall callee args else resolveTable callee
-                let operand val_a = go fl False (if checked_call then val_a else peelEtaCall val_a)
+                let operand val_a
+                      | checked_call = go fl False val_a <|>
+                          (guard (isEmptyVarSet (exprFreeVars val_a)) *> compileGroundOperand fl val_a)
+                      | otherwise = go fl False (peelEtaCall val_a)
                     mb_exp_args = case mb_exp_rhs of
                       Just (TyConApp exp_tc exp_as) | exp_tc == callee_tc -> Just exp_as
                       _ -> Nothing
