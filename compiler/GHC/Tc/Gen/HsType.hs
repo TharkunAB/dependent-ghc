@@ -84,6 +84,7 @@ module GHC.Tc.Gen.HsType (
         drainForgetMTyCons,
         canUseUninterpretedTerm,
         getOrCreateUninterpretedTyCon,
+        withoutLocalUninterpretedFamilies,
         recordUninterpRetainedOwner,
         drainUninterpRetainedOwners,
         withRollbackSynthTypeState,
@@ -11638,12 +11639,33 @@ canUseUninterpretedTerm _ = do
   active <- hasActiveTcPlugins
   if active then pure True else xoptM LangExt.DependentTypes
 
+uninterpretedTermFamilyOcc :: Id -> OccName
+uninterpretedTermFamilyOcc = mkTcOcc . ("U:" ++) . occNameString . nameOccName . idName
+
+-- | Keep the local owners that do not already have an opaque family.
+-- 'installForgetMTyCons' moves the pending families into 'tcg_tcs'.
+-- Check both scopes to preserve the family identity without reserving any new names.
+withoutLocalUninterpretedFamilies :: [Id] -> TcM [Id]
+withoutLocalUninterpretedFamilies [] = pure []
+withoutLocalUninterpretedFamilies owners = do
+  env <- getGblEnv
+  pending <- sts_tycons <$> getSynthTypeState
+  let wanted = mkOccSet (map uninterpretedTermFamilyOcc owners)
+      existing = mkOccSet
+        [ occ
+        | tc <- tcg_tcs env ++ nonDetNameEnvElts pending
+        , let name = tyConName tc
+              occ = nameOccName name
+        , nameModule_maybe name == Just (tcg_mod env)
+        , occ `elemOccSet` wanted ]
+  pure [v | v <- owners, not (uninterpretedTermFamilyOcc v `elemOccSet` existing)]
+
 hasImportedUninterpretedFamily :: Id -> TcM Bool
 hasImportedUninterpretedFamily fun = do
   gbl <- getGblEnv
   let orig_name = idName fun
       sem_mod   = tcg_semantic_mod gbl
-      local_occ = mkTcOcc ("U:" ++ occNameString (nameOccName orig_name))
+      local_occ = uninterpretedTermFamilyOcc fun
   case nameModule_maybe orig_name of
     Just def_mod
       | def_mod /= sem_mod, not (isInteractiveModule def_mod) -> do
@@ -11684,7 +11706,7 @@ getOrCreateUninterpretedTyCon fun n_val_args = do
       cur_mod   = tcg_mod gbl
       sem_mod   = tcg_semantic_mod gbl
       occ_str   = occNameString (nameOccName orig_name)
-      local_occ = mkTcOcc ("U:" ++ occNameString (nameOccName orig_name))
+      local_occ = uninterpretedTermFamilyOcc fun
   let _ = occ_str
   case nameModule_maybe orig_name of
     Nothing -> pure Nothing
