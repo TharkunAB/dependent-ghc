@@ -28,6 +28,10 @@
 #define GHC_RUST_RTS_API_NATIVE 1
 GHC_STATIC_ASSERT(sizeof(HsFunPtr) == sizeof(void *), "HsFunPtr size");
 GHC_STATIC_ASSERT(sizeof(StgWord) == sizeof(uint64_t), "RTS payload word size");
+GHC_STATIC_ASSERT(sizeof(SchedulerStatus) == sizeof(int) &&
+                  NoStatus == 0 && Success == 1 && Killed == 2 &&
+                  Interrupted == 3 && HeapExhausted == 4,
+                  "Rust scheduler status values");
 RTS_PRIVATE void ghc_rust_rts_write_u8(void *payload, uint8_t value);
 RTS_PRIVATE void ghc_rust_rts_write_u16(void *payload, uint16_t value);
 RTS_PRIVATE void ghc_rust_rts_write_u32(void *payload, uint32_t value);
@@ -69,6 +73,11 @@ RTS_PRIVATE void ghc_rust_rts_push_strict_io(StgPtr *sp, StgClosure *closure,
                                              const StgInfoTable *force_io,
                                              const StgInfoTable *ap_v,
                                              const StgInfoTable *enter);
+RTS_PRIVATE SchedulerStatus ghc_rust_rts_get_sched_status(
+    const SchedulerStatus *status);
+RTS_PRIVATE void ghc_rust_rts_check_sched_status(
+    const char *site, Capability *cap, const SchedulerStatus *status,
+    bool threaded);
 #endif
 
 /* ----------------------------------------------------------------------------
@@ -812,6 +821,15 @@ GHC_STATIC_ASSERT(SchedulerStatus_End == 5, "Add new SchedulerStatus switch case
 void
 rts_checkSchedStatus (char* site, Capability *cap)
 {
+#if defined(GHC_RUST_RTS_API_NATIVE)
+    ghc_rust_rts_check_sched_status(site, cap,
+                                     &cap->running_task->incall->rstat,
+#if defined(THREADED_RTS)
+                                     true);
+#else
+                                     false);
+#endif
+#else
     SchedulerStatus rc = cap->running_task->incall->rstat;
     switch (rc) {
     case NoStatus:
@@ -841,12 +859,17 @@ rts_checkSchedStatus (char* site, Capability *cap)
         errorBelch("%s: SchedulerStatus code (%d) unknown", site, rc);
         stg_exit(EXIT_FAILURE);
     }
+#endif
 }
 
 SchedulerStatus
 rts_getSchedStatus (Capability *cap)
 {
+#if defined(GHC_RUST_RTS_API_NATIVE)
+    return ghc_rust_rts_get_sched_status(&cap->running_task->incall->rstat);
+#else
     return cap->running_task->incall->rstat;
+#endif
 }
 
 #if defined(THREADED_RTS)

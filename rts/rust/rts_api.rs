@@ -1,4 +1,4 @@
-use core::ffi::c_void;
+use core::ffi::{c_char, c_int, c_void};
 
 unsafe extern "C" {
     fn freeMyTask();
@@ -10,6 +10,10 @@ unsafe extern "C" {
         closure: *mut c_void,
     ) -> *mut c_void;
     fn scheduleWaitThread(tso: *mut c_void, result: *mut *mut c_void, cap: *mut *mut c_void);
+    fn errorBelch(format: *const c_char, ...);
+    fn stg_exit(code: c_int) -> !;
+    fn rts_unlock(cap: *mut c_void);
+    fn shutdownThread() -> !;
 }
 
 type ThreadCreator = unsafe extern "C" fn(*mut c_void, usize, *mut c_void) -> *mut c_void;
@@ -36,7 +40,73 @@ core::arch::global_asm!(
     ".hidden ghc_rust_rts_push_gen",
     ".hidden ghc_rust_rts_push_io",
     ".hidden ghc_rust_rts_push_strict_io",
+    ".hidden ghc_rust_rts_get_sched_status",
+    ".hidden ghc_rust_rts_check_sched_status",
 );
+
+/*
+Note [Scheduler status API]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~
+C finds the status in the current task. Rust reads it and handles each
+outcome. On a threaded interruption, release the capability before ending
+the OS thread. The C caller checks the enum values at compile time.
+*/
+
+/// Read the scheduler status from the current task.
+///
+/// # Safety
+///
+/// `status` points to a live scheduler status in the current task.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn ghc_rust_rts_get_sched_status(status: *const i32) -> i32 {
+    unsafe { status.read() }
+}
+
+/// Report a failed scheduler result and terminate as the C API requires.
+///
+/// # Safety
+///
+/// `site` is a valid C string. `cap` and `status` belong to the current task.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn ghc_rust_rts_check_sched_status(
+    site: *const c_char,
+    cap: *mut c_void,
+    status: *const i32,
+    threaded: bool,
+) {
+    match unsafe { status.read() } {
+        0 => unsafe {
+            errorBelch(c"%s: no status, not ok".as_ptr(), site);
+            stg_exit(1);
+        },
+        1 => {}
+        2 => unsafe {
+            errorBelch(c"%s: uncaught exception".as_ptr(), site);
+            stg_exit(1);
+        },
+        3 => unsafe {
+            errorBelch(c"%s: interrupted".as_ptr(), site);
+            if threaded {
+                rts_unlock(cap);
+                shutdownThread();
+            } else {
+                stg_exit(1);
+            }
+        },
+        4 => unsafe {
+            errorBelch(c"%s: out of memory".as_ptr(), site);
+            stg_exit(1);
+        },
+        other => unsafe {
+            errorBelch(
+                c"%s: SchedulerStatus code (%d) unknown".as_ptr(),
+                site,
+                other,
+            );
+            stg_exit(1);
+        },
+    }
+}
 
 unsafe fn push(slot: *mut *mut usize, value: *const c_void) {
     unsafe {
