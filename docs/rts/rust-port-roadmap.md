@@ -20,13 +20,13 @@ After the RTS C API is covered, move GHC callers to Rust entries in small groups
 
 For RTS-only changes, compile changed C and Rust objects directly for the affected ways. Replace their static archive members or relink the shared RTS from existing objects. Check installed libraries and run Haskell programs through the public entry points. Reserve the next Hadrian build for final integration after C API coverage. Defer full `-O0` and `-O2` comparisons until the C files are covered and the RTS is pure Rust.
 
-At `ecce2921a6`, 67 of the 181 current RTS C files have no Rust operation. This inventory uses the rebased upstream source list and the current Rust guards; four covered callers use shared headers instead of a guard in their C file. Directory counts include code for other targets and build options.
+At `34aee5de93`, 66 of the 181 current RTS C files have no Rust operation. This inventory uses the rebased upstream source list and the current Rust guards; four covered callers use shared headers instead of a guard in their C file. Directory counts include code for other targets and build options.
 
 | Source area | Files without a Rust operation | Examples |
 | --- | ---: | --- |
 | RTS root | 15 | `Ticky.c` |
 | Storage and GC (`sm`) | 10 | `Evac.c`, `Scav.c` |
-| Linker | 15 | `Elf.c`, `MMap.c`, Mach-O and PE loaders |
+| Linker | 14 | `MMap.c`, Mach-O and PE loaders |
 | POSIX | 0 | All 13 POSIX files have at least one Rust operation. |
 | Hooks | 3 | `FlagDefaults.c`, `LongGCSync.c`, `OnExit.c` |
 | Eventlog | 1 | `EventLog.c` |
@@ -34,9 +34,9 @@ At `ecce2921a6`, 67 of the 181 current RTS C files have no Rust operation. This 
 | Primitive operations | 1 | `longlong.c`, used on 32-bit targets |
 | Wasm | 6 | OS memory, threads, and JavaScript FFI |
 | Windows | 13 | I/O managers, OS memory, threads, and signals |
-| **Total** | **67** | |
+| **Total** | **66** | |
 
-Complete the native x86-64 paths first. Then use target builds and running programs for the Windows, Wasm, 32-bit, and architecture-specific linker files. The 114 touched files also need their remaining C operations triaged before the RTS is pure Rust.
+Complete the native x86-64 paths first. Then use target builds and running programs for the Windows, Wasm, 32-bit, and architecture-specific linker files. The 115 touched files also need their remaining C operations triaged before the RTS is pure Rust.
 
 At `c3bc290292`, C resolves the owner of an interior compact closure before its liveness check. At `40e224cf7e`, the Rust liveness path does the same. At `015c081f4e`, C uses owner metadata for nonmoving weak keys and debug checks. The registered static and shared RTS libraries passed the live interior-key regression and the dead-key finalizer witness under copying and nonmoving GC. The direct shared libraries retained their dynamic symbol sets.
 
@@ -214,6 +214,8 @@ At `398198b62d`, the debug `disassemble` entry in `Disassembler.c` calls Rust fo
 At `c7a03a24a6`, Rust provides the 66-entry `closure_type_names` data symbol on native x86-64 Linux. C retains its table for other targets and C-only builds and still uses the symbol in `info_type_by_ip` and heap diagnostics. A direct C caller compared all 66 entries and the lookup result against the saved C output in four static RTS ways. The Rust object defines the same 528-byte symbol that the C object now references. Four static archives and four shared libraries retained their member lists, dynamic symbol sets, and load metadata. Ordinary Haskell programs passed in all four shared ways. C-only, ThreadSanitizer, and profiling syntax passed. The full Hadrian build, other targets, and performance remain unqualified. First-touch coverage rises to **113/181**; `Printer.c` remains partial.
 
 At `8ffe5498ac`, `info_type`, `info_type_by_ip`, and `info_hdr_type` use Rust for name selection and copying. C still extracts the type tag from each closure or info table. A direct C caller checked all three entries for every closure type against the saved C output in four static RTS ways. It also checked the byte after each copied terminator. GDB reached the Rust copy helper from `info_hdr_type` in a threaded debug program. Four archives retained their member lists. Four shared libraries retained their load metadata and gained no dynamic symbols; the two release ways dropped their unused libc `strcpy` import. Ordinary Haskell programs passed in all four shared ways. C-only, ThreadSanitizer, and profiling syntax passed. The full Hadrian build, other targets, and performance remain unqualified. First-touch coverage stays at **113/181**; `Printer.c` remains partial.
+
+At `34aee5de93`, `Elf.c` delegates the extended section count and section-name index selection to Rust on native x86-64 Linux. C passes the section-zero pointer, field offsets, and `SHN_XINDEX`. Rust reads the section-zero field only for the corresponding escape value. A real GHC object with 10 sections and string-table index 9 loaded through public `loadObj` with both ordinary and extended ELF headers. The saved C RTS and new Rust RTS returned the same `1 1` result and empty error output. GDB reached both Rust helpers from `ocVerifyImage_ELF` through `loadObj` on the extended object. In-process GHCi evaluated it to `42` with identical C and Rust transcripts, but did not exercise these helpers. Four archives and four shared libraries retained their member lists, dynamic symbol sets, and load metadata. C-only, ThreadSanitizer, and profiling fallback syntax passed. The full Hadrian build, other targets, and performance remain unqualified. First-touch coverage rises to **115/181**; `Elf.c` remains partial.
 
 At `ecce2921a6`, Rust also orders the `update_MVAR` and `dirty_MVAR` barriers. C retains both public entries and supplies the MVar field offsets. Rust calls the existing C collector entries for the old value, head, and tail in that order when the nonmoving barrier is enabled. It records the mutated MVar only for `dirty_MVAR`. C callers retain the lock and clean-tag check. A two-producer, two-consumer program transferred 8,000 values while 20 collections ran. It matched the saved C output in five static or shared RTS ways, with copying and nonmoving GC in the three threaded ways. GDB reached Rust from both C entries and the remembered-set callback from Rust with the barrier enabled. Four archives and four shared libraries retained their member lists, dynamic symbol sets, and load metadata. C-only, ThreadSanitizer, and profiling fallback syntax passed. The full Hadrian build, other targets, and performance remain unqualified. First-touch coverage stays at **114/181**; `sm/Storage.c` remains partial.
 
