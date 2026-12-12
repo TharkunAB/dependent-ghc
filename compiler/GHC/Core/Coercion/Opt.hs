@@ -1198,26 +1198,19 @@ opt_trans_rule_app opts is orig_co1 orig_co2 co1a co1bs co2a co2bs
   = opt_trans_rule_app opts is orig_co1 orig_co2 co1aa (co1ab:co1bs) co2aa (co2ab:co2bs)
 
   | otherwise
-  = assert (co1bs `equalLength` co2bs) $
-    fireTransRule ("EtaApps:" ++ show (length co1bs)) orig_co1 orig_co2 $
+  = assert (co1bs `equalLength` co2bs) $ do
     let rt1a = coercionRKind co1a
-
         lt2a = coercionLKind co2a
-        rt2a = coercionRole  co2a
-
         rt1bs = map coercionRKind co1bs
         lt2bs = map coercionLKind co2bs
-        rt2bs = map coercionRole co2bs
-
-        kcoa = mkKindCo $ buildCoercion lt2a rt1a
-        kcobs = map mkKindCo $ zipWith buildCoercion lt2bs rt1bs
-
-        co2a'   = mkCoherenceLeftCo rt2a lt2a kcoa co2a
-        co2bs'  = zipWith3 mkGReflLeftCo rt2bs lt2bs kcobs
+    kcoa <- mkKindCo <$> buildCoercion_maybe lt2a rt1a
+    kcobs <- zipWithM (\l r -> mkKindCo <$> buildCoercion_maybe l r) lt2bs rt1bs
+    let co2a' = mkCoherenceLeftCo (coercionRole co2a) lt2a kcoa co2a
+        co2bs' = zipWith3 mkGReflLeftCo (map coercionRole co2bs) lt2bs kcobs
         co2bs'' = zipWith mk_trans_co co2bs' co2bs
-    in
-    mkAppCos (opt_trans opts is co1a co2a')
-             (zipWith (opt_trans opts is) co1bs co2bs'')
+    fireTransRule ("EtaApps:" ++ show (length co1bs)) orig_co1 orig_co2 $
+      mkAppCos (opt_trans opts is co1a co2a')
+               (zipWith (opt_trans opts is) co1bs co2bs'')
 
 fireTransRule :: String -> Coercion -> Coercion -> Coercion -> Maybe Coercion
 fireTransRule _rule _co1 _co2 res
@@ -1533,8 +1526,11 @@ need to find coercions
   ak :: kind(a |> (h -> <Type>)) ~ kind(a)
   bk :: kind(b |> h)             ~ kind(b)
 
-This can be done with mkKindCo and buildCoercion. The latter assumes two
-types are identical modulo casts and builds a coercion between them.
+Use mkKindCo on the evidence from buildCoercion_maybe. Equality of the
+whole middle type need not imply equality of the components up to casts.
+For example, a partial synonym Compose f g can be opaque before its final
+argument, while Compose f g x expands to f (g x). If any bridge is missing,
+leave the original transitivity in place.
 
 Then, we build (co1a ; co2a |> sym ak) and (co1b ; co2b |> sym bk) as the
 output coercions. These are well-kinded.
