@@ -17,7 +17,8 @@ module GHC.Tc.Solver.Rewrite(
 import GHC.Prelude
 
 import GHC.Core.TyCo.Ppr ( pprTyVar )
-import GHC.Builtin.CoercionRules ( proveClassAppMethod, proveClassAppSuper )
+import GHC.Builtin.CoercionRules
+  ( proveClassAppMethod, proveClassAppSuper, proveScopedLambdaClosure )
 import qualified GHC.Core as Core
 import GHC.Tc.Types
 import GHC.Tc.Types.Constraint
@@ -66,7 +67,8 @@ import GHC.Tc.Gen.SourceTable
 import GHC.Utils.Outputable
 import GHC.Utils.Panic
 import GHC.Tc.Solver.Monad as TcS
-import GHC.Tc.Solver.InertSet (inert_irreds, findIndexGiven)
+import GHC.Tc.Solver.InertSet (inert_funeqs, inert_irreds, findIndexGiven)
+import GHC.Tc.Solver.Types (findFunEqsByTyCon)
 
 import GHC.Utils.Misc
 import GHC.Data.Maybe
@@ -2002,19 +2004,21 @@ rewrite_exact_fam_app_step origins tc tys
        ; flavour <- getFlavour
        ; mb_eq <- withoutExternalEvidence Nothing $
                     lookupOnceAtFamilyApp tc xis $
-                      lookupFamAppInert (`eqCanRewriteFR` (flavour, eq_rel)) tc xis
+                      lookupInertFamilyReduction (flavour, eq_rel) tc xis
        ; case mb_eq of
-         { Just (EqCt { eq_ev = inert_ev, eq_rhs = inert_rhs, eq_eq_rel = inert_eq_rel })
+         { Just (EqCt { eq_ev = inert_ev, eq_rhs = inert_rhs, eq_eq_rel = inert_eq_rel }, mb_head_co)
              -> do { traceRewriteM "rewrite family application with inert"
                                 (ppr tc <+> ppr xis $$ ppr redn)
                    ; recordRewriter inert_ev
                      -- (WorthCaching2) in Note [When is a reduction worth caching?]
-                   ; return $! FamAppReduced (redn_args_and_then downgraded_redn) True (Just xis) }
+                   ; return $! FamAppReduced (redn_args_and_then downgraded_redn)
+                                             (isNothing mb_head_co) (Just xis) }
                -- This will sometimes duplicate an inert in the cache,
                -- but avoiding doing so had no impact on performance, and
                -- it seems easier not to weed out that special case
              where
-               redn            = mkReduction (ctEvCoercion inert_ev) inert_rhs
+               inert_redn      = mkReduction (ctEvCoercion inert_ev) inert_rhs
+               redn            = maybe inert_redn (`mkTransRedn` inert_redn) mb_head_co
                inert_role      = eqRelRole inert_eq_rel
                role            = eqRelRole eq_rel
                downgraded_redn = downgradeRedn role inert_role redn
@@ -2146,6 +2150,70 @@ tryTypeEvalReduction tc tys = mkRewriteM $ \env -> case re_coercion_policy env o
         updTcRef ev_ref (\e -> e { tee_accepted = tee_accepted e + 1 })
         updTcRef (re_used_cos env) (`addUnivCoDep` reductionCoercion redn)
       pure result
+
+{- Note [Rewriting with a scoped lambda Given]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+Two modules that pass the same matchable function to an unmatchable
+parameter can generate different eta family Names. The exact inert
+lookup cannot find a Given for one application when the Wanted has
+the other lambda as its argument.
+
+After an exact lookup miss, a nominal Wanted under DependentTypes can
+look for a nominal Given with the same outer family. For every argument
+that differs, construct checked nominal evidence for two generated
+type lambda roots. Use congruence to compose that evidence with the
+Given. Its RHS does not participate in the comparison. Opaque families,
+retained-sum decision helpers and non-lambda arguments keep ordinary
+nominal identity. See Note [Scoped retained sum codomains] in
+GHC.Core.TyCo.Compare.
+
+Use the same evidence scope and cycle check as the exact lookup. The
+family evidence path tracks the actual Wanted application. The
+additional lookup does not by itself make a reduction worth caching.
+-}
+
+-- | Find an inert family equality and, if necessary, evidence from
+-- the requested application to the Given's left-hand side.
+lookupInertFamilyReduction :: CtFlavourRole -> TyCon -> [TcType]
+                           -> TcS (Maybe (EqCt, Maybe CoercionN))
+lookupInertFamilyReduction fr fam_tc args = do
+  exact <- lookupFamAppInert (`eqCanRewriteFR` fr) fam_tc args
+  case exact of
+    Just eq -> pure (Just (eq, Nothing))
+    Nothing
+      | fr == (Wanted, NomEq) -> do
+          dflags <- getDynFlags
+          if xopt LangExt.DependentTypes dflags && any isLambdaRoot args
+            then do
+              inerts <- getInertCans
+              pure (listToMaybe (mapMaybe match (concat (findFunEqsByTyCon (inert_funeqs inerts) fam_tc))))
+            else pure Nothing
+      | otherwise -> pure Nothing
+  where
+    app = mkTyConApp fam_tc args
+
+    match eq@EqCt{ eq_lhs = TyFamLHS tc given_args, eq_rhs = rhs }
+      | eqCtFlavourRole eq == (Given, NomEq)
+      , fam_tc == tc
+      , equalLength args given_args
+      , not (app `eqType` rhs)
+      , typeKind app `eqType` typeKind (mkTyConApp tc given_args)
+      = do
+          cos <- zipWithM matchArg args given_args
+          pure (eq, Just (mkTyConAppCo Nominal fam_tc cos))
+    match _ = Nothing
+
+    matchArg arg given_arg
+      | arg `eqType` given_arg = Just (mkNomReflCo arg)
+      | isLambdaRoot arg && isLambdaRoot given_arg
+      = proveScopedLambdaClosure arg given_arg
+      | otherwise = Nothing
+
+    isLambdaRoot ty
+      | Just (tc, args') <- splitTyConApp_maybe ty
+      , Just (owner, False) <- closedFamilyScope_maybe tc
+      = owner == tyConName tc && isUnsaturatedUserFamily tc args'
+      | otherwise = False
 
 -- | Follow inert or cached family evidence while rewriting its right-hand side.
 -- See Note [Mixed-flavour family rewrite cycles].
