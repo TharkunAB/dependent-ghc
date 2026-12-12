@@ -25,6 +25,10 @@ nonemptyChoice b = case choose b (True : []) of
   Absent -> False
   Present p -> p
 
+coverageResult :: forall {b :: Bool}. Choice b '[] -> Bool
+coverageResult Absent = False
+coverageResult (Present value) = value
+
 main :: IO ()
 main = do
   print (emptyChoice (error "unused first column"), nonemptyChoice False, nonemptyChoice True)
@@ -41,3 +45,9 @@ main = do
   case reached of
     Left _ -> putStrLn "reachable match failure"
     Right _ -> fail "an inhabited empty case returned"
+  print (coverageResult (cover False), coverageResult (cover True))
+  print (const True (forceCoverage (error "discarded indexed scrutinee")))
+  forced <- try (evaluate (forceCoverage (error "demanded indexed scrutinee"))) :: IO (Either ErrorCall Bool)
+  case forced of
+    Left exc | "demanded indexed scrutinee" `isInfixOf` displayException exc -> putStrLn "demanded indexed scrutinee"
+    _ -> fail "the indexed case did not demand its scrutinee"

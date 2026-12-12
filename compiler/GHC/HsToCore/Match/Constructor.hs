@@ -118,12 +118,12 @@ have-we-used-all-the-constructors? question; the local function
 @match_cons_used@ does all the real work.
 -}
 
-matchConFamily :: NonEmpty MatchId
+matchConFamily :: Bool -> NonEmpty MatchId
                -> Type
                -> NonEmpty (NonEmpty EquationInfoNE)
                -> DsM (MatchResult CoreExpr)
 -- Each group of eqns is for a single constructor
-matchConFamily (var :| vars) ty groups@(group1 :| other_groups)
+matchConFamily check_apartness (var :| vars) ty groups@(group1 :| other_groups)
 
   -- Desugar a newtype constructor match using a cast.
   | RealDataCon dc <- con1
@@ -142,7 +142,7 @@ matchConFamily (var :| vars) ty groups@(group1 :| other_groups)
 
   | otherwise
   = do alts <- mapM (fmap toRealAlt . matchOneConLike var vars ty . share_native_rows) groups
-       return (mkDataConCase var ty alts)
+       return (mkDataConCase check_apartness var ty alts)
   where
     ConPat { pat_con = L _ con1 } = firstPat (NE.head group1)
 
@@ -219,7 +219,7 @@ matchConFamily (var :| vars) ty groups@(group1 :| other_groups)
     match_retained_row :: EquationInfoNE -> DsM (MatchResult CoreExpr)
     match_retained_row eqn
       = do { alt <- matchOneConLike var vars ty (eqn :| [])
-           ; return (mkDataConCase var ty (toRealAlt alt :| [])) }
+           ; return (mkDataConCase False var ty (toRealAlt alt :| [])) }
 
     -- | Detect a retained telescope in any constructor group.
     has_retained_fields :: EquationInfoNE -> Bool

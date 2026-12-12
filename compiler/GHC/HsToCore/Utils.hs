@@ -410,8 +410,8 @@ mkPatSynCase var ty alt fail = do
     ensure_unstrict cont | needs_void_lam = Lam voidArgId cont
                          | otherwise      = cont
 
-mkDataConCase :: MatchId -> Type -> NonEmpty (CaseAlt DataCon) -> MatchResult CoreExpr
-mkDataConCase var ty alts@(alt1 :| _)
+mkDataConCase :: Bool -> MatchId -> Type -> NonEmpty (CaseAlt DataCon) -> MatchResult CoreExpr
+mkDataConCase check_apartness var ty alts@(alt1 :| _)
     = liftA2 mk_case mk_default mk_alts
     -- The liftA2 combines the failability of all the alternatives and the default
   where
@@ -463,7 +463,33 @@ mkDataConCase var ty alts@(alt1 :| _)
     mentioned_constructors = mkUniqSet $ map alt_pat sorted_alts
     un_mentioned_constructors
         = mkUniqSet data_cons `minusUniqSet` mentioned_constructors
-    exhaustive_case = isEmptyUniqSet un_mentioned_constructors
+    exhaustive_case = isEmptyUniqSet un_mentioned_constructors || nominally_complete
+
+    nominally_complete
+      | check_apartness
+      , Just (scrut_tc, args) <- splitTyConApp_maybe var_ty
+      , scrut_tc == tycon, tyConArity tycon == length args
+      , isVanillaAlgTyCon tycon, isBoxedDataTyCon tycon
+      , not (isCoinductiveTyCon tycon)
+      , all (null . dataConRepArgBinders) data_cons
+      = all (dataConCannotMatch args) (nonDetEltsUniqSet un_mentioned_constructors)
+      | otherwise = False
+
+{- Note [Nominal coverage for logical cases]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+The logical declaration checker checks the original Core before the
+simplifier removes inaccessible alternatives. An omitted constructor of a
+GADT can introduce a failure alternative even when its index cannot match.
+Use the same nominal apartness test as the indexed result checker for the
+omitted constructors of the scrutinee's datatype. Use only its actual type.
+An abstract representation or a retained constructor telescope does not
+provide the flat constructor information used here.
+
+Enable this test for a single group in the last column under Logical. A
+separate group can contain a written fallback. The separate retained row
+path keeps its existing failure handling. Keep the scrutinee case and the
+fallibility of each mentioned alternative, including its guards.
+-}
 
 {-
 ************************************************************************

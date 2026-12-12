@@ -1,7 +1,9 @@
 {-# LANGUAGE DataKinds, DependentTypes, EmptyCase, GADTs, ListTuplePuns, Logical #-}
 
 module LogicalIndexedDecisionProvider
-  (Dec (..), Member (..), Choice (..), choose, find, forceEmpty, forceInhabited) where
+  ( Dec (..), Member (..), Choice (..), choose, find, forceEmpty, forceInhabited
+  , At (AtFalseA), coverageInput, cover, forceCoverage
+  ) where
 
 import Data.Type.Equality ((:~:) (Refl))
 import LogicalIndexedDecisionData (Dec (..))
@@ -45,3 +47,24 @@ forceEmpty x = case x of {}
 {-# PROGRAMMATIC forceInhabited #-}
 forceInhabited :: Bool %P -> Bool
 forceInhabited x = case x of {}
+
+data At (tag :: Bool) (b :: Bool) where
+  AtFalseA :: At False b
+  AtFalseB :: At False b
+  AtTrue :: At True b
+
+coverageInput :: foreach (b :: Bool) -> At False b
+coverageInput b = case b of
+  False -> AtFalseA
+  True -> AtFalseB
+
+cover :: foreach (b :: Bool) -> Choice b '[]
+cover b = case coverageInput b of
+  AtFalseA -> Present False
+  AtFalseB -> Present True
+
+{-# PROGRAMMATIC forceCoverage #-}
+forceCoverage :: At False False %P -> Bool
+forceCoverage x = case x of
+  AtFalseA -> False
+  AtFalseB -> True

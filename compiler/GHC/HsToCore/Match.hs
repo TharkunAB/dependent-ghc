@@ -264,7 +264,7 @@ match (v:vs) ty eqns    -- Eqns can be empty, but each equation is nonempty
         ; whenDOptM Opt_D_dump_view_pattern_commoning (debugViewPats grouped)
 
         -- Match each group separately
-        ; match_results <- match_groups grouped
+        ; match_results <- match_groups (xopt LangExt.Logical dflags && null vs) grouped
         ; unless (isManyTy (matchIdMult v)) $
             check_linear_fallthrough (zip grouped (NE.toList match_results))
         ; return $ foldr (.) id aux_binds <$>
@@ -288,15 +288,19 @@ match (v:vs) ty eqns    -- Eqns can be empty, but each equation is nonempty
     dropGroup :: Functor f => f (PatGroup,EquationInfo) -> f EquationInfo
     dropGroup = fmap snd
 
-    match_groups :: [NonEmpty (PatGroup,EquationInfoNE)] -> DsM (NonEmpty (MatchResult CoreExpr))
-    match_groups []     = matchEmpty v ty
-    match_groups (g:gs) = mapM match_group $ g :| gs
+    match_groups :: Bool -> [NonEmpty (PatGroup,EquationInfoNE)]
+                 -> DsM (NonEmpty (MatchResult CoreExpr))
+    match_groups _ [] = matchEmpty v ty
+    -- See Note [Nominal coverage for logical cases] in GHC.HsToCore.Utils.
+    match_groups check_apartness [g] = (:| []) <$> match_group check_apartness g
+    match_groups _ (g:gs) = mapM (match_group False) (g :| gs)
 
-    match_group :: NonEmpty (PatGroup,EquationInfoNE) -> DsM (MatchResult CoreExpr)
+    match_group :: Bool -> NonEmpty (PatGroup,EquationInfoNE) -> DsM (MatchResult CoreExpr)
     -- See Note [Grouping equations]
-    match_group eqns@((group,_) :| _)
+    match_group check_apartness eqns@((group,_) :| _)
         = case group of
-            PgCon {}  -> matchConFamily  vars ty (ne $ subGroupUniq [(c,e) | (PgCon c, e) <- eqns'])
+            PgCon {}  -> matchConFamily check_apartness vars ty
+                           (ne $ subGroupUniq [(c,e) | (PgCon c, e) <- eqns'])
             PgSyn {}  -> matchPatSyn     vars ty (dropGroup eqns)
             PgLit {}  -> matchLiterals   vars ty (ne $ subGroupOrd [(l,e) | (PgLit l, e) <- eqns'])
             PgAny     -> matchVariables  vars ty (dropGroup eqns)
