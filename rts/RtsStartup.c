@@ -45,6 +45,12 @@
 #include "TopHandler.h"
 #include "CheckVectorSupport.h"
 
+#if defined(USE_RUST_RTS) && !defined(TSAN_ENABLED) && \
+    defined(linux_HOST_OS) && defined(x86_64_HOST_ARCH)
+#define GHC_RUST_STG_EXIT 1
+RTS_PRIVATE void ghc_rust_stg_exit(int code) STG_NORETURN;
+#endif
+
 #if defined(PROFILING)
 # include "ProfHeap.h"
 # include "RetainerProfile.h"
@@ -72,6 +78,10 @@
 #if !defined(mingw32_HOST_OS)
 #include <errno.h>
 #include <fcntl.h>
+#endif
+
+#if !defined(mingw32_HOST_OS) && defined(HAVE_SIGNAL_H)
+#include <signal.h>
 #endif
 
 // Count of how many outstanding hs_init()s there have been.
@@ -707,8 +717,9 @@ hs_exit_(bool wait_foreign)
 #if defined(mingw32_HOST_OS)
    if (is_io_mng_native_p())
       hs_restoreConsoleCP();
+#endif
 
-   /* Disable console signal handlers, we're going down!.  */
+#if defined(RTS_USER_SIGNALS)
    finiUserSignals ();
 #endif
 
@@ -841,5 +852,9 @@ stg_exit(int n)
 {
   if (exitFn)
     (*exitFn)(n);
+#if defined(GHC_RUST_STG_EXIT)
+  ghc_rust_stg_exit(n);
+#else
   exit(n);
+#endif
 }

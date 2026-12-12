@@ -615,6 +615,30 @@ cmp_segment_ptr (const void *x, const void *y)
     else return 0;
 }
 
+#if defined(USE_RUST_RTS) && defined(linux_HOST_OS) && \
+    defined(x86_64_HOST_ARCH) && !defined(TSAN_ENABLED)
+#define GHC_RUST_PRUNE_SORTED_SEGMENTS 1
+RTS_PRIVATE struct NonmovingSegment *ghc_rust_prune_sorted_segments(
+    struct NonmovingSegment *const *sorted, size_t length, W_ mblock_mask,
+    size_t segments_per_mblock, size_t link_offset, size_t *retained);
+RTS_PRIVATE void ghc_c_free_nonmoving_segment_group(
+    struct NonmovingSegment *const *segments, size_t count);
+GHC_STATIC_ASSERT(sizeof(W_) == sizeof(size_t),
+                  "Rust nonmoving segment address width");
+
+/* Keep the storage manager lock across every group free. */
+RTS_PRIVATE void ghc_c_free_nonmoving_segment_group(
+    struct NonmovingSegment *const *segments, size_t count)
+{
+    ACQUIRE_SM_LOCK;
+    for (size_t j = 0; j < count; j++) {
+        bdescr *bd = Bdescr((StgPtr)segments[j]);
+        freeGroup(bd);
+    }
+    RELEASE_SM_LOCK;
+}
+#endif
+
 // Prune the free list of segments that can be freed.
 // Segments can be freed if all segments from a mblock are on the free list.
 void nonmovingPruneFreeSegmentList(void)
@@ -653,6 +677,13 @@ void nonmovingPruneFreeSegmentList(void)
 
   qsort(sorted, length, sizeof(struct NonmovingSegment*), cmp_segment_ptr);
 
+#if defined(GHC_RUST_PRUNE_SORTED_SEGMENTS)
+  size_t new_length;
+  free = ghc_rust_prune_sorted_segments(
+      sorted, length, MBLOCK_MASK,
+      BLOCKS_PER_MBLOCK / NONMOVING_SEGMENT_BLOCKS,
+      offsetof(struct NonmovingSegment, link), &new_length);
+#else
   // Walk the sorted list and either:
   // - free segments if the entire megablock is free
   // - put it back on the free list
@@ -684,6 +715,7 @@ void nonmovingPruneFreeSegmentList(void)
       RELEASE_SM_LOCK;
     }
   }
+#endif
   stgFree(sorted);
   // If we have any segments left over, then put them back on the free list.
   if(free) {
@@ -1321,12 +1353,18 @@ concurrent_marking:
 
     traceConcSweepBegin();
 
+    /* Note [Sweep stable names before releasing objects]
+     * ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+     * The stable-name sweep reads block descriptors and mark flags of heap
+     * pointees. Sweep stable names before freeing dead large and compact objects.
+     */
+    nonmovingSweepStableNameTable();
+
     // Because we can't mark large object blocks (no room for mark bit) we
     // collect them in a map in mark_queue and we pass it here to sweep large
     // objects
     nonmovingSweepLargeObjects();
     nonmovingSweepCompactObjects();
-    nonmovingSweepStableNameTable();
 
     nonmovingSweep();
     nonmovingPruneFreeSegmentList();

@@ -32,6 +32,32 @@ print_selector_chain(StgClosure *p)
 }
 #endif
 
+#if defined(USE_RUST_RTS) && !defined(TSAN_ENABLED) && !defined(PROFILING) && \
+    defined(linux_HOST_OS) && defined(x86_64_HOST_ARCH)
+#define GHC_RUST_SELECTOR_CHAIN 1
+RTS_PRIVATE void ghc_rust_update_selector_chain(
+    StgClosure *chain, StgClosure **origin, StgSelector *p0, StgClosure *val,
+    StgClosure *(*publish)(StgClosure *, StgClosure *),
+    void (*update_origin)(StgClosure **, StgSelector *, StgClosure *));
+
+static StgClosure *
+publish_selector(StgClosure *chain, StgClosure *val)
+{
+    // Save the link before the indirectee replaces it.
+    StgClosure *next = chain->payload[0];
+    ASSERT(isNonmovingClosure(chain));
+    ((StgInd*)chain)->indirectee = val;
+    unlockClosure(chain, &stg_IND_info);
+    return next;
+}
+
+static void
+update_selector_origin(StgClosure **origin, StgSelector *p0, StgClosure *val)
+{
+    cas((StgVolatilePtr)origin, (StgWord)p0, (StgWord)val);
+}
+#endif
+
 static void
 update_selector_chain(
         StgClosure *chain,
@@ -56,6 +82,10 @@ update_selector_chain(
     }
 #endif
 
+#if defined(GHC_RUST_SELECTOR_CHAIN)
+    ghc_rust_update_selector_chain(chain, origin, p0, val,
+                                   publish_selector, update_selector_origin);
+#else
     while (chain) {
         // debugBelch("chain: %p\n", (void*)chain);
 
@@ -73,6 +103,7 @@ update_selector_chain(
     if (origin != NULL && (StgClosure*)p0 != val) {
         cas((StgVolatilePtr)origin, (StgWord)p0, (StgWord)val);
     }
+#endif
 }
 
 // Returns value of the selector thunk. The value is a non-moving closure. If

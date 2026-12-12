@@ -844,9 +844,49 @@ resetNurseries (void)
 #endif
 }
 
+/* Note [Rust storage totals]
+ * ~~~~~~~~~~~~~~~~~~~~~~~~~~
+ * C supplies each record stride, word-field offset, scale, and initial value.
+ * Rust sums with native word wraparound, as the C loops do.
+ */
+#if defined(USE_RUST_RTS) && defined(linux_HOST_OS) && \
+    defined(x86_64_HOST_ARCH) && !defined(PROFILING) && !defined(TSAN_ENABLED)
+#define GHC_RUST_STORAGE_TOTALS 1
+GHC_STATIC_ASSERT(sizeof(W_) == sizeof(size_t) &&
+                  sizeof(((nursery *)0)->n_blocks) == sizeof(W_) &&
+                  sizeof(((generation *)0)->n_large_words) == sizeof(W_) &&
+                  sizeof(((generation *)0)->n_compact_blocks) == sizeof(W_),
+                  "Rust storage total word fields");
+RTS_PRIVATE W_ ghc_rust_sum_storage_words(const void *records,
+                                           uint32_t count, size_t stride,
+                                           size_t field_offset, W_ scale,
+                                           W_ initial);
+RTS_PRIVATE W_ ghc_rust_gen_uncopied_words(W_ large_words,
+                                           W_ compact_blocks, W_ block_words,
+                                           bool nonmoving_oldest,
+                                           W_ live_estimate, W_ generation_words,
+                                           W_ nonmoving_large, W_ nonmoving_compact);
+RTS_PRIVATE W_ ghc_rust_gen_uncopied_blocks(W_ large_blocks,
+                                            W_ compact_blocks,
+                                            bool nonmoving_oldest,
+                                            W_ nonmoving_large,
+                                            W_ nonmoving_marked_large,
+                                            W_ nonmoving_compact,
+                                            W_ nonmoving_marked_compact);
+RTS_PRIVATE W_ ghc_rust_gc_thread_live_blocks(const bdescr *head,
+                                               size_t link_offset,
+                                               size_t blocks_offset,
+                                               W_ partial_blocks,
+                                               W_ scavenged_blocks);
+#endif
 W_
 countNurseryBlocks (void)
 {
+#if defined(GHC_RUST_STORAGE_TOTALS)
+    return ghc_rust_sum_storage_words(nurseries, n_nurseries,
+                                       sizeof(nursery), offsetof(nursery, n_blocks),
+                                       1, 0);
+#else
     uint32_t i;
     W_ blocks = 0;
 
@@ -854,6 +894,7 @@ countNurseryBlocks (void)
         blocks += nurseries[i].n_blocks;
     }
     return blocks;
+#endif
 }
 
 //
@@ -1410,6 +1451,40 @@ allocatePinned (Capability *cap, W_ n /*words*/, W_ alignment /*bytes*/, W_ alig
  * the snapshot invariant).
  */
 
+#if defined(USE_RUST_RTS) && defined(linux_HOST_OS) && \
+    defined(x86_64_HOST_ARCH) && !defined(PROFILING) && !defined(TSAN_ENABLED)
+#define GHC_RUST_MUT_VAR_BARRIERS 1
+#if defined(THREADED_RTS)
+#define GHC_RUST_NONMOVING_POSSIBLE 1
+#else
+#define GHC_RUST_NONMOVING_POSSIBLE 0
+#endif
+RTS_PRIVATE void ghc_rust_dirty_mut_var(StgRegTable *reg, Capability *cap,
+                                         StgMutVar *mvar, StgClosure *old,
+                                         size_t info_offset,
+                                         const StgInfoTable *dirty_info,
+                                         int nonmoving_possible);
+RTS_PRIVATE void ghc_rust_dirty_tvar(Capability *cap, StgTVar *tvar,
+                                     StgClosure *old, size_t info_offset,
+                                     const StgInfoTable *clean_info,
+                                     const StgInfoTable *dirty_info,
+                                     int nonmoving_possible);
+RTS_PRIVATE void ghc_rust_mvar_barrier(Capability *cap, StgMVar *mvar,
+                                       StgClosure *old, size_t head_offset,
+                                       size_t tail_offset, int nonmoving_possible,
+                                       int record_mutation);
+
+/* Note [Rust mutable-variable barriers]
+ * ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+ * MutVar callers check the clean tag before this entry. Rust writes its
+ * dirty tag without another check. Rust checks the TVar clean tag here.
+ * Both paths record the mutation after the tag write. MVar callers hold
+ * the lock and check the clean tag. Rust records the old value, head, and
+ * tail before it records the MVar as mutated. C supplies the tag addresses
+ * and field offsets for each RTS way.
+ */
+#endif
+
 /*
    This is the write barrier for MUT_VARs, a.k.a. IORefs.  A
    MUT_VAR_CLEAN object is not on the mutable list; a MUT_VAR_DIRTY
@@ -1427,6 +1502,12 @@ dirty_MUT_VAR(StgRegTable *reg, StgMutVar *mvar, StgClosure *old)
 #endif
 
     Capability *cap = regTableToCapability(reg);
+#if defined(GHC_RUST_MUT_VAR_BARRIERS)
+    ghc_rust_dirty_mut_var(reg, cap, mvar, old,
+                           offsetof(StgMutVar, header.info),
+                           &stg_MUT_VAR_DIRTY_info,
+                           GHC_RUST_NONMOVING_POSSIBLE);
+#else
     // No barrier required here as no other heap object fields are read. See
     // Note [Heap memory barriers] in SMP.h.
     SET_INFO_RELAXED((StgClosure*) mvar, &stg_MUT_VAR_DIRTY_info);
@@ -1435,6 +1516,7 @@ dirty_MUT_VAR(StgRegTable *reg, StgMutVar *mvar, StgClosure *old)
         // See Note [Dirty flags in the non-moving collector] in NonMoving.c
         updateRemembSetPushClosure_(reg, old);
     }
+#endif
 }
 
 /*
@@ -1448,6 +1530,11 @@ void
 dirty_TVAR(Capability *cap, StgTVar *p,
            StgClosure *old)
 {
+#if defined(GHC_RUST_MUT_VAR_BARRIERS)
+    ghc_rust_dirty_tvar(cap, p, old, offsetof(StgTVar, header.info),
+                         &stg_TVAR_CLEAN_info, &stg_TVAR_DIRTY_info,
+                         GHC_RUST_NONMOVING_POSSIBLE);
+#else
     // No barrier required here as no other heap object fields are read. See
     // Note [Heap memory barriers] in SMP.h.
     if (RELAXED_LOAD(&p->header.info) == &stg_TVAR_CLEAN_info) {
@@ -1458,7 +1545,51 @@ dirty_TVAR(Capability *cap, StgTVar *p,
             updateRemembSetPushClosure(cap, old);
         }
     }
+#endif
 }
+
+#if defined(USE_RUST_RTS) && defined(linux_HOST_OS) && \
+    defined(x86_64_HOST_ARCH) && !defined(PROFILING) && !defined(TSAN_ENABLED)
+#define GHC_RUST_TSO_STORAGE 1
+#endif
+
+#if defined(GHC_RUST_TSO_STORAGE)
+RTS_PRIVATE void ghc_rust_set_tso_link(Capability *cap, StgTSO *tso,
+                                       StgTSO *target, size_t dirty_offset,
+                                       size_t link_offset,
+                                       void (*barrier)(Capability *, StgTSO *));
+RTS_PRIVATE void ghc_rust_dirty_tso(Capability *cap, StgTSO *tso,
+                                    size_t dirty_offset, int nonmoving_possible);
+RTS_PRIVATE void ghc_rust_dirty_stack(Capability *cap, StgStack *stack,
+                                      size_t dirty_offset, int nonmoving_possible);
+
+/* Note [Rust TSO link write barrier]
+ * ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+ * Rust checks and sets the dirty word with relaxed atomic operations.
+ * It calls C to record the mutated TSO and the old link before it writes
+ * the new link. C supplies field offsets for each RTS way.
+ */
+GHC_STATIC_ASSERT(sizeof(((StgTSO *)0)->dirty) == sizeof(uint32_t),
+                  "Rust TSO dirty size");
+GHC_STATIC_ASSERT(sizeof(((StgStack *)0)->dirty) == sizeof(uint8_t),
+                  "Rust stack dirty size");
+
+static void recordTSOLinkWrite(Capability *cap, StgTSO *tso)
+{
+    recordClosureMutated(cap, (StgClosure *) tso);
+    IF_NONMOVING_WRITE_BARRIER_ENABLED {
+        updateRemembSetPushClosure(cap, (StgClosure *) tso->_link);
+    }
+}
+
+static void recordTSOPrevWrite(Capability *cap, StgTSO *tso)
+{
+    recordClosureMutated(cap, (StgClosure *) tso);
+    IF_NONMOVING_WRITE_BARRIER_ENABLED {
+        updateRemembSetPushClosure(cap, (StgClosure *) tso->block_info.prev);
+    }
+}
+#endif
 
 // Setting a TSO's link field with a write barrier.
 // It is *not* necessary to call this function when
@@ -1468,6 +1599,10 @@ dirty_TVAR(Capability *cap, StgTVar *p,
 void
 setTSOLink (Capability *cap, StgTSO *tso, StgTSO *target)
 {
+#if defined(GHC_RUST_TSO_STORAGE)
+    ghc_rust_set_tso_link(cap, tso, target, offsetof(StgTSO, dirty),
+                          offsetof(StgTSO, _link), recordTSOLinkWrite);
+#else
     if (RELAXED_LOAD(&tso->dirty) == 0) {
         RELAXED_STORE(&tso->dirty, 1);
         recordClosureMutated(cap,(StgClosure*)tso);
@@ -1476,11 +1611,16 @@ setTSOLink (Capability *cap, StgTSO *tso, StgTSO *target)
         }
     }
     tso->_link = target;
+#endif
 }
 
 void
 setTSOPrev (Capability *cap, StgTSO *tso, StgTSO *target)
 {
+#if defined(GHC_RUST_TSO_STORAGE)
+    ghc_rust_set_tso_link(cap, tso, target, offsetof(StgTSO, dirty),
+                          offsetof(StgTSO, block_info.prev), recordTSOPrevWrite);
+#else
     if (RELAXED_LOAD(&tso->dirty) == 0) {
         RELAXED_STORE(&tso->dirty, 1);
         recordClosureMutated(cap,(StgClosure*)tso);
@@ -1489,11 +1629,23 @@ setTSOPrev (Capability *cap, StgTSO *tso, StgTSO *target)
         }
     }
     tso->block_info.prev = target;
+#endif
 }
 
+/* Note [Rust TSO and stack dirtying]
+ * ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+ * TSO dirtying records a clean TSO before it checks the nonmoving barrier.
+ * Stack dirtying checks the barrier before it changes the dirty flag.
+ * The collector can mark a stack at the same time. Rust keeps this order
+ * and calls the existing C collector entries.
+ */
 void
 dirty_TSO (Capability *cap, StgTSO *tso)
 {
+#if defined(GHC_RUST_TSO_STORAGE)
+    ghc_rust_dirty_tso(cap, tso, offsetof(StgTSO, dirty),
+                       GHC_RUST_NONMOVING_POSSIBLE);
+#else
     if (RELAXED_LOAD(&tso->dirty) == 0) {
         RELAXED_STORE(&tso->dirty, 1);
         recordClosureMutated(cap,(StgClosure*)tso);
@@ -1502,11 +1654,16 @@ dirty_TSO (Capability *cap, StgTSO *tso)
     IF_NONMOVING_WRITE_BARRIER_ENABLED {
         updateRemembSetPushTSO(cap, tso);
     }
+#endif
 }
 
 void
 dirty_STACK (Capability *cap, StgStack *stack)
 {
+#if defined(GHC_RUST_TSO_STORAGE)
+    ghc_rust_dirty_stack(cap, stack, offsetof(StgStack, dirty),
+                         GHC_RUST_NONMOVING_POSSIBLE);
+#else
     // First push to upd_rem_set before we set stack->dirty since we
     // the nonmoving collector may already be marking the stack.
     IF_NONMOVING_WRITE_BARRIER_ENABLED {
@@ -1517,7 +1674,7 @@ dirty_STACK (Capability *cap, StgStack *stack)
         RELAXED_STORE(&stack->dirty, 1);
         recordClosureMutated(cap,(StgClosure*)stack);
     }
-
+#endif
 }
 
 /*
@@ -1535,6 +1692,11 @@ void
 update_MVAR(StgRegTable *reg, StgClosure *p, StgClosure *old_val)
 {
     Capability *cap = regTableToCapability(reg);
+#if defined(GHC_RUST_MUT_VAR_BARRIERS)
+    ghc_rust_mvar_barrier(cap, (StgMVar *) p, old_val,
+                          offsetof(StgMVar, head), offsetof(StgMVar, tail),
+                          GHC_RUST_NONMOVING_POSSIBLE, 0);
+#else
     IF_NONMOVING_WRITE_BARRIER_ENABLED {
         // See Note [Dirty flags in the non-moving collector] in NonMoving.c
         StgMVar *mvar = (StgMVar *) p;
@@ -1542,6 +1704,7 @@ update_MVAR(StgRegTable *reg, StgClosure *p, StgClosure *old_val)
         updateRemembSetPushClosure(cap, (StgClosure *) mvar->head);
         updateRemembSetPushClosure(cap, (StgClosure *) mvar->tail);
     }
+#endif
 }
 
 /*
@@ -1556,8 +1719,14 @@ void
 dirty_MVAR(StgRegTable *reg, StgClosure *p, StgClosure *old_val)
 {
     Capability *cap = regTableToCapability(reg);
+#if defined(GHC_RUST_MUT_VAR_BARRIERS)
+    ghc_rust_mvar_barrier(cap, (StgMVar *) p, old_val,
+                          offsetof(StgMVar, head), offsetof(StgMVar, tail),
+                          GHC_RUST_NONMOVING_POSSIBLE, 1);
+#else
     update_MVAR(reg, p, old_val);
     recordClosureMutated(cap, p);
+#endif
 }
 
 /* -----------------------------------------------------------------------------
@@ -1619,8 +1788,37 @@ updateNurseriesStats (void)
     }
 }
 
+/* Note [Rust occupied-block accounting]
+ * ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+ * Rust uses C's field offsets and follows links only during the call.
+ * Callers retain their existing synchronization. Assertion builds keep
+ * C's per-descriptor bound check. C converts the signed word difference
+ * to an unsigned sum; Rust keeps this conversion.
+ */
+#if defined(USE_RUST_RTS) && defined(linux_HOST_OS) && \
+    defined(x86_64_HOST_ARCH) && !defined(ASSERTS_ENABLED) && \
+    !defined(PROFILING) && !defined(TSAN_ENABLED)
+#define GHC_RUST_COUNT_OCCUPIED 1
+GHC_STATIC_ASSERT(sizeof(W_) == sizeof(size_t),
+                  "Rust occupied word size");
+RTS_PRIVATE W_ ghc_rust_count_occupied(const bdescr *head,
+                                        size_t start_offset,
+                                        size_t free_offset,
+                                        size_t link_offset);
+RTS_PRIVATE W_ ghc_rust_gc_thread_live_words(const bdescr *head,
+                                              size_t start_offset,
+                                              size_t free_offset,
+                                              size_t link_offset,
+                                              W_ partial_words,
+                                              W_ scavenged_words);
+#endif
 W_ countOccupied (bdescr *bd)
 {
+#if defined(GHC_RUST_COUNT_OCCUPIED)
+    return ghc_rust_count_occupied(bd, offsetof(bdescr, start),
+                                   offsetof(bdescr, free),
+                                   offsetof(bdescr, link));
+#else
     W_ words;
 
     words = 0;
@@ -1629,6 +1827,7 @@ W_ countOccupied (bdescr *bd)
         words += bd->free - bd->start;
     }
     return words;
+#endif
 }
 
 // Returns the total number of live words
@@ -1652,6 +1851,13 @@ W_ genLiveCopiedWords (generation *gen)
 // This includes data living in non-moving collector segments, compact blocks and large/pinned blocks.
 W_ genLiveUncopiedWords(generation *gen)
 {
+#if defined(GHC_RUST_STORAGE_TOTALS)
+  return ghc_rust_gen_uncopied_words(
+      gen->n_large_words, gen->n_compact_blocks, BLOCK_SIZE_W,
+      gen == oldest_gen && RtsFlags.GcFlags.useNonmoving,
+      gen->live_estimate, gen->n_words,
+      nonmoving_large_words, nonmoving_compact_words);
+#else
   W_ nonmoving_blocks = 0;
   // The nonmoving heap contains some blocks that live outside the regular generation structure.
   if (gen == oldest_gen && RtsFlags.GcFlags.useNonmoving){
@@ -1661,6 +1867,7 @@ W_ genLiveUncopiedWords(generation *gen)
       + nonmoving_compact_words;
   }
   return gen->n_large_words + gen->n_compact_blocks * BLOCK_SIZE_W + nonmoving_blocks;
+#endif
 }
 
 // The number of live blocks which will be copied by the copying collector.
@@ -1673,12 +1880,20 @@ W_ genLiveCopiedBlocks (generation *gen)
 // This includes non-moving collector segments, compact blocks and large/pinned blocks.
 W_ genLiveUncopiedBlocks (generation *gen)
 {
+#if defined(GHC_RUST_STORAGE_TOTALS)
+  return ghc_rust_gen_uncopied_blocks(
+      gen->n_large_blocks, gen->n_compact_blocks,
+      gen == oldest_gen && RtsFlags.GcFlags.useNonmoving,
+      n_nonmoving_large_blocks, n_nonmoving_marked_large_blocks,
+      n_nonmoving_compact_blocks, n_nonmoving_marked_compact_blocks);
+#else
   W_ nonmoving_blocks = 0;
   // The nonmoving heap contains some blocks that live outside the regular generation structure.
   if (gen == oldest_gen && RtsFlags.GcFlags.useNonmoving){
     nonmoving_blocks = n_nonmoving_large_blocks + n_nonmoving_marked_large_blocks + n_nonmoving_compact_blocks + n_nonmoving_marked_compact_blocks;
   }
   return gen->n_large_blocks + gen->n_compact_blocks + nonmoving_blocks;
+#endif
 }
 
 W_ genLiveBlocks (generation *gen)
@@ -1688,6 +1903,13 @@ W_ genLiveBlocks (generation *gen)
 
 W_ gcThreadLiveWords (uint32_t i, uint32_t g)
 {
+#if defined(GHC_RUST_COUNT_OCCUPIED)
+    return ghc_rust_gc_thread_live_words(
+        gc_threads[i]->gens[g].todo_bd,
+        offsetof(bdescr, start), offsetof(bdescr, free),
+        offsetof(bdescr, link), gc_threads[i]->gens[g].n_part_words,
+        gc_threads[i]->gens[g].n_scavd_words);
+#else
     W_ a, b, c;
 
     a = countOccupied(gc_threads[i]->gens[g].todo_bd);
@@ -1696,10 +1918,18 @@ W_ gcThreadLiveWords (uint32_t i, uint32_t g)
 
 //    debugBelch("cap %d, g%d, %ld %ld %ld\n", i, g, a, b, c);
     return a + b + c;
+#endif
 }
 
 W_ gcThreadLiveBlocks (uint32_t i, uint32_t g)
 {
+#if defined(GHC_RUST_STORAGE_TOTALS)
+    return ghc_rust_gc_thread_live_blocks(
+        gc_threads[i]->gens[g].todo_bd,
+        offsetof(bdescr, link), offsetof(bdescr, blocks),
+        gc_threads[i]->gens[g].n_part_blocks,
+        gc_threads[i]->gens[g].n_scavd_blocks);
+#else
     W_ blocks;
 
     blocks  = countBlocks(gc_threads[i]->gens[g].todo_bd);
@@ -1707,6 +1937,7 @@ W_ gcThreadLiveBlocks (uint32_t i, uint32_t g)
     blocks += gc_threads[i]->gens[g].n_scavd_blocks;
 
     return blocks;
+#endif
 }
 
 /* Determine which generation will be collected next, and approximate
@@ -1719,6 +1950,18 @@ W_ gcThreadLiveBlocks (uint32_t i, uint32_t g)
  * that will be collected next time will therefore need twice as many
  * blocks since all the data will be copied.
  */
+#if defined(USE_RUST_RTS) && defined(linux_HOST_OS) && \
+    defined(x86_64_HOST_ARCH) && !defined(TSAN_ENABLED)
+#define GHC_RUST_CALC_NEEDED 1
+RTS_PRIVATE W_ ghc_rust_needed_for_generation(
+    uint32_t generation_no, W_ blocks, W_ generation_blocks,
+    W_ max_blocks, bool mark, bool compact, bool nonmoving_oldest,
+    uint32_t *collect);
+GHC_STATIC_ASSERT(sizeof(W_) == sizeof(size_t) &&
+                  BITS_IN(W_) == sizeof(size_t) * 8,
+                  "Rust allocation forecast word size");
+#endif
+
 extern W_
 calcNeeded (bool force_major, memcount *blocks_needed)
 {
@@ -1741,6 +1984,15 @@ calcNeeded (bool force_major, memcount *blocks_needed)
         blocks += RELAXED_LOAD(&gen->n_large_blocks)
                 + RELAXED_LOAD(&gen->n_compact_blocks);
 
+#if defined(GHC_RUST_CALC_NEEDED)
+        uint32_t collect;
+        needed += ghc_rust_needed_for_generation(
+            g, blocks, gen->n_blocks, gen->max_blocks,
+            gen->mark != 0, gen->compact != 0,
+            RtsFlags.GcFlags.useNonmoving && gen == oldest_gen,
+            &collect);
+        if (collect) N = stg_max(N, g);
+#else
         // we need at least this much space
         needed += blocks;
 
@@ -1763,6 +2015,7 @@ calcNeeded (bool force_major, memcount *blocks_needed)
                 needed += gen->n_blocks;
             }
         }
+#endif
     }
 
     if (blocks_needed != NULL) {
@@ -1773,6 +2026,11 @@ calcNeeded (bool force_major, memcount *blocks_needed)
 
 StgWord calcTotalLargeObjectsW (void)
 {
+#if defined(GHC_RUST_STORAGE_TOTALS)
+    return ghc_rust_sum_storage_words(
+        generations, RtsFlags.GcFlags.generations, sizeof(generation),
+        offsetof(generation, n_large_words), 1, nonmoving_large_words);
+#else
     uint32_t g;
     StgWord totalW = 0;
 
@@ -1783,10 +2041,17 @@ StgWord calcTotalLargeObjectsW (void)
     totalW += nonmoving_large_words;
 
     return totalW;
+#endif
 }
 
 StgWord calcTotalCompactW (void)
 {
+#if defined(GHC_RUST_STORAGE_TOTALS)
+    return ghc_rust_sum_storage_words(
+        generations, RtsFlags.GcFlags.generations, sizeof(generation),
+        offsetof(generation, n_compact_blocks), BLOCK_SIZE_W,
+        nonmoving_compact_words);
+#else
     uint32_t g;
     StgWord totalW = 0;
 
@@ -1797,6 +2062,7 @@ StgWord calcTotalCompactW (void)
     totalW += nonmoving_compact_words;
 
     return totalW;
+#endif
 }
 
 /* ----------------------------------------------------------------------------

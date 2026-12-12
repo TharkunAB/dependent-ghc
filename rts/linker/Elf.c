@@ -130,11 +130,34 @@
 Elf_Word shndx_table_uninit_label = 0;
 #endif
 
+#if defined(USE_RUST_RTS) && defined(linux_HOST_OS) && \
+    defined(x86_64_HOST_ARCH) && !defined(PROFILING) && !defined(TSAN_ENABLED)
+#define GHC_RUST_ELF_SECTION_INDEX 1
+RTS_PRIVATE uint32_t ghc_rust_elf_shnum(uint16_t count,
+                                         const Elf_Shdr *section_zero,
+                                         size_t size_offset);
+RTS_PRIVATE uint32_t ghc_rust_elf_shstrndx(uint16_t index, uint16_t extended,
+                                            const Elf_Shdr *section_zero,
+                                            size_t link_offset);
+GHC_STATIC_ASSERT(sizeof(Elf_Word) == sizeof(uint32_t),
+                  "Rust ELF section index result size");
+GHC_STATIC_ASSERT(sizeof(Elf_Half) == sizeof(uint16_t),
+                  "Rust ELF section index input size");
+GHC_STATIC_ASSERT(sizeof(((Elf_Shdr *)0)->sh_size) == sizeof(uint64_t),
+                  "Rust ELF section size field");
+GHC_STATIC_ASSERT(sizeof(((Elf_Shdr *)0)->sh_link) == sizeof(uint32_t),
+                  "Rust ELF section link field");
+#endif
+
 static Elf_Word elf_shnum(Elf_Ehdr* ehdr)
 {
    Elf_Shdr* shdr = (Elf_Shdr*) ((char*)ehdr + ehdr->e_shoff);
    Elf_Half shnum = ehdr->e_shnum;
+#if defined(GHC_RUST_ELF_SECTION_INDEX)
+   return ghc_rust_elf_shnum(shnum, shdr, offsetof(Elf_Shdr, sh_size));
+#else
    return shnum != SHN_UNDEF ? shnum : shdr[0].sh_size;
+#endif
 }
 
 static Elf_Word elf_shstrndx(Elf_Ehdr* ehdr)
@@ -142,7 +165,12 @@ static Elf_Word elf_shstrndx(Elf_Ehdr* ehdr)
    Elf_Half shstrndx = ehdr->e_shstrndx;
 #if defined(SHN_XINDEX)
    Elf_Shdr* shdr = (Elf_Shdr*) ((char*)ehdr + ehdr->e_shoff);
+#if defined(GHC_RUST_ELF_SECTION_INDEX)
+   return ghc_rust_elf_shstrndx(shstrndx, SHN_XINDEX, shdr,
+                                 offsetof(Elf_Shdr, sh_link));
+#else
    return shstrndx != SHN_XINDEX ? shstrndx : shdr[0].sh_link;
+#endif
 #else
    // some OSes do not support SHN_XINDEX yet, let's revert to
    // old way
@@ -610,11 +638,52 @@ ocVerifyImage_ELF ( ObjectCode* oc )
    return 1;
 }
 
+/* Note [ELF section classification]
+ * ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+ * The code check precedes the writable-data check. A section with both
+ * SHF_EXECINSTR and SHF_WRITE remains code. C checks the ELF and
+ * SectionKind constants before Rust uses their numeric values. The extras
+ * scan keeps the last symbol table and sums aligned BSS section sizes.
+ */
+#if defined(USE_RUST_RTS) && defined(linux_HOST_OS) && \
+    defined(x86_64_HOST_ARCH) && !defined(PROFILING) && !defined(TSAN_ENABLED)
+#define GHC_RUST_ELF_SECTION_KIND 1
+GHC_STATIC_ASSERT(sizeof(SectionKind) == sizeof(int) &&
+                  sizeof(((Elf_Shdr *)0)->sh_type) == sizeof(uint32_t) &&
+                  sizeof(((Elf_Shdr *)0)->sh_flags) == sizeof(uint64_t),
+                  "Rust ELF section kind ABI");
+GHC_STATIC_ASSERT(SHT_PROGBITS == 1 && SHT_NOBITS == 8 &&
+                  SHT_INIT_ARRAY == 14 && SHT_FINI_ARRAY == 15 &&
+                  SHF_WRITE == 1 && SHF_ALLOC == 2 && SHF_EXECINSTR == 4 &&
+                  SECTIONKIND_CODE_OR_RODATA == 0 &&
+                  SECTIONKIND_RWDATA == 1 && SECTIONKIND_INIT_ARRAY == 2 &&
+                  SECTIONKIND_FINI_ARRAY == 3 && SECTIONKIND_OTHER == 4,
+                  "Rust ELF section kind constants");
+RTS_PRIVATE SectionKind ghc_rust_elf_section_kind(uint32_t section_type,
+                                                   uint64_t flags, int *is_bss);
+GHC_STATIC_ASSERT(sizeof(Elf_Shdr) == 64 &&
+                  offsetof(Elf_Shdr, sh_type) == 4 &&
+                  offsetof(Elf_Shdr, sh_flags) == 8 &&
+                  offsetof(Elf_Shdr, sh_size) == 32 &&
+                  offsetof(Elf_Shdr, sh_addralign) == 48 &&
+                  sizeof(((Elf_Shdr *)0)->sh_addralign) == sizeof(uint64_t) &&
+                  sizeof(Elf_Word) == sizeof(uint32_t) &&
+                  SHT_SYMTAB == 2,
+                  "Rust ELF extras section layout");
+RTS_PRIVATE void ghc_rust_elf_extras_sections(Elf_Shdr *sections,
+                                               uint32_t count,
+                                               Elf_Shdr **symtab,
+                                               int *bss_size);
+#endif
+
 /* Figure out what kind of section it is.  Logic derived from
    Figure 1.14 ("Special Sections") of the ELF document
    ("Portable Formats Specification, Version 1.1"). */
 static SectionKind getSectionKind_ELF( Elf_Shdr *hdr, int *is_bss )
 {
+#if defined(GHC_RUST_ELF_SECTION_KIND)
+    return ghc_rust_elf_section_kind(hdr->sh_type, hdr->sh_flags, is_bss);
+#else
     *is_bss = false;
 
     if (hdr->sh_type == SHT_PROGBITS
@@ -656,6 +725,7 @@ static SectionKind getSectionKind_ELF( Elf_Shdr *hdr, int *is_bss )
     }
 
     return SECTIONKIND_OTHER;
+#endif
 }
 
 #if !defined(NEED_PLT)
@@ -2110,6 +2180,10 @@ int ocAllocateExtras_ELF( ObjectCode *oc )
   Elf_Word shnum = elf_shnum(ehdr);
   int bssSize = 0;
 
+#if defined(GHC_RUST_ELF_SECTION_KIND)
+  /* See Note [ELF section classification]. */
+  ghc_rust_elf_extras_sections(shdr, shnum, &symtab, &bssSize);
+#else
   for (Elf_Word i = 0; i < shnum; ++i) {
     if(shdr[i].sh_type == SHT_SYMTAB) {
       symtab = &shdr[i];
@@ -2121,6 +2195,7 @@ int ocAllocateExtras_ELF( ObjectCode *oc )
       }
     }
   }
+#endif
 
   if (symtab == NULL)
   {

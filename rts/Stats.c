@@ -26,6 +26,27 @@
 
 #include <string.h> // for memset
 
+#if defined(USE_RUST_RTS) && !defined(TSAN_ENABLED) && \
+    defined(linux_HOST_OS) && defined(x86_64_HOST_ARCH)
+#define GHC_RUST_STATS_TIMES 1
+RTS_PRIVATE void ghc_rust_stats_times(Time current_cpu, Time current_elapsed,
+                                      Time init_cpu, Time init_elapsed,
+                                      Time gc_cpu, Time gc_elapsed,
+                                      Time nonmoving_gc_cpu, Time *out);
+RTS_PRIVATE void ghc_rust_stats_accumulate_gc(
+    RTSStats *s, Time *coll_cpu, Time *coll_elapsed, Time *coll_max_pause,
+    uint32_t gen, uint32_t major_gen, uint64_t tot_alloc_bytes,
+    uint64_t max_mem_bytes, W_ any_work, W_ scav_find_work,
+    W_ max_n_todo_overflow);
+GHC_STATIC_ASSERT(sizeof(Time) == 8 && sizeof(W_) == 8 &&
+                  sizeof(GCDetails) == 144 && sizeof(RTSStats) == 384 &&
+                  offsetof(RTSStats, allocated_bytes) == 8 &&
+                  offsetof(RTSStats, gc) == 168 &&
+                  offsetof(RTSStats, any_work) == 312 &&
+                  offsetof(RTSStats, nonmoving_gc_sync_cpu_ns) == 336,
+                  "Rust RTS statistics layout");
+#endif
+
 #if defined(THREADED_RTS)
 // Protects all statistics below
 Mutex stats_mutex;
@@ -530,6 +551,13 @@ stat_endGC (Capability *cap, gc_thread *initiating_gct, W_ live, W_ copied, W_ s
     // -------------------------------------------------
     // Update the cumulative stats
 
+#if defined(GHC_RUST_STATS_TIMES)
+    ghc_rust_stats_accumulate_gc(
+        &stats, GC_coll_cpu, GC_coll_elapsed, GC_coll_max_pause,
+        gen, RtsFlags.GcFlags.generations - 1,
+        tot_alloc_bytes, peak_mblocks_allocated * MBLOCK_SIZE,
+        any_work, scav_find_work, max_n_todo_overflow);
+#else
     stats.gcs++;
     stats.allocated_bytes = tot_alloc_bytes;
     stats.max_mem_in_use_bytes = peak_mblocks_allocated * MBLOCK_SIZE;
@@ -571,6 +599,7 @@ stat_endGC (Capability *cap, gc_thread *initiating_gct, W_ live, W_ copied, W_ s
         }
         stats.cumulative_live_bytes += stats.gc.live_bytes;
     }
+#endif
 
     // -------------------------------------------------
     // Do the more expensive bits only when stats are enabled.
@@ -1707,6 +1736,12 @@ int getRTSStatsEnabled( void )
     return RtsFlags.GcFlags.giveStats != NO_GC_STATS;
 }
 
+/*
+Note [RTS statistics snapshot]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+The lock protects the copy of stats. Use fields from that copy after
+releasing the lock. A concurrent GC can update stats before the clock read.
+*/
 void getRTSStats( RTSStats *s )
 {
     Time current_elapsed = 0;
@@ -1717,13 +1752,22 @@ void getRTSStats( RTSStats *s )
     RELEASE_LOCK(&stats_mutex);
 
     getProcessTimes(&current_cpu, &current_elapsed);
+#if defined(GHC_RUST_STATS_TIMES)
+    Time times[4];
+    ghc_rust_stats_times(current_cpu, current_elapsed,
+                         end_init_cpu, end_init_elapsed,
+                         s->gc_cpu_ns, s->gc_elapsed_ns,
+                         s->nonmoving_gc_cpu_ns, times);
+    s->cpu_ns = times[0];
+    s->elapsed_ns = times[1];
+    s->mutator_cpu_ns = times[2];
+    s->mutator_elapsed_ns = times[3];
+#else
     s->cpu_ns = current_cpu - end_init_cpu;
     s->elapsed_ns = current_elapsed - end_init_elapsed;
-
-    s->mutator_cpu_ns = current_cpu - end_init_cpu - stats.gc_cpu_ns -
-        stats.nonmoving_gc_cpu_ns;
-    s->mutator_elapsed_ns = current_elapsed - end_init_elapsed -
-        stats.gc_elapsed_ns;
+    s->mutator_cpu_ns = s->cpu_ns - s->gc_cpu_ns - s->nonmoving_gc_cpu_ns;
+    s->mutator_elapsed_ns = s->elapsed_ns - s->gc_elapsed_ns;
+#endif
 }
 
 /* -----------------------------------------------------------------------------

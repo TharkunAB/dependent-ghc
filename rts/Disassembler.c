@@ -21,6 +21,25 @@
 #include "Disassembler.h"
 #include "Interpreter.h"
 
+#if defined(USE_RUST_RTS) && defined(linux_HOST_OS) && \
+    defined(x86_64_HOST_ARCH) && !defined(PROFILING) && !defined(TSAN_ENABLED)
+#define GHC_RUST_DISASSEMBLER 1
+#endif
+
+#if defined(GHC_RUST_DISASSEMBLER)
+RTS_PRIVATE void ghc_rust_disassemble(StgBCO *bco, const StgWord16 *instrs,
+                                      uint32_t nbcs, StgClosure *const *ptrs,
+                                      StgWord n_ptrs,
+                                      int (*decode)(StgBCO *, int));
+
+/* Note [Rust disassembler traversal]
+ * ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+ * C supplies the bytecode and pointer arrays after it reads the BCO.
+ * Rust prints the arrays and calls disInstr to decode each instruction.
+ * C keeps the opcode decoder and the debug message hook.
+ */
+#endif
+
 /* --------------------------------------------------------------------------
  * Disassembler
  * ------------------------------------------------------------------------*/
@@ -510,11 +529,14 @@ disInstr ( StgBCO *bco, int pc )
 
 void disassemble( StgBCO *bco )
 {
-   uint32_t i, j;
    StgWord16*     instrs  = (StgWord16*)(bco->instrs->payload);
    StgMutArrPtrs* ptrs    = bco->ptrs;
    uint32_t       nbcs    = (uint32_t)(bco->instrs->bytes / sizeof(StgWord16));
-   uint32_t       pc      = 0;
+#if defined(GHC_RUST_DISASSEMBLER)
+   ghc_rust_disassemble(bco, instrs, nbcs, ptrs->payload, ptrs->ptrs, disInstr);
+#else
+   uint32_t i, j;
+   uint32_t pc = 0;
 
    debugBelch("BCO\n" );
    while (pc < nbcs) {
@@ -541,6 +563,7 @@ void disassemble( StgBCO *bco )
    debugBelch("\n");
 
    debugBelch("\n");
+#endif
 }
 
 #endif /* DEBUG */

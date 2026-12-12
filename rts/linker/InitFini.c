@@ -4,6 +4,31 @@
 #include "GetEnv.h"
 #include "InitFini.h"
 
+#if defined(USE_RUST_RTS) && !defined(TSAN_ENABLED) && \
+    defined(linux_HOST_OS) && defined(x86_64_HOST_ARCH)
+GHC_STATIC_ASSERT(sizeof(struct InitFiniList) == 24 &&
+                  offsetof(struct InitFiniList, section) == 0 &&
+                  offsetof(struct InitFiniList, priority) == 8 &&
+                  offsetof(struct InitFiniList, kind) == 12 &&
+                  offsetof(struct InitFiniList, next) == 16,
+                  "Rust initializer list layout");
+GHC_STATIC_ASSERT(sizeof(init_t) == sizeof(uintptr_t) &&
+                  sizeof(fini_t) == sizeof(uintptr_t) &&
+                  INITFINI_INIT == 0 && INITFINI_FINI == 1 &&
+                  INITFINI_CTORS == 2 && INITFINI_DTORS == 3 &&
+                  INITFINI_INIT_ARRAY == 4 && INITFINI_FINI_ARRAY == 5,
+                  "Rust initializer callback ABI");
+RTS_PRIVATE void ghc_rust_add_init_fini(struct InitFiniList **head,
+                                       Section *section,
+                                       enum InitFiniKind kind,
+                                       uint32_t priority);
+RTS_PRIVATE void ghc_rust_free_init_fini_list(struct InitFiniList *slist);
+RTS_PRIVATE void ghc_rust_sort_init_fini_list(struct InitFiniList **head,
+                                               bool increasing);
+RTS_PRIVATE int ghc_rust_run_init_fini(struct InitFiniList **head,
+                                       size_t start_offset, size_t size_offset);
+#endif
+
 /*
  * Note [Initializers and finalizers (PEi386/ELF)]
  * ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -30,6 +55,7 @@
  *
  * Sections without a priority (e.g.  `.ctors`) are assumed to run last (that
  * is, are given a priority of 0xffff).
+ * Sections with equal priorities keep their current list order.
  *
  * In general, we run finalizers in the reverse order of the associated
  * initializers. That is to say, e.g., .init_array entries are run from first
@@ -54,19 +80,28 @@
 // lowest-to-highest, finalizers run highest-to-lowest.
 void addInitFini(struct InitFiniList **head, Section *section, enum InitFiniKind kind, uint32_t priority)
 {
+#if defined(USE_RUST_RTS) && !defined(TSAN_ENABLED) && \
+    defined(linux_HOST_OS) && defined(x86_64_HOST_ARCH)
+    ghc_rust_add_init_fini(head, section, kind, priority);
+#else
     struct InitFiniList *slist = stgMallocBytes(sizeof(struct InitFiniList), "addInitFini");
     slist->section = section;
     slist->kind = kind;
     slist->priority = priority;
     slist->next = *head;
     *head = slist;
+#endif
 }
 
 enum SortOrder { INCREASING, DECREASING };
 
-// Sort a InitFiniList by priority.
+// Sort the initializer and finalizer list by priority.
 static void sortInitFiniList(struct InitFiniList **slist, enum SortOrder order)
 {
+#if defined(USE_RUST_RTS) && !defined(TSAN_ENABLED) && \
+    defined(linux_HOST_OS) && defined(x86_64_HOST_ARCH)
+    ghc_rust_sort_init_fini_list(slist, order == INCREASING);
+#else
     // Bubble sort
     bool done = false;
     while (!done) {
@@ -90,19 +125,35 @@ static void sortInitFiniList(struct InitFiniList **slist, enum SortOrder order)
             }
         }
     }
+#endif
 }
 
 void freeInitFiniList(struct InitFiniList *slist)
 {
+#if defined(USE_RUST_RTS) && !defined(TSAN_ENABLED) && \
+    defined(linux_HOST_OS) && defined(x86_64_HOST_ARCH)
+    ghc_rust_free_init_fini_list(slist);
+#else
     while (slist != NULL) {
         struct InitFiniList *next = slist->next;
         stgFree(slist);
         slist = next;
     }
+#endif
 }
 
 static bool runInitFini(struct InitFiniList **head)
 {
+#if defined(USE_RUST_RTS) && !defined(TSAN_ENABLED) && \
+    defined(linux_HOST_OS) && defined(x86_64_HOST_ARCH)
+    int status = ghc_rust_run_init_fini(head, offsetof(Section, start),
+                                        offsetof(Section, size));
+    CHECK(status != 2);
+    if (status != 0) {
+        barf("unknown InitFiniKind");
+    }
+    return true;
+#else
     int argc, envc;
     char **argv, **envv;
 
@@ -126,49 +177,45 @@ static bool runInitFini(struct InitFiniList **head)
             break;
         }
         case INITFINI_CTORS: {
-            uint8_t *init_startC = section->start;
-            init_t *init_start   = (init_t*)init_startC;
-            init_t *init_end     = (init_t*)(init_startC + section->size);
+            init_t *init_start = (init_t*)section->start;
 
             // ctors are run *backwards*!
-            for (init_t *init = init_end - 1; init >= init_start; init--) {
-                if ((intptr_t) *init == 0x0 || (intptr_t)*init == -1) {
+            for (size_t i = section->size / sizeof(*init_start); i > 0; ) {
+                init_t init = init_start[--i];
+                if ((intptr_t)init == 0x0 || (intptr_t)init == -1) {
                     continue;
                 }
-                (*init)(argc, argv, envv);
+                init(argc, argv, envv);
             }
             break;
         }
         case INITFINI_DTORS: {
-            char *fini_startC = section->start;
-            fini_t *fini_start = (fini_t*)fini_startC;
-            fini_t *fini_end = (fini_t*)(fini_startC + section->size);
-            for (fini_t *fini = fini_start; fini < fini_end; fini++) {
-                if ((intptr_t) *fini == 0x0 || (intptr_t) *fini == -1) {
+            fini_t *fini_start = (fini_t*)section->start;
+            for (size_t i = 0; i < section->size / sizeof(*fini_start); i++) {
+                fini_t fini = fini_start[i];
+                if ((intptr_t)fini == 0x0 || (intptr_t)fini == -1) {
                     continue;
                 }
-                (*fini)();
+                fini();
             }
             break;
         }
         case INITFINI_INIT_ARRAY: {
-            char *init_startC = section->start;
-            init_t *init_start = (init_t*)init_startC;
-            init_t *init_end = (init_t*)(init_startC + section->size);
-            for (init_t *init = init_start; init < init_end; init++) {
-                CHECK(0x0 != *init);
-                (*init)(argc, argv, envv);
+            init_t *init_start = (init_t*)section->start;
+            for (size_t i = 0; i < section->size / sizeof(*init_start); i++) {
+                init_t init = init_start[i];
+                CHECK(0x0 != init);
+                init(argc, argv, envv);
             }
             break;
         }
         case INITFINI_FINI_ARRAY: {
-            char *fini_startC = section->start;
-            fini_t *fini_start = (fini_t*)fini_startC;
-            fini_t *fini_end = (fini_t*)(fini_startC + section->size);
+            fini_t *fini_start = (fini_t*)section->start;
             // .fini_array finalizers are run backwards
-            for (fini_t *fini = fini_end - 1; fini >= fini_start; fini--) {
-                CHECK(0x0 != *fini);
-                (*fini)();
+            for (size_t i = section->size / sizeof(*fini_start); i > 0; ) {
+                fini_t fini = fini_start[--i];
+                CHECK(0x0 != fini);
+                fini();
             }
             break;
         }
@@ -180,6 +227,7 @@ static bool runInitFini(struct InitFiniList **head)
 
     freeProgEnvv(envc, envv);
     return true;
+#endif
 }
 
 // Run the constructors/initializers of an ObjectCode.

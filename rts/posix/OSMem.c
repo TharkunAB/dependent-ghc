@@ -138,6 +138,28 @@ enum
     MEM_RESERVE_AND_COMMIT = MEM_RESERVE | MEM_COMMIT
 };
 
+#if defined(USE_RUST_RTS) && !defined(TSAN_ENABLED) && \
+    defined(linux_HOST_OS) && defined(x86_64_HOST_ARCH) && \
+    defined(MAP_NORESERVE) && !defined(MAP_GUARD) && defined(MADV_FREE) && \
+    defined(MADV_WILLNEED) && defined(MADV_DODUMP) && defined(MADV_DONTDUMP)
+#define GHC_RUST_HEAP_MAPPING 1
+GHC_STATIC_ASSERT(sizeof(W_) == sizeof(size_t) && sizeof(off_t) == sizeof(int64_t) &&
+                  MEM_RESERVE == 1 && MEM_COMMIT == 2, "Rust mapping ABI");
+GHC_STATIC_ASSERT(PROT_NONE == 0 && (PROT_READ | PROT_WRITE) == 3 &&
+                  (MAP_PRIVATE | MAP_ANON) == 0x22 && MAP_FIXED == 0x10 &&
+                  MAP_NORESERVE == 0x4000, "Rust mmap flags");
+GHC_STATIC_ASSERT(MADV_WILLNEED == 3 && MADV_DONTNEED == 4 && MADV_FREE == 8 &&
+                  MADV_DONTDUMP == 16 && MADV_DODUMP == 17, "Rust madvise flags");
+GHC_STATIC_ASSERT(EPERM == 1 && ENOMEM == 12 && EINVAL == 22, "Rust mapping errors");
+RTS_PRIVATE void *ghc_rust_map_memory(void *addr, W_ size, int operation);
+RTS_PRIVATE void ghc_rust_decommit_memory(void *addr, W_ size, bool immediate);
+
+static void *
+my_mmap(void *addr, W_ size, int operation)
+{
+    return ghc_rust_map_memory(addr, size, operation);
+}
+#else
 #if defined(linux_HOST_OS)
 static void *
 linux_retry_mmap(int operation, W_ size, void *ret, void *addr, int prot, int flags)
@@ -258,6 +280,7 @@ my_mmap (void *addr, W_ size, int operation)
 
     return ret;
 }
+#endif /* GHC_RUST_HEAP_MAPPING */
 
 /* Variant of my_mmap which aborts in the case of an error */
 static void *
@@ -403,8 +426,22 @@ void osFreeAllMBlocks(void)
     }
 }
 
+#if defined(USE_RUST_RTS) && !defined(TSAN_ENABLED) && \
+    defined(linux_HOST_OS) && defined(x86_64_HOST_ARCH)
+#define GHC_RUST_MEMORY_QUERIES 1
+RTS_PRIVATE long ghc_rust_page_size(int page_size);
+RTS_PRIVATE bool ghc_rust_physical_memory_size(int physical_pages, StgWord64 *bytes);
+#endif
+
 size_t getPageSize (void)
 {
+#if defined(GHC_RUST_MEMORY_QUERIES)
+    long size = ghc_rust_page_size(_SC_PAGESIZE);
+    if (size == -1) {
+        barf("getPageSize: cannot get page size");
+    }
+    return (size_t)size;
+#else
     static size_t pageSize = 0;
 
     if (pageSize == 0) {
@@ -417,11 +454,23 @@ size_t getPageSize (void)
     }
 
     return pageSize;
+#endif
 }
 
 /* Returns 0 if physical memory size cannot be identified */
 StgWord64 getPhysicalMemorySize (void)
 {
+#if defined(GHC_RUST_MEMORY_QUERIES)
+    StgWord64 size;
+    if (!ghc_rust_physical_memory_size(_SC_PHYS_PAGES, &size)) {
+#if defined(DEBUG)
+        errorBelch("warning: getPhysicalMemorySize: cannot get "
+                   "physical memory size");
+#endif
+        return 0;
+    }
+    return size;
+#else
     static StgWord64 physMemSize = 0;
     if (!physMemSize) {
 #if defined(darwin_HOST_OS) || defined(ios_HOST_OS)
@@ -453,6 +502,7 @@ StgWord64 getPhysicalMemorySize (void)
 #endif /* darwin_HOST_OS */
     }
     return physMemSize;
+#endif
 }
 
 #if defined(USE_LARGE_ADDRESS_SPACE)
@@ -681,7 +731,9 @@ void osCommitMemory(void *at, W_ size)
 
 void osDecommitMemory(void *at, W_ size)
 {
+#if defined(DEBUG) || !defined(GHC_RUST_HEAP_MAPPING)
     int r;
+#endif
 
     // First make the memory unaccessible (so that we get a segfault
     // at the next attempt to touch it)
@@ -694,6 +746,9 @@ void osDecommitMemory(void *at, W_ size)
         sysErrorBelch("unable to make released memory unaccessible");
 #endif
 
+#if defined(GHC_RUST_HEAP_MAPPING)
+    ghc_rust_decommit_memory(at, size, RtsFlags.MiscFlags.disableDelayedOsMemoryReturn);
+#else
 #if defined(MADV_FREE)
     // See Note [MADV_FREE and MADV_DONTNEED].
     // If MADV_FREE is disabled, fall-through to MADV_DONTNEED.
@@ -720,6 +775,7 @@ void osDecommitMemory(void *at, W_ size)
     r = madvise(at, size, MADV_DONTNEED);
     if(r < 0)
         sysErrorBelch("unable to decommit memory");
+#endif
 }
 
 void osReleaseHeapMemory(void)

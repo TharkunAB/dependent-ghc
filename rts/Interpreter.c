@@ -376,8 +376,27 @@ allocate_NONUPD (Capability *cap, int n_words)
     return allocate(cap, stg_max(sizeofW(StgHeader)+MIN_PAYLOAD_SIZE, n_words));
 }
 
+#if defined(USE_RUST_RTS) && defined(linux_HOST_OS) && \
+    defined(x86_64_HOST_ARCH) && !defined(PROFILING) && !defined(TSAN_ENABLED)
+RTS_PRIVATE int ghc_rust_is_ret_bco_frame(
+    StgWord frame_head, const StgInfoTable *const *frames, size_t count);
+GHC_STATIC_ASSERT(sizeof(StgWord) == sizeof(void *),
+                  "Rust return frame pointer size");
+#endif
+
 STATIC_INLINE int
 is_ret_bco_frame(const StgPtr frame_head) {
+#if defined(USE_RUST_RTS) && defined(linux_HOST_OS) && \
+    defined(x86_64_HOST_ARCH) && !defined(PROFILING) && !defined(TSAN_ENABLED)
+  static const StgInfoTable *const ret_bco_info[] = {
+    &stg_ret_t_info, &stg_ret_v_info, &stg_ret_p_info,
+    &stg_ret_n_info, &stg_ret_f_info, &stg_ret_d_info,
+    &stg_ret_l_info
+  };
+  return ghc_rust_is_ret_bco_frame(
+      (StgWord)frame_head, ret_bco_info,
+      sizeof(ret_bco_info) / sizeof(ret_bco_info[0]));
+#else
   return ( (W_)frame_head == (W_)&stg_ret_t_info
         || (W_)frame_head == (W_)&stg_ret_v_info
         || (W_)frame_head == (W_)&stg_ret_p_info
@@ -386,6 +405,7 @@ is_ret_bco_frame(const StgPtr frame_head) {
         || (W_)frame_head == (W_)&stg_ret_d_info
         || (W_)frame_head == (W_)&stg_ret_l_info
       );
+#endif
 }
 
 /* ---------------------------------------------------------------------------

@@ -20,6 +20,21 @@
 
 #include <string.h>
 
+#if defined(USE_RUST_RTS) && !defined(TSAN_ENABLED) && \
+    defined(linux_HOST_OS) && defined(x86_64_HOST_ARCH)
+GHC_STATIC_ASSERT(sizeof(NativeCodeRange) == 24 &&
+                  offsetof(NativeCodeRange, start) == 0 &&
+                  offsetof(NativeCodeRange, end) == 8 &&
+                  offsetof(NativeCodeRange, next) == 16,
+                  "Rust native code range layout");
+RTS_PRIVATE void ghc_rust_add_native_code_range(NativeCodeRange **head,
+                                                uintptr_t base,
+                                                uintptr_t vaddr,
+                                                size_t size);
+RTS_PRIVATE void ghc_rust_free_native_code_ranges(NativeCodeRange *head);
+RTS_PRIVATE char *ghc_rust_copy_native_error(const char *message);
+#endif
+
 /*
  * Shared object loading
  */
@@ -55,6 +70,13 @@ static int loadNativeObjCb_(struct dl_phdr_info *info,
     int n = info->dlpi_phnum;
     while (--n >= 0) {
       if (info->dlpi_phdr[n].p_type == PT_LOAD) {
+#if defined(USE_RUST_RTS) && !defined(TSAN_ENABLED) && \
+    defined(linux_HOST_OS) && defined(x86_64_HOST_ARCH)
+        ghc_rust_add_native_code_range(&s->nc->nc_ranges,
+                                       (uintptr_t) s->l_addr,
+                                       (uintptr_t) info->dlpi_phdr[n].p_vaddr,
+                                       (size_t) info->dlpi_phdr[n].p_memsz);
+#else
         NativeCodeRange* ncr =
           stgMallocBytes(sizeof(NativeCodeRange), "loadNativeObjCb_");
         ncr->start = (void*) ((char*) s->l_addr + info->dlpi_phdr[n].p_vaddr);
@@ -62,6 +84,7 @@ static int loadNativeObjCb_(struct dl_phdr_info *info,
 
         ncr->next = s->nc->nc_ranges;
         s->nc->nc_ranges = ncr;
+#endif
       }
     }
   }
@@ -70,9 +93,14 @@ static int loadNativeObjCb_(struct dl_phdr_info *info,
 #endif /* defined(HAVE_DLINFO) */
 
 static void copyErrmsg(char** errmsg_dest, char* errmsg) {
+#if defined(USE_RUST_RTS) && !defined(TSAN_ENABLED) && \
+    defined(linux_HOST_OS) && defined(x86_64_HOST_ARCH)
+  *errmsg_dest = ghc_rust_copy_native_error(errmsg);
+#else
   if (errmsg == NULL) errmsg = "loadNativeObj_POSIX: unknown error";
   *errmsg_dest = stgMallocBytes(strlen(errmsg)+1, "loadNativeObj_POSIX");
   strcpy(*errmsg_dest, errmsg);
+#endif
 }
 
 void freeNativeCode_POSIX (ObjectCode *nc) {
@@ -80,12 +108,17 @@ void freeNativeCode_POSIX (ObjectCode *nc) {
 
   dlclose(nc->dlopen_handle);
 
+#if defined(USE_RUST_RTS) && !defined(TSAN_ENABLED) && \
+    defined(linux_HOST_OS) && defined(x86_64_HOST_ARCH)
+  ghc_rust_free_native_code_ranges(nc->nc_ranges);
+#else
   NativeCodeRange *ncr = nc->nc_ranges;
   while (ncr) {
     NativeCodeRange* last_ncr = ncr;
     ncr = ncr->next;
     stgFree(last_ncr);
   }
+#endif
 }
 
 /*

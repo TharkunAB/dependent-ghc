@@ -12,6 +12,10 @@ import GHC.Exts
 
 main = do
    makeExternalCall >>= print
+   mvar <- newEmptyMVar :: IO (MVar Int)
+   sp <- newStablePtrPrimMVar mvar
+   putInt sp
+   print =<< takeMVar mvar
    threadDelay 100000
 
 makeExternalCall :: IO CInt
@@ -32,3 +36,6 @@ foreign import ccall "scheduleCallback"
                    -> Int
                    -> Ptr CInt
                    -> IO ()
+
+foreign import ccall unsafe "putInt"
+  putInt :: StablePtr PrimMVar -> IO ()

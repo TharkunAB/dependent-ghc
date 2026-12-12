@@ -127,6 +127,44 @@ typedef struct {
     OCSectionIndex *indices;
 } OCSectionIndices;
 
+#if defined(USE_RUST_RTS) && !defined(TSAN_ENABLED) && \
+    defined(linux_HOST_OS) && defined(x86_64_HOST_ARCH)
+GHC_STATIC_ASSERT(sizeof(OCSectionIndex) == 24 &&
+                  offsetof(OCSectionIndex, start) == 0 &&
+                  offsetof(OCSectionIndex, end) == 8 &&
+                  offsetof(OCSectionIndex, oc) == 16,
+                  "Rust object section index layout");
+GHC_STATIC_ASSERT(sizeof(Section) == 56 &&
+                  offsetof(Section, start) == 0 &&
+                  offsetof(Section, size) == 8 &&
+                  offsetof(Section, kind) == 16 &&
+                  sizeof(SectionKind) == sizeof(int),
+                  "Rust object section layout");
+GHC_STATIC_ASSERT(sizeof(OCSectionIndices) == 24 &&
+                  offsetof(OCSectionIndices, capacity) == 0 &&
+                  offsetof(OCSectionIndices, n_sections) == 4 &&
+                  offsetof(OCSectionIndices, sorted) == 8 &&
+                  offsetof(OCSectionIndices, unloaded) == 9 &&
+                  offsetof(OCSectionIndices, indices) == 16,
+                  "Rust section index table layout");
+RTS_PRIVATE int ghc_rust_find_section_idx(const OCSectionIndex *indices,
+                                           int n_sections, uintptr_t addr);
+RTS_PRIVATE int ghc_rust_compact_section_indices(OCSectionIndex *indices,
+                                                  int n_sections);
+RTS_PRIVATE int ghc_rust_append_native_section_indices(
+    OCSectionIndex *output, const NativeCodeRange *ranges, ObjectCode *oc);
+RTS_PRIVATE int ghc_rust_append_object_section_indices(
+    OCSectionIndex *output, const Section *sections, int n_sections,
+    int other_kind, ObjectCode *oc);
+RTS_PRIVATE OCSectionIndices *ghc_rust_create_section_indices(void);
+RTS_PRIVATE void ghc_rust_free_section_indices(OCSectionIndices *table);
+RTS_PRIVATE void ghc_rust_grow_section_indices(OCSectionIndices *table,
+                                               int capacity);
+RTS_PRIVATE void ghc_rust_remove_section_indices(
+    OCSectionIndices *table, ObjectCode *oc, bool dynamic,
+    const Section *sections, int n_sections, int other_kind);
+#endif
+
 // List of currently live objects. Moved to `old_objects` before unload check.
 // Marked objects moved back to this list in `markObjectLive`. Remaining objects
 // are freed at the end of `checkUnload`.
@@ -178,8 +216,18 @@ static bool tryToUnload(void)
     return global_s_indices != NULL;
 }
 
+/* Note [Section index table ownership]
+ * ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+ * C owns the global table lifetime and chooses the entry capacity. Rust can
+ * replace the entry array during reserveOCSectionIndices. Both paths use
+ * stgMallocBytes and stgFree. Rust releases the current array, then the table.
+ */
 static OCSectionIndices *createOCSectionIndices(void)
 {
+#if defined(USE_RUST_RTS) && !defined(TSAN_ENABLED) && \
+    defined(linux_HOST_OS) && defined(x86_64_HOST_ARCH)
+    return ghc_rust_create_section_indices();
+#else
     // TODO (osa): Maybe initialize as empty (without allocation) and allocate
     // on first insertion?
     OCSectionIndices *s_indices = stgMallocBytes(sizeof(OCSectionIndices), "OCSectionIndices");
@@ -191,12 +239,18 @@ static OCSectionIndices *createOCSectionIndices(void)
     s_indices->indices = stgMallocBytes(capacity * sizeof(OCSectionIndex),
         "OCSectionIndices::indices");
     return s_indices;
+#endif
 }
 
 static void freeOCSectionIndices(OCSectionIndices *s_indices)
 {
+#if defined(USE_RUST_RTS) && !defined(TSAN_ENABLED) && \
+    defined(linux_HOST_OS) && defined(x86_64_HOST_ARCH)
+    ghc_rust_free_section_indices(s_indices);
+#else
     stgFree(s_indices->indices);
     stgFree(s_indices);
+#endif
 }
 
 void initUnloadCheck(void)
@@ -233,6 +287,10 @@ static void reserveOCSectionIndices(OCSectionIndices *s_indices, int len)
     // Round up to nearest power of 2
     int new_capacity = 1 << (int)ceil(log2(current_len + len));
 
+#if defined(USE_RUST_RTS) && !defined(TSAN_ENABLED) && \
+    defined(linux_HOST_OS) && defined(x86_64_HOST_ARCH)
+    ghc_rust_grow_section_indices(s_indices, new_capacity);
+#else
     OCSectionIndex *old_indices = s_indices->indices;
     OCSectionIndex *new_indices = stgMallocBytes(new_capacity * sizeof(OCSectionIndex),
         "reserveOCSectionIndices");
@@ -245,8 +303,15 @@ static void reserveOCSectionIndices(OCSectionIndices *s_indices, int len)
     s_indices->indices = new_indices;
 
     stgFree(old_indices);
+#endif
 }
 
+/* Note [Section index insertion]
+ * ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+ * C reserves one slot per native range or object section before Rust writes.
+ * Rust returns the number of entries written. Object sections of kind OTHER
+ * use no slot. C updates n_sections after the call.
+ */
 // Insert object section indices of a single ObjectCode. Invalidates 'sorted'
 // state.
 void insertOCSectionIndices(ObjectCode *oc)
@@ -266,6 +331,11 @@ void insertOCSectionIndices(ObjectCode *oc)
 
         // Now insert the new ranges...
         int s_i = global_s_indices->n_sections;
+#if defined(USE_RUST_RTS) && !defined(TSAN_ENABLED) && \
+    defined(linux_HOST_OS) && defined(x86_64_HOST_ARCH)
+        s_i += ghc_rust_append_native_section_indices(
+            &global_s_indices->indices[s_i], oc->nc_ranges, oc);
+#else
         for (NativeCodeRange *ncr = oc->nc_ranges; ncr != NULL; ncr = ncr->next) {
             OCSectionIndex *ent = &global_s_indices->indices[s_i];
             ent->start = (W_)ncr->start;
@@ -273,11 +343,18 @@ void insertOCSectionIndices(ObjectCode *oc)
             ent->oc = oc;
             s_i++;
         }
+#endif
 
         global_s_indices->n_sections = s_i;
     } else {
         reserveOCSectionIndices(global_s_indices, oc->n_sections);
         int s_i = global_s_indices->n_sections;
+#if defined(USE_RUST_RTS) && !defined(TSAN_ENABLED) && \
+    defined(linux_HOST_OS) && defined(x86_64_HOST_ARCH)
+        s_i += ghc_rust_append_object_section_indices(
+            &global_s_indices->indices[s_i], oc->sections,
+            oc->n_sections, SECTIONKIND_OTHER, oc);
+#else
         for (int i = 0; i < oc->n_sections; i++) {
             if (oc->sections[i].kind != SECTIONKIND_OTHER) {
                 OCSectionIndex *ent = &global_s_indices->indices[s_i];
@@ -287,6 +364,7 @@ void insertOCSectionIndices(ObjectCode *oc)
                 s_i++;
             }
         }
+#endif
 
         global_s_indices->n_sections = s_i;
     }
@@ -301,13 +379,35 @@ void insertOCSectionIndices(ObjectCode *oc)
 
 static int findSectionIdx(OCSectionIndices *s_indices, const void *addr);
 
+/* Note [Native object section index removal]
+ * ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+ * A native object has code ranges but no Section entries. Remove its indices
+ * by owner before freeObjectCode releases the ObjectCode. The table stays
+ * sorted until the next preparation, so later lookup must see a null owner.
+ */
 static void removeOCSectionIndices(OCSectionIndices *s_indices, ObjectCode *oc)
 {
     // To avoid quadratic behavior in checkUnload we set `oc` fields of indices
     // of unloaded objects NULL here. Removing unused entries is done in
     // `sortOCSectionIndices`.
 
+#if defined(USE_RUST_RTS) && !defined(TSAN_ENABLED) && \
+    defined(linux_HOST_OS) && defined(x86_64_HOST_ARCH)
+    ASSERT(s_indices->sorted);
+    ghc_rust_remove_section_indices(s_indices, oc, oc->type == DYNAMIC_OBJECT,
+                                     oc->sections, oc->n_sections,
+                                     SECTIONKIND_OTHER);
+#else
     s_indices->unloaded = true;
+
+    if (oc->type == DYNAMIC_OBJECT) {
+        for (int i = 0; i < s_indices->n_sections; i++) {
+            if (s_indices->indices[i].oc == oc) {
+                s_indices->indices[i].oc = NULL;
+            }
+        }
+        return;
+    }
 
     for (int i = 0; i < oc->n_sections; i++) {
         if (oc->sections[i].kind != SECTIONKIND_OTHER) {
@@ -317,6 +417,7 @@ static void removeOCSectionIndices(OCSectionIndices *s_indices, ObjectCode *oc)
             }
         }
     }
+#endif
 }
 
 static void sortOCSectionIndices(OCSectionIndices *s_indices) {
@@ -332,11 +433,21 @@ static void sortOCSectionIndices(OCSectionIndices *s_indices) {
     s_indices->sorted = true;
 }
 
+/* Note [Section index compaction]
+ * ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+ * Keep the order of live entries when removing empty slots. The table can
+ * already be sorted. Keep the unloaded flag set, as in the C loop.
+ */
 static void removeRemovedOCSections(OCSectionIndices *s_indices) {
     if (!s_indices->unloaded) {
         return;
     }
 
+#if defined(USE_RUST_RTS) && !defined(TSAN_ENABLED) && \
+    defined(linux_HOST_OS) && defined(x86_64_HOST_ARCH)
+    s_indices->n_sections = ghc_rust_compact_section_indices(
+        s_indices->indices, s_indices->n_sections);
+#else
     int next_free_idx = 0;
     for (int i = 0; i < s_indices->n_sections; ++i) {
         if (s_indices->indices[i].oc == NULL) {
@@ -350,6 +461,7 @@ static void removeRemovedOCSections(OCSectionIndices *s_indices) {
     }
 
     s_indices->n_sections = next_free_idx;
+#endif
     s_indices->unloaded = true;
 }
 
@@ -357,6 +469,11 @@ static void removeRemovedOCSections(OCSectionIndices *s_indices) {
 static int findSectionIdx(OCSectionIndices *s_indices, const void *addr) {
     ASSERT(s_indices->sorted);
 
+#if defined(USE_RUST_RTS) && !defined(TSAN_ENABLED) && \
+    defined(linux_HOST_OS) && defined(x86_64_HOST_ARCH)
+    return ghc_rust_find_section_idx(s_indices->indices,
+                                      s_indices->n_sections, (uintptr_t) addr);
+#else
     W_ w_addr = (W_)addr;
     if (s_indices->n_sections <= 0) {
         return -1;
@@ -380,6 +497,7 @@ static int findSectionIdx(OCSectionIndices *s_indices, const void *addr) {
         return left;
     }
     return -1;
+#endif
 }
 
 static ObjectCode *findOC(OCSectionIndices *s_indices, const void *addr) {

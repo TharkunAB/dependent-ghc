@@ -95,9 +95,28 @@ freeGroup_sync(bdescr *bd)
    Workspace utilities
    -------------------------------------------------------------------------- */
 
+#if defined(USE_RUST_RTS) && defined(linux_HOST_OS) && \
+    defined(x86_64_HOST_ARCH) && !defined(TSAN_ENABLED)
+#define GHC_RUST_GRAB_LOCAL_TODO_BLOCK 1
+RTS_PRIVATE bdescr *ghc_rust_grab_local_todo_block(
+    gen_workspace *ws, size_t queue_offset, size_t overflow_offset,
+    size_t overflow_count_offset, size_t link_offset);
+GHC_STATIC_ASSERT(sizeof(((gen_workspace *)0)->n_todo_overflow) == sizeof(uint32_t),
+                  "Rust GC todo overflow count");
+#endif
+
 bdescr *
 grab_local_todo_block (gen_workspace *ws)
 {
+#if defined(GHC_RUST_GRAB_LOCAL_TODO_BLOCK)
+    bdescr *bd = ghc_rust_grab_local_todo_block(
+        ws, offsetof(gen_workspace, todo_q),
+        offsetof(gen_workspace, todo_overflow),
+        offsetof(gen_workspace, n_todo_overflow),
+        offsetof(bdescr, link));
+    ASSERT(bd == NULL || bd->link == NULL);
+    return bd;
+#else
     bdescr *bd;
 
     bd = ws->todo_overflow;
@@ -117,6 +136,7 @@ grab_local_todo_block (gen_workspace *ws)
     }
 
     return NULL;
+#endif
 }
 
 #if defined(THREADED_RTS)

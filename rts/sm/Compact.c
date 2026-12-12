@@ -218,14 +218,29 @@ loop:
     }
 }
 
-// A word-aligned memmove will be faster for small objects than libc's or gcc's.
-// Remember, the two regions *might* overlap, but: to <= from.
+/* Note [Compaction word move]
+ * ~~~~~~~~~~~~~~~~~~~~~~~~~~~
+ * The source and destination can overlap. Keep the C loop's increasing
+ * address order. The destination can follow the source when the regions
+ * do not overlap.
+ */
+#if defined(USE_RUST_RTS) && defined(linux_HOST_OS) && \
+    defined(x86_64_HOST_ARCH) && !defined(PROFILING) && !defined(TSAN_ENABLED)
+#define GHC_RUST_COMPACT_MOVE 1
+GHC_STATIC_ASSERT(sizeof(W_) == sizeof(size_t),
+                  "Rust compaction word size");
+RTS_PRIVATE void ghc_rust_compact_move(P_ to, P_ from, W_ size);
+#endif
 STATIC_INLINE void
 move(P_ to, P_ from, W_ size)
 {
+#if defined(GHC_RUST_COMPACT_MOVE)
+    ghc_rust_compact_move(to, from, size);
+#else
     for(; size > 0; --size) {
         *to++ = *from++;
     }
+#endif
 }
 
 static void

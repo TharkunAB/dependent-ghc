@@ -9,6 +9,19 @@
 #include <sys/mman.h>
 #endif
 
+#if defined(USE_RUST_RTS) && !defined(TSAN_ENABLED) && !defined(PROFILING) && \
+    defined(linux_HOST_OS) && defined(x86_64_HOST_ARCH) && RTS_LINKER_USE_MMAP
+#define GHC_RUST_MMAP_PROT 1
+GHC_STATIC_ASSERT(sizeof(MemoryAccess) == sizeof(int) &&
+                  MEM_NO_ACCESS == 0 && MEM_READ_ONLY == 1 &&
+                  MEM_READ_WRITE == 2 &&
+                  MEM_READ_WRITE_THEN_READ_EXECUTE == 3 &&
+                  MEM_READ_EXECUTE == 4 && MEM_READ_WRITE_EXECUTE == 5,
+                  "Rust linker protection mode ABI");
+RTS_PRIVATE int ghc_rust_memory_access_to_prot(int access, int prot_read,
+                                                int prot_write, int prot_exec);
+#endif
+
 /* Link objects into the lower 2Gb on x86_64 and AArch64.  GHC assumes the
  * small memory model on this architecture (see gcc docs,
  * -mcmodel=small).
@@ -264,6 +277,14 @@ mprotectForLinker(void *start, size_t len, MemoryAccess mode)
 static int
 memoryAccessToProt(MemoryAccess access)
 {
+#if defined(GHC_RUST_MMAP_PROT)
+    int prot = ghc_rust_memory_access_to_prot(access, PROT_READ, PROT_WRITE,
+                                               PROT_EXEC);
+    if (prot == -1) {
+        barf("invalid MemoryAccess");
+    }
+    return prot;
+#else
     switch (access) {
     case MEM_NO_ACCESS:    return 0;
     case MEM_READ_ONLY:    return PROT_READ;
@@ -284,6 +305,7 @@ memoryAccessToProt(MemoryAccess access)
                            return PROT_READ | PROT_WRITE | PROT_EXEC;
     default: barf("invalid MemoryAccess");
     }
+#endif
 }
 
 static void *

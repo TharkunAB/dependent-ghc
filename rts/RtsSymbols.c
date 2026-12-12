@@ -23,8 +23,10 @@
 #include "Arena.h"
 #include <stdbool.h>
 
-#if !defined(mingw32_HOST_OS) && defined(HAVE_SIGNAL_H)
-#include "posix/Signals.h"
+#if defined(USE_RUST_RTS) && !defined(TSAN_ENABLED) && \
+    defined(linux_HOST_OS) && defined(x86_64_HOST_ARCH)
+#define GHC_RUST_RTS_SYMBOLS 1
+RTS_PRIVATE void *ghc_rust_copy_rts_symbols(const void *source, size_t bytes);
 #endif
 
 #if defined(mingw32_HOST_OS)
@@ -90,7 +92,6 @@ extern char **environ;
       SymI_HasProto(__hscore_get_saved_termios) \
       SymI_HasProto(__hscore_set_saved_termios) \
       SymI_HasProto(shutdownHaskellAndSignal)   \
-      SymI_HasProto(signal_handlers)            \
       SymI_HasProto(stg_sig_install)            \
       SymI_HasProto(rtsTimerSignal)             \
       SymI_NeedsDataProto(nocldstop)
@@ -710,6 +711,7 @@ extern char **environ;
       SymI_HasProto(performGC)                                          \
       SymI_HasProto(performMajorGC)                                     \
       SymI_HasProto(performBlockingMajorGC)                             \
+      SymI_HasProto(performDeadlockDetection)                           \
       SymI_HasProto(prog_argc)                                          \
       SymI_HasProto(prog_argv)                                          \
       SymI_HasDataProto(stg_putMVarzh)                                      \
@@ -1273,10 +1275,14 @@ RtsSymbolVal const * getRtsSymbols(void) {
             { 0, 0, STRENGTH_NORMAL, SYM_TYPE_CODE, NULL } /* sentinel */
       };
 
+#if defined(GHC_RUST_RTS_SYMBOLS)
+      return ghc_rust_copy_rts_symbols(_rtsSyms, sizeof(_rtsSyms));
+#else
       RtsSymbolVal * rtsSyms = stgMallocBytes(sizeof(_rtsSyms), "getRtsSymbols");
       memcpy(rtsSyms, _rtsSyms, sizeof(_rtsSyms));
 
       return rtsSyms;
+#endif
 }
 
 

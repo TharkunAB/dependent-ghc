@@ -18,6 +18,14 @@
 #include <string.h>
 #include <stdio.h>
 
+#if defined(USE_RUST_RTS) && !defined(TSAN_ENABLED) && \
+    defined(linux_HOST_OS) && defined(x86_64_HOST_ARCH) && defined(NEED_M32)
+/* See Note [M32 allocation threshold] in rts/rust/m32_size.rs. */
+#define GHC_RUST_M32_SIZE 1
+RTS_PRIVATE bool ghc_rust_m32_is_large_object(size_t size, size_t alignment,
+                                               size_t page_size, size_t header_size);
+#endif
+
 /*
 Note [Compile Time Trickery]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -277,6 +285,18 @@ struct m32_page_t *m32_free_page_pool = NULL;
 /** Number of pages in free page pool */
 unsigned int m32_free_page_pool_size = 0;
 
+#if defined(USE_RUST_RTS) && defined(linux_HOST_OS) && \
+    defined(x86_64_HOST_ARCH) && !defined(ASSERTS_ENABLED) && \
+    !defined(TSAN_ENABLED)
+#define GHC_RUST_M32_PAGE_POOL 1
+RTS_PRIVATE struct m32_page_t *ghc_rust_m32_take_pool_page(
+    struct m32_page_t **pool, unsigned int *pool_size,
+    uint8_t *new_chunk, size_t page_size, unsigned int new_page_count,
+    size_t next_offset);
+GHC_STATIC_ASSERT(sizeof(m32_free_page_pool_size) == sizeof(uint32_t),
+                  "Rust M32 pool count width");
+#endif
+
 /**
  * Free a filled page or, if possible, place it in the free page pool.
  */
@@ -320,6 +340,10 @@ m32_release_page(struct m32_page_t *page)
 static struct m32_page_t *
 m32_alloc_page(void)
 {
+#if defined(GHC_RUST_M32_PAGE_POOL)
+  uint8_t *new_chunk = NULL;
+  size_t page_size = 0;
+#endif
   if (m32_free_page_pool_size == 0) {
     /*
      * Free page pool is empty; refill it with a new batch of M32_MAP_PAGES
@@ -334,6 +358,10 @@ m32_alloc_page(void)
     }
     IF_DEBUG(sanity, memset(chunk, 0xaa, map_sz));
 
+#if defined(GHC_RUST_M32_PAGE_POOL)
+    new_chunk = chunk;
+    page_size = pgsz;
+#else
 #define GET_PAGE(i) ((struct m32_page_t *) (chunk + (i) * pgsz))
     for (int i=0; i < M32_MAP_PAGES; i++) {
       struct m32_page_t *page = GET_PAGE(i);
@@ -345,13 +373,21 @@ m32_alloc_page(void)
     m32_free_page_pool = (struct m32_page_t *) chunk;
     m32_free_page_pool_size += M32_MAP_PAGES;
 #undef GET_PAGE
+#endif
   }
 
+#if defined(GHC_RUST_M32_PAGE_POOL)
+  return ghc_rust_m32_take_pool_page(
+      &m32_free_page_pool, &m32_free_page_pool_size,
+      new_chunk, page_size, M32_MAP_PAGES,
+      offsetof(struct m32_page_t, free_page.next));
+#else
   struct m32_page_t *page = m32_free_page_pool;
   m32_free_page_pool = page->free_page.next;
   m32_free_page_pool_size --;
   ASSERT_PAGE_TYPE(page, FREE_PAGE);
   return page;
+#endif
 }
 
 /**
@@ -462,7 +498,12 @@ m32_allocator_flush(m32_allocator *alloc) {
 static bool
 m32_is_large_object(size_t size, size_t alignment)
 {
+#if defined(GHC_RUST_M32_SIZE)
+   return ghc_rust_m32_is_large_object(size, alignment, getPageSize(),
+                                       sizeof(struct m32_page_t));
+#else
    return size >= getPageSize() - ROUND_UP(sizeof(struct m32_page_t), alignment);
+#endif
 }
 
 static void

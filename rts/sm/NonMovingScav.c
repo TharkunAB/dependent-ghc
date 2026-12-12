@@ -10,6 +10,15 @@
 #include "Printer.h"
 #include "MarkWeak.h" // scavengeLiveWeak
 
+#if defined(USE_RUST_RTS) && !defined(TSAN_ENABLED) && \
+    defined(linux_HOST_OS) && defined(x86_64_HOST_ARCH)
+#define GHC_RUST_NONMOVING_SCAVENGE 1
+RTS_PRIVATE uint16_t ghc_rust_next_unmarked_block(
+    const uint8_t *bitmap, uint16_t start, uint16_t end);
+GHC_STATIC_ASSERT(sizeof(nonmoving_block_idx) == sizeof(uint16_t),
+                  "Rust nonmoving block index size");
+#endif
+
 /*
  * Note [Scavenging the non-moving heap]
  * ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -473,6 +482,18 @@ scavengeNonmovingSegment (struct NonmovingSegment *seg)
     seg_block->u.scan = scan_end;
 
     nonmoving_block_idx p_idx = nonmovingGetBlockIdx(scan);
+#if defined(GHC_RUST_NONMOVING_SCAVENGE)
+    const nonmoving_block_idx end_idx = seg->next_free;
+    while (p_idx < end_idx) {
+        nonmoving_block_idx next = ghc_rust_next_unmarked_block(
+            seg->bitmap, p_idx, end_idx);
+        if (next == end_idx) break;
+        scan = (StgPtr)((uint8_t*)scan + (next - p_idx) * blk_size);
+        nonmovingScavengeOne((StgClosure*)scan);
+        scan = (StgPtr)((uint8_t*)scan + blk_size);
+        p_idx = next + 1;
+    }
+#else
     while (scan < scan_end) {
         StgClosure *p = (StgClosure*)scan;
 
@@ -485,4 +506,5 @@ scavengeNonmovingSegment (struct NonmovingSegment *seg)
         scan = (StgPtr) ((uint8_t*) scan + blk_size);
         p_idx++;
     }
+#endif
 }

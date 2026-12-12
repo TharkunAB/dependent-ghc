@@ -57,6 +57,13 @@ test('async001', normal, compile_and_run, [''])
 
 test('numsparks001', only_ways(['threaded1']), compile_and_run, [''])
 
+test('numsparks002',
+     [only_ways(['normal', 'threaded1', 'compacting_gc']),
+      extra_ways(['compacting_gc']),
+      req_ghc_with_threaded_rts,
+      extra_run_opts('+RTS -N1 -C0 -I0 -A32m -e3 -RTS')],
+     compile_and_run, ['-threaded -rtsopts'])
+
 test('T4262', [ skip, # skip for now, it doesn't give reliable results
                 only_ways(['threaded1']),
                 unless(opsys('linux'),skip) ],
@@ -271,7 +278,8 @@ test('T21969',
        extra_run_opts('50000'),
        run_timeout_multiplier(0.3), # default timeout seems to be 300, but lockups happen quickly
        req_target_smp,
-       req_ghc_smp
+       req_ghc_smp,
+       all_available_io_managers,
      ],
      compile_and_run, [''])
 
@@ -289,24 +297,28 @@ test('T21969',
 test('T21969a',
      [ only_ways(['threaded1','threaded2', 'nonmoving_thr', 'profthreaded']),
        when(opsys('mingw32'),skip), # POSIX only
+       all_available_io_managers,
      ],
      compile_and_run, [''])
 
 test('T21969b',
      [ only_ways(['threaded1','threaded2', 'nonmoving_thr', 'profthreaded']),
        when(opsys('mingw32'),skip), # POSIX only
+       all_available_io_managers,
      ],
      compile_and_run, [''])
 
 test('T21969c',
      [ only_ways(['threaded1','threaded2', 'nonmoving_thr', 'profthreaded']),
        when(opsys('mingw32'),skip), # POSIX only
+       all_available_io_managers,
      ],
      compile_and_run, [''])
 
 test('T21969d',
      [ only_ways(['threaded1','threaded2', 'nonmoving_thr', 'profthreaded']),
        when(opsys('mingw32'),skip), # POSIX only
+       all_available_io_managers,
      ],
      compile_and_run, [''])
 
@@ -314,12 +326,14 @@ test('T21969e',
      [ only_ways(['threaded1','threaded2', 'nonmoving_thr', 'profthreaded']),
        when(opsys('mingw32'),skip), # POSIX only
        run_timeout_multiplier(0.3),
+       all_available_io_managers,
      ],
      compile_and_run, [''])
 
 test('T21969f',
      [ only_ways(['threaded1','threaded2', 'nonmoving_thr', 'profthreaded']),
        when(opsys('mingw32'),skip), # POSIX only
+       all_available_io_managers,
      ],
      compile_and_run, [''])
 

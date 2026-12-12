@@ -1,0 +1,26 @@
+{
+  "schema_version": 1,
+  "compilation": {
+    "source_root": "../../..",
+    "crate_root": "rts/rust/selectbis.rs",
+    "crate_name": "ghc_rts_selectbis",
+    "crate_type": "lib",
+    "panic": "abort",
+    "edition": "2024",
+    "target": "x86_64-unknown-linux-gnu",
+    "source_files": ["rts/rust/selectbis.rs"]
+  },
+  "scope": {
+    "kind": "selected_unit",
+    "roots": ["ghc_rust_selectbis_fd_in_range"]
+  },
+  "proof": {
+    "source_root": ".",
+    "specification": "Spec.specs",
+    "theorem": "Proof.verify",
+    "sources": [
+      { "module": "Spec", "path": "Spec.lean", "role": "specification" },
+      { "module": "Proof", "path": "Proof.lean", "role": "proof" }
+    ]
+  }
+}

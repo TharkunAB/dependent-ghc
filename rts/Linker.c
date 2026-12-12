@@ -36,10 +36,6 @@
 #include "CheckUnload.h" // createOCSectionIndices
 #include "ReportMemoryMap.h"
 
-#if !defined(mingw32_HOST_OS) && defined(HAVE_SIGNAL_H)
-#include "posix/Signals.h"
-#endif
-
 // get protos for is*()
 #include <ctype.h>
 
@@ -83,6 +79,31 @@
 
 #if defined(dragonfly_HOST_OS)
 #include <sys/tls.h>
+#endif
+
+#if defined(USE_RUST_RTS) && !defined(TSAN_ENABLED) && \
+    defined(linux_HOST_OS) && defined(x86_64_HOST_ARCH) && \
+    !defined(PROFILING)
+#define GHC_RUST_LINKER_OBJECTS 1
+GHC_STATIC_ASSERT(sizeof(OStatus) == sizeof(int), "Rust object status size");
+RTS_PRIVATE ObjectCode *ghc_rust_find_object_by_path(
+    ObjectCode *head, const pathchar *path, size_t next_offset,
+    size_t name_offset, size_t status_offset, bool skip_unloaded,
+    int unloaded_status);
+RTS_PRIVATE int ghc_rust_object_load_status(
+    ObjectCode *head, const pathchar *path, size_t next_offset,
+    size_t name_offset, size_t status_offset, int not_loaded_status);
+RTS_PRIVATE const char *ghc_rust_symbol_type_string(int type);
+RTS_PRIVATE HsBool ghc_rust_lookup_symbol_info(
+    StrHashTable *table, const SymbolName *key, RtsSymbolInfo **result,
+    size_t strength_offset, int weak_strength, int normal_strength,
+    void (*log_promotion)(const SymbolName *key));
+GHC_STATIC_ASSERT(SYM_TYPE_CODE == 1 && SYM_TYPE_DATA == 2 &&
+                  SYM_TYPE_INDIRECT_DATA == 4,
+                  "Rust symbol type tags");
+GHC_STATIC_ASSERT(sizeof(SymStrength) == sizeof(int) &&
+                  sizeof(HsBool) == sizeof(void *),
+                  "Rust symbol lookup ABI");
 #endif
 
 #define UNUSED(x) (void)(x)
@@ -232,12 +253,17 @@ static void ghciRemoveSymbolTable(StrHashTable *table, const SymbolName* key,
 static const char *
 symbolTypeString (SymType type)
 {
+#if defined(GHC_RUST_LINKER_OBJECTS)
+    const char *name = ghc_rust_symbol_type_string(type);
+    if (name != NULL) return name;
+#else
     if (type & SYM_TYPE_CODE)
         return "code";
     if (type & SYM_TYPE_DATA)
         return "data";
     if (type & SYM_TYPE_INDIRECT_DATA)
         return "indirect-data";
+#endif
 
     barf("symbolTypeString: unknown symbol type (%d)", type);
 }
@@ -410,12 +436,29 @@ int ghciInsertSymbolTable(
 /* -----------------------------------------------------------------------------
 * Looks up symbols into hash tables.
 *
-* Returns: 0 on failure and result is not set,
-*          nonzero on success and result set to nonzero pointer
+* Return zero and set *result to NULL if the symbol is absent.
+* Return nonzero and set *result to the symbol information otherwise.
 */
+#if defined(GHC_RUST_LINKER_OBJECTS) && defined(DEBUG)
+static void logSymbolPromotion(const SymbolName *key)
+{
+    IF_DEBUG(linker, debugBelch("lookupSymbolInfo: promoting %s\n", key));
+}
+#endif
+
 HsBool ghciLookupSymbolInfo(StrHashTable *table,
     const SymbolName* key, RtsSymbolInfo **result)
 {
+#if defined(GHC_RUST_LINKER_OBJECTS)
+#if defined(DEBUG)
+    void (*log_promotion)(const SymbolName *) = logSymbolPromotion;
+#else
+    void (*log_promotion)(const SymbolName *) = NULL;
+#endif
+    return ghc_rust_lookup_symbol_info(
+        table, key, result, offsetof(RtsSymbolInfo, strength),
+        STRENGTH_WEAK, STRENGTH_NORMAL, log_promotion);
+#else
     RtsSymbolInfo *pinfo = lookupStrHashTable(table, key);
     if (!pinfo) {
         *result = NULL;
@@ -429,6 +472,7 @@ HsBool ghciLookupSymbolInfo(StrHashTable *table,
 
     *result = pinfo;
     return HS_BOOL_TRUE;
+#endif
 }
 
 /* -----------------------------------------------------------------------------
@@ -1354,6 +1398,12 @@ mkOc( ObjectType type, pathchar *path, char *image, int imageSize,
 HsInt
 isAlreadyLoaded( pathchar *path )
 {
+#if defined(GHC_RUST_LINKER_OBJECTS)
+    return ghc_rust_find_object_by_path(
+        objects, path, offsetof(ObjectCode, next),
+        offsetof(ObjectCode, fileName), offsetof(ObjectCode, status),
+        true, OBJECT_UNLOADED) != NULL;
+#else
     for (ObjectCode *o = objects; o; o = o->next) {
        if (0 == pathcmp(o->fileName, path)
            && o->status != OBJECT_UNLOADED) {
@@ -1361,6 +1411,7 @@ isAlreadyLoaded( pathchar *path )
        }
     }
     return 0; /* not loaded yet */
+#endif
 }
 
 //
@@ -1840,21 +1891,35 @@ HsInt purgeObj (pathchar *path)
 }
 
 ObjectCode *lookupObjectByPath(pathchar *path) {
+#if defined(GHC_RUST_LINKER_OBJECTS)
+  return ghc_rust_find_object_by_path(
+      objects, path, offsetof(ObjectCode, next),
+      offsetof(ObjectCode, fileName), offsetof(ObjectCode, status),
+      false, OBJECT_UNLOADED);
+#else
   for (ObjectCode *o = objects; o; o = o->next) {
      if (0 == pathcmp(o->fileName, path)) {
          return o;
      }
   }
   return NULL;
+#endif
 }
 
 OStatus getObjectLoadStatus_ (pathchar *path)
 {
+#if defined(GHC_RUST_LINKER_OBJECTS)
+    return (OStatus)ghc_rust_object_load_status(
+        objects, path, offsetof(ObjectCode, next),
+        offsetof(ObjectCode, fileName), offsetof(ObjectCode, status),
+        OBJECT_NOT_LOADED);
+#else
     ObjectCode *oc = lookupObjectByPath(path);
     if (oc) {
       return oc->status;
     }
     return OBJECT_NOT_LOADED;
+#endif
 }
 
 OStatus getObjectLoadStatus (pathchar *path)

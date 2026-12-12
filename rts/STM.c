@@ -1229,12 +1229,72 @@ StgBool stmValidateNestOfTransactions(Capability *cap, StgTRecHeader *trec, StgB
 }
 /*......................................................................*/
 
-static TRecEntry *get_entry_for(StgTRecHeader *trec, StgTVar *tvar, StgTRecHeader **in) {
-  TRecEntry *result = NULL;
+#if defined(USE_RUST_RTS) && defined(linux_HOST_OS) && \
+    defined(x86_64_HOST_ARCH) && !defined(PROFILING) && !defined(TSAN_ENABLED)
+typedef struct {
+  size_t enclosing_trec_offset;
+  size_t current_chunk_offset;
+  size_t prev_chunk_offset;
+  size_t next_entry_idx_offset;
+  size_t entries_offset;
+  size_t entry_size;
+  size_t tvar_offset;
+  size_t full_chunk_entries;
+  StgTRecHeader *no_trec;
+  StgTRecChunk *end_chunk;
+  void (*trace_chunk)(StgTRecHeader *, StgTRecChunk *, StgWord);
+} StmEntryLookupLayout;
 
+RTS_PRIVATE TRecEntry *ghc_rust_stm_lookup_entry(
+    StgTRecHeader *trec, StgTVar *tvar, StgTRecHeader **in,
+    const StmEntryLookupLayout *layout);
+
+/* Note [Rust STM entry lookup]
+ * ~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+ * The caller owns its capability during this lookup. The helper does not
+ * allocate or yield, so GC cannot move the records during the scan.
+ * Pass C offsets because TRecEntry has an extra field in threaded ways.
+ * Pass the list sentinels. Leave *in unchanged when no entry matches.
+ */
+#if defined(DEBUG)
+static void trace_stm_lookup_chunk(StgTRecHeader *trec,
+                                   StgTRecChunk *chunk, StgWord limit) {
+  TRACE("%p : FOR_EACH_ENTRY, current_chunk=%p limit=%" FMT_Word,
+        trec, chunk, limit);
+}
+#endif
+
+static const StmEntryLookupLayout stm_entry_lookup_layout = {
+  offsetof(StgTRecHeader, enclosing_trec),
+  offsetof(StgTRecHeader, current_chunk),
+  offsetof(StgTRecChunk, prev_chunk),
+  offsetof(StgTRecChunk, next_entry_idx),
+  offsetof(StgTRecChunk, entries),
+  sizeof(TRecEntry),
+  offsetof(TRecEntry, tvar),
+  TREC_CHUNK_NUM_ENTRIES,
+  NO_TREC,
+  END_STM_CHUNK_LIST,
+#if defined(DEBUG)
+  trace_stm_lookup_chunk
+#else
+  NULL
+#endif
+};
+
+GHC_STATIC_ASSERT(sizeof(StgWord) == sizeof(size_t),
+                  "Rust STM entry index size");
+#endif
+
+static TRecEntry *get_entry_for(StgTRecHeader *trec, StgTVar *tvar, StgTRecHeader **in) {
   TRACE("%p : get_entry_for TVar %p", trec, tvar);
   ASSERT(trec != NO_TREC);
 
+#if defined(USE_RUST_RTS) && defined(linux_HOST_OS) && \
+    defined(x86_64_HOST_ARCH) && !defined(PROFILING) && !defined(TSAN_ENABLED)
+  return ghc_rust_stm_lookup_entry(trec, tvar, in, &stm_entry_lookup_layout);
+#else
+  TRecEntry *result = NULL;
   do {
     FOR_EACH_ENTRY(trec, e, {
       if (e -> tvar == tvar) {
@@ -1249,6 +1309,7 @@ static TRecEntry *get_entry_for(StgTRecHeader *trec, StgTVar *tvar, StgTRecHeade
   } while (result == NULL && trec != NO_TREC);
 
   return result;
+#endif
 }
 
 /*......................................................................*/

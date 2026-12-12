@@ -14,6 +14,137 @@ build-type: Configure
 extra-source-files:
     configure
     configure.ac
+    SuspendedCalls.h
+    rust/adjustor.rs
+    rust/adjustor_slots.rs
+    rust/alloc_array.rs
+    rust/archive_member.rs
+    rust/block_count.rs
+    rust/occupied_blocks.rs
+    rust/c_finalizers.rs
+    rust/cafs.rs
+    rust/ClosureLayout.h
+    rust/ClosureSizeConstants.c
+    rust/HeapPointerConstants.c
+    rust/heap_pointers.rs
+    rust/mutable_list.rs
+    rust/closure_size.rs
+    rust/compact.rs
+    rust/compact_move.rs
+    rust/nonmoving.rs
+    rust/nonmoving_prune_groups.rs
+    rust/closure_table.rs
+    rust/closure_type_names.rs
+    rust/clone_stack.rs
+    rust/continuation.rs
+    rust/disassembler.rs
+    rust/elf_sections.rs
+    rust/elf_section_kind.rs
+    rust/dirty_tso_stack.rs
+    rust/arena.rs
+    rust/check_vector_support.rs
+    rust/prim_bits.rs
+    rust/encode.rs
+    rust/exec_page.rs
+    rust/eventlog_file_writer.rs
+    rust/eventlog_user_event.rs
+    rust/file_lock.rs
+    rust/finalizer_batch.rs
+    rust/foreign_exports.rs
+    rust/gc_budget.rs
+    rust/gc_todo.rs
+    rust/hash_chain.rs
+    rust/hash_insert.rs
+    rust/hash_walk.rs
+    rust/lib.rs
+    rust/incall.rs
+    rust/interpreter.rs
+    rust/liveness.rs
+    rust/linker_objects.rs
+    rust/mark_count.rs
+    rust/mark_slop.rs
+    rust/mark_weak.rs
+    rust/mmap_prot.rs
+    rust/mut_var_barriers.rs
+    rust/mvar_barriers.rs
+    rust/mblock_extents.rs
+    rust/poll_slots.rs
+    rust/pool.rs
+    rust/posix_getenv.rs
+    rust/posix_signals.rs
+    rust/posix_memory.rs
+    rust/posix_resources.rs
+    rust/posix_signal_delivery.rs
+    rust/pathdir.rs
+    rust/prim_float.rs
+    rust/physical_memory.rs
+    rust/runtime_options.rs
+    rust/rts_api.rs
+    rust/rts_startup.rs
+    rust/rts_messages.rs
+    rust/rts_symbols.rs
+    rust/run_queue.rs
+    rust/trace_flags.rs
+    rust/traverse_heap.rs
+    rust/profiler_json.rs
+    rust/spark_retain.rs
+    rust/selectbis.rs
+    rust/stats.rs
+    rust/stm_lookup.rs
+    rust/stable_name.rs
+    rust/stable_ptr.rs
+    rust/storage_need.rs
+    rust/static_ptr_table.rs
+    rust/suspended_calls.rs
+    rust/sweep.rs
+    rust/thread_label.rs
+    rust/timeout_queue.rs
+    rust/top_handler.rs
+    rust/tso_links.rs
+    rust/wsdeque.rs
+    rust/atomic_access.rs
+    rust/builtin_closures.rs
+    rust/check_unload.rs
+    rust/closure_flags.rs
+    rust/elf_got.rs
+    rust/evac_selector.rs
+    rust/elf_util.rs
+    rust/fd_wakeup.rs
+    rust/hpc_word.rs
+    rust/hs_ffi.rs
+    rust/hs_iface.rs
+    rust/idle_gc.rs
+    rust/init_fini.rs
+    rust/m32_size.rs
+    rust/m32_page_pool.rs
+    rust/message_inbox.rs
+    rust/mio.rs
+    rust/native_adjustor.rs
+    rust/native_code_ranges.rs
+    rust/nonmoving_allocate.rs
+    rust/nonmoving_shortcut.rs
+    rust/nonmoving_scav.rs
+    rust/osthreads.rs
+    rust/posix_ticker.rs
+    rust/posix_time.rs
+    rust/posix_timeout.rs
+    rust/proddable.rs
+    rust/report_memory_map.rs
+    rust/rts_main.rs
+    rust/rts_utils.rs
+    rust/sanity.rs
+    rust/scav_bitmap.rs
+    rust/sparks.rs
+    rust/select_delay.rs
+    rust/simd_minmax.rs
+    rust/spin_lock.rs
+    rust/symbol_extras.rs
+    rust/symbol_info.rs
+    rust/thread_id.rs
+    rust/timer.rs
+    rust/tty.rs
+    rust/unique_globals.rs
+    rust/vector_quot_rem.rs
 
 extra-tmp-files:
     autom4te.cache
@@ -421,6 +552,7 @@ library
                  HsFFI.c
                  Inlines.c
                  Interpreter.c
+                 IdleGC.c
                  IOManager.c
                  LdvProfile.c
                  Libdw.c

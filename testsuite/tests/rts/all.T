@@ -16,6 +16,29 @@ test('testmblockalloc',
 # the leak detector is expecting.
 
 
+test('testarena', [extra_files(['../../../rts/Arena.h']),
+                   unless(in_tree_compiler(), skip),
+                   when(arch('wasm32'), skip),
+                   c_src, only_ways(['normal'])],
+                   compile_and_run, [''])
+
+test('testarenaConcurrent',
+     [unless(in_tree_compiler(), skip),
+      when(arch('wasm32'), skip),
+      only_ways(['threaded1', 'threaded2']),
+      extra_run_opts('+RTS -N4 -I0 -A4m -RTS')],
+     compile_and_run, ['-static -rtsopts'])
+
+test('testResourcePool', [extra_files(['../../../rts/Pool.h']),
+                          unless(in_tree_compiler(), skip), c_src,
+                          only_ways(['normal', 'threaded1', 'threaded2'])],
+     compile_and_run, [''])
+
+test('testResourcePoolWait', [extra_files(['../../../rts/Pool.h']),
+                              unless(in_tree_compiler() and opsys('linux'), skip),
+                              c_src, only_ways(['threaded1', 'threaded2'])],
+     compile_and_run, ['-static -optl-Wl,--wrap=waitCondition'])
+
 # See bug #101, test requires +RTS -c (or equivalently +RTS -M<something>)
 # only GHCi triggers the bug, but we run the test all ways for completeness.
 test('bug1010',
@@ -408,7 +431,16 @@ test('T10590', [ ignore_stderr
                , when(opsys('mingw32'), skip)
                , js_skip # JS backend doesn't support pipes
                , req_process
+               , all_available_io_managers
                ], compile_and_run, [''])
+
+test('selectBisBadFd',
+     [ when(opsys('mingw32'), skip)
+     , js_skip
+     , when(arch('wasm32'), skip)
+     , only_ways(['normal'])
+     , extra_run_opts('+RTS --io-manager=selectbis')
+     ], compile_and_run, [''])
 
 # Run with stdin and stdout closed -- that is what leaves those descriptors
 # free for the runtime to take, which is the whole of #24450.  What the test
@@ -451,6 +483,8 @@ test('T13617', [ unless(opsys('mingw32'), skip)],
 # its history.
 test('T12903', [ fragile(21184)
                , js_broken(22374)
+               # The threaded nonmoving-gc doesn't support forkProcess. See #27547
+               , omit_ways(['nonmoving_thr', 'nonmoving_thr_ghc', 'nonmoving_thr_sanity'])
                , req_process]
                , compile_and_run, [''])
 
@@ -465,6 +499,11 @@ test('T14497', [ omit_ways(['profasm'])
                , multi_cpu_race
                ]
                , compile_and_run, ['-O'])
+test('compact_weak_liveness',
+     [extra_hc_opts('-package ghc-compact'),
+      only_ways(['normal', 'nonmoving_thr', 'nonmoving_thr_sanity']),
+      when(have_threaded(), extra_ways(['nonmoving_thr', 'nonmoving_thr_sanity']))],
+     compile_and_run, [''])
 test('T14695', [js_broken(22359), ignore_stderr], makefile_test, ['T14695'])
 test('T14702', [ ignore_stdout
                , when(unregisterised(), skip)
@@ -687,19 +726,61 @@ test('IOManager', [js_skip, when(arch('wasm32'), skip), when(opsys('mingw32'), s
 test('T24142', [req_target_smp], compile_and_run, ['-threaded -with-rtsopts "-N2"'])
 
 test('T25232', [unless(have_profiling(), skip), only_ways(['normal','nonmoving','nonmoving_prof','nonmoving_thr_prof']), extra_ways(['nonmoving', 'nonmoving_prof'] + (['nonmoving_thr_prof'] if have_threaded() else []))], compile_and_run, [''])
-test('T25280', [unless(opsys('linux'),skip),req_process,js_skip], compile_and_run, [''])
+test('T25280',
+     [unless(opsys('linux'),skip)
+     ,req_process,js_skip
+     # The threaded nonmoving-gc doesn't support forkProcess. See #27547
+     , omit_ways(['nonmoving_thr', 'nonmoving_thr_ghc', 'nonmoving_thr_sanity'])]
+     , compile_and_run , [''])
 
 # N.B. This will likely issue a warning on stderr but we merely care that the
 # program doesn't crash.
 test('T25560', [req_c_rts, ignore_stderr], compile_and_run, [''])
 
 test('TestProddableBlockSet', [req_c_rts], multimod_compile_and_run, ['TestProddableBlockSet.c', '-no-hs-main'])
+test('CheckVectorSupportClassifier',
+     [c_src, only_ways(['normal']),
+      extra_files(['../../../rts/CheckVectorSupportInternal.h'])],
+     compile_and_run, [''])
 test('T22859',
      [js_skip,
       # This test is vulnerable to changes in allocation behaviour, so we disable it in some ways
       when(arch('wasm32'), skip),
       omit_ways(llvm_ways + ['nonmoving_thr', 'nonmoving_thr_sanity'])],
      compile_and_run, ['-with-rtsopts -A8K'])
+
+# Deadlock detection tests
+# A: check we can detect a partial deadlock that is not a system deadlock
+test('T26408a', [exit_code(1), run_timeout_multiplier(0.1)], compile_and_run, [''])
+# B: check we can detect system deadlock with idle GC turned off (+RTS -I0)
+test('T26408b', [omit_ways(threaded_ways),
+                 extra_run_opts('+RTS -I0 -RTS'),
+                 exit_code(1), run_timeout_multiplier(0.1)],
+                compile_and_run, ['-rtsopts'])
+# C: check we do not falsely detect deadlock when blocked only on signals
+# Skip for win32, wasm and js since this test requires posix signals
+test('T26408c', [when(opsys('mingw32'), skip),
+                 when(arch('wasm32'), skip), js_skip,
+                 run_timeout_multiplier(0.1)],
+                makefile_test, ['T26408c'])
+# D: test manual performDeadlockDetection
+test('T26408d', [extra_run_opts('+RTS -I0 -RTS'),
+                 exit_code(1), run_timeout_multiplier(0.1)],
+                compile_and_run, ['-rtsopts'])
+# E: check we do detect deadlock with idle GC off and a long pause
+test('T26408e', [omit_ways(threaded_ways), js_skip,
+                 extra_run_opts('+RTS -I0 -RTS'),
+                 exit_code(1), run_timeout_multiplier(0.1)],
+                compile_and_run, ['-rtsopts'])
+# F: same as E but with manually performed major GC
+test('T26408f', [omit_ways(threaded_ways), js_skip,
+                 extra_run_opts('+RTS -I0 -RTS'),
+                 exit_code(1), run_timeout_multiplier(0.1)],
+                compile_and_run, ['-rtsopts'])
+# TODO: swap omit_ways(threaded_ways) above for omit_ways(['threaded2']), all_available_io_managers
+# TODO: test with I/O managers for threaded ways with +RTS -N1,
+# but it will be broken for now.
+
 
 # These tests need access to the internal RTS headers.
 # TODO: there is probably some cleaner way to do this, and it should probably
@@ -709,6 +790,11 @@ test('T22859',
 test('TimeoutQueue',
      [c_src, only_ways(['normal', 'debug'])], compile_and_run,
      ['-debug -optc-Wall -optc-DDEBUG -I{top}/../rts'])
+
+test('getProcessCPUTimeRace',
+     [c_src, multi_cpu_race, unless(in_tree_compiler() and opsys('linux'), skip),
+      only_ways(['normal', 'threaded1'])],
+     compile_and_run, ['-I{top}/../rts -optc-pthread -optl-pthread'])
 
 test('ClosureTable',
      [req_c, only_ways(['normal', 'debug']), extra_files(['ClosureTable_c.c'])], compile_and_run,
@@ -743,6 +829,11 @@ test('T19048',
      compile_and_run, ['-O -rtsopts'])
 
 test('census_pinned', [js_skip], makefile_test, [])
+
+test('census_block_sizes',
+     [unless(debug_rts(), skip), req_target_smp, req_ghc_with_threaded_rts,
+      js_skip, ignore_stdout, ignore_stderr],
+     makefile_test, [])
 
 test('T27585',
      [ omit_ghci
@@ -800,6 +891,17 @@ test('T26169',
       req_target_smp,
       extra_run_opts('+RTS -T -qn2 -RTS')],
      compile_and_run, [''])
+
+test('rtsStatsSnapshot',
+     [only_ways(['threaded1', 'threaded2']),
+      req_target_smp,
+      extra_run_opts('+RTS -T -RTS')],
+     compile_and_run, [''])
+
+test('nonmoving_large_sweep_yield',
+     [c_src, unless(in_tree_compiler() and opsys('linux'), skip),
+      only_ways(['threaded1'])],
+     compile_and_run, ['-static -optl-Wl,--wrap=freeGroup -optl-Wl,--wrap=yieldThread'])
 
 test('T27376',
      [ req_target_smp,

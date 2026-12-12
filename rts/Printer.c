@@ -1099,6 +1099,21 @@ void printObj( StgClosure *obj )
    rts/include/rts/storage/ClosureTypes.h
    -------------------------------------------------------------------------- */
 
+/* Note [Rust closure type names]
+ * ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+ * The array index is the numeric closure type in ClosureTypes.h. Keep the
+ * C and Rust tables in sync when a closure type changes. C owns the table
+ * for targets that do not use the Rust RTS. C decodes info pointers before
+ * Rust selects or copies a name.
+ */
+#if defined(USE_RUST_RTS) && defined(linux_HOST_OS) && \
+    defined(x86_64_HOST_ARCH)
+#define GHC_RUST_PRINTER_TYPES 1
+RTS_PRIVATE const char *ghc_rust_closure_type_name(uint32_t type);
+RTS_PRIVATE void ghc_rust_copy_closure_type_name(uint32_t type, char *res);
+#endif
+
+#if !defined(GHC_RUST_PRINTER_TYPES)
 const char *closure_type_names[] = {
  [INVALID_OBJECT]        = "INVALID_OBJECT",
  [CONSTR]                = "CONSTR",
@@ -1167,6 +1182,7 @@ const char *closure_type_names[] = {
  [COMPACT_NFDATA]        = "COMPACT_NFDATA",
  [CONTINUATION]          = "CONTINUATION",
 };
+#endif
 
 #if N_CLOSURE_TYPES != 66
 #error Closure types changed: update Printer.c!
@@ -1174,15 +1190,27 @@ const char *closure_type_names[] = {
 
 const char *
 info_type(const StgClosure *closure){
+#if defined(GHC_RUST_PRINTER_TYPES)
+  return ghc_rust_closure_type_name(get_itbl(closure)->type);
+#else
   return closure_type_names[get_itbl(closure)->type];
+#endif
 }
 
 const char *
 info_type_by_ip(const StgInfoTable *ip){
+#if defined(GHC_RUST_PRINTER_TYPES)
+  return ghc_rust_closure_type_name(ip->type);
+#else
   return closure_type_names[ip->type];
+#endif
 }
 
 void
 info_hdr_type(const StgClosure *closure, char *res){
+#if defined(GHC_RUST_PRINTER_TYPES)
+  ghc_rust_copy_closure_type_name(get_itbl(closure)->type, res);
+#else
   strcpy(res,closure_type_names[get_itbl(closure)->type]);
+#endif
 }

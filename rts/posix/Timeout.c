@@ -28,6 +28,30 @@
 #if defined(IOMGR_ENABLED_SELECTBIS) \
  || defined(IOMGR_ENABLED_POLL)
 
+#if defined(USE_RUST_RTS) && !defined(TSAN_ENABLED) && \
+    defined(linux_HOST_OS) && defined(x86_64_HOST_ARCH)
+/* See Note [POSIX delay saturation] in rts/rust/select_delay.rs. */
+#define GHC_RUST_TIMEOUT_POLICY 1
+GHC_STATIC_ASSERT(sizeof(Time) == sizeof(int64_t) &&
+                  sizeof(HsInt) == sizeof(int64_t),
+                  "Rust timeout widths");
+GHC_STATIC_ASSERT(sizeof(struct timespec) == 16 &&
+                  offsetof(struct timespec, tv_sec) == 0 &&
+                  offsetof(struct timespec, tv_nsec) == 8 &&
+                  sizeof(struct timeval) == 16 &&
+                  offsetof(struct timeval, tv_sec) == 0 &&
+                  offsetof(struct timeval, tv_usec) == 8,
+                  "Rust POSIX timeout layout");
+RTS_PRIVATE int ghc_rust_timeout_as_poll_timeout(Time waittime);
+RTS_PRIVATE struct timespec *ghc_rust_timeout_as_timespec(Time waittime,
+                                                          struct timespec *tv);
+RTS_PRIVATE struct timeval *ghc_rust_timeout_as_timeval(Time waittime,
+                                                        struct timeval *tv);
+RTS_PRIVATE Time ghc_rust_timeout_delay_target(HsInt microseconds, Time now);
+RTS_PRIVATE Time ghc_rust_timeout_wait_time(bool wait, bool has_timer,
+                                           Time wake_time, Time now);
+#endif
+
 bool syncDelayTimeout(CapIOManager *iomgr, StgTSO *tso, HsInt us_delay)
 {
     Time now = getProcessElapsedTime();
@@ -36,11 +60,15 @@ bool syncDelayTimeout(CapIOManager *iomgr, StgTSO *tso, HsInt us_delay)
     /* If the desired target would be larger than the maximum Time,
      * default to the maximum Time. (#7087)
      */
+#if defined(GHC_RUST_TIMEOUT_POLICY)
+    target = ghc_rust_timeout_delay_target(us_delay, now);
+#else
     if (us_delay > TimeToUS(TIME_MAX - now)) {
         target = TIME_MAX;
     } else {
         target = now + USToTime(us_delay);
     }
+#endif
 
     /* fill in a new timeout queue entry */
     StgTimeout *timeout;
@@ -135,12 +163,19 @@ static void notifyTimeoutCompletion(CapIOManager *iomgr, StgTimeout *timeout)
 }
 
 
-/* poll() expect a timeout in milliseconds, with special
- * values of -1 for indefinite wait, and 0 for no waiting.
+/* Returns the duration until the next timeout, with special values 0 for
+ * no timeout and -1 for infinite timeout. Use one of the timeoutAs* functions
+ * to convert into the form expected by platform APIs.
  */
-#if !(defined(HAVE_DECL_PPOLL) && HAVE_DECL_PPOLL == 1)
-int timeoutInMilliseconds(CapIOManager *iomgr, bool wait, Time now)
+Time timeoutWaitTime(CapIOManager *iomgr, bool wait, Time now)
 {
+#if defined(GHC_RUST_TIMEOUT_POLICY)
+    bool has_timer = wait && !isEmptyTimeoutQueue(iomgr->timeout_queue);
+    Time waketime = has_timer ? findMinWaketimeTimeoutQueue(iomgr->timeout_queue) : 0;
+    Time waittime = ghc_rust_timeout_wait_time(wait, has_timer, waketime, now);
+    ASSERT(!has_timer || waittime > 0);
+    return waittime;
+#else
     if (!wait) {
         /* Don't wait, just poll. */
         return 0;
@@ -152,7 +187,28 @@ int timeoutInMilliseconds(CapIOManager *iomgr, bool wait, Time now)
         /* Any expired timeouts should have been cleared, so we must be waiting
          * for a timeout in the future. */
         ASSERT(waittime > 0);
+        return waittime;
 
+    } else {
+        /* No timeouts, wait forever */
+        return -1;
+    }
+#endif
+}
+
+
+/* Convert the result of timeoutWaitTime into the timeout representation
+ * used by poll(). This representation uses millisecond precision with special
+ * values 0 and -1 for no wait and indefinite wait.
+ */
+int timeoutAsPollTimeout(Time waittime)
+{
+#if defined(USE_RUST_RTS) && !defined(TSAN_ENABLED) && \
+    defined(linux_HOST_OS) && defined(x86_64_HOST_ARCH)
+    ASSERT(waittime >= 0 || waittime == -1);
+    return ghc_rust_timeout_as_poll_timeout(waittime);
+#else
+    if (waittime > 0) {
         /* SUSv2 allows implementations to have an implementation defined
          * maximum timeout for poll(2). It does not specify any limits on
          * this maximum however. It is safe to pick a low limit, because if
@@ -165,43 +221,41 @@ int timeoutInMilliseconds(CapIOManager *iomgr, bool wait, Time now)
          */
         const int64_t max_timeout_ms = INT_MAX / 1000;
 
+        // Clamp before rounding so the addition cannot overflow Time.
+        if (waittime >= MSToTime(max_timeout_ms)) {
+            return max_timeout_ms;
+        }
+
         /* convert waittime in nanoseconds to milliseconds, rounding up */
         int64_t waittime_ms = (waittime + 999999) / 1000000;
-        return (waittime_ms < max_timeout_ms) ? waittime_ms : max_timeout_ms;
+        return waittime_ms;
 
     } else {
-        /* No timeouts, wait forever */
-        return -1;
+        /* We must be in the 0 or -1 special cases */
+        ASSERT(waittime == 0 || waittime == -1);
+        return (int) waittime;
     }
-}
 #endif
+}
 
 
-/* ppoll() expect a timeout in nanoseconds, using
- * struct timespec * with special values of NULL for indefinite wait,
- * and 0 for no waiting.
+/* Convert the result of timeoutWaitTime into a 'struct timespec *' which is
+ * the timeout representation used by many modern APIs: ppoll(), pselect(),
+ * epoll_wait2(), kevent() and io_uring_enter2(). This representation uses
+ * nanosecond precision with NULL for indefinite wait, and 0 for no waiting.
  */
-#if (defined(HAVE_DECL_PPOLL) && HAVE_DECL_PPOLL == 1)
-struct timespec *timeoutInNanoseconds(CapIOManager *iomgr, bool wait,
-                                      Time now, struct timespec *tv)
+struct timespec *timeoutAsTimespec(Time waittime, struct timespec *tv)
 {
-    if (!wait) {
-        /* Don't wait, just poll. */
-        *tv = (struct timespec) { .tv_sec = 0, .tv_nsec = 0 };
-        return tv;
-
-    } else if (!isEmptyTimeoutQueue(iomgr->timeout_queue)) {
-        Time waketime = findMinWaketimeTimeoutQueue(iomgr->timeout_queue);
-        Time waittime = waketime - now;
-
-        /* Any expired timeouts should have been cleared, so we must be waiting
-         * for a timeout in the future. */
-        ASSERT(waittime > 0);
-
-        /* See comments above in timeoutInMilliseconds about the max timeout */
+#if defined(USE_RUST_RTS) && !defined(TSAN_ENABLED) && \
+    defined(linux_HOST_OS) && defined(x86_64_HOST_ARCH)
+    ASSERT(waittime >= 0 || waittime == -1);
+    return ghc_rust_timeout_as_timespec(waittime, tv);
+#else
+    if (waittime > 0) {
+        /* See comments above about the max timeout */
         const int64_t max_timeout_ms = INT_MAX / 1000;
+        const Time    max_timeout_ns = MSToTime(max_timeout_ms);
 
-        const Time max_timeout_ns = MSToTime(max_timeout_ms);
         if (waittime < max_timeout_ns) {
             /* Time in nanoseconds to separate seconds and nanoseconds */
             *tv = (struct timespec) {
@@ -217,25 +271,32 @@ struct timespec *timeoutInNanoseconds(CapIOManager *iomgr, bool wait,
         return tv;
 
     } else {
-        /* No timeouts, wait forever */
-        return NULL;
+        /* We must be in the 0 or -1 special cases */
+        ASSERT(waittime == 0 || waittime == -1);
+        if (waittime == 0) {
+            /* Don't wait, just poll. */
+            *tv = (struct timespec) { .tv_sec  = 0, .tv_nsec = 0 };
+            return tv;
+        } else {
+            /* No timeouts, wait forever */
+            return NULL;
+        }
     }
-}
 #endif
+}
 
-/* select() expect a timeout in microseconds, using struct timeval * with
- * special values of NULL for indefinite wait, and 0 for no waiting.
+/* Convert the result of timeoutWaitTime into a 'struct timeval *' which is
+ * the timeout representation used by select(). This representation uses
+ * microsecond precision with NULL for indefinite wait, and 0 for no waiting.
  */
-#if defined(IOMGR_ENABLED_SELECTBIS)
-struct timeval *timeoutInMicroseconds(CapIOManager *iomgr, bool wait,
-                                      Time now, struct timeval *tv)
+struct timeval *timeoutAsTimeval(Time waittime, struct timeval *tv)
 {
-    if (!wait) {
-        /* Don't wait, just poll. */
-        *tv = (struct timeval) { .tv_sec = 0, .tv_usec = 0 };
-        return tv;
-
-    } else if (!isEmptyTimeoutQueue(iomgr->timeout_queue)) {
+#if defined(USE_RUST_RTS) && !defined(TSAN_ENABLED) && \
+    defined(linux_HOST_OS) && defined(x86_64_HOST_ARCH)
+    ASSERT(waittime >= 0 || waittime == -1);
+    return ghc_rust_timeout_as_timeval(waittime, tv);
+#else
+    if (waittime > 0) {
         /* SUSv2 allows implementations to have an implementation defined
          * maximum timeout for select(2). The standard requires
          * implementations to silently truncate values exceeding this maximum
@@ -254,13 +315,6 @@ struct timeval *timeoutInMicroseconds(CapIOManager *iomgr, bool wait,
          */
         const time_t max_seconds = 2678400; // 31 * 24 * 60 * 60
 
-        Time waketime = findMinWaketimeTimeoutQueue(iomgr->timeout_queue);
-        Time waittime = waketime - now;
-
-        /* Any expired timeouts should have been cleared, so we must be waiting
-         * for a timeout in the future. */
-        ASSERT(waittime > 0);
-
         tv->tv_sec  = TimeToSeconds(waittime);
         if (tv->tv_sec < max_seconds) {
             tv->tv_usec = TimeToUS(waittime) % 1000000;
@@ -271,7 +325,60 @@ struct timeval *timeoutInMicroseconds(CapIOManager *iomgr, bool wait,
         return tv;
 
     } else {
-        return NULL;
+        /* We must be in the 0 or -1 special cases */
+        ASSERT(waittime == 0 || waittime == -1);
+
+        if (waittime == 0) {
+            /* Don't wait, just poll. */
+            *tv = (struct timeval) { .tv_sec = 0, .tv_usec = 0 };
+            return tv;
+        } else {
+            /* No timeouts, wait forever */
+            return NULL;
+        }
+    }
+#endif
+}
+
+
+#if !defined(THREADED_IDLEGC)
+/* Utilities for handling the non-threaded idle GC variation.
+ *
+ * See Note [Idle GC without preemption]
+ *
+ * Before calling poll()/select() etc, adjust the timeout to account for the
+ * idle GC delay time.
+ *
+ * If the timeout occurs, call handleIdleGcTimeout, which will schedule an idle
+ * GC if the timeout was reached.
+ *
+ * The timeout_is_idlegc_delay must be passed from adjustTimeoutForIdleGc to
+ * handleIdleGcTimeout.
+ */
+void adjustTimeoutForIdleGc(Time *timeout,                /* in/out */
+                            bool *timeout_is_idlegc_delay /* out */)
+{
+    Time idlegc_delay = getNextIdleGcDelayTime();
+    /* Note that idlegc_delay can be -1 for indefinite wait, if we've already
+     * done an idle GC and there's been no activity since.
+     */
+
+    if (RtsFlags.GcFlags.doIdleGC &&
+        (*timeout == -1 || (idlegc_delay > 0 && idlegc_delay < *timeout))) {
+        /* The idle GC delay will be the next timeout. */
+        *timeout                 = idlegc_delay;
+        *timeout_is_idlegc_delay = true;
+
+    } else {
+        *timeout_is_idlegc_delay = false;
+    }
+}
+
+void handleIdleGcTimeout(int timeout_is_idlegc_delay, bool *interrupt)
+{
+    if (timeout_is_idlegc_delay) {
+        notifyIdleGcIdle();
+        *interrupt = true;
     }
 }
 #endif

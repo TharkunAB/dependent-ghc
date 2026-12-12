@@ -28,6 +28,7 @@
 #include "RtsSignals.h"
 
 #include <errno.h>
+#include <limits.h>
 #include <sys/select.h>
 
 #include "IOManagerInternals.h"
@@ -129,6 +130,15 @@ static bool enlargeTables(CapIOManager *iomgr);
 static void notifyIOCompletion(CapIOManager *iomgr, StgAsyncIOOp *aiop);
 static void removeFromTables(CapIOManager *iomgr, int i);
 static bool fdInSelectRange(int fd);
+#if defined(USE_RUST_RTS) && !defined(TSAN_ENABLED) && \
+    defined(linux_HOST_OS) && defined(x86_64_HOST_ARCH)
+#define GHC_RUST_SELECTBIS 1
+RTS_PRIVATE bool ghc_rust_selectbis_fd_in_range(int fd, int max);
+RTS_PRIVATE int ghc_rust_grow_io_table(Capability *cap, ClosureTable *table);
+RTS_PRIVATE int ghc_rust_remove_io_entry(Capability *cap, ClosureTable *table,
+                                         int index, size_t slots_offset,
+                                         size_t index_offset);
+#endif
 static int  collectFdSets(CapIOManager *iomgr);
 static void processBadFds(CapIOManager *iomgr);
 static void reportSelectError(void) STG_NORETURN;
@@ -238,13 +248,6 @@ void asyncIOCancelSelectBis(CapIOManager *iomgr, StgAsyncIOOp *aiop)
         aiop->outcome = IOOpOutcomeCancelled;
         notifyIOCompletion(iomgr, aiop);
     }
-}
-
-
-bool anyPendingTimeoutsOrIOSelectBis(CapIOManager *iomgr)
-{
-    return !isEmptyTimeoutQueue(iomgr->timeout_queue)
-        || !isEmptyClosureTable(&iomgr->aiop_table);
 }
 
 
@@ -368,6 +371,10 @@ void pollCompletedTimeoutsOrIOSelectBis(CapIOManager *iomgr)
         /* Poll for I/O readiness, without waiting. */
         struct timeval tv = (struct timeval) { .tv_sec = 0, .tv_usec = 0 };
         int res = select(maxfd+1, iomgr->rfds, iomgr->wfds, NULL, &tv);
+        debugTrace(DEBUG_iomanager,
+                   "select(nfds = %lu, timeout = 0) = %d",
+                   (unsigned long) maxfd+1, res);
+
         if (res == 0) {
             /* There is no I/O ready. We'll return to the scheduler. */
 
@@ -388,6 +395,10 @@ void pollCompletedTimeoutsOrIOSelectBis(CapIOManager *iomgr)
             reportSelectError();
         }
     }
+
+#if defined(RTS_USER_SIGNALS)
+    startPendingSignalHandlers(iomgr->cap);
+#endif
 }
 
 
@@ -402,12 +413,21 @@ bool awaitCompletedTimeoutsOrIOSelectBis(CapIOManager *iomgr)
      * that select() supports.
      */
     do {
-        /* There is either pending I/O or pending timers. */
-        ASSERT(!isEmptyTimeoutQueue(iomgr->timeout_queue) ||
-               !isEmptyClosureTable(&iomgr->aiop_table));
+        /* We do /not/ require that there be pending I/O or pending timers.
+         * If there is neither, it's because the scheduler wants us to wait
+         * on signals only.
+         */
 
         Time now = getProcessElapsedTime();
         processTimeoutCompletions(iomgr, now);
+
+#if defined(RTS_USER_SIGNALS)
+        /* Final check for pending signals before calling poll. There is
+         * Still a window between here and calling poll when signals could
+         * be delivered and not noticed. See issue #27540.
+         */
+        startPendingSignalHandlers(iomgr->cap);
+#endif
 
         /* If we didn't wake any threads due to expiring timeouts, then we need
          * to wait on I/O. Or to put it another way, even if we did wake some
@@ -424,11 +444,32 @@ bool awaitCompletedTimeoutsOrIOSelectBis(CapIOManager *iomgr)
         /* Decide if we are going to wait if no I/O is ready, either:
          * poll only, wait indefinitely, or wait until a timeout.
          */
-        struct timeval tv, *timeout_us;
-        timeout_us = timeoutInMicroseconds(iomgr, wait, now, &tv);
+        Time timeout = timeoutWaitTime(iomgr, wait, now);
+
+        if (RTS_UNLIKELY(timeout == -1 &&
+                         isEmptyClosureTable(&iomgr->aiop_table))) {
+            /* See Note [Deadlock detection without idle GC] */
+            interrupt = notifyIdleGcDeadlock();
+            if (interrupt) break;
+        }
+
+#if !defined(THREADED_IDLEGC)
+        /* Without threaded idle GC, select() does not get interrupted for an
+         * idle GC. Instead we just limit our wait time to the idle gc delay
+         * time, and if that timeout is reached then we schedule an idle GC
+         * (see handleIdleGcTimeout below).
+         */
+        bool timeout_idlegc_delay;
+        adjustTimeoutForIdleGc(&timeout, &timeout_idlegc_delay);
+#endif
 
         /* Check for I/O readiness, possibly waiting. */
+        struct timeval tv, *timeout_us = timeoutAsTimeval(timeout, &tv);
         int res = select(maxfd+1, iomgr->rfds, iomgr->wfds, NULL, timeout_us);
+
+        debugTrace(DEBUG_iomanager,
+                   "select(nfds = %d, timeout = %" FMT_Int64 " us) = %d",
+                   maxfd+1, TimeToUS(timeout), res);
 
         if (res == 0) {
             /* Success but there is no I/O ready. This can happen either if we
@@ -436,7 +477,10 @@ bool awaitCompletedTimeoutsOrIOSelectBis(CapIOManager *iomgr)
              * occurred before any I/O became ready. Either way, the do-while
              * loop condition will handle it.
              */
-            ASSERT(timeout_us != NULL);
+            ASSERT(timeout != -1);
+#if !defined(THREADED_IDLEGC)
+            handleIdleGcTimeout(timeout_idlegc_delay, &interrupt);
+#endif
 
         } else if (res > 0) {
             int ncompletions = res;
@@ -450,14 +494,13 @@ bool awaitCompletedTimeoutsOrIOSelectBis(CapIOManager *iomgr)
              */
 
         } else if (errno == EINTR) {
-            /* We got interrupted by a signal. In the non-threaded RTS, if the
-             * signal is one of ours we need to return to the scheduler to let
-             * it handle it. Otherwise we would loop and keep waiting for I/O
-             * or timeouts, meaning we would block for a long time before the
-             * signal is serviced.
-             */
+            /* We got interrupted by a signal. */
+
 #if defined(RTS_USER_SIGNALS)
-            if (startPendingSignalHandlers(iomgr->cap)) break;
+            /* Start any corresponding user signal handlers. If any, the run
+             * queue will become non-empty and we will drop out of the loop.
+             */
+            startPendingSignalHandlers(iomgr->cap);
 #endif
 
             /* We can also be interrupted by the shutdown signal handler, which
@@ -521,7 +564,7 @@ static void processBadFds(CapIOManager *iomgr)
             res = select(fd+1, NULL, &wfds, NULL, &tv);
             FD_CLR(fd, &wfds);
         }
-        if (res == 0) {
+        if (res >= 0) {
             continue;
 
         } else if (errno == EBADF) {
@@ -549,7 +592,7 @@ static void processBadFds(CapIOManager *iomgr)
 }
 
 
-void interruptIOManagerSelectBis(CapIOManager *iomgr)
+void interruptIOManagerSelectBis(CapIOManager *iomgr USED_IF_PREEMPTION)
 {
 #if defined(HAVE_PREEMPTION)
     sendFdWakeup(iomgr->interrupt_fd_w);
@@ -561,13 +604,18 @@ void interruptIOManagerSelectBis(CapIOManager *iomgr)
  */
 static bool enlargeTables(CapIOManager *iomgr)
 {
+#if defined(GHC_RUST_SELECTBIS)
+    return ghc_rust_grow_io_table(iomgr->cap, &iomgr->aiop_table) != 0;
+#else
     int oldcapacity = capacityClosureTable(&iomgr->aiop_table);
+    if (oldcapacity > INT_MAX / 2) return false;
     int newcapacity = (oldcapacity == 0) ? 1 : (oldcapacity * 2);
 
     bool ok = enlargeClosureTable(iomgr->cap, &iomgr->aiop_table, newcapacity);
     if (RTS_UNLIKELY(!ok)) return false;
 
     return true;
+#endif
 }
 
 
@@ -575,6 +623,13 @@ static bool enlargeTables(CapIOManager *iomgr)
  */
 static void removeFromTables(CapIOManager *iomgr, int ix)
 {
+#if defined(GHC_RUST_SELECTBIS)
+    ghc_rust_remove_io_entry(iomgr->cap, &iomgr->aiop_table, ix,
+                             offsetof(StgMutArrPtrs, payload),
+                             offsetof(StgAsyncIOOp, index));
+    ASSERT(ix == sizeClosureTable(&iomgr->aiop_table) ||
+           ((StgAsyncIOOp *)indexClosureTable(&iomgr->aiop_table, ix))->index == (uint32_t)ix);
+#else
     int ix_from; int ix_to;
     removeCompactClosureTable(iomgr->cap, &iomgr->aiop_table, ix,
                               &ix_from, &ix_to);
@@ -582,6 +637,7 @@ static void removeFromTables(CapIOManager *iomgr, int ix)
         StgAsyncIOOp *aiop_to = indexClosureTable(&iomgr->aiop_table, ix_to);
         aiop_to->index = ix_to;
     }
+#endif
 }
 
 /* In preparation for calling select(), set the iomgr->rfds and iomgr->wfds
@@ -634,6 +690,9 @@ static int collectFdSets(CapIOManager *iomgr)
  */
 static bool fdInSelectRange(int fd)
 {
+#if defined(GHC_RUST_SELECTBIS)
+    return ghc_rust_selectbis_fd_in_range(fd, (int)FD_SETSIZE);
+#else
     /* On older FreeBSDs, FD_SETSIZE is unsigned. Cast it to signed int
      * in order to switch off the 'comparison between signed and
      * unsigned error message
@@ -652,6 +711,7 @@ static bool fdInSelectRange(int fd)
        indeed a bit set, and then we can simply allocate it and manipulte it
        ourselves. We could do this, dynamically (re-)allocate the size.
      */
+#endif
 }
 
 #endif /* IOMGR_ENABLED_SELECTBIS */
