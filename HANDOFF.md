@@ -241,7 +241,7 @@ Compile changed RTS C and Rust objects directly for each affected way. Replace t
 
 ## Current checkpoint
 
-Matti resumed the port on 12 December 2026 and added Anneal verification to the roadmap. Check the branch and remote tip before the next batch. `0b7c98120a` is committed locally and has not been pushed. The allocation-limit race remains open; its former `/tmp` reproducer is absent. The C bug ledger gives a rebuild outline.
+Matti resumed the port on 12 December 2026 and added Anneal verification to the roadmap. Check the branch and remote tip before the next batch. The `rust-rts` branch through `7d3bb334da` was pushed to `origin/rust-rts` as a strict fast-forward. The allocation-limit race remains open; its former `/tmp` reproducer is absent. The C bug ledger gives a rebuild outline.
 
 A read-only review raised one unconfirmed C issue: `osTryReserveHeapMemory` may retain an extra megablock when its reservation is already aligned. Reproduce the reservation and release sizes before adding it to the bug ledger or changing the port.
 
