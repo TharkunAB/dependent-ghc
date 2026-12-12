@@ -1025,6 +1025,16 @@ test('NativeSeqResultIndexO2',
       extra_files(['NativeSeqResultIndex.hs', 'NativeSeqResultIndexData.hs']),
       use_specs({'stdout': 'NativeSeqResultIndex.stdout'})],
      multimod_compile_and_run, ['NativeSeqResultIndex', '-O2 -dcore-lint -dstg-lint'])
+test('NativeOpaqueWitnessPattern',
+     [only_ways(['normal']), extra_files(['NativeOpaqueWitnessPatternData.hs'])],
+     multimod_compile_and_run,
+     ['NativeOpaqueWitnessPattern', '-O0 -Werror=incomplete-patterns -dcore-lint -dstg-lint'])
+test('NativeOpaqueWitnessPatternO2',
+     [only_ways(['normal']),
+      extra_files(['NativeOpaqueWitnessPattern.hs', 'NativeOpaqueWitnessPatternData.hs']),
+      use_specs({'stdout': 'NativeOpaqueWitnessPattern.stdout'})],
+     multimod_compile_and_run,
+     ['NativeOpaqueWitnessPattern', '-O2 -Werror=incomplete-patterns -dcore-lint -dstg-lint'])
 test('NativeNonTypeParamRecordRun',
      normal,
      compile_and_run, ['-O0 -dcore-lint -dstg-lint'])
