@@ -25,6 +25,7 @@ unsafe extern "C" {
 core::arch::global_asm!(
     ".hidden ghc_rust_add_init_fini",
     ".hidden ghc_rust_free_init_fini_list",
+    ".hidden ghc_rust_sort_init_fini_list",
 );
 
 #[unsafe(no_mangle)]
@@ -42,6 +43,41 @@ unsafe extern "C" fn ghc_rust_add_init_fini(
         (*node).priority = priority;
         (*node).next = *head;
         *head = node;
+    }
+}
+
+/// Sort initializer and finalizer nodes by priority.
+///
+/// # Safety
+///
+/// `head` must point to a writable, null-terminated list of valid nodes.
+/// The caller must have exclusive access to the list.
+/// See Note [Initializers and finalizers (PEi386/ELF)] in InitFini.c.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn ghc_rust_sort_init_fini_list(head: *mut *mut InitFiniList, increasing: bool) {
+    let mut done = false;
+    while !done {
+        let mut last = head;
+        done = true;
+        unsafe {
+            while !(*last).is_null() && !(*(*last)).next.is_null() {
+                let first = *last;
+                let second = (*first).next;
+                let flip = if increasing {
+                    (*first).priority > (*second).priority
+                } else {
+                    (*first).priority < (*second).priority
+                };
+                if flip {
+                    (*first).next = (*second).next;
+                    (*second).next = first;
+                    *last = second;
+                    done = false;
+                } else {
+                    last = &raw mut (*first).next;
+                }
+            }
+        }
     }
 }
 

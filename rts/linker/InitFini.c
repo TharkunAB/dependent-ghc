@@ -17,6 +17,8 @@ RTS_PRIVATE void ghc_rust_add_init_fini(struct InitFiniList **head,
                                        enum InitFiniKind kind,
                                        uint32_t priority);
 RTS_PRIVATE void ghc_rust_free_init_fini_list(struct InitFiniList *slist);
+RTS_PRIVATE void ghc_rust_sort_init_fini_list(struct InitFiniList **head,
+                                               bool increasing);
 #endif
 
 /*
@@ -45,6 +47,7 @@ RTS_PRIVATE void ghc_rust_free_init_fini_list(struct InitFiniList *slist);
  *
  * Sections without a priority (e.g.  `.ctors`) are assumed to run last (that
  * is, are given a priority of 0xffff).
+ * Sections with equal priorities keep their current list order.
  *
  * In general, we run finalizers in the reverse order of the associated
  * initializers. That is to say, e.g., .init_array entries are run from first
@@ -84,9 +87,13 @@ void addInitFini(struct InitFiniList **head, Section *section, enum InitFiniKind
 
 enum SortOrder { INCREASING, DECREASING };
 
-// Sort a InitFiniList by priority.
+// Sort the initializer and finalizer list by priority.
 static void sortInitFiniList(struct InitFiniList **slist, enum SortOrder order)
 {
+#if defined(USE_RUST_RTS) && !defined(TSAN_ENABLED) && \
+    defined(linux_HOST_OS) && defined(x86_64_HOST_ARCH)
+    ghc_rust_sort_init_fini_list(slist, order == INCREASING);
+#else
     // Bubble sort
     bool done = false;
     while (!done) {
@@ -110,6 +117,7 @@ static void sortInitFiniList(struct InitFiniList **slist, enum SortOrder order)
             }
         }
     }
+#endif
 }
 
 void freeInitFiniList(struct InitFiniList *slist)
