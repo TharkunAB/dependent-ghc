@@ -200,6 +200,9 @@ data DsMessage
   -- See Note [Function extensionality] in GHC.Tc.Gen.App.
   | DsFunExtProofFailed !SDoc
 
+  -- | A bang would shadow a linear binder still used as a runtime index.
+  | DsLinearRetainedIndexBang
+
   deriving Generic
 
 -- | Subject reported by 'DsAssumedTrusted'.

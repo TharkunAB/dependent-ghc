@@ -5779,6 +5779,8 @@ data RetainedQuantificationError
   | RetainedSelectorReceiver
   | RetainedConstructorResult Type
   | RetainedSumContext
+  | RetainedLinearClauseBang
+    -- ^ Lowering a clause would discard the bang on a linear argument.
 
 -- | Declaration clauses or flags that are not supported on a Haskell98
 -- dependent record declaration.
