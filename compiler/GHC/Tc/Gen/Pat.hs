@@ -50,7 +50,8 @@ import GHC.Types.Name
 import GHC.Types.Name.Env
 import GHC.Types.Name.Reader
 import GHC.Core.Multiplicity
-import GHC.Core (Expr(Var), isDataFamInstCoercion, isNativeIndexedGadtCon, nativeIndexedCon_maybe)
+import GHC.Core (Expr(Var), isDataFamInstCoercion, isNativeIndexedGadtCon,
+                 isNativeIndexedGadtFieldDomain, nativeIndexedCon_maybe)
 import qualified GHC.Core.Subst as CoreSubst
 import GHC.Tc.Utils.Concrete ( hasFixedRuntimeRep_kind )
 import GHC.Tc.Utils.Env
@@ -2003,16 +2004,24 @@ tcDataConPatWithIndex index (L con_span con_name) data_con pat_ty_scaled
                        | otherwise -> newSysName (mkVarOcc "retained_field")
            ; let idx    = mkLocalId name ManyTy (scaledThing orig_ty)
                  subst' = CoreSubst.extendIdSubst (extendSubstInScope subst idx) template (Var idx)
+                 check_ordinary field = do
+                   (pat', (pats', r)) <- tcConArg (RealDataCon data_con) penv (pos, field, orig_ty) $
+                                          tc_rep_fields rep_mult end tps mc subst' refs (pos + 1) args pats
+                   pure (pat' : pats', r)
            ; unless (isManyTy (scaledMult orig_ty) && isNativeOpaqueValueId idx) bad_pkg_pat
            ; case mb_field of
-               Just (_, field) ->
-                 do { (pat', (pats', r)) <- tcConArg (RealDataCon data_con) penv (pos, field, orig_ty) $
-                                              tc_rep_fields rep_mult end tps mc subst' refs (pos + 1) args pats
-                    ; pure (pat' : pats', r) }
-               Nothing ->
-                 do { unless (isNativeIndexId idx) $
+               Just (_, field) -> check_ordinary field
+               Nothing | not (isNativeIndexId idx) ->
+                 do { ordinary <- is_opaque_gadt_pat (varType idx) (maybe pat snd as_pat)
+                    ; unless ordinary $
                         failWithTc (TcRnRetainedQuantificationError RetainedVariablePattern)
-                    ; (pat', (pats', r)) <-
+                    ; let named_pat = case as_pat of
+                            Just (alias, inner) -> L (getLoc pat) (AsPat noExtField alias inner)
+                            Nothing -> L (getLoc pat) (AsPat noExtField
+                                         (L (noAnnSrcSpan generatedSrcSpan) name) pat)
+                    ; check_ordinary named_pat }
+               Nothing ->
+                 do { (pat', (pats', r)) <-
                         tc_rep_con_field mc (RealDataCon data_con) pos (fst <$> as_pat)
                           idx (maybe pat snd as_pat) $ \new_refs ->
                             -- The kind of a later telescope type binder can mention the
@@ -2021,6 +2030,19 @@ tcDataConPatWithIndex index (L con_span con_name) data_con pat_ty_scaled
                             tc_rep_fields rep_mult end tps mc subst' (refs ++ new_refs) (pos + 1) args pats
                     ; pure (pat' : pats', r) } }
     tc_rep_field _ _ _ _ _ _ _ _ _ = bad_pkg_pat
+
+    -- See Note [Ordinary patterns on opaque retained fields].
+    is_opaque_gadt_pat ty pat
+      | Just (tc, _) <- tcSplitTyConApp_maybe ty
+      , ConPat { pat_con = L _ name, pat_args = PrefixCon _ fields }
+          <- unLoc (strip_con_wrappers pat)
+      , all isRetainedVarPat fields
+      , isNativeIndexedGadtFieldDomain ty
+      = do { con_like <- tcLookupConLike name
+           ; return $ case con_like of
+               RealDataCon con -> dataConTyCon con == tc && null (dataConExTyCoVars con)
+               _ -> False }
+      | otherwise = pure False
 
     tc_rep_con_field
       :: HsMatchContextRn -> ConLike -> Int -> Maybe (LocatedN Name) -> Id -> LPat GhcRn
@@ -2184,6 +2206,22 @@ McBride & McKinna 2006; Cockx, Devriese & Piessens, ICFP 2014; GHC Proposal
    families (checking constrained family domains and rewriting family-free
    arguments under lexical nominal Givens when stuck) so a closed or open type
    family returning a dependent package matches directly.
+-}
+
+{- Note [Ordinary patterns on opaque retained fields]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+A Pair can store a witness at an indexed GADT type. Matching its witness
+can introduce the GADT's ordinary type equalities without supporting
+promotion of the whole witness. For example, in `Pair (LR w) Refl`, the
+match on LR precedes the match on Refl.
+
+Check a shallow real constructor pattern with tcConArg at the actual field
+type. Use an as-pattern to keep the whole field's identity in the remaining
+telescope. GHC.HsToCore.Match.Constructor selects this binder before matching
+the subpatterns. The ordinary constructor check scopes its GADT givens over
+the following fields and the RHS. It adds no equality for the witness value.
+Keep the existing lifted indexed-field checks and require a constructor
+without existential binders for this path.
 -}
 
 {- Note [Retained constructor patterns are prefix]
