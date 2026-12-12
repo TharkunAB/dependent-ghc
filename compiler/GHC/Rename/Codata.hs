@@ -20,6 +20,7 @@ import GHC.Types.Var (Specificity(SpecifiedSpec))
 import GHC.Utils.Outputable
 
 import Control.Monad (unless, when)
+import Data.Data (Data, cast, gmapQ)
 import Data.Either (partitionEithers)
 import Data.Foldable (toList)
 import Data.List (nub, partition)
@@ -90,7 +91,9 @@ expandDecl strict_data (L loc decl@DataDecl
       when in_quote $
         invalidCodata (locA loc) $
           text "GAcoDTs declarations are not supported in Template Haskell declaration quotations."
-      mapM_ (rejectObservationWhere . snd) observations
+      mapM_ (\(_, sig) -> do
+        rejectObservationWhere sig
+        rejectObservationSplices sig) observations
       let owner_name = unLoc owner
           names = map (unLoc . fst) observations
           generated = mkUnqual dataName (fsLit ("$GAcoDT:" ++ occNameString (rdrNameOcc owner_name)))
@@ -134,6 +137,16 @@ rejectObservationWhere (L _ HsSig { sig_body = L _ (XHsType
         text "Type declarations inside a codata observation block are not supported." $$
         text "Use a top-level type synonym."
 rejectObservationWhere _ = pure ()
+
+-- | Reject a written type splice before its signature is copied into storage.
+-- Renaming both copies would run the splice twice.
+rejectObservationSplices :: Data a => a -> RnM ()
+rejectObservationSplices node
+  | Just (L loc HsSpliceTy{}) <- (cast node :: Maybe (LHsType GhcPs)) =
+      invalidCodata (locA loc) $
+        text "Type splices and quasiquotes in codata observation signatures are not supported." $$
+        text "Use a top-level type synonym."
+  | otherwise = sequence_ (gmapQ rejectObservationSplices node)
 
 -- | Validate an explicitly named codata constructor against its observations.
 checkNamedStorage :: LocatedN RdrName -> [RdrName] -> [LHsType GhcPs] -> LConDecl GhcPs
