@@ -5781,6 +5781,8 @@ data RetainedQuantificationError
   | RetainedSumContext
   | RetainedLinearClauseBang
     -- ^ Lowering a clause would discard the bang on a linear argument.
+  | RetainedCaseMissingOuter FastString [FastString]
+    -- ^ Function name and omitted outer constructors in a split source match.
 
 -- | Declaration clauses or flags that are not supported on a Haskell98
 -- dependent record declaration.
