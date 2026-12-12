@@ -51,6 +51,7 @@ import qualified ImplicitVector
 import qualified PartitionChoices
 import qualified PrimitiveWordFieldsClient
 import qualified StandaloneCallbackClient
+import qualified CodataObservations
 import qualified ErasedStream
 import qualified StreamFold
 import qualified StreamPreview
@@ -1773,6 +1774,8 @@ main = do
     observe "fold a mapped stream without forcing its head or tail"
         (StreamFold.firstMapped not (ErasedStream.fromList [False]),
          StreamFold.firstMapped (const 'x') (ErasedStream.fromList (undefined : undefined)))
+    observe "match a named codata constructor and observe a successor index"
+        CodataObservations.example
     observe "transport element equality under a hidden vector length"
         (ImplicitVector.cells (ImplicitVector.transportFiltered Refl passing))
     observe "zip a filtered vector with itself at its hidden length" $
