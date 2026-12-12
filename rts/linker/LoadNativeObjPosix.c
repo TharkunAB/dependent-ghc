@@ -32,6 +32,7 @@ RTS_PRIVATE void ghc_rust_add_native_code_range(NativeCodeRange **head,
                                                 uintptr_t vaddr,
                                                 size_t size);
 RTS_PRIVATE void ghc_rust_free_native_code_ranges(NativeCodeRange *head);
+RTS_PRIVATE char *ghc_rust_copy_native_error(const char *message);
 #endif
 
 /*
@@ -92,9 +93,14 @@ static int loadNativeObjCb_(struct dl_phdr_info *info,
 #endif /* defined(HAVE_DLINFO) */
 
 static void copyErrmsg(char** errmsg_dest, char* errmsg) {
+#if defined(USE_RUST_RTS) && !defined(TSAN_ENABLED) && \
+    defined(linux_HOST_OS) && defined(x86_64_HOST_ARCH)
+  *errmsg_dest = ghc_rust_copy_native_error(errmsg);
+#else
   if (errmsg == NULL) errmsg = "loadNativeObj_POSIX: unknown error";
   *errmsg_dest = stgMallocBytes(strlen(errmsg)+1, "loadNativeObj_POSIX");
   strcpy(*errmsg_dest, errmsg);
+#endif
 }
 
 void freeNativeCode_POSIX (ObjectCode *nc) {

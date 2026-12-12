@@ -1,5 +1,6 @@
 use core::ffi::{c_char, c_void};
 use core::mem::{offset_of, size_of};
+use core::ptr;
 
 #[repr(C)]
 pub(super) struct NativeCodeRange {
@@ -23,7 +24,32 @@ unsafe extern "C" {
 core::arch::global_asm!(
     ".hidden ghc_rust_add_native_code_range",
     ".hidden ghc_rust_free_native_code_ranges",
+    ".hidden ghc_rust_copy_native_error",
 );
+
+/// Copy a native-loader error into RTS-owned storage.
+///
+/// # Safety
+///
+/// `message` must be null or a readable NUL-terminated string. The caller
+/// must release the returned string with `stgFree`.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn ghc_rust_copy_native_error(message: *const c_char) -> *mut c_char {
+    let message = if message.is_null() {
+        c"loadNativeObj_POSIX: unknown error".as_ptr()
+    } else {
+        message
+    };
+    let mut len = 0;
+    unsafe {
+        while *message.add(len) != 0 {
+            len += 1;
+        }
+        let copy = stgMallocBytes(len + 1, c"loadNativeObj_POSIX".as_ptr()).cast::<c_char>();
+        ptr::copy_nonoverlapping(message, copy, len + 1);
+        copy
+    }
+}
 
 #[unsafe(no_mangle)]
 unsafe extern "C" fn ghc_rust_add_native_code_range(
