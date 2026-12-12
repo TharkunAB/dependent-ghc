@@ -125,6 +125,23 @@ rtsRules = priority 3 $ do
                 , "rts/rust/top_handler.rs"
                 , "rts/rust/tso_links.rs"
                 , "rts/rust/vector_quot_rem.rs"
+                , "rts/rust/builtin_closures.rs"
+                , "rts/rust/check_unload.rs"
+                , "rts/rust/hpc_word.rs"
+                , "rts/rust/hs_ffi.rs"
+                , "rts/rust/idle_gc.rs"
+                , "rts/rust/init_fini.rs"
+                , "rts/rust/m32_size.rs"
+                , "rts/rust/native_adjustor.rs"
+                , "rts/rust/native_code_ranges.rs"
+                , "rts/rust/nonmoving_allocate.rs"
+                , "rts/rust/osthreads.rs"
+                , "rts/rust/posix_ticker.rs"
+                , "rts/rust/posix_timeout.rs"
+                , "rts/rust/rts_main.rs"
+                , "rts/rust/rts_utils.rs"
+                , "rts/rust/select_delay.rs"
+                , "rts/rust/symbol_extras.rs"
                 ] rustCfg output
         buildPath -/- "rust-rts-prim-bits.o" %>
             buildRustRts stage "ghc_rts_prim_bits" "rts/rust/prim_bits.rs" [] []
