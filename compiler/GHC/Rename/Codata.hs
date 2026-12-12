@@ -43,7 +43,7 @@ import Control.Monad (unless, when)
 import Data.Data (Data, cast, gmapQ)
 import Data.Either (partitionEithers)
 import Data.Foldable (toList)
-import Data.List (nub, partition)
+import Data.List (nub, partition, unzip4)
 import Data.List.NonEmpty (NonEmpty((:|)))
 import Data.Maybe (catMaybes, isJust, isNothing, mapMaybe)
 
@@ -84,7 +84,7 @@ expandCodata group@HsGroup { hs_valds = ValBinds val_ann val_decls } = do
   if not enabled then pure (group, [], []) else do
     strict_data <- xoptM LangExt.StrictData
     (tycl_groups, codata_decls) <- fmap unzip $ mapM (expandGroup strict_data) (hs_tyclds group)
-    let (observations_by_type, generated_binds, layouts) = unzip3 (concat codata_decls)
+    let (observations_by_type, generated_binds, generated_docs, layouts) = unzip4 (concat codata_decls)
         observations = concat observations_by_type
     grouped <- groupNullaryCopatterns observations val_decls
     let local_values =
@@ -92,7 +92,8 @@ expandCodata group@HsGroup { hs_valds = ValBinds val_ann val_decls } = do
         obs_results = [(observationName obs, observationResultSpan obs) | obs <- observations]
     val_decls' <- mapM (expandProducer observations local_values) grouped
     pure (group { hs_tyclds = tycl_groups
-                , hs_valds = ValBinds val_ann (concat generated_binds ++ val_decls') },
+                , hs_valds = ValBinds val_ann (concat generated_binds ++ val_decls')
+                , hs_docs = concat generated_docs ++ hs_docs group },
           catMaybes layouts, obs_results)
   where
     expandGroup strict_data tycl_group = do
@@ -124,13 +125,24 @@ data Observation = Observation
   , observationResultSpan :: SrcSpan
   }
 
+{- Note [Documentation for codata observations]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+The parser stores an observation's declaration documentation in con_doc.
+After lowering, the observation has a value signature. Add a DocCommentNext
+with the signature's span. topDecls in GHC.HsToCore.Docs sorts documentation
+before signatures at an equal span. Keep the span inside the documentation
+for resolving links and reporting diagnostics.
+-}
+
 -- | Replace observer declarations by a lazy product and projections.
 expandDecl :: Bool -> LTyClDecl GhcPs
-           -> RnM (LTyClDecl GhcPs, [([Observation], [ValBind GhcPs GhcPs], Maybe (RdrName, [OccName]))])
+           -> RnM (LTyClDecl GhcPs, [([Observation], [ValBind GhcPs GhcPs],
+                                      [LDocDecl GhcPs], Maybe (RdrName, [OccName]))])
 expandDecl strict_data (L loc decl@DataDecl
   { tcdLName = owner, tcdTyVars = params
   , tcdDataDefn = defn@HsDataDefn { dd_cons = DataTypeCons False constructors } })
-  | observations@(_:_) <- mapMaybe observation constructors = do
+  | documented@(_:_) <- mapMaybe observation constructors
+  , let observations = map fst documented = do
       in_quote <- isBrackLevel <$> getThLevel
       when in_quote $
         invalidCodata (locA loc) $
@@ -166,10 +178,14 @@ expandDecl strict_data (L loc decl@DataDecl
           projections = concat (zipWith (mkObservation (unLoc storage) (length names)) [0..] observations)
       let infos = [Observation name owner_name (unLoc storage) names sp
                   | (name, sp) <- zip names result_spans]
-      pure (decl', [(infos, mark : projections, layout)])
+          observation_docs =
+            [ L (noAnnSrcSpan (getLocA name)) (DocCommentNext comment)
+            | ((name, _), Just comment) <- documented ]
+      pure (decl', [(infos, mark : projections, observation_docs, layout)])
   where
-    observation (L _ con@ConDeclGADT { con_names = names })
-      | [name] <- toList names, Just sig <- codataObservationSig con = Just (name, sig)
+    observation (L _ con@ConDeclGADT { con_names = names, con_doc })
+      | [name] <- toList names, Just sig <- codataObservationSig con =
+          Just ((name, sig), con_doc)
     observation _ = Nothing
 expandDecl _ decl = pure (decl, [])
 
