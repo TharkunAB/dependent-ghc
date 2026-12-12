@@ -1269,13 +1269,13 @@ mergeCaseAlts scrut outer_bndr (Alt DEFAULT _ deflt_rhs : outer_alts)
     go (Case (Var inner_scrut_var) inner_bndr _ inner_alts)
        | inner_scrut_var == outer_bndr
        , not (inner_bndr == outer_bndr)   -- Avoid shadowing
-       -- See Note [Case merge and native index proofs].
-       , not (any (\alt -> isNativeIndexAlt alt || isNativeIndexAliasAlt alt) inner_alts)
        , let wrap_let rhs' = Let (NonRec inner_bndr (Var outer_bndr)) rhs'
                 -- inner_bndr is never dead!  It's the scrutinee!
                 -- The let is OK even for unboxed binders
                 -- See Note [Merge Nested Cases] wrinkle (MC2)
-             do_one (Alt con bndrs rhs)
+             do_one alt@(Alt con bndrs rhs)
+               -- See Note [Case merge and native index proofs].
+               | isNativeIndexAlt alt || isNativeIndexAliasAlt alt = Nothing
                | any (== outer_bndr) bndrs = Nothing
                | otherwise                 = Just (Alt con bndrs (wrap_let rhs))
        = do { alts' <- mapM do_one inner_alts
