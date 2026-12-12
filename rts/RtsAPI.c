@@ -54,6 +54,21 @@ RTS_PRIVATE HsFloat ghc_rust_rts_get_float(const void *payload);
 RTS_PRIVATE HsDouble ghc_rust_rts_get_double(const void *payload);
 RTS_PRIVATE void *ghc_rust_rts_get_pointer(const void *payload);
 RTS_PRIVATE HsBool ghc_rust_rts_get_bool(StgWord tag, StgWord constructor_tag);
+RTS_PRIVATE void ghc_rust_rts_eval_gen(Capability **cap, HaskellObj p,
+                                       HaskellObj *ret, W_ stack_size);
+RTS_PRIVATE void ghc_rust_rts_eval_strict_io(Capability **cap, HaskellObj p,
+                                             HaskellObj *ret, W_ stack_size);
+RTS_PRIVATE void ghc_rust_rts_eval_lazy_io(Capability **cap, HaskellObj p,
+                                           HaskellObj *ret, W_ stack_size);
+RTS_PRIVATE void ghc_rust_rts_push_gen(StgPtr *sp, StgClosure *closure,
+                                       const StgInfoTable *enter);
+RTS_PRIVATE void ghc_rust_rts_push_io(StgPtr *sp, StgClosure *closure,
+                                      const StgInfoTable *ap_v,
+                                      const StgInfoTable *enter);
+RTS_PRIVATE void ghc_rust_rts_push_strict_io(StgPtr *sp, StgClosure *closure,
+                                             const StgInfoTable *force_io,
+                                             const StgInfoTable *ap_v,
+                                             const StgInfoTable *enter);
 #endif
 
 /* ----------------------------------------------------------------------------
@@ -567,18 +582,24 @@ rts_getBool (HaskellObj p)
    Creating threads
    -------------------------------------------------------------------------- */
 
+#if !defined(GHC_RUST_RTS_API_NATIVE)
 INLINE_HEADER void pushClosure   (StgTSO *tso, StgWord c) {
   tso->stackobj->sp--;
   tso->stackobj->sp[0] = (W_) c;
 }
+#endif
 
 StgTSO *
 createGenThread (Capability *cap, W_ stack_size,  StgClosure *closure)
 {
   StgTSO *t;
   t = createThread (cap, stack_size);
+#if defined(GHC_RUST_RTS_API_NATIVE)
+  ghc_rust_rts_push_gen(&t->stackobj->sp, closure, &stg_enter_info);
+#else
   pushClosure(t, (W_)closure);
   pushClosure(t, (W_)&stg_enter_info);
+#endif
   return t;
 }
 
@@ -587,9 +608,14 @@ createIOThread (Capability *cap, W_ stack_size,  StgClosure *closure)
 {
   StgTSO *t;
   t = createThread (cap, stack_size);
+#if defined(GHC_RUST_RTS_API_NATIVE)
+  ghc_rust_rts_push_io(&t->stackobj->sp, closure, &stg_ap_v_info,
+                        &stg_enter_info);
+#else
   pushClosure(t, (W_)&stg_ap_v_info);
   pushClosure(t, (W_)closure);
   pushClosure(t, (W_)&stg_enter_info);
+#endif
   return t;
 }
 
@@ -603,10 +629,15 @@ createStrictIOThread(Capability *cap, W_ stack_size,  StgClosure *closure)
 {
   StgTSO *t;
   t = createThread(cap, stack_size);
+#if defined(GHC_RUST_RTS_API_NATIVE)
+  ghc_rust_rts_push_strict_io(&t->stackobj->sp, closure, &stg_forceIO_info,
+                               &stg_ap_v_info, &stg_enter_info);
+#else
   pushClosure(t, (W_)&stg_forceIO_info);
   pushClosure(t, (W_)&stg_ap_v_info);
   pushClosure(t, (W_)closure);
   pushClosure(t, (W_)&stg_enter_info);
+#endif
   return t;
 }
 
@@ -622,10 +653,14 @@ void rts_eval (/* inout */ Capability **cap,
                /* in    */ HaskellObj p,
                /* out */   HaskellObj *ret)
 {
+#if defined(GHC_RUST_RTS_API_NATIVE)
+    ghc_rust_rts_eval_gen(cap, p, ret, RtsFlags.GcFlags.initialStkSize);
+#else
     StgTSO *tso;
 
     tso = createGenThread(*cap, RtsFlags.GcFlags.initialStkSize, p);
     scheduleWaitThread(tso,ret,cap);
+#endif
 }
 
 void rts_eval_ (/* inout */ Capability **cap,
@@ -633,10 +668,14 @@ void rts_eval_ (/* inout */ Capability **cap,
                 /* in    */ unsigned int stack_size,
                 /* out   */ HaskellObj *ret)
 {
+#if defined(GHC_RUST_RTS_API_NATIVE)
+    ghc_rust_rts_eval_gen(cap, p, ret, stack_size);
+#else
     StgTSO *tso;
 
     tso = createGenThread(*cap, stack_size, p);
     scheduleWaitThread(tso,ret,cap);
+#endif
 }
 
 /*
@@ -647,10 +686,14 @@ void rts_evalIO (/* inout */ Capability **cap,
                  /* in    */ HaskellObj p,
                  /* out */   HaskellObj *ret)
 {
+#if defined(GHC_RUST_RTS_API_NATIVE)
+    ghc_rust_rts_eval_strict_io(cap, p, ret, RtsFlags.GcFlags.initialStkSize);
+#else
     StgTSO* tso;
 
     tso = createStrictIOThread(*cap, RtsFlags.GcFlags.initialStkSize, p);
     scheduleWaitThread(tso,ret,cap);
+#endif
 }
 
 /*
@@ -737,10 +780,14 @@ void rts_evalLazyIO (/* inout */ Capability **cap,
                      /* in    */ HaskellObj p,
                      /* out */   HaskellObj *ret)
 {
+#if defined(GHC_RUST_RTS_API_NATIVE)
+    ghc_rust_rts_eval_lazy_io(cap, p, ret, RtsFlags.GcFlags.initialStkSize);
+#else
     StgTSO *tso;
 
     tso = createIOThread(*cap, RtsFlags.GcFlags.initialStkSize, p);
     scheduleWaitThread(tso,ret,cap);
+#endif
 }
 
 void rts_evalLazyIO_ (/* inout */ Capability **cap,
@@ -748,10 +795,14 @@ void rts_evalLazyIO_ (/* inout */ Capability **cap,
                       /* in    */ unsigned int stack_size,
                       /* out   */ HaskellObj *ret)
 {
+#if defined(GHC_RUST_RTS_API_NATIVE)
+    ghc_rust_rts_eval_lazy_io(cap, p, ret, stack_size);
+#else
     StgTSO *tso;
 
     tso = createIOThread(*cap, stack_size, p);
     scheduleWaitThread(tso,ret,cap);
+#endif
 }
 
 /* Convenience function for decoding the returned status. */

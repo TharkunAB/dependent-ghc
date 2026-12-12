@@ -1,4 +1,4 @@
-use core::ffi::{c_int, c_long, c_void};
+use core::ffi::{c_char, c_int, c_long, c_void};
 use core::mem::{offset_of, size_of};
 use core::ptr;
 use core::sync::atomic::{AtomicBool, AtomicI32, Ordering};
@@ -37,60 +37,62 @@ unsafe extern "C" {
     fn sysconf(name: c_int) -> c_long;
     fn getrusage(who: c_int, usage: *mut Rusage) -> c_int;
     fn gettimeofday(time: *mut Timeval, zone: *mut c_void) -> c_int;
+    fn getProcessElapsedTime() -> i64;
+    fn sysErrorBelch(message: *const c_char, ...);
+    fn stg_exit(code: c_int) -> !;
 }
 
-core::arch::global_asm!(".hidden ghc_rust_clock_time_ns");
-core::arch::global_asm!(".hidden ghc_rust_thread_cpu_clock_usable");
-core::arch::global_asm!(".hidden ghc_rust_process_cpu_clock_usable");
-core::arch::global_asm!(".hidden ghc_rust_process_cpu_time_fallback");
+core::arch::global_asm!(".hidden ghc_rust_monotonic_ns");
+core::arch::global_asm!(".hidden ghc_rust_thread_cpu_time");
+core::arch::global_asm!(".hidden ghc_rust_process_cpu_time");
+core::arch::global_asm!(".hidden ghc_rust_process_times");
 core::arch::global_asm!(".hidden ghc_rust_unix_epoch_time");
 core::arch::global_asm!(".hidden ghc_rust_page_faults");
 
 static THREAD_CLOCK_CHECKED: AtomicBool = AtomicBool::new(false);
+// See Note [Process CPU clock support cache] in rts/posix/GetTime.c.
 static PROCESS_CLOCK_RESULT: AtomicI32 = AtomicI32::new(-2);
 
+/// Read a clock as nanoseconds. Retain the RTS diagnostic and exit hook.
 #[unsafe(no_mangle)]
-unsafe extern "C" fn ghc_rust_thread_cpu_clock_usable() -> bool {
+extern "C" fn ghc_rust_monotonic_ns(clock: c_int) -> u64 {
+    let mut time = Timespec { sec: 0, nsec: 0 };
+    unsafe {
+        if clock_gettime(clock, &raw mut time) != 0 {
+            sysErrorBelch(c"clock_gettime".as_ptr());
+            stg_exit(1);
+        }
+    }
+    time.sec.wrapping_mul(1_000_000_000).wrapping_add(time.nsec) as u64
+}
+
+/// Check CPU clock support before the first thread clock read.
+#[unsafe(no_mangle)]
+extern "C" fn ghc_rust_thread_cpu_time(clock: c_int) -> i64 {
     if !THREAD_CLOCK_CHECKED.load(Ordering::Relaxed) {
-        let mut clock = 0;
-        if unsafe { clock_getcpuclockid(0, &raw mut clock) } != 0 {
-            return false;
+        let mut id = 0;
+        unsafe {
+            if clock_getcpuclockid(0, &raw mut id) != 0 {
+                sysErrorBelch(c"getCurrentThreadCPUTime: no supported".as_ptr());
+                stg_exit(1);
+            }
         }
         THREAD_CLOCK_CHECKED.store(true, Ordering::Relaxed);
     }
-    true
+    ghc_rust_monotonic_ns(clock) as i64
 }
 
+/// Use the process CPU clock when available. Otherwise add user and system time.
 #[unsafe(no_mangle)]
-unsafe extern "C" fn ghc_rust_process_cpu_clock_usable(sc_cputime: c_int) -> bool {
+extern "C" fn ghc_rust_process_cpu_time(sc_cputime: c_int, clock: c_int, who: c_int) -> i64 {
     let mut result = PROCESS_CLOCK_RESULT.load(Ordering::Relaxed);
     if result == -2 {
         result = unsafe { sysconf(sc_cputime) } as c_int;
         PROCESS_CLOCK_RESULT.store(result, Ordering::Relaxed);
     }
-    result != -1
-}
-
-#[unsafe(no_mangle)]
-unsafe extern "C" fn ghc_rust_clock_time_ns(clock: c_int, out: *mut u64) -> c_int {
-    unsafe {
-        let mut time = Timespec { sec: 0, nsec: 0 };
-        let status = clock_gettime(clock, &raw mut time);
-        if status == 0 {
-            out.write(time.sec.wrapping_mul(1_000_000_000).wrapping_add(time.nsec) as u64);
-        }
-        status
+    if result != -1 {
+        return ghc_rust_monotonic_ns(clock) as i64;
     }
-}
-
-fn read_rusage(who: c_int) -> Rusage {
-    let mut usage = Rusage::default();
-    unsafe { getrusage(who, &raw mut usage) };
-    usage
-}
-
-#[unsafe(no_mangle)]
-extern "C" fn ghc_rust_process_cpu_time_fallback(who: c_int) -> i64 {
     let usage = read_rusage(who);
     usage
         .utime
@@ -104,6 +106,31 @@ extern "C" fn ghc_rust_process_cpu_time_fallback(who: c_int) -> i64 {
                 .wrapping_add(usage.stime.usec)
                 .wrapping_mul(1_000),
         )
+}
+
+/// Store the CPU sample before calling the public elapsed-time entry.
+///
+/// # Safety
+///
+/// Both output pointers must be writable. They can refer to the same word.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn ghc_rust_process_times(
+    user: *mut i64,
+    elapsed: *mut i64,
+    sc_cputime: c_int,
+    clock: c_int,
+    who: c_int,
+) {
+    unsafe {
+        user.write(ghc_rust_process_cpu_time(sc_cputime, clock, who));
+        elapsed.write(getProcessElapsedTime());
+    }
+}
+
+fn read_rusage(who: c_int) -> Rusage {
+    let mut usage = Rusage::default();
+    unsafe { getrusage(who, &raw mut usage) };
+    usage
 }
 
 #[unsafe(no_mangle)]

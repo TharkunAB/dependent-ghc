@@ -21,6 +21,10 @@ core::arch::global_asm!(
     ".hidden ghc_rust_post_user_text_event",
     ".hidden ghc_rust_post_user_binary_event",
     ".hidden ghc_rust_post_thread_label",
+    ".hidden ghc_rust_post_heap_event",
+    ".hidden ghc_rust_post_heap_info",
+    ".hidden ghc_rust_post_gc_stats",
+    ".hidden ghc_rust_post_mem_return",
 );
 
 fn has_room(buffer: *mut EventsBuf, bytes: usize) -> bool {
@@ -30,6 +34,22 @@ fn has_room(buffer: *mut EventsBuf, bytes: usize) -> bool {
         let size = (*buffer).size as usize;
         pos >= begin && bytes <= size && pos - begin <= size - bytes
     }
+}
+
+unsafe fn write_bytes<const N: usize>(pos: &mut *mut u8, bytes: [u8; N]) {
+    unsafe {
+        copy_nonoverlapping(bytes.as_ptr(), *pos, N);
+        *pos = (*pos).add(N);
+    }
+}
+
+unsafe fn fixed_header(buffer: *mut EventsBuf, event_type: u16) -> *mut u8 {
+    let mut pos = unsafe { (*buffer).pos };
+    unsafe {
+        write_bytes(&mut pos, event_type.to_be_bytes());
+        write_bytes(&mut pos, (stat_getElapsedTime() as u64).to_be_bytes());
+    }
+    pos
 }
 
 /// Write a variable-length event to a capability's event buffer.
@@ -117,4 +137,110 @@ unsafe extern "C" fn ghc_rust_post_thread_label(
             flush,
         )
     };
+}
+
+/// Write a heap allocation, size, blocks, or live-data record.
+///
+/// # Safety
+///
+/// C must own the buffer and reserve the fixed event size before this call.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn ghc_rust_post_heap_event(
+    buffer: *mut EventsBuf,
+    event_type: u16,
+    capset: u32,
+    value: u64,
+) {
+    let mut pos = unsafe { fixed_header(buffer, event_type) };
+    unsafe {
+        write_bytes(&mut pos, capset.to_be_bytes());
+        write_bytes(&mut pos, value.to_be_bytes());
+        (*buffer).pos = pos;
+    }
+}
+
+/// Write the heap configuration record.
+///
+/// # Safety
+///
+/// C must own the buffer and reserve the fixed event size before this call.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn ghc_rust_post_heap_info(
+    buffer: *mut EventsBuf,
+    event_type: u16,
+    capset: u32,
+    generations: u32,
+    max_heap: u64,
+    allocation_area: u64,
+    mblock_size: u64,
+    block_size: u64,
+) {
+    let mut pos = unsafe { fixed_header(buffer, event_type) };
+    unsafe {
+        write_bytes(&mut pos, capset.to_be_bytes());
+        write_bytes(&mut pos, (generations as u16).to_be_bytes());
+        write_bytes(&mut pos, max_heap.to_be_bytes());
+        write_bytes(&mut pos, allocation_area.to_be_bytes());
+        write_bytes(&mut pos, mblock_size.to_be_bytes());
+        write_bytes(&mut pos, block_size.to_be_bytes());
+        (*buffer).pos = pos;
+    }
+}
+
+/// Write the collection statistics record.
+///
+/// # Safety
+///
+/// C must own the buffer and reserve the fixed event size before this call.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn ghc_rust_post_gc_stats(
+    buffer: *mut EventsBuf,
+    event_type: u16,
+    capset: u32,
+    generation: u32,
+    copied: u64,
+    slop: u64,
+    fragmentation: u64,
+    parallel_threads: u32,
+    parallel_max_copied: u64,
+    parallel_total_copied: u64,
+    parallel_balanced_copied: u64,
+) {
+    let mut pos = unsafe { fixed_header(buffer, event_type) };
+    unsafe {
+        write_bytes(&mut pos, capset.to_be_bytes());
+        write_bytes(&mut pos, (generation as u16).to_be_bytes());
+        write_bytes(&mut pos, copied.to_be_bytes());
+        write_bytes(&mut pos, slop.to_be_bytes());
+        write_bytes(&mut pos, fragmentation.to_be_bytes());
+        write_bytes(&mut pos, parallel_threads.to_be_bytes());
+        write_bytes(&mut pos, parallel_max_copied.to_be_bytes());
+        write_bytes(&mut pos, parallel_total_copied.to_be_bytes());
+        write_bytes(&mut pos, parallel_balanced_copied.to_be_bytes());
+        (*buffer).pos = pos;
+    }
+}
+
+/// Write a memory-return record.
+///
+/// # Safety
+///
+/// C must own the buffer and reserve the fixed event size before this call.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn ghc_rust_post_mem_return(
+    buffer: *mut EventsBuf,
+    event_type: u16,
+    capset: u32,
+    current: u32,
+    needed: u32,
+    returned: u32,
+) {
+    let mut pos = unsafe { fixed_header(buffer, event_type) };
+    unsafe {
+        write_bytes(&mut pos, capset.to_be_bytes());
+        write_bytes(&mut pos, current.to_be_bytes());
+        write_bytes(&mut pos, needed.to_be_bytes());
+        write_bytes(&mut pos, returned.to_be_bytes());
+        (*buffer).pos = pos;
+    }
 }

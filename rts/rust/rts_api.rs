@@ -2,6 +2,120 @@ use core::ffi::c_void;
 
 unsafe extern "C" {
     fn freeMyTask();
+    fn createGenThread(cap: *mut c_void, stack_size: usize, closure: *mut c_void) -> *mut c_void;
+    fn createIOThread(cap: *mut c_void, stack_size: usize, closure: *mut c_void) -> *mut c_void;
+    fn createStrictIOThread(
+        cap: *mut c_void,
+        stack_size: usize,
+        closure: *mut c_void,
+    ) -> *mut c_void;
+    fn scheduleWaitThread(tso: *mut c_void, result: *mut *mut c_void, cap: *mut *mut c_void);
+}
+
+type ThreadCreator = unsafe extern "C" fn(*mut c_void, usize, *mut c_void) -> *mut c_void;
+
+// The C creator allocates the TSO. Rust writes its stack frame. The scheduler
+// can replace the capability in `cap`, so Rust reads it before creation.
+unsafe fn eval(
+    cap: *mut *mut c_void,
+    closure: *mut c_void,
+    result: *mut *mut c_void,
+    stack_size: usize,
+    create: ThreadCreator,
+) {
+    unsafe {
+        let tso = create(cap.read(), stack_size, closure);
+        scheduleWaitThread(tso, result, cap);
+    }
+}
+
+core::arch::global_asm!(
+    ".hidden ghc_rust_rts_eval_gen",
+    ".hidden ghc_rust_rts_eval_strict_io",
+    ".hidden ghc_rust_rts_eval_lazy_io",
+    ".hidden ghc_rust_rts_push_gen",
+    ".hidden ghc_rust_rts_push_io",
+    ".hidden ghc_rust_rts_push_strict_io",
+);
+
+unsafe fn push(slot: *mut *mut usize, value: *const c_void) {
+    unsafe {
+        let next = slot.read().sub(1);
+        slot.write(next);
+        next.cast::<*const c_void>().write(value);
+    }
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn ghc_rust_rts_push_gen(
+    sp: *mut *mut usize,
+    closure: *mut c_void,
+    enter: *const c_void,
+) {
+    unsafe {
+        push(sp, closure);
+        push(sp, enter);
+    }
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn ghc_rust_rts_push_io(
+    sp: *mut *mut usize,
+    closure: *mut c_void,
+    ap_v: *const c_void,
+    enter: *const c_void,
+) {
+    unsafe {
+        push(sp, ap_v);
+        push(sp, closure);
+        push(sp, enter);
+    }
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn ghc_rust_rts_push_strict_io(
+    sp: *mut *mut usize,
+    closure: *mut c_void,
+    force_io: *const c_void,
+    ap_v: *const c_void,
+    enter: *const c_void,
+) {
+    unsafe {
+        push(sp, force_io);
+        push(sp, ap_v);
+        push(sp, closure);
+        push(sp, enter);
+    }
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn ghc_rust_rts_eval_gen(
+    cap: *mut *mut c_void,
+    closure: *mut c_void,
+    result: *mut *mut c_void,
+    stack_size: usize,
+) {
+    unsafe { eval(cap, closure, result, stack_size, createGenThread) };
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn ghc_rust_rts_eval_strict_io(
+    cap: *mut *mut c_void,
+    closure: *mut c_void,
+    result: *mut *mut c_void,
+    stack_size: usize,
+) {
+    unsafe { eval(cap, closure, result, stack_size, createStrictIOThread) };
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn ghc_rust_rts_eval_lazy_io(
+    cap: *mut *mut c_void,
+    closure: *mut c_void,
+    result: *mut *mut c_void,
+    stack_size: usize,
+) {
+    unsafe { eval(cap, closure, result, stack_size, createIOThread) };
 }
 
 /*

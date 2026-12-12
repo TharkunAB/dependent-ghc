@@ -55,10 +55,14 @@ void initializeTimer(void)
 #endif
 }
 
-#if defined(USE_RUST_RTS) && !defined(TSAN_ENABLED) && \
+#if defined(USE_RUST_RTS) && !defined(TSAN_ENABLED) && !defined(PROFILING) && \
     defined(linux_HOST_OS) && defined(x86_64_HOST_ARCH) && \
-    defined(HAVE_CLOCK_GETTIME)
+    defined(HAVE_CLOCK_GETTIME) && defined(HAVE_SYSCONF) && \
+    defined(CLOCK_THREAD_CPUTIME_ID) && defined(CLOCK_PROCESS_CPUTIME_ID) && \
+    defined(_SC_CPUTIME) && !defined(BE_CONSERVATIVE)
 #define GHC_RUST_POSIX_CLOCK 1
+GHC_STATIC_ASSERT(TIME_RESOLUTION == 1000000000 && EXIT_FAILURE == 1,
+                  "Rust clock units and exit code");
 GHC_STATIC_ASSERT(sizeof(clockid_t) == sizeof(int) &&
                   sizeof(struct timespec) == 16 &&
                   offsetof(struct timespec, tv_sec) == 0 &&
@@ -72,30 +76,38 @@ GHC_STATIC_ASSERT(sizeof(struct timeval) == 16 &&
                   offsetof(struct rusage, ru_stime) == 16 &&
                   offsetof(struct rusage, ru_majflt) == 72,
                   "Rust resource usage layout");
-RTS_PRIVATE int ghc_rust_clock_time_ns(clockid_t clock, StgWord64 *out);
-RTS_PRIVATE bool ghc_rust_thread_cpu_clock_usable(void);
-RTS_PRIVATE bool ghc_rust_process_cpu_clock_usable(int sc_cputime);
-RTS_PRIVATE Time ghc_rust_process_cpu_time_fallback(int who);
+RTS_PRIVATE StgWord64 ghc_rust_monotonic_ns(clockid_t clock);
+RTS_PRIVATE Time ghc_rust_thread_cpu_time(clockid_t clock);
+RTS_PRIVATE Time ghc_rust_process_cpu_time(int sc_cputime, clockid_t clock, int who);
+RTS_PRIVATE void ghc_rust_process_times(Time *user, Time *elapsed, int sc_cputime,
+                                        clockid_t clock, int who);
 RTS_PRIVATE void ghc_rust_unix_epoch_time(StgWord64 *sec, StgWord32 *nsec);
 RTS_PRIVATE W_ ghc_rust_page_faults(int who);
-#endif
+
+Time getCurrentThreadCPUTime(void)
+{
+    return ghc_rust_thread_cpu_time(CLOCK_THREAD_CPUTIME_ID);
+}
+
+Time getProcessCPUTime(void)
+{
+    return ghc_rust_process_cpu_time(_SC_CPUTIME, CLOCK_PROCESS_CPUTIME_ID, RUSAGE_SELF);
+}
+
+StgWord64 getMonotonicNSec(void)
+{
+    return ghc_rust_monotonic_ns(CLOCK_ID);
+}
+
+#else
 
 #if defined(HAVE_CLOCK_GETTIME)
 static Time getClockTime(clockid_t clock)
 {
-#if defined(GHC_RUST_POSIX_CLOCK)
-    StgWord64 nsec;
-    int res = ghc_rust_clock_time_ns(clock, &nsec);
-#else
     struct timespec ts;
     int res = clock_gettime(clock, &ts);
-#endif
     if (res == 0) {
-#if defined(GHC_RUST_POSIX_CLOCK)
-        return (Time)nsec;
-#else
         return SecondsToTime(ts.tv_sec) + NSToTime(ts.tv_nsec);
-#endif
     } else {
         sysErrorBelch("clock_gettime");
         stg_exit(EXIT_FAILURE);
@@ -128,12 +140,6 @@ Time getCurrentThreadCPUTime(void)
 #elif defined(HAVE_CLOCK_GETTIME)        &&  \
        defined(CLOCK_PROCESS_CPUTIME_ID) &&  \
        defined(HAVE_SYSCONF)
-#if defined(GHC_RUST_POSIX_CLOCK)
-    if (!ghc_rust_thread_cpu_clock_usable()) {
-        sysErrorBelch("getCurrentThreadCPUTime: no supported");
-        stg_exit(EXIT_FAILURE);
-    }
-#else
     static bool have_checked_usability = false;
     // The RELAXED operation is fine here as it's okay if we do the check below
     // more than once.
@@ -149,7 +155,6 @@ Time getCurrentThreadCPUTime(void)
         }
         RELAXED_STORE_ALWAYS(&have_checked_usability, true);
     }
-#endif
     return getClockTime(CLOCK_THREAD_CPUTIME_ID);
 #else
 #error I know of no means to find the CPU time of current thread on this platform.
@@ -163,11 +168,6 @@ Time getProcessCPUTime(void)
        defined(_SC_CPUTIME)              &&  \
        defined(CLOCK_PROCESS_CPUTIME_ID) &&  \
        defined(HAVE_SYSCONF)
-#if defined(GHC_RUST_POSIX_CLOCK)
-    if (ghc_rust_process_cpu_clock_usable(_SC_CPUTIME)) {
-        return getClockTime(CLOCK_PROCESS_CPUTIME_ID);
-    }
-#else
     /*
      * Note [Process CPU clock support cache]
      * ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -188,31 +188,19 @@ Time getProcessCPUTime(void)
         return getClockTime(CLOCK_PROCESS_CPUTIME_ID);
     }
 #endif
-#endif
 
     // fallback to getrusage
-#if defined(GHC_RUST_POSIX_CLOCK)
-    return ghc_rust_process_cpu_time_fallback(RUSAGE_SELF);
-#else
     {
         struct rusage t;
         getrusage(RUSAGE_SELF, &t);
         return SecondsToTime(t.ru_utime.tv_sec + t.ru_stime.tv_sec)
                 + USToTime(t.ru_utime.tv_usec + t.ru_stime.tv_usec);
     }
-#endif
 }
 
 StgWord64 getMonotonicNSec(void)
 {
-#if defined(GHC_RUST_POSIX_CLOCK)
-    StgWord64 nsec;
-    if (ghc_rust_clock_time_ns(CLOCK_ID, &nsec) != 0) {
-        sysErrorBelch("clock_gettime");
-        stg_exit(EXIT_FAILURE);
-    }
-    return nsec;
-#elif defined(HAVE_CLOCK_GETTIME)
+#if defined(HAVE_CLOCK_GETTIME)
     return getClockTime(CLOCK_ID);
 
 #elif defined(darwin_HOST_OS)
@@ -233,6 +221,8 @@ StgWord64 getMonotonicNSec(void)
 #endif
 }
 
+#endif /* GHC_RUST_POSIX_CLOCK */
+
 Time getProcessElapsedTime(void)
 {
     return NSToTime(getMonotonicNSec());
@@ -240,8 +230,13 @@ Time getProcessElapsedTime(void)
 
 void getProcessTimes(Time *user, Time *elapsed)
 {
+#if defined(GHC_RUST_POSIX_CLOCK)
+    ghc_rust_process_times(user, elapsed, _SC_CPUTIME, CLOCK_PROCESS_CPUTIME_ID,
+                           RUSAGE_SELF);
+#else
     *user    = getProcessCPUTime();
     *elapsed = getProcessElapsedTime();
+#endif
 }
 
 #elif defined(HAVE_TIMES)

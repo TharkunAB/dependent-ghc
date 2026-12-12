@@ -33,6 +33,18 @@ RTS_PRIVATE void ghc_rust_stats_times(Time current_cpu, Time current_elapsed,
                                       Time init_cpu, Time init_elapsed,
                                       Time gc_cpu, Time gc_elapsed,
                                       Time nonmoving_gc_cpu, Time *out);
+RTS_PRIVATE void ghc_rust_stats_accumulate_gc(
+    RTSStats *s, Time *coll_cpu, Time *coll_elapsed, Time *coll_max_pause,
+    uint32_t gen, uint32_t major_gen, uint64_t tot_alloc_bytes,
+    uint64_t max_mem_bytes, W_ any_work, W_ scav_find_work,
+    W_ max_n_todo_overflow);
+GHC_STATIC_ASSERT(sizeof(Time) == 8 && sizeof(W_) == 8 &&
+                  sizeof(GCDetails) == 144 && sizeof(RTSStats) == 384 &&
+                  offsetof(RTSStats, allocated_bytes) == 8 &&
+                  offsetof(RTSStats, gc) == 168 &&
+                  offsetof(RTSStats, any_work) == 312 &&
+                  offsetof(RTSStats, nonmoving_gc_sync_cpu_ns) == 336,
+                  "Rust RTS statistics layout");
 #endif
 
 #if defined(THREADED_RTS)
@@ -539,6 +551,13 @@ stat_endGC (Capability *cap, gc_thread *initiating_gct, W_ live, W_ copied, W_ s
     // -------------------------------------------------
     // Update the cumulative stats
 
+#if defined(GHC_RUST_STATS_TIMES)
+    ghc_rust_stats_accumulate_gc(
+        &stats, GC_coll_cpu, GC_coll_elapsed, GC_coll_max_pause,
+        gen, RtsFlags.GcFlags.generations - 1,
+        tot_alloc_bytes, peak_mblocks_allocated * MBLOCK_SIZE,
+        any_work, scav_find_work, max_n_todo_overflow);
+#else
     stats.gcs++;
     stats.allocated_bytes = tot_alloc_bytes;
     stats.max_mem_in_use_bytes = peak_mblocks_allocated * MBLOCK_SIZE;
@@ -580,6 +599,7 @@ stat_endGC (Capability *cap, gc_thread *initiating_gct, W_ live, W_ copied, W_ s
         }
         stats.cumulative_live_bytes += stats.gc.live_bytes;
     }
+#endif
 
     // -------------------------------------------------
     // Do the more expensive bits only when stats are enabled.

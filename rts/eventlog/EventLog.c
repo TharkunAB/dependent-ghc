@@ -135,6 +135,8 @@ GHC_STATIC_ASSERT(offsetof(EventsBuf, begin) == 0 &&
                   sizeof(EventTimestamp) == 8 &&
                   sizeof(EventPayloadSize) == 2 &&
                   sizeof(EventThreadID) == 4 &&
+                  sizeof(EventCapsetID) == 4 &&
+                  sizeof(W_) == 8 &&
                   TIME_RESOLUTION == 1000000000,
                   "Rust user event buffer layout");
 RTS_PRIVATE void ghc_rust_post_user_text_event(
@@ -146,6 +148,20 @@ RTS_PRIVATE void ghc_rust_post_user_binary_event(
 RTS_PRIVATE void ghc_rust_post_thread_label(
     EventsBuf *eb, EventTypeNum type, EventThreadID id,
     const char *label, size_t len, void (*flush)(EventsBuf *));
+RTS_PRIVATE void ghc_rust_post_heap_event(
+    EventsBuf *eb, EventTypeNum type, EventCapsetID capset, W_ value);
+RTS_PRIVATE void ghc_rust_post_heap_info(
+    EventsBuf *eb, EventTypeNum type, EventCapsetID capset,
+    uint32_t generations, W_ max_heap, W_ allocation_area,
+    W_ mblock_size, W_ block_size);
+RTS_PRIVATE void ghc_rust_post_gc_stats(
+    EventsBuf *eb, EventTypeNum type, EventCapsetID capset,
+    uint32_t generation, W_ copied, W_ slop, W_ fragmentation,
+    uint32_t parallel_threads, W_ parallel_max_copied,
+    W_ parallel_total_copied, W_ parallel_balanced_copied);
+RTS_PRIVATE void ghc_rust_post_mem_return(
+    EventsBuf *eb, EventTypeNum type, EventCapsetID capset,
+    uint32_t current, uint32_t needed, uint32_t returned);
 #endif
 
 static EventsBuf *capEventBuf; // one EventsBuf for each Capability
@@ -887,6 +903,18 @@ void postHeapEvent (Capability    *cap,
     EventsBuf *eb = &capEventBuf[cap->no];
     ensureRoomForEvent(eb, tag);
 
+#if defined(USE_RUST_USER_EVENT)
+    switch (tag) {
+    case EVENT_HEAP_ALLOCATED:
+    case EVENT_HEAP_SIZE:
+    case EVENT_BLOCKS_SIZE:
+    case EVENT_HEAP_LIVE:
+        break;
+    default:
+        barf("postHeapEvent: unknown event tag %d", tag);
+    }
+    ghc_rust_post_heap_event(eb, tag, heap_capset, info1);
+#else
     postEventHeader(eb, tag);
 
     switch (tag) {
@@ -903,6 +931,7 @@ void postHeapEvent (Capability    *cap,
     default:
         barf("postHeapEvent: unknown event tag %d", tag);
     }
+#endif
 }
 
 void postEventHeapInfo (EventCapsetID heap_capset,
@@ -915,6 +944,11 @@ void postEventHeapInfo (EventCapsetID heap_capset,
     ACQUIRE_LOCK_ALWAYS(&eventBufMutex);
     ensureRoomForEvent(&eventBuf, EVENT_HEAP_INFO_GHC);
 
+#if defined(USE_RUST_USER_EVENT)
+    ghc_rust_post_heap_info(&eventBuf, EVENT_HEAP_INFO_GHC, heap_capset,
+                            gens, maxHeapSize, allocAreaSize, mblockSize,
+                            blockSize);
+#else
     postEventHeader(&eventBuf, EVENT_HEAP_INFO_GHC);
     /* EVENT_HEAP_INFO_GHC (heap_capset, n_generations,
                             max_heap_size, alloc_area_size,
@@ -925,6 +959,7 @@ void postEventHeapInfo (EventCapsetID heap_capset,
     postWord64(&eventBuf, allocAreaSize);
     postWord64(&eventBuf, mblockSize);
     postWord64(&eventBuf, blockSize);
+#endif
 
     RELEASE_LOCK_ALWAYS(&eventBufMutex);
 }
@@ -943,6 +978,12 @@ void postEventGcStats  (Capability    *cap,
     EventsBuf *eb = &capEventBuf[cap->no];
     ensureRoomForEvent(eb, EVENT_GC_STATS_GHC);
 
+#if defined(USE_RUST_USER_EVENT)
+    ghc_rust_post_gc_stats(eb, EVENT_GC_STATS_GHC, heap_capset, gen,
+                            copied, slop, fragmentation, par_n_threads,
+                            par_max_copied, par_tot_copied,
+                            par_balanced_copied);
+#else
     postEventHeader(eb, EVENT_GC_STATS_GHC);
     /* EVENT_GC_STATS_GHC (heap_capset, generation,
                            copied_bytes, slop_bytes, frag_bytes,
@@ -957,6 +998,7 @@ void postEventGcStats  (Capability    *cap,
     postWord64(eb, par_max_copied);
     postWord64(eb, par_tot_copied);
     postWord64(eb, par_balanced_copied);
+#endif
 }
 
 void postEventMemReturn  (Capability    *cap,
@@ -968,11 +1010,16 @@ void postEventMemReturn  (Capability    *cap,
     EventsBuf *eb = &capEventBuf[cap->no];
     ensureRoomForEvent(eb, EVENT_MEM_RETURN);
 
+#if defined(USE_RUST_USER_EVENT)
+    ghc_rust_post_mem_return(eb, EVENT_MEM_RETURN, heap_capset,
+                             current_mblocks, needed_mblocks, returned_mblocks);
+#else
     postEventHeader(eb, EVENT_MEM_RETURN);
     postCapsetID(eb, heap_capset);
     postWord32(eb, current_mblocks);
     postWord32(eb, needed_mblocks);
     postWord32(eb, returned_mblocks);
+#endif
 }
 
 void postTaskCreateEvent (EventTaskId taskId,
