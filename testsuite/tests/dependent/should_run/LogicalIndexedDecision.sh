@@ -27,12 +27,14 @@ for opt in O0 O2; do
         "$ghc" "${flags[@]}" -"$opt" -i -i../iface -odir ../iface -hidir ../iface \
             -c LogicalIndexedDecisionProvider.hs
         "$ghc" -B"$2" --show-iface ../iface/LogicalIndexedDecisionProvider.hi > provider.iface
-        awk '
-            /^  find ::/ { active = 1 }
-            active && /^  LogicalResult: declared premises$/ { found = 1 }
-            active && !/^ / { exit }
-            END { if (!found) exit 1 }
-        ' provider.iface
+        for binding in find coverageInput cover; do
+            awk -v binding="$binding" '
+                $0 ~ "^  " binding " ::" { active = 1 }
+                active && /^  LogicalResult: declared premises$/ { found = 1 }
+                active && !/^ / { exit }
+                END { if (!found) exit 1 }
+            ' provider.iface
+        done
     )
     (
         cd "$opt/client"
@@ -41,16 +43,24 @@ for opt in O0 O2; do
         ./client
 
         cat > Reject.hs <<'HASKELL'
-{-# LANGUAGE CPP, DataKinds, DependentTypes, EmptyCase, ListTuplePuns, Logical #-}
+{-# LANGUAGE CPP, DataKinds, DependentTypes, EmptyCase, GADTs, ListTuplePuns, Logical #-}
 
 module Reject where
 
+#if defined(HIDDEN_REACHABLE)
+import LogicalIndexedDecisionProvider (At (AtFalseA), Choice (Present), coverageInput)
+
+bad :: foreach (b :: Bool) -> Choice b '[]
+bad b = case coverageInput b of
+  AtFalseA -> Present False
+#elif defined(INHABITED)
 import LogicalIndexedDecisionProvider (Dec (..), Member)
 
-#if defined(INHABITED)
 bad :: foreach (t %L :: Bool) -> Dec (Member t '[])
 bad _ = No (\_ -> case True of {})
 #else
+import LogicalIndexedDecisionProvider (Dec (..), Member)
+
 bad :: foreach (t %L :: Bool) (ts %L :: [Bool]) -> Dec (Member t ts)
 bad t ts = case ts of
   [] -> No (\ix -> case ix of {})
@@ -61,5 +71,7 @@ HASKELL
             "$ghc" "${flags[@]}" -"$opt" -i -i../iface -fno-code -c Reject.hs
         reject 'indexed result under its declared premises' \
             "$ghc" "${flags[@]}" -"$opt" -i -i../iface -fno-code -DINHABITED -c Reject.hs
+        reject 'indexed result under its declared premises' \
+            "$ghc" "${flags[@]}" -"$opt" -i -i../iface -fno-code -DHIDDEN_REACHABLE -c Reject.hs
     )
 done
