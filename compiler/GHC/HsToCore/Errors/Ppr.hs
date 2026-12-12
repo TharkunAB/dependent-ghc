@@ -166,6 +166,8 @@ instance Diagnostic DsMessage where
              2 (vcat (map (\id -> ppr id <+> dcolon <+> ppr (idType id)) unlifted_bndrs))
     DsLogicalDefinition name -> mkSimpleDecorated $
       text "Cannot check the logical definition of" <+> quotes (ppr name) <> dot
+    DsLogicalHpcOperand -> mkSimpleDecorated $
+      text "Coverage instrumentation (-fhpc) is not supported on a logical argument."
     DsNotYetHandledByTH reason
       -> case reason of
              ThAmbiguousRecordUpdates fld
@@ -352,6 +354,7 @@ instance Diagnostic DsMessage where
     DsLazyPatCantBindVarsOfUnliftedType{}       -> ErrorWithoutFlag
     DsNotYetHandledByTH{}                       -> ErrorWithoutFlag
     DsLogicalDefinition{}                       -> ErrorWithoutFlag
+    DsLogicalHpcOperand{}                       -> ErrorWithoutFlag
     DsAggregatedViewExpressions{}               -> WarningWithoutFlag
     DsUnbangedStrictPatterns{}                  -> WarningWithFlag Opt_WarnUnbangedStrictPatterns
     DsCannotMixPolyAndUnliftedBindings{}        -> ErrorWithoutFlag
@@ -397,6 +400,7 @@ instance Diagnostic DsMessage where
     DsLazyPatCantBindVarsOfUnliftedType{}       -> noHints
     DsNotYetHandledByTH{}                       -> noHints
     DsLogicalDefinition{}                       -> noHints
+    DsLogicalHpcOperand{}                       -> noHints
     DsAggregatedViewExpressions{}               -> noHints
     DsUnbangedStrictPatterns{}                  -> noHints
     DsCannotMixPolyAndUnliftedBindings{}        -> [SuggestAddTypeSignatures UnnamedBinding]

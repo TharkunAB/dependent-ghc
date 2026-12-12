@@ -35,6 +35,7 @@ import GHC.HsToCore.Errors.Types
 import GHC.HsToCore.Quote
 import GHC.HsToCore.Ticks (stripTicksTopHsExpr)
 import GHC.Hs
+import GHC.Hs.Syn.Type (hsExprType, hsWrapperType)
 
 
 -- NB: The desugarer, which straddles the source and Core worlds, sometimes
@@ -65,7 +66,8 @@ import GHC.Types.Name hiding (varName)
 import GHC.Types.CostCentre
 import GHC.Types.Id
 import GHC.Types.Id.Info
-import GHC.Types.Var( isCoVar, isInvisibleAnonPiTyBinder )
+import GHC.Types.Var( TerminationMode(..), depFunTermMode, funTyTermMode,
+                      isCoVar, isInvisibleAnonPiTyBinder )
 import GHC.Types.Var.Set( isEmptyVarSet, elemVarSet, extendVarSet, anyVarSet )
 import GHC.Types.Var.Env( mkInScopeSet )
 import GHC.Types.Basic
@@ -868,7 +870,10 @@ implemented in the `seqId` case of `ds_app_var`:
 -}
 
 dsApp :: HsExpr GhcTc -> DsM CoreExpr
-dsApp e = ds_app e [] []
+dsApp e@HsVar{} = ds_app e [] []
+dsApp e = do { hpc <- goptM Opt_Hpc
+             ; when hpc (checkLogicalHpcApplication e)
+             ; ds_app e [] [] }
 
 ----------------------
 ds_lapp :: LHsExpr GhcTc -> [LHsExpr GhcTc] -> [CoreExpr] -> DsM CoreExpr
@@ -925,6 +930,53 @@ ds_app (HsVar _ lfun) hs_args core_args
 ds_app e _hs_args core_args
   = do { core_e <- dsExpr e
        ; return (mkCoreApps core_e core_args) }
+
+-- | Check counting ticks on the arguments of a source application.
+-- See Note [Coverage ticks on logical operands].
+checkLogicalHpcApplication :: HsExpr GhcTc -> DsM ()
+checkLogicalHpcApplication = void . go
+  where
+    go (HsApp _ (L _ fun) arg) = do
+      fun_ty <- go fun
+      case splitFunTy_maybe fun_ty of
+        Just (flag, _, _, _, result) -> do
+          reject (funTyTermMode flag) arg
+          pure result
+        Nothing -> pure (funResultTy fun_ty)
+    go (HsAppType ty (L _ fun) _) = (`piResultTy` ty) <$> go fun
+    go (HsPar _ (L _ body)) = go body
+    go (XExpr (RetainedAppTc vis ty (L _ fun) arg)) = do
+      _ <- go fun
+      reject (depFunTermMode vis) arg
+      pure ty
+    go (XExpr (WrapExpr wrapper body)) = hsWrapperType wrapper <$> go body
+    go (XExpr (ExpandedThingTc (HSE _ (L _ body)))) = go body
+    go expr = pure (hsExprType expr)
+
+    reject LogicalMode arg
+      | has_coverage arg = putSrcSpanDsA (getLoc arg) $ failWithDs DsLogicalHpcOperand
+    reject _ _ = pure ()
+
+    has_coverage (L _ (XExpr (HsTick HpcTick{} _))) = True
+    has_coverage (L _ (XExpr (HsTick _ body)))       = has_coverage body
+    has_coverage (L _ (HsPar _ body))               = has_coverage body
+    has_coverage (L _ (ExprWithTySig _ body _))      = has_coverage body
+    has_coverage _                                 = False
+
+{- Note [Coverage ticks on logical operands]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+The source checker proves a finite operand before the tick pass instruments
+it. A counting coverage tick on that operand cannot pass the same check in
+Core Lint. Report it before building the application, using the operand's
+source span. Leave the ticks and the Core checks in place.
+
+Only check source applications with coverage enabled. Walk each application
+spine from the head, passing each intermediate type to its enclosing
+application. Do not compute the function type again for each argument.
+The generated Bool alternatives in Note [Forcing a logical Bool operand]
+in GHC.Tc.Gen.App pass uninstrumented constructors. The scrutinee can still
+carry coverage ticks. Keep those calls and their instrumentation.
+-}
 
 ---------------
 ds_app_var :: LocatedN Id -> [LHsExpr GhcTc] -> [CoreExpr] -> DsM CoreExpr
