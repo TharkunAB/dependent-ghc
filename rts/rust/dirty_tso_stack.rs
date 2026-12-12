@@ -1,4 +1,4 @@
-use core::ffi::c_void;
+use core::ffi::{c_int, c_void};
 use core::sync::atomic::{AtomicU8, AtomicU32, AtomicUsize, Ordering};
 
 unsafe extern "C" {
@@ -23,13 +23,18 @@ fn nonmoving_barrier_enabled() -> bool {
 /// The caller must own `cap` and pass a valid TSO and dirty-field offset.
 /// See Note [Rust TSO and stack dirtying] in Storage.c.
 #[unsafe(no_mangle)]
-unsafe extern "C" fn ghc_rust_dirty_tso(cap: *mut c_void, tso: *mut u8, dirty_offset: usize) {
+unsafe extern "C" fn ghc_rust_dirty_tso(
+    cap: *mut c_void,
+    tso: *mut u8,
+    dirty_offset: usize,
+    nonmoving_possible: c_int,
+) {
     let dirty = unsafe { AtomicU32::from_ptr(tso.add(dirty_offset).cast()) };
     if dirty.load(Ordering::Relaxed) == 0 {
         dirty.store(1, Ordering::Relaxed);
         unsafe { recordClosureMutated(cap, tso.cast()) };
     }
-    if nonmoving_barrier_enabled() {
+    if nonmoving_possible != 0 && nonmoving_barrier_enabled() {
         unsafe { updateRemembSetPushTSO(cap, tso.cast()) };
     }
 }
@@ -41,8 +46,13 @@ unsafe extern "C" fn ghc_rust_dirty_tso(cap: *mut c_void, tso: *mut u8, dirty_of
 /// The caller must own `cap` and pass a valid stack and dirty-field offset.
 /// See Note [Rust TSO and stack dirtying] in Storage.c.
 #[unsafe(no_mangle)]
-unsafe extern "C" fn ghc_rust_dirty_stack(cap: *mut c_void, stack: *mut u8, dirty_offset: usize) {
-    if nonmoving_barrier_enabled() {
+unsafe extern "C" fn ghc_rust_dirty_stack(
+    cap: *mut c_void,
+    stack: *mut u8,
+    dirty_offset: usize,
+    nonmoving_possible: c_int,
+) {
+    if nonmoving_possible != 0 && nonmoving_barrier_enabled() {
         unsafe { updateRemembSetPushStack(cap, stack.cast()) };
     }
     let dirty = unsafe { AtomicU8::from_ptr(stack.add(dirty_offset).cast()) };

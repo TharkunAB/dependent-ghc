@@ -1410,6 +1410,34 @@ allocatePinned (Capability *cap, W_ n /*words*/, W_ alignment /*bytes*/, W_ alig
  * the snapshot invariant).
  */
 
+#if defined(USE_RUST_RTS) && defined(linux_HOST_OS) && \
+    defined(x86_64_HOST_ARCH) && !defined(PROFILING) && !defined(TSAN_ENABLED)
+#define GHC_RUST_MUT_VAR_BARRIERS 1
+#if defined(THREADED_RTS)
+#define GHC_RUST_NONMOVING_POSSIBLE 1
+#else
+#define GHC_RUST_NONMOVING_POSSIBLE 0
+#endif
+RTS_PRIVATE void ghc_rust_dirty_mut_var(StgRegTable *reg, Capability *cap,
+                                         StgMutVar *mvar, StgClosure *old,
+                                         size_t info_offset,
+                                         const StgInfoTable *dirty_info,
+                                         int nonmoving_possible);
+RTS_PRIVATE void ghc_rust_dirty_tvar(Capability *cap, StgTVar *tvar,
+                                     StgClosure *old, size_t info_offset,
+                                     const StgInfoTable *clean_info,
+                                     const StgInfoTable *dirty_info,
+                                     int nonmoving_possible);
+
+/* Note [Rust mutable-variable barriers]
+ * ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+ * MutVar callers check the clean tag before this entry. Rust writes its
+ * dirty tag without another check. Rust checks the TVar clean tag here.
+ * Both paths record the mutation after the tag write. C supplies the tag
+ * addresses and field offsets for each RTS way.
+ */
+#endif
+
 /*
    This is the write barrier for MUT_VARs, a.k.a. IORefs.  A
    MUT_VAR_CLEAN object is not on the mutable list; a MUT_VAR_DIRTY
@@ -1427,6 +1455,12 @@ dirty_MUT_VAR(StgRegTable *reg, StgMutVar *mvar, StgClosure *old)
 #endif
 
     Capability *cap = regTableToCapability(reg);
+#if defined(GHC_RUST_MUT_VAR_BARRIERS)
+    ghc_rust_dirty_mut_var(reg, cap, mvar, old,
+                           offsetof(StgMutVar, header.info),
+                           &stg_MUT_VAR_DIRTY_info,
+                           GHC_RUST_NONMOVING_POSSIBLE);
+#else
     // No barrier required here as no other heap object fields are read. See
     // Note [Heap memory barriers] in SMP.h.
     SET_INFO_RELAXED((StgClosure*) mvar, &stg_MUT_VAR_DIRTY_info);
@@ -1435,6 +1469,7 @@ dirty_MUT_VAR(StgRegTable *reg, StgMutVar *mvar, StgClosure *old)
         // See Note [Dirty flags in the non-moving collector] in NonMoving.c
         updateRemembSetPushClosure_(reg, old);
     }
+#endif
 }
 
 /*
@@ -1448,6 +1483,11 @@ void
 dirty_TVAR(Capability *cap, StgTVar *p,
            StgClosure *old)
 {
+#if defined(GHC_RUST_MUT_VAR_BARRIERS)
+    ghc_rust_dirty_tvar(cap, p, old, offsetof(StgTVar, header.info),
+                         &stg_TVAR_CLEAN_info, &stg_TVAR_DIRTY_info,
+                         GHC_RUST_NONMOVING_POSSIBLE);
+#else
     // No barrier required here as no other heap object fields are read. See
     // Note [Heap memory barriers] in SMP.h.
     if (RELAXED_LOAD(&p->header.info) == &stg_TVAR_CLEAN_info) {
@@ -1458,6 +1498,7 @@ dirty_TVAR(Capability *cap, StgTVar *p,
             updateRemembSetPushClosure(cap, old);
         }
     }
+#endif
 }
 
 #if defined(USE_RUST_RTS) && defined(linux_HOST_OS) && \
@@ -1471,9 +1512,9 @@ RTS_PRIVATE void ghc_rust_set_tso_link(Capability *cap, StgTSO *tso,
                                        size_t link_offset,
                                        void (*barrier)(Capability *, StgTSO *));
 RTS_PRIVATE void ghc_rust_dirty_tso(Capability *cap, StgTSO *tso,
-                                    size_t dirty_offset);
+                                    size_t dirty_offset, int nonmoving_possible);
 RTS_PRIVATE void ghc_rust_dirty_stack(Capability *cap, StgStack *stack,
-                                      size_t dirty_offset);
+                                      size_t dirty_offset, int nonmoving_possible);
 
 /* Note [Rust TSO link write barrier]
  * ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -1555,7 +1596,8 @@ void
 dirty_TSO (Capability *cap, StgTSO *tso)
 {
 #if defined(GHC_RUST_TSO_STORAGE)
-    ghc_rust_dirty_tso(cap, tso, offsetof(StgTSO, dirty));
+    ghc_rust_dirty_tso(cap, tso, offsetof(StgTSO, dirty),
+                       GHC_RUST_NONMOVING_POSSIBLE);
 #else
     if (RELAXED_LOAD(&tso->dirty) == 0) {
         RELAXED_STORE(&tso->dirty, 1);
@@ -1572,7 +1614,8 @@ void
 dirty_STACK (Capability *cap, StgStack *stack)
 {
 #if defined(GHC_RUST_TSO_STORAGE)
-    ghc_rust_dirty_stack(cap, stack, offsetof(StgStack, dirty));
+    ghc_rust_dirty_stack(cap, stack, offsetof(StgStack, dirty),
+                         GHC_RUST_NONMOVING_POSSIBLE);
 #else
     // First push to upd_rem_set before we set stack->dirty since we
     // the nonmoving collector may already be marking the stack.
