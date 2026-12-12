@@ -723,11 +723,6 @@ emptySourceCheckState = SourceCheckState
   , scs_checked_family_uses = ((0, 0), emptyNameEnv)
   }
 
--- | 'TcGblEnv' describes the top-level of the module at the
--- point at which the typechecker is finished work.
--- It is this structure that is handed on to the desugarer
--- For state that needs to be updated during the typechecking
--- phase and returned at end, use a 'TcRef' (= 'IORef').
 -- | How a local datatype acquired its coinductive mark.
 data CoinductiveOrigin = CoinductivePragma | CodataDeclaration
 
@@ -737,6 +732,11 @@ isCodataDecl declarations name = case lookupNameEnv declarations name of
   Just (_, _, CodataDeclaration) -> True
   _ -> False
 
+-- | 'TcGblEnv' describes the top-level of the module at the
+-- point at which the typechecker is finished work.
+-- It is this structure that is handed on to the desugarer
+-- For state that needs to be updated during the typechecking
+-- phase and returned at end, use a 'TcRef' (= 'IORef').
 data TcGblEnv
   = TcGblEnv {
         tcg_mod     :: Module,         -- ^ Module being compiled
@@ -872,7 +872,7 @@ data TcGblEnv
           -- See Note [Coinductive datatypes and future SizedTypes] in GHC.Tc.Gen.Totality.
 
         tcg_coinductive_checked :: !(TcRef NameSet),
-          -- ^ Local type constructors whose COINDUCTIVE pragma has been checked.
+          -- ^ Local coinductive datatype declarations that have been checked.
 
         tcg_module_trusted :: !(Maybe SrcSpan),
           -- ^ Location of a module-header @{-# TRUSTED #-}@ pragma, if present.

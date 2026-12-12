@@ -43,14 +43,21 @@ wildcards. The producer must have at least one argument. To define a producer
 with no input, use an ignored unit argument.
 
 The declaration must use either observation signatures or ordinary data
-constructors throughout the block. Each observation receiver lists the
-declared codata parameters in order. Ordinary clients can use an exported
-observer without enabling :extension:`GAcoDTs`.
+constructors throughout the block. Put the receiver first in each observation
+signature and use implicit outer quantification. The receiver lists the
+declared codata parameters in order. With :extension:`GADTs` or
+:extension:`TypeFamilies`, one parameter can be replaced by a promoted
+constructor applied to distinct type variables.
+For example, ``peek :: Prefix ('Succ n) a -> a`` is available only at successor
+indices. Each producer still provides a clause for every observation.
+Ordinary clients can use an exported observer without enabling
+:extension:`GAcoDTs`.
 
 GHC checks codata for strict positivity. It does not use projections from
 codata as structural decreases and does not treat a codata value as a finite
-logical result. :extension:`GAcoDTs` does not prove that a recursive producer
-is productive. The sized corecursion checks apply with :extension:`SizedTypes`.
+logical result. Copattern syntax alone gives no productivity proof. The
+totality checker can certify recursion that decreases on inductive inputs.
+With :extension:`SizedTypes` it can also check sized corecursion.
 
 The observation equations follow Agda coinductive records. See also
 `Dualizing Generalized Algebraic Data Types by Matrix Transposition

@@ -4,16 +4,18 @@ module GHC.Rename.Codata (expandCodata) where
 
 import GHC.Prelude
 
+import GHC.Builtin.WiredIn.Types (eqTyCon_RDR)
 import GHC.Data.FastString (fsLit)
 import GHC.Hs
 import qualified GHC.LanguageExtensions as LangExt
 import GHC.Tc.Errors.Types (TcRnMessage(..))
-import GHC.Tc.Utils.Monad (RnM, failAt, xoptM)
+import GHC.Tc.Utils.Monad (RnM, failAt, newNameAt, xoptM)
 import GHC.Types.Basic (Origin(FromSource))
-import GHC.Types.Name.Occurrence (dataName, occNameString, varName)
-import GHC.Types.Name.Reader (RdrName, mkUnqual, rdrNameOcc)
+import GHC.Types.Name.Occurrence (dataName, isTvOcc, mkOccName, occNameString, tvName, varName)
+import GHC.Types.Name.Reader (RdrName, isUnqual, mkUnqual, nameRdrName, rdrNameOcc)
 import GHC.Types.SourceText (SourceText(..))
 import GHC.Types.SrcLoc
+import GHC.Types.Var (Specificity(SpecifiedSpec))
 import GHC.Utils.Outputable
 
 import Control.Monad (unless)
@@ -75,7 +77,10 @@ expandDecl strict_data (L loc decl@DataDecl
           strictness = if strict_data then SrcLazy else NoSrcStrict
       unless (length names == length (nub names)) $
         invalidCodata (locA loc) (text "Codata observations must have distinct names.")
-      fields <- mapM (observationField owner_name (hsExplicitLTyVarNames params)) observations
+      parameters <- case traverse hsLTyVarName (hsQTvExplicit params) of
+        Just parameters -> pure parameters
+        Nothing -> invalidCodata (locA loc) (text "Codata requires named datatype parameters.")
+      fields <- mapM (observationField owner_name parameters) observations
       let storage_con = L (noAnnSrcSpan (locA loc)) ConDeclH98
             { con_ext = noExtField, con_name = L (getLoc owner) storage
             , con_modifiers = [], con_telescope = [], con_doc = Nothing
@@ -91,27 +96,91 @@ expandDecl strict_data (L loc decl@DataDecl
     observation _ = Nothing
 expandDecl _ decl = pure (decl, [])
 
--- | Extract the field type from a uniform observation signature.
+{- Note [Index refinements in codata observations]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+A refined receiver C ('Succ n) a gives the hidden field the type
+forall n. i ~ 'Succ n => result, where i is the datatype parameter.
+The observer supplies the equality by matching the constructor at its
+declared receiver type. All other receiver arguments must be the corresponding
+datatype parameters. A variable in one of those arguments is already in scope
+and does not need a new forall if it also occurs beneath the promoted constructor.
+
+A witness can use the same spelling as i. In that case bind a fresh carrier
+before it can shadow i. The field type has the following form if the witness
+is also named i.
+
+  forall carrier. carrier ~ i => forall i. carrier ~ 'Succ i => result
+
+The first equality refers to the datatype parameter. The second refers to
+the witness. Keep the written result under its original quantifiers. Thus a
+quantifier inside the result can still shadow a witness without changing
+either equality.
+-}
+
+-- | Construct storage for a uniform or a singly refined observation.
 observationField :: RdrName -> [RdrName] -> (LocatedN RdrName, LHsSigType GhcPs)
                  -> RnM (LHsType GhcPs)
 observationField owner params (name, sig)
   | HsSig { sig_bndrs = HsOuterImplicit {}, sig_body = body } <- unLoc sig
   , HsFunTy _ (HsModifiedFunArr _ [] (HsStandardArr _)) receiver result <- unLoc (stripParens body)
-  , Just (receiver_name, args) <- typeApplication receiver []
-  , owner == receiver_name, Just params == traverse typeVariable args = pure result
-  | otherwise = invalidCodata (getLocA sig) $
-      text "Observation" <+> quotes (ppr name) <+>
-      text "must take the fully applied codata type with its declared parameters as its first argument."
+  , (HsTyVar _ NotPromoted receiver_name, args) <- typeApplication receiver []
+  , owner == unLoc receiver_name, length params == length args =
+      case [(parameter, arg) | (parameter, arg) <- zip params args
+                             , typeVariable arg /= Just parameter] of
+        [] -> pure result
+        [(index, arg)]
+          | (HsTyVar _ IsPromoted _, index_args) <- typeApplication arg []
+          , Just variables <- traverse typeVariable index_args
+          , length variables == length (nub variables) -> do
+              gadts <- xoptM LangExt.GADTs
+              families <- xoptM LangExt.TypeFamilies
+              unless (gadts || families) $
+                invalidCodata (getLocA sig) $
+                  text "A refined observation requires GADTs or TypeFamilies."
+              let uniform = filter (/= index) params
+              refinedField index arg (filter (`notElem` uniform) variables) result
+        _ -> invalidReceiver
+  | otherwise = invalidReceiver
   where
+    invalidReceiver = invalidCodata (getLocA sig) $
+      text "Observation" <+> quotes (ppr name) <+>
+      text "must take the fully applied codata type as its first argument." $$
+      text "Use the declared parameters in order. One parameter may be refined by a promoted constructor applied to distinct type variables."
+
     typeApplication ty args = case unLoc (stripParens ty) of
       HsAppTy _ fun arg -> typeApplication fun (arg : args)
-      HsTyVar _ _ name -> Just (unLoc name, args)
-      _ -> Nothing
+      ty_head -> (ty_head, args)
     typeVariable ty = case unLoc (stripParens ty) of
-      HsTyVar _ _ arg -> Just (unLoc arg)
+      HsTyVar _ NotPromoted (L _ tv)
+        | isUnqual tv, isTvOcc (rdrNameOcc tv) -> Just tv
       _ -> Nothing
     stripParens (L _ (HsParTy _ body)) = stripParens body
     stripParens ty = ty
+
+-- | Add the equality premise to a stored observation. When the witness
+-- shadows the index, first bind a fresh carrier for the index.
+refinedField :: RdrName -> LHsType GhcPs -> [RdrName] -> LHsType GhcPs -> RnM (LHsType GhcPs)
+refinedField index target witnesses result = do
+  -- Exact binders keep their source spelling in scope without reporting
+  -- name shadowing for a binder that the compiler introduces.
+  binders <- mapM (newBinder . rdrNameOcc) witnesses
+  if index `elem` witnesses
+    then do
+      carrier <- newBinder (mkOccName tvName "$codataIndex")
+      pure (quantify [carrier] (qualified carrier (tyVar index) (slot binders carrier)))
+    else pure (slot binders index)
+  where
+    newBinder occ = nameRdrName <$> newNameAt occ (getLocA target)
+    slot binders carrier = quantify binders (qualified carrier target result)
+    tyVar tv = L (getLoc target) (HsTyVar noAnn NotPromoted (noLocA tv))
+    qualified tv rhs body = L (getLoc body) $ HsQualTy noExtField
+      (L (getLoc target) (HsContext noAnn [mkHsAppTys (tyVar eqTyCon_RDR) [tyVar tv, rhs]])) body
+    quantify [] body = body
+    quantify tvs body = L (getLoc body) $ HsForAllTy noExtField
+      (mkHsForAllInvisTele noAnn (map binder tvs)) body
+    binder tv = L (getLoc target) HsTvb
+      { tvb_ext = noAnn, tvb_flag = SpecifiedSpec
+      , tvb_var = HsBndrVar noExtField (noLocA tv), tvb_kind = HsBndrNoKind noExtField }
 
 -- | Make a signature and a selector for one field of the private constructor.
 mkObservation :: RdrName -> Int -> Int -> (LocatedN RdrName, LHsSigType GhcPs)

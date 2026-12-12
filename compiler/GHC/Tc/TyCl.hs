@@ -7567,9 +7567,14 @@ checkValidDataCon dflags existential_ok tc con
           -- confuse GHC to the point of panicking. See #17955 for an example.
         ; when (isNewTyCon tc) (checkNewDataCon con)
 
-          -- Check all argument types for validity
-        ; checkValidType ctxt (boxFieldEqualities (map (varType . ctb_var) (dataConTeleBndrs con))
-                                                  (dataConWrapperType con))
+          -- The storage for a refined observation can contain an extra
+          -- forall. Check the user-written observer signature separately
+          -- with the source extensions.
+          -- See Note [Index refinements in codata observations] in GHC.Rename.Codata.
+        ; let check_fields = checkValidType ctxt
+                (boxFieldEqualities (map (varType . ctb_var) (dataConTeleBndrs con))
+                                    (dataConWrapperType con))
+        ; if is_codata then setXOptM LangExt.RankNTypes check_fields else check_fields
 
           -- Check that existentials are allowed if they are used
         ; unless (existential_ok || isVanillaDataCon con) $

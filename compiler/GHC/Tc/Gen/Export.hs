@@ -235,14 +235,16 @@ rnExports explicit_mod exports
                  | otherwise = Nothing
 
         -- Rename the export list
-        ; coinductive <- readTcRef (tcg_coinductive tcg_env)
-        ; let is_storage gre = isDataConName (greName gre)
-                               && maybe False (isCodataDecl coinductive) (greParent_maybe gre)
-              export_env
-                | xopt LangExt.GAcoDTs dflags =
-                    mkGlobalRdrEnv (filter (not . is_storage) (globalRdrEnvElts rdr_env))
-                | otherwise = rdr_env
-              do_it = exports_from_avail real_exports export_env imports this_mod
+        ; export_env <- if xopt LangExt.GAcoDTs dflags
+            then do
+              coinductive <- readTcRef (tcg_coinductive tcg_env)
+              let is_storage gre = isDataConName (greName gre)
+                    && maybe False (isCodataDecl coinductive) (greParent_maybe gre)
+              case [owner | (owner, _, CodataDeclaration) <- nonDetNameEnvElts coinductive] of
+                [] -> pure rdr_env
+                _ -> pure (mkGlobalRdrEnv (filter (not . is_storage) (globalRdrEnvElts rdr_env)))
+            else pure rdr_env
+        ; let do_it = exports_from_avail real_exports export_env imports this_mod
         ; (rn_exports, default_env, final_avails, new_export_warns)
             <- if hsc_src == HsigFile
                 then do (mb_r, msgs) <- tryTc do_it
