@@ -199,6 +199,7 @@ import GHC.Tc.Gen.SourceClosure
   , publishCheckedSourceClosures, validateEarlyIndexedLookups )
 import GHC.Tc.Gen.SourceTable (finalCoreMappers, verifyFinalCoreMapper, failedFinalListTables,
                                finalCoreSourceFamilies, sourceRuleOwners, sourceTableCallees, publishListFoldMethods,
+                               witnessCompanion_maybe,
                                keepCheckedMapWorkers, publishCheckedMapMethods, coreFamilyReductions)
 import GHC.Utils.Panic
 import GHC.Utils.Error
@@ -1552,7 +1553,8 @@ optimised Core does not confirm: a final-Core mapper that
 a table whose optimised body reaches a local active-rule target that was
 not reachable before simplification (for example when CSE shares a
 top-level constant that carries an active rewrite rule).
-It also adds every table that calls such a table. 'keepValidatedSourceMappers'
+It also adds every table that calls such a table and each owned witness
+companion of a rejected table. 'keepValidatedSourceMappers'
 and 'validateSimpleSourceTables' then remove these tables from the module and
 clear the certificates of their owners.
 
@@ -1597,12 +1599,13 @@ checkUsedSourceTableWithdrawals hsc_env hsc_src logger print_config diag_opts tc
           bad = filter (`elemNameSet` used) (nameSetElemsStable families)
           owner_of family = fromMaybe family $ listToMaybe
             [ idName owner | owner <- bindersOfBinds binds
-                           , Just table <- [sourceTableId_maybe owner], tyConName table == family ]
+                           , Just table <- [sourceTableId_maybe owner]
+                           , family == tyConName table ||
+                             Just family == (tyConName <$> witnessCompanion_maybe table) ]
       unless (null bad) $
         runPostTcDiagnostics hsc_env hsc_src logger print_config diag_opts tc_result $ do
-          forM_ bad $ \family ->
-            let owner = owner_of family
-            in setSrcSpan (nameSrcSpan owner) (addErr (TcRnNoSourceTable owner))
+          forM_ (nameSetElemsStable (mkNameSet (map owner_of bad))) $ \owner ->
+            setSrcSpan (nameSrcSpan owner) (addErr (TcRnNoSourceTable owner))
           failIfErrsM
 
 -- | Collect rejected owners and families, including equations that refer to them.
@@ -1670,11 +1673,14 @@ invalidSourceMappers mutated_names original final =
     tycons = maybe (mg_tcs original) mg_tcs final
     invalidFamily invalid tc = tyConName tc `elemNameSet` invalid
     close invalid =
-      case [tyConName tc | tc <- tycons
-                        , not (invalidFamily invalid tc)
-                        , maybe False (any (invalidFamily invalid)) (sourceTableCallees tc)] of
+      let callers = [tc | tc <- tycons, not (invalidFamily invalid tc)
+                        , maybe False (any (invalidFamily invalid)) (sourceTableCallees tc)]
+          companions = [companion | tc <- tycons, invalidFamily invalid tc
+                                  , Just companion <- [witnessCompanion_maybe tc]
+                                  , not (invalidFamily invalid companion)]
+      in case callers ++ companions of
         [] -> invalid
-        callers -> close (extendNameSetList invalid callers)
+        rejected -> close (extendNameSetList invalid (map tyConName rejected))
 
 -- | Remove an Id's source certificate when its family is withdrawn.
 clearInvalidSourceOwner :: NameSet -> NameSet -> Id -> Id

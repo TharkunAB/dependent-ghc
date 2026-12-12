@@ -89,7 +89,7 @@ import GHC.Tc.Gen.SourceClosure
 import {-# SOURCE #-} GHC.Tc.Gen.ClosedEval (checkClosedCallLocalRules)
 import GHC.Tc.Gen.SourceTable (hasExprHole, hasPendingTypedSplice, sourceTableTyCons, sourceCaseTables, uninterpEquationTables, sourceMapperType, sourceMapperTable, sourceCharacterTables, sourceRetainedWitnessTables, sourceLocalBooleanCases, checkLocalRetainedWitnessExports, isMonomorphicRetainedWitness,
                                isStructuralSourceTable, isNominalStructuralSource, isSimpleNominalTable, isLargeElimTable, pruneDeadNonRecLets, rebuildSourceFamilyWith,
-                               isSourceFilterGuard, sourceTableCallees, sourceTableCompanions, isMaybeResultCompanion, maybeResultSourceSccs, sourceTableFamilyUse,
+                               isSourceFilterGuard, sourceTableCallees, sourceTableCompanions, isMaybeResultCompanion, isWitnessCompanion, maybeResultSourceSccs, sourceTableFamilyUse,
                                sourceRuleOwners, sourceRuleOwnersAt, unverifiedLocalRuleOwners, visibleSourceMethodRules, unloadedSourceRuleHeads,
                                hasSourceMethodRule, hasSourceMethodRuleAt, hasUnverifiedSourceMethodRule, sourceLiteralWorkers, checkSourceMethodUses,
                                commitOptionalSourceUses, checkOptionalSourceUses, checkAndInstallSourceProofs,
@@ -1251,7 +1251,7 @@ installEarlyTables :: ([(Id, TyCon)], [TyCon], [Id]) -> TcM TcGblEnv
 installEarlyTables (tables, companions, helpers) = do
     env0 <- getGblEnv
     let missing_helpers = [h | h <- helpers, isNothing (lookupTypeEnv (tcg_type_env env0) (idName h))]
-        missing_companions = [tc | tc <- companions, not (isMaybeResultCompanion tc),
+        missing_companions = [tc | tc <- companions, not (isMaybeResultCompanion tc || isWitnessCompanion tc),
                                    isNothing (lookupTypeEnv (tcg_type_env env0) (tyConName tc))]
     tcExtendGlobalValEnv missing_helpers $ do
       env1 <- if null missing_companions then getGblEnv else fst <$> addTyConsToGblEnv missing_companions
