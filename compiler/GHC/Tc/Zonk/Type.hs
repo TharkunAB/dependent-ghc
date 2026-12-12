@@ -83,6 +83,7 @@ import GHC.Types.Var
 import GHC.Types.Var.Env
 import GHC.Types.Var.Set (elemVarSet)
 import GHC.Types.Id
+import GHC.Types.Id.Info (IdDetails(UninterpTableId, VanillaId))
 import GHC.Types.TypeEnv
 import GHC.Types.Basic
 import GHC.Types.SrcLoc
@@ -613,16 +614,41 @@ zonkIdOcc :: TcId -> ZonkTcM Id
 -- carries around.  Instead it'll be in the tcg_gbl_env, already fully
 -- zonked.  There's no point in looking it up there (except for error
 -- checking), and it's not conveniently to hand; hence the simple
--- 'orElse' case in the LocalVar branch.
+-- fallback to the original Id if the local map has no entry.
 --
 -- Even without template splices, in module Main, the checking of
 -- 'main' is done as a separate chunk.
 zonkIdOcc id
   | isLocalVar id =
     do { ZonkEnv { ze_id_env = id_env } <- getZonkEnv
-       ; return $ lookupVarEnv id_env id `orElse` id }
+       ; return $ case lookupVarEnv id_env id of
+           -- See Note [Zonking a retained call before installing its owner].
+           Just bound
+             | details@(UninterpTableId owner _ _) <- idDetails id
+             , idName id == owner
+             , VanillaId <- idDetails bound
+             , idName bound == owner
+             -> setIdDetails bound details
+             | otherwise -> bound
+           Nothing -> id }
   | otherwise
   = return id
+
+{- Note [Zonking a retained call before installing its owner]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+When a retained operand is a saturated source call without a certified
+table, the type checker gives its exact head occurrence an UninterpTableId.
+That occurrence contributes the opaque U:f index to the result type. The
+binding can still be a VanillaId when localOpenDefinitions zonks an early
+declaration group. The upgrade in installForgetMTyCons needs the owner in
+the global type environment, which can happen after this partial zonk.
+
+The occurrence keeps the checked opaque family, and the binder supplies
+the zonked type, multiplicity and IdInfo. Check the occurrence first. For
+ordinary occurrences, this leaves the knot-tied binder as lazy as before.
+The table has no equations. Core still checks the operand's index, domain
+and binding.
+-}
 
 zonkIdOccs :: [TcId] -> ZonkTcM [Id]
 zonkIdOccs ids = traverse zonkIdOcc ids
