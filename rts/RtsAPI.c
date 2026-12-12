@@ -26,6 +26,25 @@
     defined(linux_HOST_OS) && defined(x86_64_HOST_ARCH)
 #define GHC_RUST_RTS_API_GETTERS 1
 #define GHC_RUST_RTS_API_NATIVE 1
+#if !defined(PROFILING)
+#define GHC_RUST_RTS_API_CONSTRUCTORS 1
+GHC_STATIC_ASSERT(sizeof(StgHeader) == sizeof(void *) &&
+                  offsetof(StgHeader, info) == 0 &&
+                  offsetof(StgClosure, payload) == sizeof(void *) &&
+                  offsetof(StgThunk, payload) == 2 * sizeof(void *) &&
+                  sizeofW(StgHeader) + 1 == 2 &&
+                  sizeofW(StgThunk) + 2 == 4,
+                  "Rust RTS constructor layout");
+RTS_PRIVATE HaskellObj ghc_rust_rts_make_boxed(Capability *cap,
+                                                const StgInfoTable *info,
+                                                const void *value,
+                                                size_t value_size,
+                                                StgClosure *cached);
+RTS_PRIVATE HaskellObj ghc_rust_rts_make_application(Capability *cap,
+                                                      HaskellObj function,
+                                                      HaskellObj argument,
+                                                      const StgInfoTable *info);
+#endif
 GHC_STATIC_ASSERT(sizeof(HsFunPtr) == sizeof(void *), "HsFunPtr size");
 GHC_STATIC_ASSERT(sizeof(StgWord) == sizeof(uint64_t), "RTS payload word size");
 GHC_STATIC_ASSERT(sizeof(SchedulerStatus) == sizeof(int) &&
@@ -120,6 +139,11 @@ RTS_PRIVATE void ghc_rust_rts_check_sched_status(
 HaskellObj
 rts_mkChar (Capability *cap, HsChar c)
 {
+#if defined(GHC_RUST_RTS_API_CONSTRUCTORS)
+  StgWord value = (StgWord)(StgChar)c;
+  StgClosure *cached = c <= MAX_CHARLIKE ? (StgClosure *)CHARLIKE_CLOSURE(c) : NULL;
+  return ghc_rust_rts_make_boxed(cap, Czh_con_info, &value, sizeof(value), cached);
+#else
   StgClosure *p;
   // See Note [Precomputed static closures]
   if (c <= MAX_CHARLIKE) {
@@ -134,11 +158,17 @@ rts_mkChar (Capability *cap, HsChar c)
 #endif
   }
   return TAG_CLOSURE(1, p);
+#endif
 }
 
 HaskellObj
 rts_mkInt (Capability *cap, HsInt i)
 {
+#if defined(GHC_RUST_RTS_API_CONSTRUCTORS)
+  StgInt value = i;
+  StgClosure *cached = i >= MIN_INTLIKE && i <= MAX_INTLIKE ? (StgClosure *)INTLIKE_CLOSURE(i) : NULL;
+  return ghc_rust_rts_make_boxed(cap, Izh_con_info, &value, sizeof(value), cached);
+#else
   StgClosure *p;
   // See Note [Precomputed static closures]
   if (i >= MIN_INTLIKE && i <= MAX_INTLIKE) {
@@ -153,11 +183,15 @@ rts_mkInt (Capability *cap, HsInt i)
 #endif
   }
   return TAG_CLOSURE(1, p);
+#endif
 }
 
 HaskellObj
 rts_mkInt8 (Capability *cap, HsInt8 i)
 {
+#if defined(GHC_RUST_RTS_API_CONSTRUCTORS)
+  return ghc_rust_rts_make_boxed(cap, I8zh_con_info, &i, sizeof(i), NULL);
+#else
   StgClosure *p = (StgClosure *)allocate(cap,CONSTR_sizeW(0,1));
   SET_HDR(p, I8zh_con_info, CCS_SYSTEM);
 #if defined(GHC_RUST_RTS_API_NATIVE)
@@ -166,11 +200,15 @@ rts_mkInt8 (Capability *cap, HsInt8 i)
   *(StgInt8 *)p->payload = i;
 #endif
   return TAG_CLOSURE(1, p);
+#endif
 }
 
 HaskellObj
 rts_mkInt16 (Capability *cap, HsInt16 i)
 {
+#if defined(GHC_RUST_RTS_API_CONSTRUCTORS)
+  return ghc_rust_rts_make_boxed(cap, I16zh_con_info, &i, sizeof(i), NULL);
+#else
   StgClosure *p = (StgClosure *)allocate(cap,CONSTR_sizeW(0,1));
   SET_HDR(p, I16zh_con_info, CCS_SYSTEM);
 #if defined(GHC_RUST_RTS_API_NATIVE)
@@ -179,11 +217,15 @@ rts_mkInt16 (Capability *cap, HsInt16 i)
   *(StgInt16 *)p->payload = i;
 #endif
   return TAG_CLOSURE(1, p);
+#endif
 }
 
 HaskellObj
 rts_mkInt32 (Capability *cap, HsInt32 i)
 {
+#if defined(GHC_RUST_RTS_API_CONSTRUCTORS)
+  return ghc_rust_rts_make_boxed(cap, I32zh_con_info, &i, sizeof(i), NULL);
+#else
   StgClosure *p = (StgClosure *)allocate(cap,CONSTR_sizeW(0,1));
   SET_HDR(p, I32zh_con_info, CCS_SYSTEM);
 #if defined(GHC_RUST_RTS_API_NATIVE)
@@ -192,11 +234,15 @@ rts_mkInt32 (Capability *cap, HsInt32 i)
   *(StgInt32 *)p->payload = i;
 #endif
   return TAG_CLOSURE(1, p);
+#endif
 }
 
 HaskellObj
 rts_mkInt64 (Capability *cap, HsInt64 i)
 {
+#if defined(GHC_RUST_RTS_API_CONSTRUCTORS)
+  return ghc_rust_rts_make_boxed(cap, I64zh_con_info, &i, sizeof(i), NULL);
+#else
   StgClosure *p = (StgClosure *)allocate(cap,CONSTR_sizeW(0,sizeofW(StgInt64)));
   SET_HDR(p, I64zh_con_info, CCS_SYSTEM);
 #if defined(GHC_RUST_RTS_API_NATIVE)
@@ -205,11 +251,15 @@ rts_mkInt64 (Capability *cap, HsInt64 i)
   ASSIGN_Int64((P_)&(p->payload[0]), i);
 #endif
   return TAG_CLOSURE(1, p);
+#endif
 }
 
 HaskellObj
 rts_mkWord (Capability *cap, HsWord i)
 {
+#if defined(GHC_RUST_RTS_API_CONSTRUCTORS)
+  return ghc_rust_rts_make_boxed(cap, Wzh_con_info, &i, sizeof(i), NULL);
+#else
   StgClosure *p = (StgClosure *)allocate(cap,CONSTR_sizeW(0,1));
   SET_HDR(p, Wzh_con_info, CCS_SYSTEM);
 #if defined(GHC_RUST_RTS_API_NATIVE)
@@ -218,11 +268,15 @@ rts_mkWord (Capability *cap, HsWord i)
   *(StgWord *)p->payload = i;
 #endif
   return TAG_CLOSURE(1, p);
+#endif
 }
 
 HaskellObj
 rts_mkWord8 (Capability *cap, HsWord8 w)
 {
+#if defined(GHC_RUST_RTS_API_CONSTRUCTORS)
+  return ghc_rust_rts_make_boxed(cap, W8zh_con_info, &w, sizeof(w), NULL);
+#else
   StgClosure *p = (StgClosure *)allocate(cap,CONSTR_sizeW(0,1));
   SET_HDR(p, W8zh_con_info, CCS_SYSTEM);
 #if defined(GHC_RUST_RTS_API_NATIVE)
@@ -231,11 +285,15 @@ rts_mkWord8 (Capability *cap, HsWord8 w)
   *(StgWord8 *)p->payload = w;
 #endif
   return TAG_CLOSURE(1, p);
+#endif
 }
 
 HaskellObj
 rts_mkWord16 (Capability *cap, HsWord16 w)
 {
+#if defined(GHC_RUST_RTS_API_CONSTRUCTORS)
+  return ghc_rust_rts_make_boxed(cap, W16zh_con_info, &w, sizeof(w), NULL);
+#else
   StgClosure *p = (StgClosure *)allocate(cap,CONSTR_sizeW(0,1));
   SET_HDR(p, W16zh_con_info, CCS_SYSTEM);
 #if defined(GHC_RUST_RTS_API_NATIVE)
@@ -244,11 +302,15 @@ rts_mkWord16 (Capability *cap, HsWord16 w)
   *(StgWord16 *)p->payload = w;
 #endif
   return TAG_CLOSURE(1, p);
+#endif
 }
 
 HaskellObj
 rts_mkWord32 (Capability *cap, HsWord32 w)
 {
+#if defined(GHC_RUST_RTS_API_CONSTRUCTORS)
+  return ghc_rust_rts_make_boxed(cap, W32zh_con_info, &w, sizeof(w), NULL);
+#else
   StgClosure *p = (StgClosure *)allocate(cap,CONSTR_sizeW(0,1));
   SET_HDR(p, W32zh_con_info, CCS_SYSTEM);
 #if defined(GHC_RUST_RTS_API_NATIVE)
@@ -257,11 +319,15 @@ rts_mkWord32 (Capability *cap, HsWord32 w)
   *(StgWord32 *)p->payload = w;
 #endif
   return TAG_CLOSURE(1, p);
+#endif
 }
 
 HaskellObj
 rts_mkWord64 (Capability *cap, HsWord64 w)
 {
+#if defined(GHC_RUST_RTS_API_CONSTRUCTORS)
+  return ghc_rust_rts_make_boxed(cap, W64zh_con_info, &w, sizeof(w), NULL);
+#else
   StgClosure *p = (StgClosure *)allocate(cap,CONSTR_sizeW(0,sizeofW(StgWord64)));
   SET_HDR(p, W64zh_con_info, CCS_SYSTEM);
 #if defined(GHC_RUST_RTS_API_NATIVE)
@@ -270,12 +336,16 @@ rts_mkWord64 (Capability *cap, HsWord64 w)
   ASSIGN_Word64((P_)&(p->payload[0]), w);
 #endif
   return TAG_CLOSURE(1, p);
+#endif
 }
 
 
 HaskellObj
 rts_mkFloat (Capability *cap, HsFloat f)
 {
+#if defined(GHC_RUST_RTS_API_CONSTRUCTORS)
+  return ghc_rust_rts_make_boxed(cap, Fzh_con_info, &f, sizeof(f), NULL);
+#else
   StgClosure *p = (StgClosure *)allocate(cap,CONSTR_sizeW(0,1));
   SET_HDR(p, Fzh_con_info, CCS_SYSTEM);
 #if defined(GHC_RUST_RTS_API_NATIVE)
@@ -284,11 +354,15 @@ rts_mkFloat (Capability *cap, HsFloat f)
   ASSIGN_FLT((P_)p->payload, (StgFloat)f);
 #endif
   return TAG_CLOSURE(1, p);
+#endif
 }
 
 HaskellObj
 rts_mkDouble (Capability *cap, HsDouble d)
 {
+#if defined(GHC_RUST_RTS_API_CONSTRUCTORS)
+  return ghc_rust_rts_make_boxed(cap, Dzh_con_info, &d, sizeof(d), NULL);
+#else
   StgClosure *p = (StgClosure *)allocate(cap,CONSTR_sizeW(0,sizeofW(StgDouble)));
   SET_HDR(p, Dzh_con_info, CCS_SYSTEM);
 #if defined(GHC_RUST_RTS_API_NATIVE)
@@ -297,11 +371,15 @@ rts_mkDouble (Capability *cap, HsDouble d)
   ASSIGN_DBL((P_)p->payload, (StgDouble)d);
 #endif
   return TAG_CLOSURE(1, p);
+#endif
 }
 
 HaskellObj
 rts_mkStablePtr (Capability *cap, HsStablePtr s)
 {
+#if defined(GHC_RUST_RTS_API_CONSTRUCTORS)
+  return ghc_rust_rts_make_boxed(cap, StablePtr_con_info, &s, sizeof(s), NULL);
+#else
   StgClosure *p = (StgClosure *)allocate(cap,sizeofW(StgHeader)+1);
   SET_HDR(p, StablePtr_con_info, CCS_SYSTEM);
 #if defined(GHC_RUST_RTS_API_NATIVE)
@@ -310,11 +388,15 @@ rts_mkStablePtr (Capability *cap, HsStablePtr s)
   p->payload[0] = (StgClosure *)s;
 #endif
   return TAG_CLOSURE(1, p);
+#endif
 }
 
 HaskellObj
 rts_mkPtr (Capability *cap, HsPtr a)
 {
+#if defined(GHC_RUST_RTS_API_CONSTRUCTORS)
+  return ghc_rust_rts_make_boxed(cap, Ptr_con_info, &a, sizeof(a), NULL);
+#else
   StgClosure *p = (StgClosure *)allocate(cap,sizeofW(StgHeader)+1);
   SET_HDR(p, Ptr_con_info, CCS_SYSTEM);
 #if defined(GHC_RUST_RTS_API_NATIVE)
@@ -323,11 +405,15 @@ rts_mkPtr (Capability *cap, HsPtr a)
   p->payload[0] = (StgClosure *)a;
 #endif
   return TAG_CLOSURE(1, p);
+#endif
 }
 
 HaskellObj
 rts_mkFunPtr (Capability *cap, HsFunPtr a)
 {
+#if defined(GHC_RUST_RTS_API_CONSTRUCTORS)
+  return ghc_rust_rts_make_boxed(cap, FunPtr_con_info, &a, sizeof(a), NULL);
+#else
   StgClosure *p = (StgClosure *)allocate(cap,sizeofW(StgHeader)+1);
   SET_HDR(p, FunPtr_con_info, CCS_SYSTEM);
 #if defined(GHC_RUST_RTS_API_NATIVE)
@@ -336,6 +422,7 @@ rts_mkFunPtr (Capability *cap, HsFunPtr a)
   p->payload[0] = (StgClosure *)a;
 #endif
   return TAG_CLOSURE(1, p);
+#endif
 }
 
 HaskellObj
@@ -362,6 +449,9 @@ rts_mkString (Capability *cap, char *s)
 HaskellObj
 rts_apply (Capability *cap, HaskellObj f, HaskellObj arg)
 {
+#if defined(GHC_RUST_RTS_API_CONSTRUCTORS)
+    return ghc_rust_rts_make_application(cap, f, arg, (StgInfoTable *)&stg_ap_2_upd_info);
+#else
     StgThunk *ap;
 
     ap = (StgThunk *)allocate(cap,sizeofW(StgThunk) + 2);
@@ -376,6 +466,7 @@ rts_apply (Capability *cap, HaskellObj f, HaskellObj arg)
     ap->payload[1] = arg;
 #endif
     return (StgClosure *)ap;
+#endif
 }
 
 /* ----------------------------------------------------------------------------

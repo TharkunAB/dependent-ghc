@@ -17,6 +17,7 @@ unsafe extern "C" {
     fn exitMyTask();
     fn stgMallocBytes(size: usize, description: *const c_char) -> *mut c_void;
     fn stgFree(pointer: *mut c_void);
+    fn allocate(cap: *mut c_void, words: usize) -> *mut u8;
     fn threadStableNameTable(
         callback: unsafe extern "C" fn(*mut c_void, *mut *mut c_void),
         user: *mut c_void,
@@ -63,6 +64,8 @@ core::arch::global_asm!(
     ".hidden ghc_rust_rts_resume",
     ".hidden ghc_rust_rts_is_paused",
     ".hidden ghc_rust_rts_list_misc_roots",
+    ".hidden ghc_rust_rts_make_boxed",
+    ".hidden ghc_rust_rts_make_application",
     ".hidden ghc_rust_rts_push_gen",
     ".hidden ghc_rust_rts_push_io",
     ".hidden ghc_rust_rts_push_strict_io",
@@ -488,6 +491,72 @@ unsafe extern "C" fn ghc_rust_rts_list_misc_roots(
     unsafe {
         threadStableNameTable(visit_misc_root, (&mut visitor as *mut RootVisitor).cast());
         threadStablePtrTable(visit_misc_root, (&mut visitor as *mut RootVisitor).cast());
+    }
+}
+
+/*
+Note [RTS constructor allocation]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+The native nonprofiling constructor has one header word and one payload
+word. An application has two header words and two payload words. C checks
+these layouts before it calls Rust. The RTS allocator owns the heap. Rust
+stores the info pointer with relaxed atomic order, as SET_HDR does in C.
+*/
+
+/// Allocate a boxed value or return its precomputed closure.
+///
+/// # Safety
+///
+/// `cap` owns the allocation capability. `value` points to at most one word
+/// of initialized bytes. `cached`, when non-null, is a static closure.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn ghc_rust_rts_make_boxed(
+    cap: *mut c_void,
+    info: *const c_void,
+    value: *const c_void,
+    value_size: usize,
+    cached: *mut c_void,
+) -> *mut c_void {
+    unsafe {
+        let closure = if cached.is_null() {
+            let closure = allocate(cap, 2);
+            AtomicPtr::from_ptr(closure.cast::<*mut c_void>())
+                .store(info.cast_mut(), Ordering::Relaxed);
+            core::ptr::copy_nonoverlapping(
+                value.cast::<u8>(),
+                closure.add(core::mem::size_of::<usize>()),
+                value_size,
+            );
+            closure.cast::<c_void>()
+        } else {
+            cached
+        };
+        closure.map_addr(|address| address | 1)
+    }
+}
+
+/// Allocate an application thunk with its function and argument.
+///
+/// # Safety
+///
+/// `cap` owns the allocation capability. `function` and `argument` are live
+/// Haskell closures. `info` names the application thunk info table.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn ghc_rust_rts_make_application(
+    cap: *mut c_void,
+    function: *mut c_void,
+    argument: *mut c_void,
+    info: *const c_void,
+) -> *mut c_void {
+    unsafe {
+        let thunk = allocate(cap, 4);
+        AtomicPtr::from_ptr(thunk.cast::<*mut c_void>()).store(info.cast_mut(), Ordering::Relaxed);
+        let payload = thunk
+            .add(2 * core::mem::size_of::<usize>())
+            .cast::<*mut c_void>();
+        payload.write(function);
+        payload.add(1).write(argument);
+        thunk.cast()
     }
 }
 
