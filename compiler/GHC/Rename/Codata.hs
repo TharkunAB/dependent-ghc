@@ -23,6 +23,7 @@ import Control.Monad (unless, when)
 import Data.Either (partitionEithers)
 import Data.Foldable (toList)
 import Data.List (nub, partition)
+import Data.List.NonEmpty (NonEmpty((:|)))
 import Data.Maybe (isNothing, mapMaybe)
 
 {- Note [Lowering codata observations]
@@ -89,6 +90,7 @@ expandDecl strict_data (L loc decl@DataDecl
       when in_quote $
         invalidCodata (locA loc) $
           text "GAcoDTs declarations are not supported in Template Haskell declaration quotations."
+      mapM_ (rejectObservationWhere . snd) observations
       let owner_name = unLoc owner
           names = map (unLoc . fst) observations
           generated = mkUnqual dataName (fsLit ("$GAcoDT:" ++ occNameString (rdrNameOcc owner_name)))
@@ -121,6 +123,17 @@ expandDecl strict_data (L loc decl@DataDecl
       | [name] <- toList names, Just sig <- codataObservationSig con = Just (name, sig)
     observation _ = Nothing
 expandDecl _ decl = pure (decl, [])
+
+-- | Report block-local types at their declaration. See whereConDecl in
+-- GHC.Parser.PostProcess for the wrapper it gives to an observation.
+rejectObservationWhere :: LHsSigType GhcPs -> RnM ()
+rejectObservationWhere (L _ HsSig { sig_body = L _ (XHsType
+    (HsTypeLet (let_kw, _) _ _ (binding :| _) _)) })
+  | not (isGoodSrcSpan (getEpTokenSrcSpan let_kw)) =
+      invalidCodata (getLocA binding) $
+        text "Type declarations inside a codata observation block are not supported." $$
+        text "Use a top-level type synonym."
+rejectObservationWhere _ = pure ()
 
 -- | Validate an explicitly named codata constructor against its observations.
 checkNamedStorage :: LocatedN RdrName -> [RdrName] -> [LHsType GhcPs] -> LConDecl GhcPs

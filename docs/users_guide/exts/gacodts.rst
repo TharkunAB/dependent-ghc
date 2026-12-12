@@ -16,7 +16,8 @@ codata type at different indices.
 
 This syntax requires a ``data`` declaration without a context, ``CTYPE``, or
 a ``deriving`` clause. Data family instances and Template Haskell declaration
-quotations cannot contain codata declarations.
+quotations cannot contain codata declarations. Use a top-level type
+synonym to name a type in an observation signature.
 
 .. code-block:: haskell
 
