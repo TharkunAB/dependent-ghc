@@ -1069,3 +1069,6 @@ test('MaybeResultContinuation',
 test('LogicalEqualityResults',
      [only_ways(['normal']), extra_files(['LogicalEqualityResults.sh'])],
      run_command, ['bash LogicalEqualityResults.sh "{compiler}" "{libdir}"'])
+test('GAcoDTsRun',
+     [extra_files(['GAcoDTsProvider.hs'])],
+     multimod_compile_and_run, ['GAcoDTsRun', '-dcore-lint -dstg-lint'])

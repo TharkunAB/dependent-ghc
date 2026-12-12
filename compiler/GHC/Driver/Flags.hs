@@ -214,6 +214,7 @@ extensionName = \case
   LangExt.LogicalTypes -> "LogicalTypes"
   LangExt.LogicalData -> "LogicalData"
   LangExt.Logical -> "Logical"
+  LangExt.GAcoDTs -> "GAcoDTs"
   LangExt.StandaloneDeriving -> "StandaloneDeriving"
   LangExt.DeriveDataTypeable -> "DeriveDataTypeable"
   LangExt.AutoDeriveTypeable -> "AutoDeriveTypeable"       -- Automatic derivation of Typeable

@@ -66,6 +66,7 @@ import GHC.Types.Name.Env
 import GHC.Types.Name.Set
 import GHC.Types.Name.Reader
 import GHC.Types.SourceFile
+import GHC.Types.SourceText (SourceText(..))
 import GHC.Types.SrcLoc as SrcLoc
 import GHC.Types.Basic         ( RecFlag(..), TyConFlavour(..), TypeOrKind(..), VisArity )
 import GHC.Types.Unique        ( getUnique )
@@ -1741,7 +1742,14 @@ renameSig _ctxt (CoinductiveSig (_, st) tc)
               this_mod = tcg_mod env
         ; unless (isUnboundName nm) $ do
             { sized_enabled <- xoptM LangExt.SizedTypes
-            ; if not sized_enabled
+            ; codata_enabled <- xoptM LangExt.GAcoDTs
+            ; let origin = case st of
+                      NoSourceText -> CodataDeclaration
+                      SourceText _ -> CoinductivePragma
+                  enabled = case origin of
+                      CodataDeclaration -> codata_enabled
+                      CoinductivePragma -> sized_enabled
+            ; if not enabled
                 then addErrAt sp (TcRnIllegalCoinductivePragma nm CoinductiveRequiresSizedTypes)
                 else if not (nameIsLocalOrFrom this_mod nm)
                   then addErrAt sp (TcRnIllegalCoinductivePragma nm CoinductiveNotLocal)
@@ -1751,7 +1759,7 @@ renameSig _ctxt (CoinductiveSig (_, st) tc)
                                 addErrAt sp (TcRnIllegalCoinductivePragma nm CoinductiveDuplicate)
                               Nothing ->
                                 updTcRef (tcg_coinductive env)
-                                  (\m -> extendNameEnv m nm (nm, sp)) } }
+                                  (\m -> extendNameEnv m nm (nm, sp, origin)) } }
         ; return (CoinductiveSig (noAnn, st) new_tc, emptyFNs) }
   where
     lookup_coind_tc env rdr_name =

@@ -613,11 +613,16 @@ data AnnFunRhs
   = AnnFunRhs {
        afr_strict :: EpToken "!",
        afr_opens  :: [EpToken "("],
-       afr_closes :: [EpToken ")"]
+       afr_closes :: [EpToken ")"],
+       afr_copattern :: Maybe AnnCopattern
   } deriving Data
 
+-- | The observation and parentheses around the producer in a copattern.
+data AnnCopattern = AnnCopattern (LocatedN RdrName) (EpToken "(") (EpToken ")")
+  deriving Data
+
 instance NoAnn AnnFunRhs where
-  noAnn = AnnFunRhs noAnn noAnn noAnn
+  noAnn = AnnFunRhs noAnn noAnn noAnn Nothing
 
 -- ---------------------------------------------------------------------
 
@@ -1912,7 +1917,10 @@ pprMatch (Match { m_pats = L _ pats, m_ctxt = ctxt, m_grhss = grhss })
 
     (herald, other_pats)
         = case ctxt of
-            FunRhs {mc_fun=L _ fun, mc_fixity=fixity, mc_strictness=strictness}
+            FunRhs {mc_fun=L _ fun, mc_fixity=fixity, mc_strictness=strictness, mc_an=ann}
+                | Just (AnnCopattern (L _ observer) _ _) <- afr_copattern ann
+                -> (pprPrefixOcc observer <+> parens (pprPrefixOcc fun <+> hsep (map (pprParendLPat appPrec) pats)), [])
+
                 | SrcStrict <- strictness
                 -> assert (null pats)     -- A strict variable binding
                    (char '!'<>pprPrefixOcc fun, pats)

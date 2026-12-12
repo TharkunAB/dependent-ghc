@@ -430,6 +430,10 @@ instance Diagnostic PsMessage where
            text "Malformed head of type or class declaration:" <+> ppr ty
     PsErrIllegalWhereInDataDecl
       -> mkSimpleDecorated $ text "Illegal keyword 'where' in data declaration"
+    PsErrGAcoDTsDisabled
+      -> mkSimpleDecorated $ text "A codata observation requires the GAcoDTs extension."
+    PsErrInvalidGAcoDT reason
+      -> mkSimpleDecorated reason
     PsErrIllegalDataTypeContext c
       -> mkSimpleDecorated $
            text "Illegal datatype context:"
@@ -709,6 +713,8 @@ instance Diagnostic PsMessage where
     PsErrProcInFunAppExpr{}                       -> ErrorWithoutFlag
     PsErrMalformedTyOrClDecl{}                    -> ErrorWithoutFlag
     PsErrIllegalWhereInDataDecl                   -> ErrorWithoutFlag
+    PsErrGAcoDTsDisabled                         -> ErrorWithoutFlag
+    PsErrInvalidGAcoDT{}                          -> ErrorWithoutFlag
     PsErrIllegalDataTypeContext{}                 -> ErrorWithoutFlag
     PsErrPrimStringInvalidChar                    -> ErrorWithoutFlag
     PsErrSuffixAT                                 -> ErrorWithoutFlag
@@ -860,6 +866,8 @@ instance Diagnostic PsMessage where
     PsErrProcInFunAppExpr{}                       -> suggestParensAndBlockArgs
     PsErrMalformedTyOrClDecl{}                    -> noHints
     PsErrIllegalWhereInDataDecl                   -> [useExtensionInOrderTo "to enable syntax: data T where" LangExt.GADTSyntax]
+    PsErrGAcoDTsDisabled                          -> [suggestExtension LangExt.GAcoDTs]
+    PsErrInvalidGAcoDT{}                          -> noHints
     PsErrIllegalDataTypeContext{}                 -> [suggestExtension LangExt.DatatypeContexts]
     PsErrPrimStringInvalidChar                    -> noHints
     PsErrSuffixAT                                 -> noHints

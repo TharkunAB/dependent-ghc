@@ -385,6 +385,10 @@ data PsMessage
    -- | Illegal 'where' keyword in data declaration
    | PsErrIllegalWhereInDataDecl
 
+   | PsErrGAcoDTsDisabled
+
+   | PsErrInvalidGAcoDT !SDoc
+
    -- | Illegal datatype context
    | PsErrIllegalDataTypeContext !(LHsContext GhcPs)
 

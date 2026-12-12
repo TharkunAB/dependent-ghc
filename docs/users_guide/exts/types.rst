@@ -15,6 +15,7 @@ Types
     existential_quantification
     gadt_syntax
     gadt
+    gacodts
     type_families
     data_kinds
     type_data

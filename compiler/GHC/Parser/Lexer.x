@@ -2866,6 +2866,7 @@ data ExtBits
   | MultilineStringsBit
   | LevelImportsBit
   | QualifiedStringsBit
+  | GAcoDTsBit
 
   -- Flags that are updated once parsing starts
   | InRulePragBit
@@ -2955,6 +2956,7 @@ mkParserOpts extensionFlags diag_opts
       .|. MultilineStringsBit         `xoptBit` LangExt.MultilineStrings
       .|. LevelImportsBit             `xoptBit` LangExt.ExplicitLevelImports
       .|. QualifiedStringsBit         `xoptBit` LangExt.QualifiedStrings
+      .|. GAcoDTsBit                  `xoptBit` LangExt.GAcoDTs
     optBits =
           HaddockBit        `setBitIf` isHaddock
       .|. RawTokenStreamBit `setBitIf` rawTokStream

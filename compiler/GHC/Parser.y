@@ -2974,6 +2974,7 @@ gadt_constrs :: { Located [Either (LocatedA HsTypeLetBind) (LConDecl GhcPs)] }
 -- See Note [Type declarations in where clauses] in GHC.Parser.PostProcess.
 gadt_item :: { Either (LocatedA HsTypeLetBind) (LConDecl GhcPs) }
         : gadt_constr                   { Right $1 }
+        | tyvar '::' sigtype            {% fmap Right (mkObservationDecl (comb2 $1 $3) $1 (epUniTok $2) $3) }
         | tyvar '=' ctype               {% fmap Left (amsA' (sLL $1 $> (HsTypeLetBind Nothing $1 (epTok $2) $3))) }
 
 -- We allow the following forms in 'gadt_constr'.
