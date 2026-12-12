@@ -28,6 +28,10 @@ An extended interior-root case still aborted in five of five threaded-debug nonm
 
 [`leftify_up_shortcut`](../../rts/TimeoutQueue.c) stopped when the parent rank stayed the same, before it swapped children whose order had changed. With 64 increasing deadlines, the right spine reached 64 nodes instead of six. The [`TimeoutQueue`](../../testsuite/tests/rts/TimeoutQueue.c) regression checks child ranks. The C fix `5491a1b9e5` restores child order before the rank shortcut; Rust insertion follows it at `0c0603d4f3`.
 
+## Empty initializer arrays form a before-start pointer
+
+The reverse loops in [`runInitFini`](../../rts/linker/InitFini.c) computed `end - 1` before checking whether an initializer or finalizer array had any entries. For a zero-byte `INITFINI_CTORS` or `INITFINI_FINI_ARRAY` section, this forms a pointer before the array. To reproduce the source-level error, give `addInitFini` a section whose `start` points to one valid function-pointer slot and whose `size` is zero, then call `runInit` or `runFini`. The old program made no callback and printed the expected sequence; no runtime failure was observed. The C fix `263440170c` uses element indices for all four array kinds. A caller with empty sections, sentinels, and nonempty arrays kept the same callback order in all eight RTS ways and in a C-only build.
+
 ## Nonmoving census uses the wrong block size
 
 [`print_alloc_census`](../../rts/sm/NonMovingCensus.c) derived block sizes from allocator indices. The reported occupancy could be 3.1% for a full 16-byte allocator. Run the [`census_block_sizes`](../../testsuite/tests/rts/census_block_sizes.hs) debug test with nonmoving GC and inspect its allocator lines. The C fix `8357ecd004` reads the configured allocator block sizes.
