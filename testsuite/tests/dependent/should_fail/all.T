@@ -1461,3 +1461,6 @@ test('GAcoDTsUnlifted',
 test('GAcoDTsQuoteFail',
      [req_th, grep_errmsg(r'(GAcoDTs declarations are not supported in Template Haskell declaration quotations\.)', [1])],
      compile_fail, [''])
+test('GAcoDTsSizedRecursion',
+     [grep_errmsg(r'(repeatS: productive|\[GHC-92844\]|Binding .repeatBad. has a TOTAL pragma, but could not be verified as total: recursion does not decrease)', [1])],
+     compile_fail, ['-ddump-totality -fwrite-totality -Werror=non-total'])
