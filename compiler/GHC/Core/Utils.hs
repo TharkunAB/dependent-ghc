@@ -1269,6 +1269,8 @@ mergeCaseAlts scrut outer_bndr (Alt DEFAULT _ deflt_rhs : outer_alts)
     go (Case (Var inner_scrut_var) inner_bndr _ inner_alts)
        | inner_scrut_var == outer_bndr
        , not (inner_bndr == outer_bndr)   -- Avoid shadowing
+       -- See Note [Case merge and native index proofs].
+       , not (any (\alt -> isNativeIndexAlt alt || isNativeIndexAliasAlt alt) inner_alts)
        , let wrap_let rhs' = Let (NonRec inner_bndr (Var outer_bndr)) rhs'
                 -- inner_bndr is never dead!  It's the scrutinee!
                 -- The let is OK even for unboxed binders
@@ -1448,6 +1450,15 @@ refineDefaultAlt us mult tycon tys imposs_deflt_cons all_alts
 
   | otherwise      -- The common case
   = (False, all_alts)
+
+{- Note [Case merge and native index proofs]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+A native index proof in an inner case alternative names the inner
+scrutinee. Case merging moves the alternative to the outer scrutinee.
+The let that binds the old case binder scopes over the RHS only. It
+cannot update the type of the proof binder. Keep the two cases when
+any moved alternative carries native index evidence.
+-}
 
 {- Note [Merge Nested Cases]
 ~~~~~~~~~~~~~~~~~~~~~~~~~
