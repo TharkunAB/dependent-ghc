@@ -432,8 +432,9 @@ checkLogicalModuleBinds hsc env binds = do
         Just group -> collectHsValBinders CollNoDictBinders (hs_valds group)
         Nothing    -> pprPanic "Missing renamed declarations in a logical module" (ppr mod)
       selected = mkNameSet (filter (not . (`elemNameSet` programmatic)) definitions)
-      checked = checkLogicalDefinitionBindsWithBreakpoints (breakpointsAllowed (hsc_dflags hsc)) selected
-                    (trusted_tcs `unionNameSet` programmatic) has_rule binds
+      (checked, indexed_failures) =
+        checkLogicalDefinitionBindsWithBreakpoints (breakpointsAllowed (hsc_dflags hsc)) selected
+          (trusted_tcs `unionNameSet` programmatic) has_rule binds
       checked_names = mkNameSet
         (map idName (nonDetEltsUniqSet checked) ++
          [ idName b | (b, rhs) <- flattenBinds binds, idName b `elemNameSet` selected
@@ -442,7 +443,8 @@ checkLogicalModuleBinds hsc env binds = do
                [ name | name <- definitions, name `elemNameSet` selected
                       , not (name `elemNameSet` checked_names) ]
       add_error name = addMessage $
-        mkPlainErrorMsgEnvelope (nameSrcSpan name) (DsLogicalDefinition name)
+        mkPlainErrorMsgEnvelope (nameSrcSpan name)
+          (DsLogicalDefinition name (lookupNameEnv indexed_failures name))
       mark b
         | b `elemVarSet` checked = b `setIdInfo` setLogicalResultStatus (idInfo b) DeclaredPremisesResult
         | otherwise = b

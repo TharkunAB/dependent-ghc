@@ -49,7 +49,6 @@ import GHC.HsToCore.Match.Literal
 
 import GHC.Core
 import GHC.Core.Utils
-import GHC.Core.Termination (logicalProofEqualityKind_maybe)
 import GHC.Core.FVs (exprFreeVars)
 import qualified GHC.Core.Subst as Subst
 import GHC.Core.Make
@@ -337,9 +336,7 @@ matchEmpty var res_ty = do
   dflags <- getDynFlags
   let scrut_ty = scaledThing (matchIdScaledType var)
       mk_seq = mkWildCase (matchIdExpr var) (matchIdScaledType var) res_ty
-  -- See Note [Logical equality premises] in GHC.Core.Termination.
-  if xopt LangExt.Logical dflags
-     && isJust (logicalProofEqualityKind_maybe scrut_ty) && isEmptyTy scrut_ty
+  if xopt LangExt.Logical dflags && isEmptyTy scrut_ty
     then pure [cantFailMatchResult (mk_seq [])]
     else pure [MR_Fallible (\fail -> pure (mk_seq [Alt DEFAULT [] fail]))]
 
@@ -465,9 +462,11 @@ In that situation we desugar to
 The *desugarer* isn't certain whether there really should be no
 alternatives, so it adds a default case, as it always does.  A later
 pass may remove it if it's inaccessible.  (See also Note [Empty case
-alternatives] in GHC.Core.) For a proof equality in a Logical module, the
-desugarer can use an empty alternative list when isEmptyTy proves that
-no constructor can match. The case still evaluates the scrutinee.
+alternatives] in GHC.Core.) In a Logical module, the desugarer uses an
+empty alternative list when 'isEmptyTy' proves that no constructor can
+match. The original Core checker can then see the proof of emptiness.
+The case still evaluates the scrutinee, including when it is bottom.
+See Note [Checked indexed decisions] in GHC.Core.Termination.
 
 We do *not* desugar simply to
    error "empty case"
