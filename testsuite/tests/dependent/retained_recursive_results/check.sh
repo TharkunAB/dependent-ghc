@@ -62,7 +62,7 @@ for opt in 0 2; do (
         cat RepeatLocalRule.log >&2
         exit 1
     fi
-    for mode in native no-code; do (
+    for mode in native no-code stored-core; do (
         base=$(realpath ../provider)
         mkdir -p "hidden-$mode/"{provider,client}
         cd "hidden-$mode"
@@ -72,10 +72,18 @@ for opt in 0 2; do (
             mkdir basis
             "${ghc[@]}" "${flags[@]}" "${mode_flags[@]}" -c "$src/RepeatProvider.hs" -outputdir basis
             base=$(realpath basis)
+        elif [[ $mode == stored-core ]]; then
+            mode_flags=(-fno-code -fwrite-interface -fwrite-if-simplified-core)
         fi
         "${ghc[@]}" "${flags[@]}" "${mode_flags[@]}" "-i$base" -c "$src/RepeatHiddenProvider.hs" -ohi provider/RepeatHiddenProvider.hi -o provider/RepeatHiddenProvider.o
         "${ghc[@]}" --show-iface provider/RepeatHiddenProvider.hi >provider/RepeatHiddenProvider.iface
         grep -Fq 'SourceTable T:shown' provider/RepeatHiddenProvider.iface
+        if [[ $mode == stored-core ]]; then
+            grep -Fxq 'extra decls:' provider/RepeatHiddenProvider.iface
+            grep -Eq '^  helper = ' provider/RepeatHiddenProvider.iface
+            grep -Eq '^  helper :: ' provider/RepeatHiddenProvider.iface
+            grep -Eq '^  axiom D:early:T:shown ::' provider/RepeatHiddenProvider.iface
+        fi
         cd client
         cp "$src/RepeatHiddenProof.hs" .
         compile() {

@@ -1129,16 +1129,25 @@ hscDesugarAndSimplifyInternal opaque summary (FrontendTypecheck tc_result) tc_wa
             True local_eval_terms mutated_names
             (mg_rules desugared_guts ++ mg_rules simplified_guts)
             (mg_binds desugared_guts) (Just (mg_binds simplified_guts)) (Just (cg_binds cg_guts))
+          let final_binds = cg_binds cg_guts
+              want_closures = gopt Opt_WriteSourceEquations dflags &&
+                              not (gopt Opt_Hpc dflags) &&
+                              (gopt Opt_WriteInterface dflags || not (isOneShot (ghcMode dflags)))
+          -- See Note [Checked source closures in stored Core interfaces].
+          closure_pub <- if want_closures && null plugins && not (hasActiveCorePlugins hsc_env)
+            then liftIO $ runPostTcMaybe hsc_env hsc_src (mg_module simplified_guts) tc_result $
+                   publishCheckedSourceClosures (mg_binds desugared_guts) final_binds $
+                     finalizeEarlyClosureTypes (Just final_binds) exported_names (md_types tidy_details)
+            else pure Nothing
           let type_env0 = copyLogicalResultContracts dflags (mg_binds desugared_guts) $
                           copyTotalityVerdicts (mg_binds desugared_guts) $
-                          finalizeEarlyClosureTypes (Just (cg_binds cg_guts)) exported_names
-                            (tcg_type_env tc_result)
+                          finalizeEarlyClosureTypes (Just final_binds) exported_names (tcg_type_env tc_result)
               -- Keep every external top-level binder referenced by
               -- mi_extra_decls in the boot TypeEnv so
               -- typecheckWholeCoreBindings can resolve each IfGblTopBndr.
               extra_ext_ids =
                 [ setIdExported id'
-                | b <- bindersOfBinds (cg_binds cg_guts)
+                | b <- bindersOfBinds final_binds
                 , isExternalName (idName b)
                 , Just (AnId tidy_id) <- [lookupTypeEnv (md_types tidy_details) (idName b)]
                 , not (isImplicitId tidy_id)
@@ -1147,12 +1156,20 @@ hscDesugarAndSimplifyInternal opaque summary (FrontendTypecheck tc_result) tc_wa
                         _                    -> (False, tidy_id)
                 , not in_env || not (isExportedId id' || idName id' `elemNameSet` exported_names)
                 ]
-              tc_result_final = tc_result
-                { tcg_type_env = type_env0 `plusTypeEnv`
-                                 typeEnvFromEntities extra_ext_ids [] [] [] }
+              stored_types = type_env0 `plusTypeEnv` typeEnvFromEntities extra_ext_ids [] [] []
+              stored_tc = tc_result { tcg_type_env = stored_types }
+              attach_details checked = do
+                AnId v <- lookupTypeEnv stored_types (idName checked)
+                pure (AnId (setIdDetails v (idDetails checked)))
+              tc_result_final
+                | Just (ids@(_:_), families) <- closure_pub
+                , Just owners <- traverse attach_details ids
+                = stored_tc { tcg_type_env = extendTypeEnvList stored_types owners
+                            , tcg_tcs = tcg_tcs stored_tc ++ families }
+                | otherwise = stored_tc
 
           (iface, _details) <- liftIO $
-            hscSimpleIface hsc_env (Just $ cg_binds cg_guts) (cg_modBreaks cg_guts) tc_result_final summary
+            hscSimpleIface hsc_env (Just final_binds) (cg_modBreaks cg_guts) tc_result_final summary
 
           liftIO $ hscMaybeWriteIface logger dflags True iface mb_old_hash (ms_location summary)
 
@@ -1313,6 +1330,28 @@ coverage ticks (`Opt_Hpc`):
   4. `finalizeNoCodeSourceTables` externalises fresh exported method workers in
      the `NameCache` and runs `publishListFoldMethods` and `finalizeSimplifiedSourceTables`
      before `hscSimpleIface`.
+-}
+
+{- Note [Checked source closures in stored Core interfaces]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+The stored Core path has two type environments. The publisher checks the
+original and tidied Core, after validating any early equations used in this
+module. It uses the tidied details to find the actual owners and callees, as
+native publication does. Skip this step if coverage or an active Core plugin
+(including one added by Template Haskell) can change those bodies.
+
+The simple interface writer uses the typechecker's environment and retains
+external Core binders for bytecode hydration. Keep each stored Id and change
+only its IdDetails. This preserves the Name, type, multiplicity, and IdInfo
+used by the simple writer. If an owner is missing, keep the old environment
+for the whole batch. A checked family can refer to another family in the
+same batch. Neither the stored program nor tcg_exports changes.
+
+Append the families to tcg_tcs only after these checks. mkBootModDetailsTc
+builds the interface TypeEnv from these TyCons and their implicit axioms.
+The late family replaces an early family of the same Name. The two axioms
+have distinct Names, so stored proofs can still refer to the early axiom.
+No later typechecking step reads these TyCons through tcg_type_env.
 -}
 
 -- | Run a post-desugaring 'TcM' action under an existing 'TcGblEnv'.
