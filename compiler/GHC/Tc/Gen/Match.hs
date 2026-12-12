@@ -133,7 +133,7 @@ import GHC.Types.Var ( binderFlag, EvVar, DepFunTyFlag(..), FunTyFlag(FTF_T_T), 
 import GHC.Types.Var.Env ( elemVarEnv, mkInScopeSetList, unitVarEnv )
 import GHC.Types.Var.Set ( mkVarSet )
 import GHC.Types.SrcLoc
-import GHC.Types.Basic( VisArity, RecFlag(NonRecursive), TypeOrKind(TypeLevel), Origin(Generated, FromSource), GenReason(OtherExpansion, DepClauseCoverage, DepClauseMissingOuter, DepClauseForce, DepClauseNewtype), DoPmc(DoPmc, SkipPmc) )
+import GHC.Types.Basic( VisArity, RecFlag(NonRecursive), TypeOrKind(TypeLevel), Origin(Generated, FromSource), GenReason(OtherExpansion, DepClauseCoverage, DepClauseMissingOuter, DepClauseForce, DepClauseNewtype, CodataProducer), DoPmc(DoPmc, SkipPmc) )
 import GHC.Data.Bag ( Bag, emptyBag, isEmptyBag, listToBag, unionBags )
 import GHC.Data.FastString ( fsLit )
 import GHC.Data.Pair ( pSnd )
@@ -200,7 +200,9 @@ tcFunBindMatches ctxt fun_name mult written_matches invis_pat_tys source_exp_ty
                           , text "invis_pat_tys:" <+> ppr invis_pat_tys
                           , text "pat_tys:" <+> ppr pat_tys
                           , text "rhs_ty:" <+> ppr rhs_ty ]
-                   ; tcFunMatchesWithImplicitPackages mctxt (invis_pat_tys ++ pat_tys) rhs_ty matches }
+                   ; let all_pat_tys = invis_pat_tys ++ pat_tys
+                   ; prepared <- prepareCodataProducerArgs all_pat_tys matches
+                   ; tcFunMatchesWithImplicitPackages mctxt all_pat_tys rhs_ty prepared }
         ; traceTc "tcFunBindMatches 1" (ppr fun_name $$ ppr mult $$ ppr exp_ty $$ ppr arity)
 
         ; (wrap_fun, r)
@@ -208,7 +210,7 @@ tcFunBindMatches ctxt fun_name mult written_matches invis_pat_tys source_exp_ty
                   Check ty | not (rhs_has_invis_lam source_matches)
                            , hasRetainedFunTy ty
                     -> tcScalingUsage mult $
-                       tcRetainedMatches herald ctxt mctxt arity invis_pat_tys ty matches
+                       tcRetainedMatches herald ctxt mctxt arity invis_pat_tys ty (restoreCodataSourceOrigin matches)
                   _ -> matchExpectedFunTys herald ctxt arity exp_ty tc_matches
 
         ; return (visibility_wrap <.> wrap_fun, r) }
@@ -285,6 +287,35 @@ alignInvisibleRetainedPatterns from_fun_bind invis_pat_tys indices
       | otherwise
       = do { (more, rest) <- build_retained bs ps
            ; pure (implicit_pat b : more, rest) }
+
+-- | Remove synthetic lazy patterns only from an ordinary codata producer.
+-- See Note [Lowering codata observations] in GHC.Rename.Codata.
+prepareCodataProducerArgs :: [ExpPatType] -> MatchGroup GhcRn (LHsExpr GhcRn)
+                          -> TcM (MatchGroup GhcRn (LHsExpr GhcRn))
+prepareCodataProducerArgs pat_tys group@MG
+  { mg_ext = (Generated CodataProducer _, _)
+  , mg_alts = L loc [L mloc match@Match { m_pats = L ploc pats }] }
+  | Just args <- traverse ordinary_arg (filter isVisibleExpPatType pat_tys)
+  , Just vars <- traverse forwarding_var pats
+  , length args == length pats
+  = do { logical <- xoptM LangExt.Logical
+       ; if logical then pure (restoreCodataSourceOrigin group) else do
+           { zipWithM_ check_many pats args
+           ; pure (group { mg_alts = L loc [L mloc (match { m_pats = L ploc vars })] }) } }
+  where
+    ordinary_arg (ExpFunPatTy ProgrammaticMode (Scaled mult _)) = Just mult
+    ordinary_arg _ = Nothing
+    forwarding_var (L _ (LazyPat _ pat@(L _ VarPat{}))) = Just pat
+    forwarding_var _ = Nothing
+    check_many pat = tcSubMult (NonLinearPatternOrigin LazyPatternReason pat) ManyTy
+prepareCodataProducerArgs _ group = pure (restoreCodataSourceOrigin group)
+
+-- | Preserve the previous checking path for producer binders we do not lower.
+restoreCodataSourceOrigin :: MatchGroup GhcRn (LHsExpr GhcRn)
+                          -> MatchGroup GhcRn (LHsExpr GhcRn)
+restoreCodataSourceOrigin group@MG { mg_ext = (Generated CodataProducer _, ann) }
+  = group { mg_ext = (FromSource, ann) }
+restoreCodataSourceOrigin group = group
 
 -- | Check the original equations beneath lazy openings of known package columns.
 -- See Note [Implicit existential function patterns].
