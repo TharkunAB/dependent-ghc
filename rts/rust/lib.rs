@@ -80,6 +80,8 @@ mod mark_count;
 mod mark_slop;
 mod mark_weak;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+mod mmap_prot;
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 mod mut_var_barriers;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 mod mvar_barriers;

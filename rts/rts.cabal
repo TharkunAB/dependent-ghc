@@ -58,6 +58,7 @@ extra-source-files:
     rust/mark_count.rs
     rust/mark_slop.rs
     rust/mark_weak.rs
+    rust/mmap_prot.rs
     rust/mut_var_barriers.rs
     rust/mvar_barriers.rs
     rust/mblock_extents.rs
