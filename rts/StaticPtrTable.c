@@ -21,6 +21,16 @@ GHC_STATIC_ASSERT(sizeof(StgStablePtr) == sizeof(void *) &&
                   "Rust static pointer entry layout");
 RTS_PRIVATE StgStablePtr *ghc_rust_spt_new_entry(StgPtr closure);
 RTS_PRIVATE void ghc_rust_spt_free_entry(void *entry);
+#if defined(linux_HOST_OS) && defined(x86_64_HOST_ARCH) && !defined(PROFILING)
+#define USE_RUST_SPT_FINGERPRINT 1
+GHC_STATIC_ASSERT(sizeof(StgWord) == sizeof(size_t) &&
+                  sizeof(StgWord64) == sizeof(uint64_t),
+                  "Rust static pointer fingerprint ABI");
+RTS_PRIVATE int ghc_rust_spt_hash_fingerprint(const HashTable *table, StgWord key);
+RTS_PRIVATE int ghc_rust_spt_compare_fingerprint(StgWord a, StgWord b);
+#define hashFingerprint ghc_rust_spt_hash_fingerprint
+#define compareFingerprint ghc_rust_spt_compare_fingerprint
+#endif
 #endif
 
 static HashTable * spt = NULL;
@@ -38,6 +48,13 @@ static Mutex spt_lock = SRWLOCK_INIT;
 #endif
 #endif
 
+/* Note [Static pointer fingerprint callbacks]
+ * ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+ * The caller owns each key until it removes the table entry. Hash the second
+ * 64-bit word and compare both words. The Rust callback calls the Rust table
+ * hash selector directly.
+ */
+#if !defined(USE_RUST_SPT_FINGERPRINT)
 /// Hash function for the SPT.
 STATIC_INLINE int hashFingerprint(const HashTable *table, StgWord key) {
   const StgWord64* ptr = (StgWord64*) key;
@@ -51,6 +68,7 @@ STATIC_INLINE int compareFingerprint(StgWord a, StgWord b) {
   const StgWord64* ptrb = (StgWord64*) b;
   return *ptra == *ptrb && *(ptra + 1) == *(ptrb + 1);
 }
+#endif
 
 void hs_spt_insert_stableptr(StgWord64 key[2], StgStablePtr *entry) {
   // hs_spt_insert is called from constructor functions, so
