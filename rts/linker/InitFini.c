@@ -159,49 +159,45 @@ static bool runInitFini(struct InitFiniList **head)
             break;
         }
         case INITFINI_CTORS: {
-            uint8_t *init_startC = section->start;
-            init_t *init_start   = (init_t*)init_startC;
-            init_t *init_end     = (init_t*)(init_startC + section->size);
+            init_t *init_start = (init_t*)section->start;
 
             // ctors are run *backwards*!
-            for (init_t *init = init_end - 1; init >= init_start; init--) {
-                if ((intptr_t) *init == 0x0 || (intptr_t)*init == -1) {
+            for (size_t i = section->size / sizeof(*init_start); i > 0; ) {
+                init_t init = init_start[--i];
+                if ((intptr_t)init == 0x0 || (intptr_t)init == -1) {
                     continue;
                 }
-                (*init)(argc, argv, envv);
+                init(argc, argv, envv);
             }
             break;
         }
         case INITFINI_DTORS: {
-            char *fini_startC = section->start;
-            fini_t *fini_start = (fini_t*)fini_startC;
-            fini_t *fini_end = (fini_t*)(fini_startC + section->size);
-            for (fini_t *fini = fini_start; fini < fini_end; fini++) {
-                if ((intptr_t) *fini == 0x0 || (intptr_t) *fini == -1) {
+            fini_t *fini_start = (fini_t*)section->start;
+            for (size_t i = 0; i < section->size / sizeof(*fini_start); i++) {
+                fini_t fini = fini_start[i];
+                if ((intptr_t)fini == 0x0 || (intptr_t)fini == -1) {
                     continue;
                 }
-                (*fini)();
+                fini();
             }
             break;
         }
         case INITFINI_INIT_ARRAY: {
-            char *init_startC = section->start;
-            init_t *init_start = (init_t*)init_startC;
-            init_t *init_end = (init_t*)(init_startC + section->size);
-            for (init_t *init = init_start; init < init_end; init++) {
-                CHECK(0x0 != *init);
-                (*init)(argc, argv, envv);
+            init_t *init_start = (init_t*)section->start;
+            for (size_t i = 0; i < section->size / sizeof(*init_start); i++) {
+                init_t init = init_start[i];
+                CHECK(0x0 != init);
+                init(argc, argv, envv);
             }
             break;
         }
         case INITFINI_FINI_ARRAY: {
-            char *fini_startC = section->start;
-            fini_t *fini_start = (fini_t*)fini_startC;
-            fini_t *fini_end = (fini_t*)(fini_startC + section->size);
+            fini_t *fini_start = (fini_t*)section->start;
             // .fini_array finalizers are run backwards
-            for (fini_t *fini = fini_end - 1; fini >= fini_start; fini--) {
-                CHECK(0x0 != *fini);
-                (*fini)();
+            for (size_t i = section->size / sizeof(*fini_start); i > 0; ) {
+                fini_t fini = fini_start[--i];
+                CHECK(0x0 != fini);
+                fini();
             }
             break;
         }
