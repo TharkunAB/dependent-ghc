@@ -4366,8 +4366,10 @@ pprRetainedQuantificationError reason = case reason of
     vcat [ text "This retained constructor requires a specific erased quantifier order."
          , text "Write an explicit forall with the unchanged datatype parameters first,"
          , text "in datatype order, followed by the constructor-local type variables."
-         , if null names then empty else text "Expected order:" <+>
-             quotes (hsep (map (ppr . nameOccName) names)) <> dot ]
+         , text "Preserve kind annotations and any braces on inferred binders."
+         , if null names
+           then text "Leave implicitly bound kind variables out of the forall."
+           else text "Expected order:" <+> quotes (hsep (map (ppr . nameOccName) names)) <> dot ]
   RetainedConMatchabilityResult ma ->
     vcat [ text "A retained constructor cannot use this result refinement."
          , text "The result fixes matchability to" <+> quotes (ppr ma) <> dot
