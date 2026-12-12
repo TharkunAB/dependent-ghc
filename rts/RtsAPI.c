@@ -1441,6 +1441,10 @@ void hs_try_putmvar_with_value (/* in */ int capability,
     Task *task = getMyTask();
     Capability *cap;
     Capability *task_old_cap USED_IF_THREADS;
+#if defined(THREADED_RTS)
+    // Keep the value live if the request waits in the capability queue.
+    StgStablePtr value_ptr = getStablePtr((StgPtr)value);
+#endif
 
     if (capability < 0) {
         capability = task->preferred_capability;
@@ -1468,6 +1472,7 @@ void hs_try_putmvar_with_value (/* in */ int capability,
         performTryPutMVar(cap, (StgMVar*)deRefStablePtr(mvar), value);
 
         freeStablePtr(mvar);
+        freeStablePtr(value_ptr);
 
         // Wake up the capability, which will start running the thread that we
         // just awoke (if there was one).
@@ -1477,6 +1482,7 @@ void hs_try_putmvar_with_value (/* in */ int capability,
         PutMVar *p = stgMallocBytes(sizeof(PutMVar),"hs_try_putmvar");
         // We cannot deref the StablePtr if we don't have a capability,
         // so we have to store it and deref it later.
+        p->value = value_ptr;
 #if defined(GHC_RUST_RTS_API_NATIVE)
         ghc_rust_rts_queue_putmvar(&cap->putMVars, p, &p->mvar, &p->link,
                                    mvar);

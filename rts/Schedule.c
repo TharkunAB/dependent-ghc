@@ -919,8 +919,9 @@ scheduleProcessInbox (Capability **pcap USED_IF_THREADS)
         while (p != NULL) {
             pnext = p->link;
             performTryPutMVar(cap, (StgMVar*)deRefStablePtr(p->mvar),
-                              Unit_closure);
+                              (StgClosure*)deRefStablePtr(p->value));
             freeStablePtr(p->mvar);
+            freeStablePtr(p->value);
             stgFree(p);
             p = pnext;
         }

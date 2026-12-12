@@ -428,6 +428,7 @@ extern uint32_t numa_map[MAX_NUMA_NODES];
 
 typedef struct PutMVar_ {
     StgStablePtr mvar;
+    StgStablePtr value;
     struct PutMVar_ *link;
 } PutMVar;
 

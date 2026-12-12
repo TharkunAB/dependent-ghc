@@ -31,3 +31,9 @@ void scheduleCallback(HsStablePtr mvar, HsInt cap, int *presult)
     pthread_create(&t, NULL, callback, p);
     pthread_detach(t);
 }
+
+void putInt(HsStablePtr mvar)
+{
+    Capability *cap = rts_unsafeGetMyCapability();
+    hs_try_putmvar_with_value(-1, mvar, rts_mkInt(cap, 37));
+}
