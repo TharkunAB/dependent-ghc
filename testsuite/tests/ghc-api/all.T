@@ -105,6 +105,9 @@ test('T18181',
        req_rts_linker],
      compile_and_run,
      ['-package ghc'])
+test('LoadDependenciesOf',
+     [req_host_target_ghc, only_ways(['normal']), extra_run_opts(f'"{config.libdir}"')],
+     compile_and_run, ['-package ghc -package bytestring -package directory'])
 test('T18522-dbg-ppr',
   [extra_run_opts('"' + config.libdir + '"')],
   compile_and_run,
