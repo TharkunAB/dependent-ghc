@@ -246,6 +246,7 @@ import qualified PackedProjection
 import qualified PackageEquality
 import AppendLengthClient (appendTwoAndOne)
 import qualified LogicalConjunctionProof
+import qualified LogicalNatMembership
 import qualified LogicalVectorProof
 import PackedVecLibrary
 import OrdinaryZipRows (headerCountReport, zipReport)
@@ -1429,6 +1430,14 @@ main = do
         (LogicalConjunctionProof.boolReflexive False, LogicalConjunctionProof.trueReflexive)
     observe "recover both True inputs from a checked conjunction"
         (readConjuncts (LogicalConjunctionProof.andBoolSound True True Refl))
+    observe "find a natural with a checked list witness"
+        (case LogicalNatMembership.findNat (DepBase.Succ DepBase.Zero)
+                (DepBase.Zero : [DepBase.Succ DepBase.Zero]) of
+            LogicalNatMembership.Yes (LogicalNatMembership.There (LogicalNatMembership.Here Refl)) -> True
+            _ -> False,
+         case LogicalNatMembership.findNat DepBase.Zero [] of
+            LogicalNatMembership.No _ -> True
+            LogicalNatMembership.Yes _ -> False)
     observe "reflect the equality checked in a GADT branch"
         (toList (reflectLength (rightZero (S Z)) (VCons True VNil)))
     observe "supply a structural natural as an erased logical argument"
