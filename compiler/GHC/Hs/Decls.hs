@@ -74,6 +74,7 @@ module GHC.Hs.Decls (
   ConDecl(..), LConDecl,
   HsConDeclH98Details, HsConDeclGADTDetails(..),
   AnnConDeclGADT(..),
+  codataObservationSig,
   hsConDeclTheta, splitGadtTerminal, splitGadtInterior, isEmptyGadtGroup,
   getConNames, getRecConArgs_maybe,
   -- ** Document comments
@@ -858,11 +859,20 @@ data AnnConDeclGADT
   = AnnConDeclGADT {
     acdg_openp  :: [EpToken "("],
     acdg_closep :: [EpToken ")"],
-    acdg_dcolon :: TokDcolon
+    acdg_dcolon :: TokDcolon,
+    acdg_observation :: Bool
   } deriving Data
 
 instance NoAnn AnnConDeclGADT where
-  noAnn = AnnConDeclGADT noAnn noAnn noAnn
+  noAnn = AnnConDeclGADT noAnn noAnn noAnn False
+
+-- | Read the unsplit signature of a codata observation.
+codataObservationSig :: ConDecl GhcPs -> Maybe (LHsSigType GhcPs)
+codataObservationSig ConDeclGADT
+  { con_g_ext = AnnConDeclGADT { acdg_observation = True }
+  , con_outer_bndrs = L loc binders, con_res_ty = body } =
+    Just (L loc (HsSig noExtField binders body))
+codataObservationSig _ = Nothing
 
 -- Codomain could be 'NonEmpty', but at the moment all users need a list.
 getConNames :: ConDecl GhcRn -> [LocatedN Name]

@@ -48,6 +48,7 @@ module GHC.Tc.Types(
         mkModDeps,
 
         -- Typechecker types
+        CoinductiveOrigin(..), isCodataDecl,
         TcTypeEnv, TcBinderStack, TcBinder(..),
         TcTyThing(..), tcTyThingTyCon_maybe,
         PromotionErr(..),
@@ -727,6 +728,15 @@ emptySourceCheckState = SourceCheckState
 -- It is this structure that is handed on to the desugarer
 -- For state that needs to be updated during the typechecking
 -- phase and returned at end, use a 'TcRef' (= 'IORef').
+-- | How a local datatype acquired its coinductive mark.
+data CoinductiveOrigin = CoinductivePragma | CodataDeclaration
+
+-- | Check for a codata declaration with observations and private storage.
+isCodataDecl :: NameEnv (Name, SrcSpan, CoinductiveOrigin) -> Name -> Bool
+isCodataDecl declarations name = case lookupNameEnv declarations name of
+  Just (_, _, CodataDeclaration) -> True
+  _ -> False
+
 data TcGblEnv
   = TcGblEnv {
         tcg_mod     :: Module,         -- ^ Module being compiled
@@ -857,8 +867,8 @@ data TcGblEnv
           -- ^ The source declaration, proof Id and span of each funext call.
           -- See Note [Function extensionality] in GHC.Tc.Gen.App.
 
-        tcg_coinductive :: !(TcRef (NameEnv (Name, SrcSpan))),
-          -- ^ Local type constructors carrying a COINDUCTIVE pragma and its span.
+        tcg_coinductive :: !(TcRef (NameEnv (Name, SrcSpan, CoinductiveOrigin))),
+          -- ^ Local coinductive datatype declarations with their spans and origin.
           -- See Note [Coinductive datatypes and future SizedTypes] in GHC.Tc.Gen.Totality.
 
         tcg_coinductive_checked :: !(TcRef NameSet),

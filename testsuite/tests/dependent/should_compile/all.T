@@ -1272,3 +1272,4 @@ test('ClosedCallNoTimeLimit', extra_hc_opts('-v0'), compile, [''])
 test('LogicalJoinMode', normal, compile, ['-O0 -dcore-lint -dstg-lint'])
 test('LogicalJoinModeO2', [only_ways(['normal']), extra_files(['LogicalJoinMode.hs'])],
      multimod_compile, ['LogicalJoinMode', '-v0 -O2 -dcore-lint -dstg-lint'])
+test('GAcoDTsOrdinaryPatterns', normal, compile, [''])

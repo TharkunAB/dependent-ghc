@@ -3989,6 +3989,9 @@ data TcRnMessage where
                                -> !IllegalCoinductivePragmaReason
                                -> TcRnMessage
 
+  -- | A codata declaration or copattern equation is invalid.
+  TcRnInvalidGAcoDT :: !SDoc -> TcRnMessage
+
   {-| TcRnNonPositiveCoinductiveDatatype is an error indicating that a
     coinductive datatype declaration is not strictly positive.
 

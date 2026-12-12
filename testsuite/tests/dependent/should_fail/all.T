@@ -1443,3 +1443,18 @@ test('TotalityPartialAppRecFail',
      compile_fail, ['-O0 -Werror=non-total'])
 test('LargeElimLeftToRightFail', normal, compile_fail, ['-dcore-lint'])
 test('LargeElimCaseOfFail', normal, compile_fail, ['-dcore-lint'])
+test('GAcoDTsDisabled',
+     [grep_errmsg(r'(A codata observation requires the GAcoDTs extension\.)', [1])],
+     compile_fail, [''])
+test('GAcoDTsLocal',
+     [grep_errmsg(r'(Copattern equations must be top-level\.)', [1])],
+     compile_fail, [''])
+test('GAcoDTsMissing',
+     [grep_errmsg(r'(Missing copattern for observation) .tl.', [1])],
+     compile_fail, [''])
+test('GAcoDTsMixed',
+     [grep_errmsg(r'(A codata declaration cannot mix constructors and observations\.)', [1])],
+     compile_fail, [''])
+test('GAcoDTsUnlifted',
+     [grep_errmsg(r'(A codata observation must return a lifted type\.)', [1])],
+     compile_fail, [''])

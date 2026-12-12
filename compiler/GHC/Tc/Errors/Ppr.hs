@@ -1958,6 +1958,7 @@ instance Diagnostic TcRnMessage where
           text "COINDUCTIVE pragmas must appear in the same declaration group as the data declaration."
         CoinductiveDuplicate ->
           text "Duplicate COINDUCTIVE pragma.")
+    TcRnInvalidGAcoDT reason -> mkSimpleDecorated reason
     TcRnNonPositiveCoinductiveDatatype nm -> mkSimpleDecorated $
       text "Coinductive datatype" <+> quotes (ppr nm) <+> text "is not strictly positive."
     TcRnStrictCoinductiveField tc_nm dc idx field_ty -> mkSimpleDecorated $
@@ -3049,6 +3050,8 @@ instance Diagnostic TcRnMessage where
       -> ErrorWithoutFlag
     TcRnIllegalCoinductivePragma{}
       -> ErrorWithoutFlag
+    TcRnInvalidGAcoDT{}
+      -> ErrorWithoutFlag
     TcRnNonPositiveCoinductiveDatatype{}
       -> ErrorWithoutFlag
     TcRnStrictCoinductiveField{}
@@ -3865,6 +3868,8 @@ instance Diagnostic TcRnMessage where
     TcRnIllegalCoinductivePragma _ CoinductiveRequiresSizedTypes
       -> [suggestExtension LangExt.SizedTypes]
     TcRnIllegalCoinductivePragma{}
+      -> noHints
+    TcRnInvalidGAcoDT{}
       -> noHints
     TcRnNonPositiveCoinductiveDatatype{}
       -> noHints

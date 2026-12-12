@@ -30,6 +30,7 @@ import GHC.Types.Var ( DepFunTyFlag(DepFunVisible) )
 
 import GHC.Rename.HsType
 import GHC.Rename.Bind
+import GHC.Rename.Codata (expandCodata)
 import GHC.Rename.Doc
 import GHC.Rename.Env
 import GHC.Rename.Utils ( mapFvRn, mapMaybeFvRn
@@ -113,7 +114,10 @@ does NOT assume that anything is in scope already
 -}
 rnSrcDecls :: HsGroup GhcPs -> RnM (TcGblEnv, HsGroup GhcRn)
 -- Rename a top-level HsGroup; used for normal source files *and* hs-boot files
-rnSrcDecls group@(HsGroup { hs_valds   = val_decls,
+rnSrcDecls group = expandCodata group >>= rnSrcDeclsExpanded
+
+rnSrcDeclsExpanded :: HsGroup GhcPs -> RnM (TcGblEnv, HsGroup GhcRn)
+rnSrcDeclsExpanded group@(HsGroup { hs_valds   = val_decls,
                             hs_splcds  = splice_decls,
                             hs_tyclds  = tycl_decls,
                             hs_derivds = deriv_decls,

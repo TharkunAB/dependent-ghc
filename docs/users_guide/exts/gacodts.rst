@@ -1,0 +1,57 @@
+.. _gacodts:
+
+Generalised algebraic codata types
+----------------------------------
+
+.. extension:: GAcoDTs
+    :shortdesc: Allow codata observations and copattern equations.
+
+    Accept codata declarations and equations that define a producer by its
+    observations.
+
+Declare a codata type with lowercase observation signatures in a ``data``
+declaration. The first parameter of each observation is the fully applied
+codata type. An observation can return a value of the same codata type with
+different indices.
+
+.. code-block:: haskell
+
+    {-# LANGUAGE GAcoDTs #-}
+
+    data Stream a where
+      hd :: Stream a -> a
+      tl :: Stream a -> Stream a
+
+    repeatS :: a -> Stream a
+    hd (repeatS x) = x
+    tl (repeatS x) = repeatS x
+
+The two equations define ``repeatS``. Each defines what one observer returns
+when applied to the result of ``repeatS``. Use an observer as an ordinary
+function. For example, ``hd (tl (repeatS 42))`` returns ``42``.
+
+Each observation forces the receiver and evaluates its own result as needed.
+It leaves the other observation results unevaluated, including under
+:extension:`StrictData`. Evaluating ``repeatS x`` to weak head normal form
+does not evaluate ``x`` or either observation body.
+The codata type and each observation result must have lifted types.
+
+Define the producer and its observations in the same declaration group.
+Write one unguarded equation per observation and use the same number of
+producer arguments in each equation. Argument patterns may be variables or
+wildcards. The producer must have at least one argument. To define a producer
+with no input, use an ignored unit argument.
+
+The declaration must use either observation signatures or ordinary data
+constructors throughout the block. Each observation receiver lists the
+declared codata parameters in order. Ordinary clients can use an exported
+observer without enabling :extension:`GAcoDTs`.
+
+GHC checks codata for strict positivity. It does not use projections from
+codata as structural decreases and does not treat a codata value as a finite
+logical result. :extension:`GAcoDTs` does not prove that a recursive producer
+is productive. The sized corecursion checks apply with :extension:`SizedTypes`.
+
+The observation equations follow Agda coinductive records. See also
+`Dualizing Generalized Algebraic Data Types by Matrix Transposition
+<https://doi.org/10.1007/978-3-319-89884-1_3>`_.

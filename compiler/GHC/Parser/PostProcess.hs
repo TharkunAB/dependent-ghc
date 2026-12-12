@@ -45,7 +45,7 @@ module GHC.Parser.PostProcess (
         parseCImport,
         mkExport,
         mkExtName,    -- RdrName -> CLabelString
-        mkGadtDecl,   -- [LocatedA RdrName] -> LHsType RdrName -> ConDecl RdrName
+        mkGadtDecl, mkObservationDecl,
         mkConDeclH98,
 
         -- Bunch of functions in the parser monad for
@@ -245,6 +245,12 @@ mkTyData loc' is_type_data new_or_data cType (L _ (mcxt, tycl_hdr))
          ksig data_cons (L _ maybe_deriv) annsIn
   = do { (tc, tparams, fixity, ops, cps, cs) <- checkTyClHdr False tycl_hdr
        ; tyvars <- checkTyVars (ppr new_or_data) equalsDots tc tparams
+       ; let observations = filter (isObservation . unLoc) data_cons
+       ; unless (null observations) $ do
+           when (length observations /= length data_cons) $
+             invalidObservationBlock loc' "A codata declaration cannot mix constructors and observations."
+           when (new_or_data == NewType || is_type_data || isJust cType || isJust mcxt || not (null maybe_deriv)) $
+             invalidObservationBlock loc' "Codata requires a data declaration without a context, CTYPE, or deriving clauses."
        ; let anns = annsIn {andd_openp = ops, andd_closep = cps}
        ; data_cons <- checkNewOrData loc' (unLoc tc) is_type_data new_or_data data_cons
        ; defn <- mkDataDefn cType mcxt ksig data_cons maybe_deriv anns
@@ -329,6 +335,8 @@ whereSigType binds (L l (HsSig x outer body)) = L l (HsSig x outer (whereTypeLet
 whereConDecl :: NonEmpty (LocatedA HsTypeLetBind) -> LConDecl GhcPs -> LConDecl GhcPs
 whereConDecl binds (L l con) = L l $ case con of
     ConDeclH98 { con_args = args } -> con { con_args = wrap_args args }
+    ConDeclGADT { con_g_ext = AnnConDeclGADT { acdg_observation = True }, con_res_ty = body } ->
+      con { con_res_ty = whereTypeLet binds body }
     ConDeclGADT { con_g_args = args } -> con { con_g_args = wrap_gadt_args args }
   where
     wrap_field fld = fld { cdf_type = whereTypeLet binds (cdf_type fld) }
@@ -441,6 +449,8 @@ mkDataFamInst :: SrcSpan
 mkDataFamInst loc new_or_data cType (mcxt, bndrs, tycl_hdr)
               ksig data_cons (L _ maybe_deriv) anns
   = do { (tc, tparams, fixity, ops, cps, cs) <- checkTyClHdr False tycl_hdr
+       ; when (any (isObservation . unLoc) data_cons) $
+           invalidObservationBlock loc "A data family instance cannot declare codata observations."
        ; data_cons <- checkNewOrData loc (unLoc tc) False new_or_data data_cons
        ; let anns' = anns {andd_openp = ops, andd_closep = cps}
        ; defn <- mkDataDefn cType mcxt ksig data_cons maybe_deriv anns'
@@ -669,7 +679,12 @@ cvBindsAndSigs fb = do
     drop_bad_decls (L l (SpliceD _ d) : ds) = do
       addError $ mkPlainErrorMsgEnvelope (locA l) $ PsErrDeclSpliceNotAtTopLevel d
       drop_bad_decls ds
+    drop_bad_decls (L l (ValD _ FunBind { fun_matches = MG { mg_alts = L _ matches } }) : _)
+      | any isCopattern matches = invalidObservationBlock (locA l) "Copattern equations must be top-level."
     drop_bad_decls (d:ds) = (d:) <$> drop_bad_decls ds
+
+    isCopattern (L _ Match { m_ctxt = FunRhs { mc_an = ann } }) = isJust (afr_copattern ann)
+    isCopattern _ = False
 
 -- | For a class decl, convert 'LSig GhcPs' to a class op
 cvClassDecls :: [LHsDecl GhcPs] -> [LHsDecl GhcPs]
@@ -951,7 +966,7 @@ mkGadtDecl loc mods names dcol ty = do
   let l = EpAnn (spanAsAnchor loc) noAnn csa
 
   pure $ L l ConDeclGADT
-                     { con_g_ext  = AnnConDeclGADT ops cps dcol
+                     { con_g_ext  = AnnConDeclGADT ops cps dcol False
                      , con_names  = names
                      , con_outer_bndrs = L outer_bndrs_loc outer_bndrs
                      , con_telescope = inner_bndrs
@@ -964,6 +979,31 @@ mkGadtDecl loc mods names dcol ty = do
     outer_bndrs_loc = case outer_bndrs of
       HsOuterImplicit{} -> getLoc ty
       HsOuterExplicit {hso_xexplicit = an} -> EpAnn (entry an) noAnn emptyComments
+
+-- | Parse a lowercase observation in a constructor-shaped declaration block.
+mkObservationDecl :: SrcSpan -> LocatedN RdrName -> TokDcolon
+                  -> LHsSigType GhcPs -> P (LConDecl GhcPs)
+mkObservationDecl loc name dcolon sig = do
+  enabled <- getBit GAcoDTsBit
+  unless enabled $ addFatalError $ mkPlainErrorMsgEnvelope loc PsErrGAcoDTsDisabled
+  comments <- getCommentsFor loc
+  pure $ L (EpAnn (spanAsAnchor loc) noAnn comments) ConDeclGADT
+    { con_g_ext = AnnConDeclGADT [] [] dcolon True
+    , con_modifiers = []
+    , con_names = fmap (`setRdrNameSpace` varName) name :| []
+    , con_outer_bndrs = L (getLoc sig) (sig_bndrs (unLoc sig))
+    , con_telescope = []
+    , con_g_args = PrefixConGADT noExtField []
+    , con_res_ty = sig_body (unLoc sig)
+    , con_doc = Nothing
+    }
+
+isObservation :: ConDecl GhcPs -> Bool
+isObservation = isJust . codataObservationSig
+
+invalidObservationBlock :: SrcSpan -> String -> P a
+invalidObservationBlock loc reason =
+  addFatalError $ mkPlainErrorMsgEnvelope loc (PsErrInvalidGAcoDT (text reason))
 
 
 setRdrNameSpace :: RdrName -> NameSpace -> RdrName
@@ -1623,16 +1663,27 @@ checkValDef loc lhs Nothing grhss
        mb_fun <- isFunLhs lhs'
        case (mods, mb_fun) of
          ([], Just (fun, is_infix, pats, ops, cps)) -> do
-              let ann_fun = mk_ann_funrhs ops cps
-              let l = listLocation pats
-              checkFunBind loc ann_fun
-                           fun is_infix (L l pats) grhss
+              enabled <- getBit GAcoDTsBit
+              case (enabled, is_infix, ops, cps, pats) of
+                (True, Prefix, [], [], [L _ (PatBuilderPar open inner close)])
+                  | isUnqual (unLoc fun) -> do
+                      producer <- isFunLhs inner
+                      case producer of
+                        Just (name, Prefix, args@(_:_), [], [])
+                          | isUnqual (unLoc name) ->
+                              let ann = noAnn { afr_copattern = Just (AnnCopattern fun open close) }
+                              in checkFunBind loc ann name Prefix (L (listLocation args) args) grhss
+                        _ -> ordinary fun is_infix pats ops cps
+                _ -> ordinary fun is_infix pats ops cps
          _ -> do
               lhs'' <- checkPattern lhs'
               checkPatBind loc lhs'' grhss mods
+  where
+    ordinary fun fixity pats opens closes =
+      checkFunBind loc (mk_ann_funrhs opens closes) fun fixity (L (listLocation pats) pats) grhss
 
 mk_ann_funrhs :: [EpToken "("] -> [EpToken ")"] -> AnnFunRhs
-mk_ann_funrhs ops cps = AnnFunRhs noEpTok ops cps
+mk_ann_funrhs ops cps = AnnFunRhs noEpTok ops cps Nothing
 
 checkFunBind :: SrcSpan
              -> AnnFunRhs
@@ -1686,7 +1737,7 @@ checkPatBind loc (L _ (BangPat an (L _ (VarPat _ v))))
                   , m_ctxt = FunRhs { mc_fun    = v
                                     , mc_fixity = Prefix
                                     , mc_strictness = SrcStrict
-                                    , mc_an = AnnFunRhs a [] [] }
+                                    , mc_an = AnnFunRhs a [] [] Nothing }
                   , m_pats = noLocA []
                  , m_grhss = grhss }
 

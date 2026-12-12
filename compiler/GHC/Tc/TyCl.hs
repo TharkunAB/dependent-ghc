@@ -7410,6 +7410,19 @@ checkValidDataCon dflags existential_ok tc con
               arg_tys     = dataConOrigArgTys con
               orig_res_ty = dataConOrigResTy  con
 
+        ; is_codata <- if isCoinductiveTyCon tc
+            then do { coinductive <- readTcRef . tcg_coinductive =<< getGblEnv
+                    ; pure (isCodataDecl coinductive (tyConName tc)) }
+            else pure False
+        ; when is_codata $ do
+            unless (isLiftedTypeKind (tyConResKind tc)) $
+              addErrTc (TcRnInvalidGAcoDT (text "A codata type must be lifted."))
+            forM_ arg_tys $ \arg -> do
+              let arg_ty = scaledThing arg
+              unless (isLiftedTypeKind (typeKind arg_ty)) $
+                addErrTc (TcRnInvalidGAcoDT
+                  (text "A codata observation must return a lifted type." $$ nest 2 (ppr arg_ty)))
+
         ; unless (null (dataConRepArgBinders con)) $
           do { let univ_tvs = dataConUnivTyVars con
                    ex_tvs   = dataConExTyCoVars con
@@ -7575,6 +7588,7 @@ checkValidDataCon dflags existential_ok tc con
               check_bang orig_arg_ty bang rep_bang n
                | HsSrcBang _  _ SrcLazy <- bang
                , not (xopt LangExt.LazyFieldAnnotations dflags)
+               , not is_codata
                -- Retained constructors already accept an explicit lazy prefix.
                , null (dataConRepArgBinders con)
                = addErrTc (bad_bang n LazyFieldsDisabled)
@@ -8443,7 +8457,7 @@ checkCoinductiveDatatypes tycl_groups = do
     let pending = List.sortBy
           (\(n1, sp1) (n2, sp2) -> compareSpanAndName sp1 n1 sp2 n2)
           [ (nm, sp)
-          | (nm, sp) <- nonDetNameEnvElts coind_env
+          | (nm, sp, _) <- nonDetNameEnvElts coind_env
           , not (nm `elemNameSet` checked)
           ]
     unless (null pending) $ do

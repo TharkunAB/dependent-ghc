@@ -2559,7 +2559,16 @@ exactMatch (Match an mctxt pats grhss) = do
 
   (mctxt', pats') <-
     case mctxt of
-      FunRhs fun fixity strictness (AnnFunRhs strict opens closes) -> do
+      FunRhs fun fixity strictness ann@AnnFunRhs
+        { afr_copattern = Just (AnnCopattern observer open close) } -> do
+          observer' <- markAnnotated observer
+          open' <- markEpToken open
+          fun' <- markAnnotated fun
+          pats' <- markAnnotated pats
+          close' <- markEpToken close
+          let ann' = ann { afr_copattern = Just (AnnCopattern observer' open' close') }
+          return (FunRhs fun' fixity strictness ann', pats')
+      FunRhs fun fixity strictness (AnnFunRhs strict opens closes Nothing) -> do
         debugM $ "exact Match FunRhs:" ++ showPprUnsafe fun
         strict' <- markEpToken strict
         case fixity of
@@ -2568,7 +2577,7 @@ exactMatch (Match an mctxt pats grhss) = do
             epTokensToComments ")" closes
             fun' <- markAnnotated fun
             pats' <- markAnnotated pats
-            return (FunRhs fun' fixity strictness (AnnFunRhs strict' [] []), pats')
+            return (FunRhs fun' fixity strictness (AnnFunRhs strict' [] [] Nothing), pats')
           Infix ->
             case pats of
               L l (p1:p2:rest)
@@ -2576,7 +2585,7 @@ exactMatch (Match an mctxt pats grhss) = do
                     p1'  <- markAnnotated p1
                     fun' <- markAnnotated fun
                     p2'  <- markAnnotated p2
-                    return (FunRhs fun' fixity strictness (AnnFunRhs strict' [] []), L l [p1',p2'])
+                    return (FunRhs fun' fixity strictness (AnnFunRhs strict' [] [] Nothing), L l [p1',p2'])
                 | otherwise -> do
                     opens' <- markEpToken1 opens
                     p1'  <- markAnnotated p1
@@ -2584,7 +2593,7 @@ exactMatch (Match an mctxt pats grhss) = do
                     p2'  <- markAnnotated p2
                     closes' <- markEpToken1 closes
                     rest' <- mapM markAnnotated rest
-                    return (FunRhs fun' fixity strictness (AnnFunRhs strict' opens' closes'), L l (p1':p2':rest'))
+                    return (FunRhs fun' fixity strictness (AnnFunRhs strict' opens' closes' Nothing), L l (p1':p2':rest'))
               _ -> panic "FunRhs"
 
       LamAlt v -> do
@@ -4635,7 +4644,19 @@ instance ExactPrint (ConDecl GhcPs) where
 
   -- -----------------------------------
 
-  exact (ConDeclGADT { con_g_ext = AnnConDeclGADT ops cps dcol
+  exact con@ConDeclGADT { con_g_ext = ann@AnnConDeclGADT
+                           { acdg_observation = True, acdg_dcolon = dcol }
+                       , con_names = names }
+    | Just sig <- codataObservationSig con = do
+    names' <- mapM markAnnotated names
+    dcol' <- markEpUniToken dcol
+    sig' <- markAnnotated sig
+    return con { con_names = names'
+               , con_g_ext = ann { acdg_dcolon = dcol' }
+               , con_outer_bndrs = L (getLoc sig') (sig_bndrs (unLoc sig'))
+               , con_res_ty = sig_body (unLoc sig') }
+
+  exact (ConDeclGADT { con_g_ext = AnnConDeclGADT ops cps dcol is_observation
                      , con_names = cons
                      , con_outer_bndrs = outer_bndrs
                      , con_telescope = teles
@@ -4658,7 +4679,7 @@ instance ExactPrint (ConDecl GhcPs) where
     ib' <- markAnnotated ib
     let (teles', GadtConBody args' res_ty') = fromInnerBindings ib'
 
-    return (ConDeclGADT { con_g_ext = AnnConDeclGADT [] [] dcol'
+    return (ConDeclGADT { con_g_ext = AnnConDeclGADT [] [] dcol' is_observation
                         , con_names = cons'
                         , con_outer_bndrs = outer_bndrs'
                         , con_telescope = teles'
