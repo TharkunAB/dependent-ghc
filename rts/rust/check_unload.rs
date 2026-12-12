@@ -63,6 +63,7 @@ core::arch::global_asm!(
     ".hidden ghc_rust_create_section_indices",
     ".hidden ghc_rust_free_section_indices",
     ".hidden ghc_rust_grow_section_indices",
+    ".hidden ghc_rust_remove_section_indices",
 );
 
 /// Allocate an empty section-index table with its initial capacity.
@@ -129,6 +130,49 @@ unsafe extern "C" fn ghc_rust_grow_section_indices(table: *mut SectionIndices, c
         (*table).capacity = capacity;
         (*table).indices = new;
         stgFree(old.cast());
+    }
+}
+
+/// Clear the indices owned by an object selected for unloading.
+///
+/// # Safety
+///
+/// `table` must be a writable sorted table. `sections` must name
+/// `n_sections` readable entries for a static object. The caller must
+/// exclude table and section changes. See Note [Native object section index
+/// removal] in CheckUnload.c.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn ghc_rust_remove_section_indices(
+    table: *mut SectionIndices,
+    object: *mut c_void,
+    dynamic: bool,
+    sections: *const Section,
+    n_sections: c_int,
+    other_kind: c_int,
+) {
+    unsafe {
+        (*table).unloaded = true;
+        let indices = (*table).indices;
+        let count = (*table).n_sections;
+        if dynamic {
+            for index in 0..count as usize {
+                let entry = indices.add(index);
+                if (*entry).object == object {
+                    (*entry).object = ptr::null_mut();
+                }
+            }
+        } else {
+            for index in 0..n_sections.max(0) as usize {
+                let section = sections.add(index);
+                if ptr::addr_of!((*section).kind).read() != other_kind {
+                    let start = ptr::addr_of!((*section).start).read() as usize;
+                    let found = ghc_rust_find_section_idx(indices, count, start);
+                    if found >= 0 {
+                        (*indices.add(found as usize)).object = ptr::null_mut();
+                    }
+                }
+            }
+        }
     }
 }
 

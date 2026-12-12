@@ -160,6 +160,9 @@ RTS_PRIVATE OCSectionIndices *ghc_rust_create_section_indices(void);
 RTS_PRIVATE void ghc_rust_free_section_indices(OCSectionIndices *table);
 RTS_PRIVATE void ghc_rust_grow_section_indices(OCSectionIndices *table,
                                                int capacity);
+RTS_PRIVATE void ghc_rust_remove_section_indices(
+    OCSectionIndices *table, ObjectCode *oc, bool dynamic,
+    const Section *sections, int n_sections, int other_kind);
 #endif
 
 // List of currently live objects. Moved to `old_objects` before unload check.
@@ -388,6 +391,13 @@ static void removeOCSectionIndices(OCSectionIndices *s_indices, ObjectCode *oc)
     // of unloaded objects NULL here. Removing unused entries is done in
     // `sortOCSectionIndices`.
 
+#if defined(USE_RUST_RTS) && !defined(TSAN_ENABLED) && \
+    defined(linux_HOST_OS) && defined(x86_64_HOST_ARCH)
+    ASSERT(s_indices->sorted);
+    ghc_rust_remove_section_indices(s_indices, oc, oc->type == DYNAMIC_OBJECT,
+                                     oc->sections, oc->n_sections,
+                                     SECTIONKIND_OTHER);
+#else
     s_indices->unloaded = true;
 
     if (oc->type == DYNAMIC_OBJECT) {
@@ -407,6 +417,7 @@ static void removeOCSectionIndices(OCSectionIndices *s_indices, ObjectCode *oc)
             }
         }
     }
+#endif
 }
 
 static void sortOCSectionIndices(OCSectionIndices *s_indices) {
