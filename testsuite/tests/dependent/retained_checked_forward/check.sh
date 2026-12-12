@@ -17,8 +17,9 @@ for opt in 0 2; do
             if [[ $exposure == opaque ]]; then
                 sed 's/produce (\.\.)/produce/' "$src/Callee.hs" >Callee.hs
                 sed -e 's/produceAll (\.\.)/produceAll/' -e 's/tag (\.\.)/tag/' "$src/AllCallee.hs" >AllCallee.hs
+                sed 's/invert (\.\.)/invert/' "$src/NestedProvider.hs" >NestedProvider.hs
             else
-                cp "$src/"{Callee,AllCallee}.hs .
+                cp "$src/"{Callee,AllCallee,NestedProvider}.hs .
             fi
             compile() {
                 "${ghc[@]}" "${flags[@]}" -O"$opt" -fenable-rewrite-rules \
@@ -28,6 +29,10 @@ for opt in 0 2; do
             compile "$src/Caller.hs" -iprovider -outputdir provider
             compile AllCallee.hs -outputdir provider
             compile "$src/AllCaller.hs" -iprovider -outputdir provider
+            compile NestedProvider.hs -outputdir provider
+            compile "$src/NestedCaller.hs" -iprovider -outputdir provider
+            "${ghc[@]}" --show-iface provider/NestedProvider.hi >NestedProvider.iface
+            "${ghc[@]}" --show-iface provider/NestedCaller.hi >NestedCaller.iface
             "${ghc[@]}" --show-iface provider/AllCaller.hi >AllCaller.iface
             "${ghc[@]}" --show-iface provider/Callee.hi >Callee.iface
             "${ghc[@]}" --show-iface provider/Caller.hi >Caller.iface
@@ -42,6 +47,7 @@ for opt in 0 2; do
             fi
             cd consumer
             cp "$src/"{Proof,WrongDomain,WrongResult,WrongOrder,OrderRun,AllProof,DropProof,AllWrongDomain,AllWrongResult}.hs .
+            cp "$src/"{NestedProof,NestedWrong,NestedWrongKind,NestedRuleProof,NestedRun}.hs .
             reject() {
                 local file=$1 codes=$2
                 shift 2
@@ -95,6 +101,43 @@ for opt in 0 2; do
                 reject AllProof.hs '05617|83605|83865'
                 reject DropProof.hs '05617|83605|83865'
             fi
+            for owner in seed produce producePair; do
+                grep -Eq "^[[:space:]]+axiom D:(early:)?T:$owner$" ../NestedProvider.iface
+            done
+            for owner in known ordered; do
+                grep -Eq "^[[:space:]]+axiom D:(early:)?T:$owner$" ../NestedCaller.iface
+            done
+            if [[ $exposure == checked ]]; then
+                grep -Eq '^[[:space:]]+axiom D:(early:)?T:invert$' ../NestedProvider.iface
+                grep -Eq '^[[:space:]]+axiom D:(early:)?T:computed$' ../NestedCaller.iface
+                for fixture in NestedProof NestedRuleProof; do
+                    compile -i../provider "$fixture.hs" >"$fixture.log" 2>&1 || { cat "$fixture.log" >&2; exit 1; }
+                done
+                reject NestedWrong.hs 83865
+                grep -Fq 'wrongPayload _ _ = Refl' NestedWrong.hs.log
+                grep -Fq 'wrongOrder _ _ _ = Refl' NestedWrong.hs.log
+                reject NestedWrongKind.hs '18872|25897|83865'
+                compile -i../provider "$src/NestedRules.hs" -ohi ../rules/NestedRules.hi -o ../rules/NestedRules.o
+                "${ghc[@]}" --show-iface ../rules/NestedRules.hi >nested-rules.iface
+                grep -Fq 'change-invert' nested-rules.iface
+                sed -e 's/module NestedRuleProof/module RuledNestedProof/' \
+                    -e '/^import NestedCaller/i import NestedRules ()' NestedRuleProof.hs >RuledNestedProof.hs
+                reject RuledNestedProof.hs 83605 -i../rules
+                grep -Fq 'A rewrite rule can change the result of' RuledNestedProof.hs.log
+                grep -Fq 'NestedProvider.invert' RuledNestedProof.hs.log
+            else
+                reject NestedProof.hs '05617|83605|83865'
+                if grep -Eq '^[[:space:]]+axiom D:(early:)?T:invert$' ../NestedProvider.iface ||
+                   grep -Eq '^[[:space:]]+axiom D:(early:)?T:computed$' ../NestedCaller.iface; then
+                    cat ../NestedProvider.iface ../NestedCaller.iface >&2
+                    exit 1
+                fi
+            fi
+            compile -i../provider NestedRun.hs
+            "${ghc[@]}" -v0 -no-user-package-db -package-env - -rtsopts \
+                NestedRun.o ../provider/{NestedProvider,NestedCaller}.o -o nested-probe
+            timeout 30 ./nested-probe +RTS -M1G -RTS >nested.stdout
+            grep -Fxq '(True,(False,False),(True,True),(True,True),(False,False),(True,False),(False,True))' nested.stdout
             for owner in allForward dropFromResult; do
                 if grep -Eq "^[[:space:]]+axiom D:(early:)?T:$owner$" ../AllCaller.iface; then
                     [[ $exposure == checked ]] || { cat ../AllCaller.iface >&2; exit 1; }

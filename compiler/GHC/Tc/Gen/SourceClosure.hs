@@ -1032,13 +1032,17 @@ The builder treats the argument as follows:
      required binder. compileTableCall compiles that argument as an
      expression.
 
-A variable-only row can forward to a checked, saturated call with
-variable value arguments. For this row, buildRowLhs substitutes each
-foreach operand into the kinds of the later operands. Check both the
-result of applying the owner kind to the row and the result of applying
-the callee kind to its arguments. appliedKind checks the nominal kind at
-each application step. The callee still enters the usual source closure
-and rule checks. An opaque callee does not qualify.
+A variable-only row can forward to a saturated call of a checked source
+function. A value argument in that call can be a row variable or another
+such call. buildRowLhs substitutes each foreach operand into the kinds of
+later operands. appliedKind then checks the nominal kind at each step of
+applying the owner and each callee. The row records every callee for the
+usual source closure and rule checks.
+
+The forwarding walk accepts only these variable and application forms.
+Keep it out of cases, local helper expansion, casts that change a kind,
+and callback recovery. An opaque callee does not qualify. Only the outer
+call can use a nullary table. A bare operand must be a row variable.
 
 An indexed owner can have no ordinary arrows when its later retained
 operand kind uses an earlier retained operand. For this telescope the
@@ -2131,7 +2135,17 @@ compileIndexedCore allow_ordinary bindings resolveTable mb_case_names mb_expecte
                       descendTree allow_rc known' [(p, replacePat scrut node pat) | (p, pat) <- pats] (proofs ++ eqs) emptyAliasEnv forced
                     _ -> MaybeT (pure Nothing)) cons
 
-          compileExpr allow_self row_pats param_lhs_env floats val_env co_env specialize proofs mb_exp_rhs = go floats
+          checkedTableCall callee args = do
+            guard (callee /= owner)
+            table <- resolveTable callee
+            ax <- closedFamilyTyConCoAxiom_maybe table
+            guard (numBranches (coAxiomBranches ax) > 0 && coAxiomRole ax == Nominal &&
+                   sourceTableKind (varType callee) `eqType` tyConKind table &&
+                   length args == tyConArity table)
+            pure table
+
+          compileExpr = compileExprWith False
+          compileExprWith checked_call allow_self row_pats param_lhs_env floats val_env co_env specialize proofs mb_exp_rhs = go floats
             where
               validCast co = isSafeMultOrReflCo co ||
                 (caseCoercion proofs co && specialize (coercionLKind co) `eqType` specialize (coercionRKind co))
@@ -2190,6 +2204,13 @@ compileIndexedCore allow_ordinary bindings resolveTable mb_case_names mb_expecte
                        coercionRKind out_co `eqType` specialize (coercionRKind nom_co))
                 pure out_co
 
+              go fl outer_call expr | checked_call = do
+                let (head_expr, args) = Core.collectArgs (stripNoise expr)
+                Core.Var callee <- pure head_expr
+                case (args, lookup callee val_env) of
+                  ([], Just ty) -> pure (False, [], const ty)
+                  ([], Nothing) | not outer_call -> MaybeT (pure Nothing)
+                  _ -> compileTableCall fl callee expr args
               go fl uc (Core.Cast e co)
                 | validCast co = go fl uc e
                 | Just ty_co <- compileCastCo co = do
@@ -2260,8 +2281,10 @@ compileIndexedCore allow_ordinary bindings resolveTable mb_case_names mb_expecte
 
               compileTableCall fl callee expr args = do
                 guard (callee /= owner)
-                callee_tc <- MaybeT (pure (resolveTable callee))
-                let mb_exp_args = case mb_exp_rhs of
+                callee_tc <- MaybeT $ pure $
+                  if checked_call then checkedTableCall callee args else resolveTable callee
+                let operand val_a = go fl False (if checked_call then val_a else peelEtaCall val_a)
+                    mb_exp_args = case mb_exp_rhs of
                       Just (TyConApp exp_tc exp_as) | exp_tc == callee_tc -> Just exp_as
                       _ -> Nothing
                     step _ _ [] (_ : _) = MaybeT (pure Nothing)
@@ -2269,17 +2292,20 @@ compileIndexedCore allow_ordinary bindings resolveTable mb_case_names mb_expecte
                     step idx acc (Bndr _ (NamedTCB flag) : rbs) (Core.Type t : ras)
                       | isInvisiblePiFlag flag = step (idx + 1) ((False, [], const (specialize t)) : acc) rbs ras
                     step idx acc (Bndr _ AnonTCB : rbs) (val_a : ras) | not (Core.isTyCoArg val_a) = do
-                      ca <- go fl False (peelEtaCall val_a) <|> compileInlinedCb idx mb_exp_args fl val_a
+                      ca <- operand val_a <|> (guard (not checked_call) *> compileInlinedCb idx mb_exp_args fl val_a)
                       step (idx + 1) (ca : acc) rbs ras
                     -- See Note [Visible foreach owners of indexed tables].
                     step idx acc (Bndr _ (NamedTCB Required) : rbs) (val_a : ras) | not (Core.isTyCoArg val_a) = do
-                      ca <- go fl False (peelEtaCall val_a)
+                      ca <- operand val_a
                       step (idx + 1) (ca : acc) rbs ras
                     step _ _ _ _ = MaybeT (pure Nothing)
                 compiled_args <- step 0 [] (tyConBinders callee_tc) args
                 let (s_flags, t_lists, fns) = unzip3 compiled_args
                     res fam = mkTyConApp callee_tc [f fam | f <- fns]
-                guard (typeKind (res header) `eqType` specialize (exprType expr))
+                result_kind <- if checked_call
+                  then MaybeT (pure (appliedKind (tyConKind callee_tc) [f header | f <- fns]))
+                  else pure (typeKind (res header))
+                guard (result_kind `eqType` specialize (exprType expr))
                 pure (or s_flags, callee : concat t_lists, res)
 
               compileInlinedCb idx (Just exp_args) fl val_a
@@ -2494,28 +2520,28 @@ compileIndexedCore allow_ordinary bindings resolveTable mb_case_names mb_expecte
                          specialize (exprType expr) `eqType` substTyWith prenex_tvs tys inst_out_ty)
                   pure (True, concat table_lists, \fam -> mkTyConApp fam (tys ++ map ($ fam) arg_fns))
 
-          compileRow mb_cnames (mb_hint_br, (row_pats, proofs, leaf_or_rc)) = do
+          -- See Note [Visible foreach owners of indexed tables].
+          compileRow mb_cnames row@(_, (row_pats, proofs, leaf_or_rc))
+            | Just direct <- checked_forward =
+                compileRowWith True mb_cnames row <|> (guard (not direct) *> ordinary)
+            | otherwise = ordinary
+            where
+              ordinary = guard (not retained_only) *> compileRowWith False mb_cnames row
+              checked_forward = do
+                guard (is_prenex && null proofs && not (null foreach_params) &&
+                       all (\case { (_, IndexedVariable _) -> True; _ -> False }) row_pats &&
+                       any (intersectsVarSet (mkVarSet foreach_params) . tyCoVarsOfType . varType) val_params)
+                Left leaf <- pure leaf_or_rc
+                let (head_expr, args) = Core.collectArgs (stripNoise leaf)
+                Core.Var callee <- pure head_expr
+                _ <- checkedTableCall callee args
+                pure (all (\case { Core.Var{} -> True; Core.Type{} -> True; _ -> False }) args)
+
+          compileRowWith checked_forward mb_cnames (mb_hint_br, (row_pats, proofs, leaf_or_rc)) = do
             let equalities = unifiedProofs proofs
             subst <- MaybeT (pure (tcUnifyTys alwaysBindTv (map coercionLKind equalities) (map coercionRKind equalities)))
             let base_spec = substTyUnchecked subst
-                -- See Note [Visible foreach owners of indexed tables].
-                forward_call = do
-                  guard (is_prenex && null proofs && not (null foreach_params) &&
-                         all (\case { (_, IndexedVariable _) -> True; _ -> False }) row_pats &&
-                         any (intersectsVarSet (mkVarSet foreach_params) . tyCoVarsOfType . varType) val_params)
-                  Left leaf <- pure leaf_or_rc
-                  let (head_expr, args) = Core.collectArgs (stripNoise leaf)
-                  Core.Var callee <- pure head_expr
-                  guard (callee /= owner)
-                  table <- resolveTable callee
-                  ax <- closedFamilyTyConCoAxiom_maybe table
-                  guard (numBranches (coAxiomBranches ax) > 0 && coAxiomRole ax == Nominal &&
-                         sourceTableKind (varType callee) `eqType` tyConKind table &&
-                         length args == tyConArity table &&
-                         all (\case { Core.Var{} -> True; Core.Type{} -> True; _ -> False }) args)
-                  pure (callee, table, args)
-                row_foreach = if isJust forward_call then foreach_params else []
-            guard (not retained_only || isJust forward_call)
+                row_foreach = if checked_forward then foreach_params else []
             (lhs_tys, val_env0, co_env) <- buildRowLhs row_foreach base_spec bndrs row_pats
             let param_lhs_env = [(p, t) | (Right p, t) <- zip bndrs lhs_tys]
                 -- See Note [Visible foreach owners of indexed tables].
@@ -2614,18 +2640,12 @@ compileIndexedCore allow_ordinary bindings resolveTable mb_case_names mb_expecte
                               , [f | (_, _, _, _, _, f, _) <- xs]
                               , [g | (_, _, _, _, _, _, g) <- xs] )
               Left leaf_expr
-                | Just (callee, table, args) <- forward_call -> do
-                    let operand (Bndr _ (NamedTCB flag)) (Core.Type t)
-                          | isInvisiblePiFlag flag = Just (specialize t)
-                        operand (Bndr _ (NamedTCB Required)) (Core.Var v) = lookup v val_env
-                        operand (Bndr _ AnonTCB) (Core.Var v) = lookup v val_env
-                        operand _ _ = Nothing
-                    operands <- MaybeT (pure (zipWithM operand (tyConBinders table) args))
+                | checked_forward -> do
                     lhs_kind <- MaybeT (pure (appliedKind (tyConKind header) lhs_tys))
-                    rhs_kind <- MaybeT (pure (appliedKind (tyConKind table) operands))
-                    guard (lhs_kind `eqType` res_kind && rhs_kind `eqType` res_kind &&
-                           rhs_kind `eqType` specialize (exprType leaf_expr))
-                    pure (const (mkTyConApp table operands), Nothing, False, [callee])
+                    guard (lhs_kind `eqType` res_kind)
+                    (_, callees, rhs_fn) <-
+                      compileExprWith True False row_pats param_lhs_env emptyVarEnv val_env co_env specialize [] Nothing True leaf_expr
+                    pure (rhs_fn, Nothing, False, callees)
                 | otherwise -> compileLeaf leaf_expr
             let vars = tyCoVarsOfTypesWellScoped lhs_tys
                 (tvs, cvs) = partition isTyVar vars

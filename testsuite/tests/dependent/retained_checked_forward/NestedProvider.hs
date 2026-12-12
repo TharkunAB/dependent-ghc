@@ -1,0 +1,31 @@
+{-# LANGUAGE DependentTypes #-}
+module NestedProvider (Ix (..), Out (..), bitId (..), invert (..),
+                 seed (..), produce (..), producePair (..)) where
+
+data Ix (b :: Bool) where
+    Token :: Bool -> Bool -> Ix b
+
+data Out (b :: Bool) where
+    Result :: Bool -> Bool -> Out b
+
+bitId :: Bool -> Bool
+bitId False = False
+bitId True = True
+
+{-# NOINLINE invert #-}
+invert :: forall (b :: Bool). Ix b -> Ix b
+invert (Token False mark) = Token True mark
+invert (Token True mark) = Token False mark
+
+{-# NOINLINE seed #-}
+seed :: forall (b :: Bool). Ix b -> Ix b
+seed (Token payload False) = Token payload True
+seed (Token payload True) = Token payload False
+
+{-# NOINLINE produce #-}
+produce :: forall (b :: Bool). Ix b -> Out b
+produce (Token payload mark) = Result payload mark
+
+{-# NOINLINE producePair #-}
+producePair :: forall (b :: Bool). Ix b -> Ix b -> Out b
+producePair (Token left _) (Token right _) = Result left right
