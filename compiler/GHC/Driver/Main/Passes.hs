@@ -1362,8 +1362,14 @@ finalizeNoCodeSourceTables hsc_env hsc_src want_methods want_closures original_g
   let exported_names = availsToNameSet (tcg_exports tc_env)
       keep_exported (AnId v) = isExportedId v || idName v `elemNameSet` exported_names
       keep_exported _        = True
-      base_types = filterNameEnv keep_exported $
-                     tcg_type_env tc_env `plusTypeEnv` typeEnvFromEntities fold_dfuns [] [] []
+      types = tcg_type_env tc_env `plusTypeEnv` typeEnvFromEntities fold_dfuns [] [] []
+      -- Match native publication: prepare the early tables before checking
+      -- late closures. Keep private owners that the checked equations use.
+      before_late
+        | want_closures, not (null (earlyIndexedLookups tc_env))
+        = finalizeEarlyClosureTypes Nothing exported_names types
+        | otherwise = types
+      base_types = filterNameEnv keep_exported before_late
   (method_pub, closure_pub) <-
     finalizeSimplifiedSourceTables hsc_env hsc_src after_tidy want_methods want_closures
       mod (mg_binds original_guts) final_binds tc_env base_types
