@@ -7413,7 +7413,8 @@ checkValidDataCon dflags existential_ok tc con
         ; unless (null (dataConRepArgBinders con)) $
           do { let univ_tvs = dataConUnivTyVars con
                    ex_tvs   = dataConExTyCoVars con
-                   user_tvs = binderVars (dataConUserTyVarBinders con)
+                   user_tvbs = dataConUserTyVarBinders con
+                   user_tvs = binderVars user_tvbs
                    (_, _, eq_spec, theta, _, _) = dataConFullSig con
                    expected_user_tvs = filter (`notElem` map eqSpecTyVar eq_spec) univ_tvs ++ ex_tvs
                    retained_fields = [field | Just field <- dataConRepArgBinders con]
@@ -7430,8 +7431,12 @@ checkValidDataCon dflags existential_ok tc con
                    valid_user_tvs = checkDataConTyVars con
                                  && sizeVarSet (mkVarSet user_tvs) == length user_tvs
                    names = map getName expected_user_tvs
+                   -- A list of names cannot show inferred binders or dependencies
+                   -- between binder kinds. Give the list only for plain foralls.
                    named_order
-                     | not (any isSystemName names)
+                     | all ((== EQ) . cmpForAllTyFlagExactly Specified . binderFlag) user_tvbs
+                     , all (noFreeVarsOfType . tyVarKind) expected_user_tvs
+                     , not (any isSystemName names)
                      , length (nub (map nameOccName names)) == length names = names
                      | otherwise = []
                    reason

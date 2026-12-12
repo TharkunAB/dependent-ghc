@@ -114,6 +114,14 @@ pack n xs = Pair n xs
 data DirectVec a (n :: Nat) where
     DirectVec :: foreach (n :: Nat) -> Vec a n -> DirectVec a n
 
+-- | Order the erased binders and let GHC infer the kind of @a@.
+data OrderedErased a (n :: Nat) where
+    OrderedErased :: forall a b. foreach (n :: Nat) -> Vec b n -> OrderedErased a n
+
+-- | The inferred kind has no visible type application.
+orderedErased :: OrderedErased 'True 'Z
+orderedErased = OrderedErased @'True @Bool Z VNil
+
 data SuccVec a (size :: Nat) where
     SuccVec :: foreach (n :: Nat) -> Vec a n -> SuccVec a ('S n)
 
