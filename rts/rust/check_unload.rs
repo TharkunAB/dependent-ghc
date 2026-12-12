@@ -1,5 +1,6 @@
 use core::ffi::{c_char, c_int, c_void};
 use core::mem::{offset_of, size_of};
+use core::ptr;
 use core::slice;
 
 use super::native_code_ranges::NativeCodeRange;
@@ -61,6 +62,7 @@ core::arch::global_asm!(
     ".hidden ghc_rust_append_object_section_indices",
     ".hidden ghc_rust_create_section_indices",
     ".hidden ghc_rust_free_section_indices",
+    ".hidden ghc_rust_grow_section_indices",
 );
 
 /// Allocate an empty section-index table with its initial capacity.
@@ -103,6 +105,30 @@ unsafe extern "C" fn ghc_rust_free_section_indices(table: *mut SectionIndices) {
     unsafe {
         stgFree((*table).indices.cast());
         stgFree(table.cast());
+    }
+}
+
+/// Replace the entry array with a larger allocation.
+///
+/// # Safety
+///
+/// `table` must be a live table from `ghc_rust_create_section_indices`.
+/// `capacity` must be at least the current entry count. The caller must
+/// exclude other access. See Note [Section index table ownership] in
+/// CheckUnload.c.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn ghc_rust_grow_section_indices(table: *mut SectionIndices, capacity: c_int) {
+    unsafe {
+        let old = (*table).indices;
+        let new = stgMallocBytes(
+            capacity as usize * size_of::<SectionIndex>(),
+            c"reserveOCSectionIndices".as_ptr(),
+        )
+        .cast::<SectionIndex>();
+        ptr::copy_nonoverlapping(old, new, (*table).n_sections as usize);
+        (*table).capacity = capacity;
+        (*table).indices = new;
+        stgFree(old.cast());
     }
 }
 

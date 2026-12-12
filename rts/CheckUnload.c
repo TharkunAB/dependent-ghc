@@ -158,6 +158,8 @@ RTS_PRIVATE int ghc_rust_append_object_section_indices(
     int other_kind, ObjectCode *oc);
 RTS_PRIVATE OCSectionIndices *ghc_rust_create_section_indices(void);
 RTS_PRIVATE void ghc_rust_free_section_indices(OCSectionIndices *table);
+RTS_PRIVATE void ghc_rust_grow_section_indices(OCSectionIndices *table,
+                                               int capacity);
 #endif
 
 // List of currently live objects. Moved to `old_objects` before unload check.
@@ -213,9 +215,9 @@ static bool tryToUnload(void)
 
 /* Note [Section index table ownership]
  * ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
- * C owns the global table lifetime and can replace its entry array during
- * reserveOCSectionIndices. Both C and Rust use stgMallocBytes and stgFree.
- * Rust releases the current entry array, then the table.
+ * C owns the global table lifetime and chooses the entry capacity. Rust can
+ * replace the entry array during reserveOCSectionIndices. Both paths use
+ * stgMallocBytes and stgFree. Rust releases the current array, then the table.
  */
 static OCSectionIndices *createOCSectionIndices(void)
 {
@@ -282,6 +284,10 @@ static void reserveOCSectionIndices(OCSectionIndices *s_indices, int len)
     // Round up to nearest power of 2
     int new_capacity = 1 << (int)ceil(log2(current_len + len));
 
+#if defined(USE_RUST_RTS) && !defined(TSAN_ENABLED) && \
+    defined(linux_HOST_OS) && defined(x86_64_HOST_ARCH)
+    ghc_rust_grow_section_indices(s_indices, new_capacity);
+#else
     OCSectionIndex *old_indices = s_indices->indices;
     OCSectionIndex *new_indices = stgMallocBytes(new_capacity * sizeof(OCSectionIndex),
         "reserveOCSectionIndices");
@@ -294,6 +300,7 @@ static void reserveOCSectionIndices(OCSectionIndices *s_indices, int len)
     s_indices->indices = new_indices;
 
     stgFree(old_indices);
+#endif
 }
 
 /* Note [Section index insertion]
