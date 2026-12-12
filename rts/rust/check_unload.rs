@@ -1,4 +1,4 @@
-use core::ffi::{c_int, c_void};
+use core::ffi::{c_char, c_int, c_void};
 use core::mem::{offset_of, size_of};
 use core::slice;
 
@@ -23,6 +23,15 @@ struct Section {
     info: *mut c_void,
 }
 
+#[repr(C)]
+struct SectionIndices {
+    capacity: c_int,
+    n_sections: c_int,
+    sorted: bool,
+    unloaded: bool,
+    indices: *mut SectionIndex,
+}
+
 const _: () = {
     assert!(size_of::<SectionIndex>() == 24);
     assert!(offset_of!(SectionIndex, start) == 0);
@@ -32,14 +41,70 @@ const _: () = {
     assert!(offset_of!(Section, start) == 0);
     assert!(offset_of!(Section, size) == 8);
     assert!(offset_of!(Section, kind) == 16);
+    assert!(size_of::<SectionIndices>() == 24);
+    assert!(offset_of!(SectionIndices, capacity) == 0);
+    assert!(offset_of!(SectionIndices, n_sections) == 4);
+    assert!(offset_of!(SectionIndices, sorted) == 8);
+    assert!(offset_of!(SectionIndices, unloaded) == 9);
+    assert!(offset_of!(SectionIndices, indices) == 16);
 };
+
+unsafe extern "C" {
+    fn stgMallocBytes(size: usize, message: *const c_char) -> *mut c_void;
+    fn stgFree(pointer: *mut c_void);
+}
 
 core::arch::global_asm!(
     ".hidden ghc_rust_find_section_idx",
     ".hidden ghc_rust_compact_section_indices",
     ".hidden ghc_rust_append_native_section_indices",
     ".hidden ghc_rust_append_object_section_indices",
+    ".hidden ghc_rust_create_section_indices",
+    ".hidden ghc_rust_free_section_indices",
 );
+
+/// Allocate an empty section-index table with its initial capacity.
+///
+/// # Safety
+///
+/// The caller must release the returned table once and must exclude access
+/// during release. The RTS allocator must return valid storage or terminate.
+/// See Note [Section index table ownership] in CheckUnload.c.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn ghc_rust_create_section_indices() -> *mut SectionIndices {
+    unsafe {
+        let table = stgMallocBytes(size_of::<SectionIndices>(), c"OCSectionIndices".as_ptr())
+            .cast::<SectionIndices>();
+        let indices = stgMallocBytes(
+            1024 * size_of::<SectionIndex>(),
+            c"OCSectionIndices::indices".as_ptr(),
+        )
+        .cast::<SectionIndex>();
+        table.write(SectionIndices {
+            capacity: 1024,
+            n_sections: 0,
+            sorted: true,
+            unloaded: false,
+            indices,
+        });
+        table
+    }
+}
+
+/// Release a section-index table and its entry array.
+///
+/// # Safety
+///
+/// `table` must be a live table from `ghc_rust_create_section_indices`.
+/// The caller must exclude other access and release it only once.
+/// See Note [Section index table ownership] in CheckUnload.c.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn ghc_rust_free_section_indices(table: *mut SectionIndices) {
+    unsafe {
+        stgFree((*table).indices.cast());
+        stgFree(table.cast());
+    }
+}
 
 /// Append the ranges of a dynamically loaded object.
 ///

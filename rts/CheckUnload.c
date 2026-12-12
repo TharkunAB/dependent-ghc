@@ -140,6 +140,13 @@ GHC_STATIC_ASSERT(sizeof(Section) == 56 &&
                   offsetof(Section, kind) == 16 &&
                   sizeof(SectionKind) == sizeof(int),
                   "Rust object section layout");
+GHC_STATIC_ASSERT(sizeof(OCSectionIndices) == 24 &&
+                  offsetof(OCSectionIndices, capacity) == 0 &&
+                  offsetof(OCSectionIndices, n_sections) == 4 &&
+                  offsetof(OCSectionIndices, sorted) == 8 &&
+                  offsetof(OCSectionIndices, unloaded) == 9 &&
+                  offsetof(OCSectionIndices, indices) == 16,
+                  "Rust section index table layout");
 RTS_PRIVATE int ghc_rust_find_section_idx(const OCSectionIndex *indices,
                                            int n_sections, uintptr_t addr);
 RTS_PRIVATE int ghc_rust_compact_section_indices(OCSectionIndex *indices,
@@ -149,6 +156,8 @@ RTS_PRIVATE int ghc_rust_append_native_section_indices(
 RTS_PRIVATE int ghc_rust_append_object_section_indices(
     OCSectionIndex *output, const Section *sections, int n_sections,
     int other_kind, ObjectCode *oc);
+RTS_PRIVATE OCSectionIndices *ghc_rust_create_section_indices(void);
+RTS_PRIVATE void ghc_rust_free_section_indices(OCSectionIndices *table);
 #endif
 
 // List of currently live objects. Moved to `old_objects` before unload check.
@@ -202,8 +211,18 @@ static bool tryToUnload(void)
     return global_s_indices != NULL;
 }
 
+/* Note [Section index table ownership]
+ * ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+ * C owns the global table lifetime and can replace its entry array during
+ * reserveOCSectionIndices. Both C and Rust use stgMallocBytes and stgFree.
+ * Rust releases the current entry array, then the table.
+ */
 static OCSectionIndices *createOCSectionIndices(void)
 {
+#if defined(USE_RUST_RTS) && !defined(TSAN_ENABLED) && \
+    defined(linux_HOST_OS) && defined(x86_64_HOST_ARCH)
+    return ghc_rust_create_section_indices();
+#else
     // TODO (osa): Maybe initialize as empty (without allocation) and allocate
     // on first insertion?
     OCSectionIndices *s_indices = stgMallocBytes(sizeof(OCSectionIndices), "OCSectionIndices");
@@ -215,12 +234,18 @@ static OCSectionIndices *createOCSectionIndices(void)
     s_indices->indices = stgMallocBytes(capacity * sizeof(OCSectionIndex),
         "OCSectionIndices::indices");
     return s_indices;
+#endif
 }
 
 static void freeOCSectionIndices(OCSectionIndices *s_indices)
 {
+#if defined(USE_RUST_RTS) && !defined(TSAN_ENABLED) && \
+    defined(linux_HOST_OS) && defined(x86_64_HOST_ARCH)
+    ghc_rust_free_section_indices(s_indices);
+#else
     stgFree(s_indices->indices);
     stgFree(s_indices);
+#endif
 }
 
 void initUnloadCheck(void)
