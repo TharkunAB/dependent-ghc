@@ -111,6 +111,12 @@ Dependent types
     logical results. Programmatic declarations can use general ``forall``
     and ``foreach`` signatures.
 
+    A ``Logical`` module can declare a synonym such as ``type Path = [Nat]``.
+    The synonym takes no type parameters. After expanding aliases, its
+    right-hand side must be a closed structural type with no function
+    types or type families. It must pass the same logical checks as the
+    type used directly.
+
     A checked declaration can return a lifted equality over a closed
     enumeration without an equality parameter. With :extension:`DependentTypes`,
     the declaration can take one retained logical index. For example::

@@ -1077,3 +1077,7 @@ test('GAcoDTsStrict', normal, compile_and_run, ['-dcore-lint -dstg-lint'])
 test('LogicalRetainedDefault',
      [only_ways(['normal']), extra_files(['LogicalRetainedDefault.sh'])],
      run_command, ['bash LogicalRetainedDefault.sh "{compiler}" "{libdir}"'])
+
+test('LogicalStructuralSynonyms',
+     [only_ways(['normal']), extra_files(['LogicalStructuralSynonyms.sh'])],
+     run_command, ['bash LogicalStructuralSynonyms.sh "{compiler}" "{libdir}"'])
