@@ -642,7 +642,8 @@ ocVerifyImage_ELF ( ObjectCode* oc )
  * ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
  * The code check precedes the writable-data check. A section with both
  * SHF_EXECINSTR and SHF_WRITE remains code. C checks the ELF and
- * SectionKind constants before Rust uses their numeric values.
+ * SectionKind constants before Rust uses their numeric values. The extras
+ * scan keeps the last symbol table and sums aligned BSS section sizes.
  */
 #if defined(USE_RUST_RTS) && defined(linux_HOST_OS) && \
     defined(x86_64_HOST_ARCH) && !defined(PROFILING) && !defined(TSAN_ENABLED)
@@ -660,6 +661,19 @@ GHC_STATIC_ASSERT(SHT_PROGBITS == 1 && SHT_NOBITS == 8 &&
                   "Rust ELF section kind constants");
 RTS_PRIVATE SectionKind ghc_rust_elf_section_kind(uint32_t section_type,
                                                    uint64_t flags, int *is_bss);
+GHC_STATIC_ASSERT(sizeof(Elf_Shdr) == 64 &&
+                  offsetof(Elf_Shdr, sh_type) == 4 &&
+                  offsetof(Elf_Shdr, sh_flags) == 8 &&
+                  offsetof(Elf_Shdr, sh_size) == 32 &&
+                  offsetof(Elf_Shdr, sh_addralign) == 48 &&
+                  sizeof(((Elf_Shdr *)0)->sh_addralign) == sizeof(uint64_t) &&
+                  sizeof(Elf_Word) == sizeof(uint32_t) &&
+                  SHT_SYMTAB == 2,
+                  "Rust ELF extras section layout");
+RTS_PRIVATE void ghc_rust_elf_extras_sections(Elf_Shdr *sections,
+                                               uint32_t count,
+                                               Elf_Shdr **symtab,
+                                               int *bss_size);
 #endif
 
 /* Figure out what kind of section it is.  Logic derived from
@@ -2166,6 +2180,10 @@ int ocAllocateExtras_ELF( ObjectCode *oc )
   Elf_Word shnum = elf_shnum(ehdr);
   int bssSize = 0;
 
+#if defined(GHC_RUST_ELF_SECTION_KIND)
+  /* See Note [ELF section classification]. */
+  ghc_rust_elf_extras_sections(shdr, shnum, &symtab, &bssSize);
+#else
   for (Elf_Word i = 0; i < shnum; ++i) {
     if(shdr[i].sh_type == SHT_SYMTAB) {
       symtab = &shdr[i];
@@ -2177,6 +2195,7 @@ int ocAllocateExtras_ELF( ObjectCode *oc )
       }
     }
   }
+#endif
 
   if (symtab == NULL)
   {
