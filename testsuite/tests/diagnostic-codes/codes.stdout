@@ -11,7 +11,6 @@
 
 [GHC-92256] is untested (constructor = DsRetainedInlinePragma)
 [GHC-58181] is untested (constructor = DsOrphanRule)
-[GHC-77138] is untested (constructor = DsLogicalDefinition)
 [GHC-19551] is untested (constructor = DsAggregatedViewExpressions)
 [GHC-41850] is untested (constructor = DsFunExtProofFailed)
 [GHC-93315] is untested (constructor = UselessSpecialiseForClassMethodSelector)
