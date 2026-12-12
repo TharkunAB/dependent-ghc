@@ -288,6 +288,8 @@ test('NativeRetainedFinalBang', normal, compile_and_run, ['-Werror=incomplete-pa
 test('NativeRetainedNewtypeBang', normal, compile_and_run, ['-Werror=incomplete-patterns'])
 test('NativeRetainedNewtypeStrict', normal, compile_and_run, ['-Werror=incomplete-patterns -fno-zap-coercions -fno-erase-total-proofs'])
 test('NativeRetainedRankNBang', normal, compile_and_run, ['-Werror=incomplete-patterns'])
+test('NativeMixedIndexedFields', extra_ways(['optasm']), compile_and_run, ['-Werror=incomplete-patterns'])
+test('NativeMixedIndexedNewtype', extra_ways(['optasm']), compile_and_run, ['-Werror=incomplete-patterns'])
 test('NativeRetainedLinearBang', extra_files(['NativeRetainedLinearBangProvider.hs']),
      multimod_compile_and_run, ['NativeRetainedLinearBang', '-v0 -Werror=incomplete-patterns'])
 test('NativeStrictImportedIndexed',

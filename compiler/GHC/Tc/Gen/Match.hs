@@ -4160,6 +4160,57 @@ completeClauseEnum cons@(first : _) =
   where
     tc = dataConTyCon first
 
+{- Note [Keep mixed payload patterns together]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+Specializing a wildcard into data constructors forces its column. Treating
+a newtype pattern as a constructor test can also remove an earlier bang on
+the same field: the newtype match itself is a cast.
+
+If every row in an outer constructor branch matches the same ordinary
+data constructor in its only field, match that field in one case. There
+are no later tests or fallback to move. The usual match compiler keeps the
+written row order, including wildcards and bangs. With Strict enabled,
+keep the usual treatment of implicit bangs on later arguments.
+The surrounding indexed match still checks the outer constructor and
+provides its refinements.
+-}
+
+-- | Keep the ordered rows of an unrestricted terminal payload match.
+keepDepClausePayload
+  :: MatchGroupAnn -> Bool -> DataCon
+  -> NonEmpty ([LPat GhcRn], LHsExpr GhcRn)
+  -> MaybeT TcM (Name, LHsExpr GhcRn)
+keepDepClausePayload ann unrestricted outer rows = do
+  guard (unrestricted && null (dataConRepArgBinders outer)
+         && not (isNewTyCon (dataConTyCon outer)))
+  [field] <- pure (dataConOrigArgTys outer)
+  guard (isLiftedTypeKind (typeKind (scaledThing field)))
+  pats_and_rhss <- traverse single_field rows
+  (payload, first_fields) :| rest <- traverse (clauseConstructorPat . fst) pats_and_rhss
+  guard (isVanillaDataCon payload && null (dataConRepArgBinders payload)
+         && not (isNewTyCon (dataConTyCon payload))
+         && all ((== payload) . fst) rest
+         && any mixed (transpose (first_fields : map snd rest)))
+  mapM_ (mapM_ ordinary_field) (first_fields : map snd rest)
+  name <- liftMaybeT (newSysName (mkVarOcc "dep_payload"))
+  let alts = [L (getLoc pat) (unLoc (mkSimpleMatch CaseAlt (noLocA [pat]) rhs))
+             | (pat, rhs) <- toList pats_and_rhss]
+      group = MG (Generated OtherExpansion DoPmc, ann) (noLocA alts)
+  pure (name, noLocA (HsCase CaseAlt (nlHsVar name) group))
+  where
+    single_field ([pat], rhs) = pure (pat, rhs)
+    single_field _ = mzero
+
+    -- Keep pattern synonyms and retained constructor fields on their original path.
+    ordinary_field pat
+      | isRetainedVarPat pat = pure ()
+      | otherwise = do
+          (con, fields) <- clauseConstructorPat (stripClausePatWrappers (retainedConPat pat))
+          guard (null (dataConRepArgBinders con))
+          mapM_ ordinary_field fields
+
+    mixed pats = any isRetainedVarPat pats && any isRetainedConPat pats
+
 -- | Lifted fields available for unrestricted matching.
 clauseForceableFields :: Bool -> DataCon -> [(Name, Bool)] -> [Name]
 clauseForceableFields unrestricted con fields
@@ -4409,15 +4460,31 @@ compileDepClauseCols mg_ann clause_origin mk_join forceable_args linear_args sou
       | null more && all isRetainedVarPat subs1 && null (concatMap collectPatAsNames subs1)
       = do { (plug_b, uses_b) <- compileDepClauseCols mg_ann clause_origin mk_join forceable_args linear_args source_args vs [((rest1, rhs1), rh1)] child_fb
            ; pure (fmap (con_alt cname (L (con_pat_loc cname) (ConPat noExtField cname (PrefixCon noExtField (map strip_outer_as subs1))))) . plug_b, uses_b) }
-      | otherwise
-      = do { sub_specs <- liftMaybeT $ zipWithM chooseSubColName [1 .. length subs1] (transpose (subs1 : [s | (_, s, _, _, _) <- more]))
-           ; let all_r = ((subs1 ++ rest1, rhs1), rh1) : [((s ++ r, e), rh) | (_, s, r, e, rh) <- more]
-           ; let forceable = extendNameSetList forceable_args
-                               (clauseForceableFields (v `elemNameSet` forceable_args) dc sub_specs)
-           ; (plug_b, uses_b) <- compileDepClauseCols mg_ann clause_origin mk_join forceable linear_args source_args (sub_specs ++ vs) all_r child_fb
-           ; let cpat = L (con_pat_loc cname) (ConPat noExtField cname (PrefixCon noExtField (map (nlVarPat . fst) sub_specs)))
-           ; pure (fmap (con_alt cname cpat) . plug_b, uses_b) }
+      | otherwise = keep_payload `mplus` split_fields
       where
+        keep_payload = do
+          guard (v `elemNameSet` source_args)
+          strict <- liftMaybeT (xoptM LangExt.Strict)
+          guard (not strict)
+          guard (not child_fb && all (\(n, _) -> n `elemNameSet` forceable_args) vs
+                 && all (all plain_wildcard) (rest1 : [r | (_, _, r, _, _) <- more]))
+          (name, body) <- keepDepClausePayload mg_ann (v `elemNameSet` forceable_args)
+                            dc ((subs1, rhs1) :| [(s, e) | (_, s, _, e, _) <- more])
+          let pat = L (con_pat_loc cname) (ConPat noExtField cname (PrefixCon noExtField [nlVarPat name]))
+          pure (const (pure (con_alt cname pat body)), 0)
+
+        plain_wildcard pat = case unLoc (stripParPat pat) of
+          WildPat{} -> True
+          _         -> False
+
+        split_fields
+          = do { sub_specs <- liftMaybeT $ zipWithM chooseSubColName [1 .. length subs1] (transpose (subs1 : [s | (_, s, _, _, _) <- more]))
+               ; let all_r = ((subs1 ++ rest1, rhs1), rh1) : [((s ++ r, e), rh) | (_, s, r, e, rh) <- more]
+               ; let forceable = extendNameSetList forceable_args
+                                   (clauseForceableFields (v `elemNameSet` forceable_args) dc sub_specs)
+               ; (plug_b, uses_b) <- compileDepClauseCols mg_ann clause_origin mk_join forceable linear_args source_args (sub_specs ++ vs) all_r child_fb
+               ; let cpat = L (con_pat_loc cname) (ConPat noExtField cname (PrefixCon noExtField (map (nlVarPat . fst) sub_specs)))
+               ; pure (fmap (con_alt cname cpat) . plug_b, uses_b) }
         -- Use the constructor that the user wrote in a row of this group,
         -- if there is one. The first row can be a copy of a variable row.
         cname = fromMaybe cname1
