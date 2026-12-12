@@ -136,6 +136,8 @@ GHC_STATIC_ASSERT(sizeof(OCSectionIndex) == 24 &&
                   "Rust object section index layout");
 RTS_PRIVATE int ghc_rust_find_section_idx(const OCSectionIndex *indices,
                                            int n_sections, uintptr_t addr);
+RTS_PRIVATE int ghc_rust_compact_section_indices(OCSectionIndex *indices,
+                                                  int n_sections);
 #endif
 
 // List of currently live objects. Moved to `old_objects` before unload check.
@@ -343,11 +345,21 @@ static void sortOCSectionIndices(OCSectionIndices *s_indices) {
     s_indices->sorted = true;
 }
 
+/* Note [Section index compaction]
+ * ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+ * Keep the order of live entries when removing empty slots. The table can
+ * already be sorted. Keep the unloaded flag set, as in the C loop.
+ */
 static void removeRemovedOCSections(OCSectionIndices *s_indices) {
     if (!s_indices->unloaded) {
         return;
     }
 
+#if defined(USE_RUST_RTS) && !defined(TSAN_ENABLED) && \
+    defined(linux_HOST_OS) && defined(x86_64_HOST_ARCH)
+    s_indices->n_sections = ghc_rust_compact_section_indices(
+        s_indices->indices, s_indices->n_sections);
+#else
     int next_free_idx = 0;
     for (int i = 0; i < s_indices->n_sections; ++i) {
         if (s_indices->indices[i].oc == NULL) {
@@ -361,6 +373,7 @@ static void removeRemovedOCSections(OCSectionIndices *s_indices) {
     }
 
     s_indices->n_sections = next_free_idx;
+#endif
     s_indices->unloaded = true;
 }
 

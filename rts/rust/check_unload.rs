@@ -16,7 +16,10 @@ const _: () = {
     assert!(offset_of!(SectionIndex, object) == 16);
 };
 
-core::arch::global_asm!(".hidden ghc_rust_find_section_idx");
+core::arch::global_asm!(
+    ".hidden ghc_rust_find_section_idx",
+    ".hidden ghc_rust_compact_section_indices",
+);
 
 /// Return the last section that starts before `addr` if it contains `addr`.
 ///
@@ -39,4 +42,31 @@ unsafe extern "C" fn ghc_rust_find_section_idx(
     } else {
         (upper - 1) as c_int
     }
+}
+
+/// Remove empty object-section entries without changing survivor order.
+///
+/// # Safety
+///
+/// `indices` must point to `n_sections` writable entries when the count is
+/// positive. The caller has exclusive access to the table.
+/// See Note [Section index compaction] in CheckUnload.c.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn ghc_rust_compact_section_indices(
+    indices: *mut SectionIndex,
+    n_sections: c_int,
+) -> c_int {
+    let mut next = 0usize;
+    unsafe {
+        for index in 0..n_sections.max(0) as usize {
+            let entry = indices.add(index);
+            if !(*entry).object.is_null() {
+                if index != next {
+                    indices.add(next).write(entry.read());
+                }
+                next += 1;
+            }
+        }
+    }
+    next as c_int
 }
