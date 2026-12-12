@@ -136,6 +136,9 @@ GHC_STATIC_ASSERT(offsetof(EventsBuf, begin) == 0 &&
                   sizeof(EventPayloadSize) == 2 &&
                   sizeof(EventThreadID) == 4 &&
                   sizeof(EventCapsetID) == 4 &&
+                  sizeof(EventCapNo) == 2 &&
+                  sizeof(EventTaskId) == 8 &&
+                  sizeof(EventKernelThreadId) == 8 &&
                   sizeof(W_) == 8 &&
                   TIME_RESOLUTION == 1000000000,
                   "Rust user event buffer layout");
@@ -162,6 +165,18 @@ RTS_PRIVATE void ghc_rust_post_gc_stats(
 RTS_PRIVATE void ghc_rust_post_mem_return(
     EventsBuf *eb, EventTypeNum type, EventCapsetID capset,
     uint32_t current, uint32_t needed, uint32_t returned);
+RTS_PRIVATE void ghc_rust_post_task_create(
+    EventsBuf *eb, EventTypeNum type, EventTaskId task_id,
+    EventCapNo capno, EventKernelThreadId tid);
+RTS_PRIVATE void ghc_rust_post_task_migrate(
+    EventsBuf *eb, EventTypeNum type, EventTaskId task_id,
+    EventCapNo capno, EventCapNo new_capno);
+RTS_PRIVATE void ghc_rust_post_task_delete(
+    EventsBuf *eb, EventTypeNum type, EventTaskId task_id);
+RTS_PRIVATE void ghc_rust_post_conc_flush(
+    EventsBuf *eb, EventTypeNum type, EventCapNo capno);
+RTS_PRIVATE void ghc_rust_post_conc_mark_end(
+    EventsBuf *eb, EventTypeNum type, StgWord32 count);
 #endif
 
 static EventsBuf *capEventBuf; // one EventsBuf for each Capability
@@ -1029,11 +1044,15 @@ void postTaskCreateEvent (EventTaskId taskId,
     ACQUIRE_LOCK_ALWAYS(&eventBufMutex);
     ensureRoomForEvent(&eventBuf, EVENT_TASK_CREATE);
 
+#if defined(USE_RUST_USER_EVENT)
+    ghc_rust_post_task_create(&eventBuf, EVENT_TASK_CREATE, taskId, capno, tid);
+#else
     postEventHeader(&eventBuf, EVENT_TASK_CREATE);
     /* EVENT_TASK_CREATE (taskID, cap, tid) */
     postTaskId(&eventBuf, taskId);
     postCapNo(&eventBuf, capno);
     postKernelThreadId(&eventBuf, tid);
+#endif
 
     RELEASE_LOCK_ALWAYS(&eventBufMutex);
 }
@@ -1045,11 +1064,16 @@ void postTaskMigrateEvent (EventTaskId taskId,
     ACQUIRE_LOCK_ALWAYS(&eventBufMutex);
     ensureRoomForEvent(&eventBuf, EVENT_TASK_MIGRATE);
 
+#if defined(USE_RUST_USER_EVENT)
+    ghc_rust_post_task_migrate(&eventBuf, EVENT_TASK_MIGRATE,
+                               taskId, capno, new_capno);
+#else
     postEventHeader(&eventBuf, EVENT_TASK_MIGRATE);
     /* EVENT_TASK_MIGRATE (taskID, cap, new_cap) */
     postTaskId(&eventBuf, taskId);
     postCapNo(&eventBuf, capno);
     postCapNo(&eventBuf, new_capno);
+#endif
 
     RELEASE_LOCK_ALWAYS(&eventBufMutex);
 }
@@ -1059,9 +1083,13 @@ void postTaskDeleteEvent (EventTaskId taskId)
     ACQUIRE_LOCK_ALWAYS(&eventBufMutex);
     ensureRoomForEvent(&eventBuf, EVENT_TASK_DELETE);
 
+#if defined(USE_RUST_USER_EVENT)
+    ghc_rust_post_task_delete(&eventBuf, EVENT_TASK_DELETE, taskId);
+#else
     postEventHeader(&eventBuf, EVENT_TASK_DELETE);
     /* EVENT_TASK_DELETE (taskID) */
     postTaskId(&eventBuf, taskId);
+#endif
 
     RELEASE_LOCK_ALWAYS(&eventBufMutex);
 }
@@ -1221,16 +1249,25 @@ void postConcUpdRemSetFlush(Capability *cap)
 {
     EventsBuf *eb = &capEventBuf[cap->no];
     ensureRoomForEvent(eb, EVENT_CONC_UPD_REM_SET_FLUSH);
+#if defined(USE_RUST_USER_EVENT)
+    ghc_rust_post_conc_flush(eb, EVENT_CONC_UPD_REM_SET_FLUSH, cap->no);
+#else
     postEventHeader(eb, EVENT_CONC_UPD_REM_SET_FLUSH);
     postCapNo(eb, cap->no);
+#endif
 }
 
 void postConcMarkEnd(StgWord32 marked_obj_count)
 {
     ACQUIRE_LOCK_ALWAYS(&eventBufMutex);
     ensureRoomForEvent(&eventBuf, EVENT_CONC_MARK_END);
+#if defined(USE_RUST_USER_EVENT)
+    ghc_rust_post_conc_mark_end(&eventBuf, EVENT_CONC_MARK_END,
+                                marked_obj_count);
+#else
     postEventHeader(&eventBuf, EVENT_CONC_MARK_END);
     postWord32(&eventBuf, marked_obj_count);
+#endif
     RELEASE_LOCK_ALWAYS(&eventBufMutex);
 }
 

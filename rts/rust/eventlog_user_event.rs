@@ -25,6 +25,11 @@ core::arch::global_asm!(
     ".hidden ghc_rust_post_heap_info",
     ".hidden ghc_rust_post_gc_stats",
     ".hidden ghc_rust_post_mem_return",
+    ".hidden ghc_rust_post_task_create",
+    ".hidden ghc_rust_post_task_migrate",
+    ".hidden ghc_rust_post_task_delete",
+    ".hidden ghc_rust_post_conc_flush",
+    ".hidden ghc_rust_post_conc_mark_end",
 );
 
 fn has_room(buffer: *mut EventsBuf, bytes: usize) -> bool {
@@ -241,6 +246,100 @@ unsafe extern "C" fn ghc_rust_post_mem_return(
         write_bytes(&mut pos, current.to_be_bytes());
         write_bytes(&mut pos, needed.to_be_bytes());
         write_bytes(&mut pos, returned.to_be_bytes());
+        (*buffer).pos = pos;
+    }
+}
+
+/// Write a task creation record after C reserves the fixed event size.
+///
+/// # Safety
+///
+/// C owns `buffer` and holds its event buffer lock.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn ghc_rust_post_task_create(
+    buffer: *mut EventsBuf,
+    event_type: u16,
+    task_id: u64,
+    capno: u16,
+    tid: u64,
+) {
+    let mut pos = unsafe { fixed_header(buffer, event_type) };
+    unsafe {
+        write_bytes(&mut pos, task_id.to_be_bytes());
+        write_bytes(&mut pos, capno.to_be_bytes());
+        write_bytes(&mut pos, tid.to_be_bytes());
+        (*buffer).pos = pos;
+    }
+}
+
+/// Write a task migration record after C reserves the fixed event size.
+///
+/// # Safety
+///
+/// C owns `buffer` and holds its event buffer lock.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn ghc_rust_post_task_migrate(
+    buffer: *mut EventsBuf,
+    event_type: u16,
+    task_id: u64,
+    capno: u16,
+    new_capno: u16,
+) {
+    let mut pos = unsafe { fixed_header(buffer, event_type) };
+    unsafe {
+        write_bytes(&mut pos, task_id.to_be_bytes());
+        write_bytes(&mut pos, capno.to_be_bytes());
+        write_bytes(&mut pos, new_capno.to_be_bytes());
+        (*buffer).pos = pos;
+    }
+}
+
+/// Write a task deletion record after C reserves the fixed event size.
+///
+/// # Safety
+///
+/// C owns `buffer` and holds its event buffer lock.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn ghc_rust_post_task_delete(
+    buffer: *mut EventsBuf,
+    event_type: u16,
+    task_id: u64,
+) {
+    let mut pos = unsafe { fixed_header(buffer, event_type) };
+    unsafe {
+        write_bytes(&mut pos, task_id.to_be_bytes());
+        (*buffer).pos = pos;
+    }
+}
+
+/// Write a concurrent remembered-set flush record.
+///
+/// # Safety
+///
+/// C owns the capability's event buffer and reserves the fixed event size.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn ghc_rust_post_conc_flush(buffer: *mut EventsBuf, event_type: u16, capno: u16) {
+    let mut pos = unsafe { fixed_header(buffer, event_type) };
+    unsafe {
+        write_bytes(&mut pos, capno.to_be_bytes());
+        (*buffer).pos = pos;
+    }
+}
+
+/// Write a concurrent mark end record after C reserves the fixed event size.
+///
+/// # Safety
+///
+/// C owns `buffer` and holds its event buffer lock.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn ghc_rust_post_conc_mark_end(
+    buffer: *mut EventsBuf,
+    event_type: u16,
+    count: u32,
+) {
+    let mut pos = unsafe { fixed_header(buffer, event_type) };
+    unsafe {
+        write_bytes(&mut pos, count.to_be_bytes());
         (*buffer).pos = pos;
     }
 }
