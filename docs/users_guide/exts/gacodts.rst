@@ -50,7 +50,6 @@ With :extension:`LogicalData`, mark the codata type with
 module, the receiver arrow defaults to ``%L``. A coinductive value cannot
 supply that premise. Declare the codata type in a separate module in this
 case. The observation syntax currently requires a plain receiver arrow.
-An observation can return a function whose own result is unlifted.
 
 Write copattern equations at the top level. For local codata, put the type
 declaration and its producers in the same declaration group. Keep the
