@@ -20,7 +20,7 @@ const _: () = {
 };
 
 // Note [Concurrent deque storage]
-// -------------------------------
+// ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 // Layout checks cover the x86-64 C layout and the atomic alignment. The
 // deque and its separate slot buffer use the RTS allocator. Concurrent
 // operations access indices and slots atomically at their original widths.
@@ -102,8 +102,8 @@ unsafe fn slot(q: *mut WSDeque, index: usize) -> *mut *mut c_void {
 }
 
 /// # Safety
-/// The deque must be live and initialized as described in Note [Concurrent
-/// deque storage]. Only the owner may call this function.
+/// The deque must be live and initialized. See Note [Concurrent deque storage].
+/// Only the owner may call this function.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn ghc_rust_push_wsdeque(q: *mut WSDeque, elem: *mut c_void) -> bool {
     unsafe {
@@ -122,8 +122,8 @@ pub unsafe extern "C" fn ghc_rust_push_wsdeque(q: *mut WSDeque, elem: *mut c_voi
 }
 
 /// # Safety
-/// The deque must be live and initialized as described in Note [Concurrent
-/// deque storage]. Only the owner may call this function.
+/// The deque must be live and initialized. See Note [Concurrent deque storage].
+/// Only the owner may call this function.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn ghc_rust_pop_wsdeque(q: *mut WSDeque) -> *mut c_void {
     unsafe {
@@ -176,16 +176,16 @@ unsafe fn steal_once(q: *mut WSDeque) -> *mut c_void {
 }
 
 /// # Safety
-/// The deque must be live and initialized as described in Note [Concurrent
-/// deque storage]. Thieves may call this function concurrently.
+/// The deque must be live and initialized. See Note [Concurrent deque storage].
+/// Thieves may call this function concurrently.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn ghc_rust_steal_wsdeque_once(q: *mut WSDeque) -> *mut c_void {
     unsafe { steal_once(q) }
 }
 
 /// # Safety
-/// The deque must be live and initialized as described in Note [Concurrent
-/// deque storage]. Thieves may call this function concurrently.
+/// The deque must be live and initialized. See Note [Concurrent deque storage].
+/// Thieves may call this function concurrently.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn ghc_rust_steal_wsdeque(q: *mut WSDeque) -> *mut c_void {
     unsafe {

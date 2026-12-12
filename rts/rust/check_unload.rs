@@ -139,8 +139,8 @@ unsafe extern "C" fn ghc_rust_grow_section_indices(table: *mut SectionIndices, c
 ///
 /// `table` must be a writable sorted table. `sections` must name
 /// `n_sections` readable entries for a static object. The caller must
-/// exclude table and section changes. See Note [Native object section index
-/// removal] in CheckUnload.c.
+/// exclude table and section changes.
+/// See Note [Native object section index removal] in rts/CheckUnload.c.
 #[unsafe(no_mangle)]
 unsafe extern "C" fn ghc_rust_remove_section_indices(
     table: *mut SectionIndices,
