@@ -20,6 +20,19 @@
 
 #if defined(THREADED_RTS)
 
+#if defined(USE_RUST_RTS) && !defined(TSAN_ENABLED) && \
+    defined(linux_HOST_OS) && defined(x86_64_HOST_ARCH)
+#define GHC_RUST_NEW_SPARK 1
+RTS_PRIVATE uint32_t ghc_rust_new_spark(
+    SparkPool *pool, StgClosure *spark,
+    bool (*fizzled)(StgClosure *), bool (*push)(SparkPool *, void *));
+
+static bool sparkFizzled(StgClosure *spark)
+{
+    return fizzledSpark(spark);
+}
+#endif
+
 SparkPool *
 allocSparkPool( void )
 {
@@ -62,6 +75,22 @@ newSpark (StgRegTable *reg, StgClosure *p)
     Capability *cap = regTableToCapability(reg);
     SparkPool *pool = cap->sparks;
 
+#if defined(GHC_RUST_NEW_SPARK)
+    switch (ghc_rust_new_spark(pool, p, sparkFizzled, pushWSDeque)) {
+    case 0:
+        cap->spark_stats.created++;
+        traceEventSparkCreate(cap);
+        break;
+    case 1:
+        cap->spark_stats.overflowed++;
+        traceEventSparkOverflow(cap);
+        break;
+    default:
+        cap->spark_stats.dud++;
+        traceEventSparkDud(cap);
+        break;
+    }
+#else
     if (!fizzledSpark(p)) {
         if (pushWSDeque(pool,p)) {
             cap->spark_stats.created++;
@@ -75,6 +104,7 @@ newSpark (StgRegTable *reg, StgClosure *p)
         cap->spark_stats.dud++;
         traceEventSparkDud(cap);
     }
+#endif
 
     return 1;
 }

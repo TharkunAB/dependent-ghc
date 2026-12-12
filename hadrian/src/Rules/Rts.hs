@@ -152,6 +152,7 @@ rtsRules = priority 3 $ do
                 , "rts/rust/rts_main.rs"
                 , "rts/rust/rts_utils.rs"
                 , "rts/rust/sanity.rs"
+                , "rts/rust/sparks.rs"
                 , "rts/rust/select_delay.rs"
                 , "rts/rust/symbol_extras.rs"
                 ] rustCfg output
