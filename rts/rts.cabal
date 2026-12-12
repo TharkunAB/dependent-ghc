@@ -38,6 +38,7 @@ extra-source-files:
     rust/continuation.rs
     rust/disassembler.rs
     rust/elf_sections.rs
+    rust/elf_section_kind.rs
     rust/dirty_tso_stack.rs
     rust/arena.rs
     rust/check_vector_support.rs

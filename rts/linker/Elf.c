@@ -638,11 +638,38 @@ ocVerifyImage_ELF ( ObjectCode* oc )
    return 1;
 }
 
+/* Note [ELF section classification]
+ * ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+ * The code check precedes the writable-data check. A section with both
+ * SHF_EXECINSTR and SHF_WRITE remains code. C checks the ELF and
+ * SectionKind constants before Rust uses their numeric values.
+ */
+#if defined(USE_RUST_RTS) && defined(linux_HOST_OS) && \
+    defined(x86_64_HOST_ARCH) && !defined(PROFILING) && !defined(TSAN_ENABLED)
+#define GHC_RUST_ELF_SECTION_KIND 1
+GHC_STATIC_ASSERT(sizeof(SectionKind) == sizeof(int) &&
+                  sizeof(((Elf_Shdr *)0)->sh_type) == sizeof(uint32_t) &&
+                  sizeof(((Elf_Shdr *)0)->sh_flags) == sizeof(uint64_t),
+                  "Rust ELF section kind ABI");
+GHC_STATIC_ASSERT(SHT_PROGBITS == 1 && SHT_NOBITS == 8 &&
+                  SHT_INIT_ARRAY == 14 && SHT_FINI_ARRAY == 15 &&
+                  SHF_WRITE == 1 && SHF_ALLOC == 2 && SHF_EXECINSTR == 4 &&
+                  SECTIONKIND_CODE_OR_RODATA == 0 &&
+                  SECTIONKIND_RWDATA == 1 && SECTIONKIND_INIT_ARRAY == 2 &&
+                  SECTIONKIND_FINI_ARRAY == 3 && SECTIONKIND_OTHER == 4,
+                  "Rust ELF section kind constants");
+RTS_PRIVATE SectionKind ghc_rust_elf_section_kind(uint32_t section_type,
+                                                   uint64_t flags, int *is_bss);
+#endif
+
 /* Figure out what kind of section it is.  Logic derived from
    Figure 1.14 ("Special Sections") of the ELF document
    ("Portable Formats Specification, Version 1.1"). */
 static SectionKind getSectionKind_ELF( Elf_Shdr *hdr, int *is_bss )
 {
+#if defined(GHC_RUST_ELF_SECTION_KIND)
+    return ghc_rust_elf_section_kind(hdr->sh_type, hdr->sh_flags, is_bss);
+#else
     *is_bss = false;
 
     if (hdr->sh_type == SHT_PROGBITS
@@ -684,6 +711,7 @@ static SectionKind getSectionKind_ELF( Elf_Shdr *hdr, int *is_bss )
     }
 
     return SECTIONKIND_OTHER;
+#endif
 }
 
 #if !defined(NEED_PLT)
