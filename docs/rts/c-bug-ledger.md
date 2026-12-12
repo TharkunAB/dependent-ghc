@@ -32,7 +32,7 @@ An extended interior-root case still aborted in five of five threaded-debug nonm
 
 ## Proddable interval coalescing loses a tail
 
-[`addProddableBlock`](../../rts/linker/ProddableBlocks.c) replaced a new interval end with the end of an overlapping right interval. Adding an interval from 110 to 140 when the right interval ends at 130 lost the tail from 130 to 140. The old range checks also wrapped at `UINTPTR_MAX`. Build that interval set and query its tail, then test a range at the top address and a wrapping range. The C fix `18a69516ce` preserves the larger end and checks arithmetic bounds; a 256-point model passed one million deterministic queries. Rust owns the corrected set at `f16e508626`.
+[`addProddableBlock`](../../rts/linker/ProddableBlocks.c) replaced a new interval end with the end of an overlapping right interval. Adding an interval from 110 to 140 when the right interval ends at 130 lost the tail from 130 to 140. The old range checks also wrapped at `UINTPTR_MAX`. Build that interval set and query its tail, then test a range at the top address and a wrapping range. The C fix `18a69516ce` preserves the larger end and checks arithmetic bounds; a 256-point model passed one million deterministic queries. Rust owns the corrected set at `f16e508626`. The original [`TestProddableBlockSet`](../../testsuite/tests/rts/TestProddableBlockSet.c) expected a reversed span to be contained. Commit `c2ca53abb4` corrects that assertion to match both implementations.
 
 ## Timeout heap leaves children out of order
 
