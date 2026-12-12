@@ -1,4 +1,5 @@
 use core::ffi::{c_char, c_int, c_void};
+use core::sync::atomic::{AtomicPtr, Ordering};
 
 unsafe extern "C" {
     fn freeMyTask();
@@ -11,6 +12,19 @@ unsafe extern "C" {
     ) -> *mut c_void;
     fn scheduleWaitThread(tso: *mut c_void, result: *mut *mut c_void, cap: *mut *mut c_void);
     fn rts_apply(cap: *mut c_void, function: *mut c_void, argument: *mut c_void) -> *mut c_void;
+    fn waitForCapability(cap: *mut *mut c_void, task: *mut c_void);
+    fn newBoundTask() -> *mut c_void;
+    fn exitMyTask();
+    fn stgMallocBytes(size: usize, description: *const c_char) -> *mut c_void;
+    fn stgFree(pointer: *mut c_void);
+    fn threadStableNameTable(
+        callback: unsafe extern "C" fn(*mut c_void, *mut *mut c_void),
+        user: *mut c_void,
+    );
+    fn threadStablePtrTable(
+        callback: unsafe extern "C" fn(*mut c_void, *mut *mut c_void),
+        user: *mut c_void,
+    );
     fn errorBelch(format: *const c_char, ...);
     fn stg_exit(code: c_int) -> !;
     fn rts_unlock(cap: *mut c_void);
@@ -42,6 +56,13 @@ core::arch::global_asm!(
     ".hidden ghc_rust_rts_eval_stable_io",
     ".hidden ghc_rust_rts_list_threads",
     ".hidden ghc_rust_rts_queue_putmvar",
+    ".hidden ghc_rust_rts_lock",
+    ".hidden ghc_rust_rts_unlock",
+    ".hidden ghc_rust_rts_pause_token_capability",
+    ".hidden ghc_rust_rts_pause",
+    ".hidden ghc_rust_rts_resume",
+    ".hidden ghc_rust_rts_is_paused",
+    ".hidden ghc_rust_rts_list_misc_roots",
     ".hidden ghc_rust_rts_push_gen",
     ".hidden ghc_rust_rts_push_io",
     ".hidden ghc_rust_rts_push_strict_io",
@@ -286,6 +307,187 @@ unsafe extern "C" fn ghc_rust_rts_queue_putmvar(
         mvar_slot.write(mvar);
         link_slot.write(queue.read());
         queue.write(entry);
+    }
+}
+
+/// Acquire a capability for a bound task.
+///
+/// # Safety
+///
+/// `task` belongs to the calling OS thread. C has created its in-call frame.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn ghc_rust_rts_lock(
+    task: *mut c_void,
+    running_finalizers: bool,
+    already_paused: bool,
+) -> *mut c_void {
+    unsafe {
+        if running_finalizers {
+            errorBelch(
+                c"error: a C finalizer called back into Haskell.\n   This was previously allowed, but is disallowed in GHC 6.10.2 and later.\n   To create finalizers that may call back into Haskell, use\n   Foreign.Concurrent.newForeignPtr instead of Foreign.newForeignPtr."
+                    .as_ptr(),
+            );
+            stg_exit(1);
+        }
+        if already_paused {
+            errorBelch(
+                c"error: rts_lock: The RTS is already paused by this thread.\n   There is no need to call rts_lock if you have already called rts_pause."
+                    .as_ptr(),
+            );
+            stg_exit(1);
+        }
+        let mut cap = core::ptr::null_mut();
+        waitForCapability(&mut cap, task);
+        cap
+    }
+}
+
+/// Release a capability and exit the bound task while the capability lock is held.
+///
+/// # Safety
+///
+/// C checked capability ownership. Each callback uses the lock and release
+/// operation for this RTS way.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn ghc_rust_rts_unlock(
+    cap: *mut c_void,
+    acquire: unsafe extern "C" fn(*mut c_void),
+    release_cap: unsafe extern "C" fn(*mut c_void, bool),
+    release: unsafe extern "C" fn(*mut c_void),
+) {
+    unsafe {
+        acquire(cap);
+        release_cap(cap, false);
+        exitMyTask();
+        release(cap);
+    }
+}
+
+/*
+Note [RTS pause ownership]
+~~~~~~~~~~~~~~~~~~~~~~~~~~
+C checks the current task and holds the nonmoving-mark barrier before this
+call. Rust checks pause preconditions, stops all capabilities, and publishes
+the pausing task with a relaxed atomic store. C uses relaxed atomic reads in
+the mixed RTS. The atomic state supports concurrent state queries. Capability
+stop and release maintain scheduler ownership. C passes the threaded
+functions so the same Rust object can link into nonthreaded RTS libraries.
+*/
+
+/// Read the capability stored in a pause token.
+///
+/// # Safety
+///
+/// `token` points to a live pause token allocated by the RTS.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn ghc_rust_rts_pause_token_capability(token: *const *mut c_void) -> *mut c_void {
+    unsafe { token.read() }
+}
+
+/// Pause the threaded RTS after C blocks concurrent nonmoving marking.
+///
+/// # Safety
+///
+/// `task` is current. The two slots are live. `stop_all` stops every
+/// capability before this function writes `pausing_task`.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn ghc_rust_rts_pause(
+    task: *mut c_void,
+    pausing_task: *mut *mut c_void,
+    task_cap_slot: *mut *mut c_void,
+    owns_cap: bool,
+    in_haskell: bool,
+    stop_all: unsafe extern "C" fn(*mut *mut c_void, *mut c_void),
+) -> *mut c_void {
+    unsafe {
+        if AtomicPtr::from_ptr(pausing_task).load(Ordering::Relaxed) == task {
+            errorBelch(c"error: rts_pause: This thread has already paused the RTS.".as_ptr());
+            stg_exit(1);
+        }
+        if owns_cap {
+            if in_haskell {
+                errorBelch(
+                    c"error: rts_pause: attempting to pause via an unsafe FFI call.\n   Perhaps a 'foreign import unsafe' should be 'safe'?"
+                        .as_ptr(),
+                );
+            } else {
+                errorBelch(
+                    c"error: rts_pause: attempting to pause from a Task that owns a capability.\n   Have you already acquired a capability e.g. with rts_lock?"
+                        .as_ptr(),
+                );
+            }
+            stg_exit(1);
+        }
+        let bound_task = newBoundTask();
+        stop_all(core::ptr::null_mut(), bound_task);
+        AtomicPtr::from_ptr(pausing_task).store(bound_task, Ordering::Relaxed);
+        let token = stgMallocBytes(core::mem::size_of::<*mut c_void>(), c"rts_pause".as_ptr());
+        token.cast::<*mut c_void>().write(task_cap_slot.read());
+        token
+    }
+}
+
+/// Resume a threaded RTS that the current task paused.
+///
+/// # Safety
+///
+/// C has checked that `task` owns every capability. The token is live.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn ghc_rust_rts_resume(
+    task: *mut c_void,
+    pausing_task: *mut *mut c_void,
+    token: *mut c_void,
+    n_caps: u32,
+    release_all: unsafe extern "C" fn(u32, *mut c_void, *mut c_void),
+) {
+    unsafe {
+        AtomicPtr::from_ptr(pausing_task).store(core::ptr::null_mut(), Ordering::Relaxed);
+        release_all(n_caps, core::ptr::null_mut(), task);
+        exitMyTask();
+        stgFree(token);
+    }
+}
+
+/// Report whether any task paused the threaded RTS.
+///
+/// # Safety
+///
+/// `pausing_task` points to the RTS pause state.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn ghc_rust_rts_is_paused(pausing_task: *const *mut c_void) -> bool {
+    unsafe {
+        !AtomicPtr::from_ptr(pausing_task.cast_mut())
+            .load(Ordering::Relaxed)
+            .is_null()
+    }
+}
+
+struct RootVisitor {
+    callback: unsafe extern "C" fn(*mut c_void, *mut c_void),
+    user: *mut c_void,
+}
+
+unsafe extern "C" fn visit_misc_root(context: *mut c_void, slot: *mut *mut c_void) {
+    unsafe {
+        let visitor = &*context.cast::<RootVisitor>();
+        (visitor.callback)(visitor.user, slot.read());
+    }
+}
+
+/// Visit stable-name and stable-pointer roots while C holds the RTS pause.
+///
+/// # Safety
+///
+/// The callback must obey the paused RTS API rules.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn ghc_rust_rts_list_misc_roots(
+    callback: unsafe extern "C" fn(*mut c_void, *mut c_void),
+    user: *mut c_void,
+) {
+    let mut visitor = RootVisitor { callback, user };
+    unsafe {
+        threadStableNameTable(visit_misc_root, (&mut visitor as *mut RootVisitor).cast());
+        threadStablePtrTable(visit_misc_root, (&mut visitor as *mut RootVisitor).cast());
     }
 }
 

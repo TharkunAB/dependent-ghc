@@ -81,6 +81,23 @@ RTS_PRIVATE void ghc_rust_rts_queue_putmvar(PutMVar **queue,
                                              HsStablePtr *mvar_slot,
                                              PutMVar **link_slot,
                                              HsStablePtr mvar);
+RTS_PRIVATE Capability *ghc_rust_rts_lock(Task *task, bool running_finalizers,
+                                           bool already_paused);
+RTS_PRIVATE void ghc_rust_rts_unlock(Capability *cap,
+                                      void (*acquire)(Capability *),
+                                      void (*release_cap)(Capability *, bool),
+                                      void (*release)(Capability *));
+RTS_PRIVATE Capability *ghc_rust_rts_pause_token_capability(PauseToken *token);
+RTS_PRIVATE PauseToken *ghc_rust_rts_pause(Task *task, Task **pausing_task,
+                                           Capability **task_cap_slot,
+                                           bool owns_cap, bool in_haskell,
+                                           void (*stop_all)(Capability **, Task *));
+RTS_PRIVATE void ghc_rust_rts_resume(Task *task, Task **pausing_task,
+                                      PauseToken *token, uint32_t n_caps,
+                                      void (*release_all)(uint32_t,
+                                                          Capability *, Task *));
+RTS_PRIVATE bool ghc_rust_rts_is_paused(Task **pausing_task);
+RTS_PRIVATE void ghc_rust_rts_list_misc_roots(ListRootsCb cb, void *user);
 RTS_PRIVATE void ghc_rust_rts_push_gen(StgPtr *sp, StgClosure *closure,
                                        const StgInfoTable *enter);
 RTS_PRIVATE void ghc_rust_rts_push_io(StgPtr *sp, StgClosure *closure,
@@ -919,6 +936,11 @@ rts_getSchedStatus (Capability *cap)
 // task owns all capabilities, but using `rts_pausing_task` leads to marginally
 // cleaner code/API and better error messages.
 Task * rts_pausing_task = NULL;
+#if defined(GHC_RUST_RTS_API_NATIVE)
+#define RTS_PAUSING_TASK_READ() RELAXED_LOAD(&rts_pausing_task)
+#else
+#define RTS_PAUSING_TASK_READ() rts_pausing_task
+#endif
 #endif
 
 Capability *
@@ -929,6 +951,14 @@ rts_lock (void)
 
     // Bound the current task. This is necessary to support rts_eval* functions.
     task = newBoundTask();
+
+#if defined(GHC_RUST_RTS_API_NATIVE)
+    bool already_paused = false;
+#if defined(THREADED_RTS)
+    already_paused = RTS_PAUSING_TASK_READ() == task;
+#endif
+    cap = ghc_rust_rts_lock(task, task->running_finalizers, already_paused);
+#else
 
     if (task->running_finalizers) {
         errorBelch("error: a C finalizer called back into Haskell.\n"
@@ -948,6 +978,7 @@ rts_lock (void)
 
     cap = NULL;
     waitForCapability(&cap, task);
+#endif
 
     if (task->incall->prev_stack == NULL) {
       // This is a new outermost call from C into Haskell land.
@@ -964,6 +995,18 @@ rts_lock (void)
 // rts_evalIO() etc. may return a new one.  Now that we have
 // investigated the return value, we can release the Capability,
 // and free the Task (in that order).
+
+#if defined(GHC_RUST_RTS_API_NATIVE)
+static void acquireRtsUnlockLock(Capability *cap)
+{
+    ACQUIRE_LOCK(&cap->lock);
+}
+
+static void releaseRtsUnlockLock(Capability *cap)
+{
+    RELEASE_LOCK(&cap->lock);
+}
+#endif
 
 void
 rts_unlock (Capability *cap)
@@ -983,12 +1026,17 @@ rts_unlock (Capability *cap)
     // could have exitMyTask()/workerTaskStop() running at some
     // random point in the future, which causes problems for
     // freeTaskManager().
+#if defined(GHC_RUST_RTS_API_NATIVE)
+    ghc_rust_rts_unlock(cap, acquireRtsUnlockLock, releaseCapability_,
+                        releaseRtsUnlockLock);
+#else
     ACQUIRE_LOCK(&cap->lock);
     releaseCapability_(cap,false);
 
     // Finally, we can release the Task to the free list.
     exitMyTask();
     RELEASE_LOCK(&cap->lock);
+#endif
 
     if (task->incall == NULL) {
       // This is the end of an outermost call from C into Haskell land.
@@ -1002,8 +1050,16 @@ struct PauseToken_ {
     Capability *capability;
 };
 
+#if defined(GHC_RUST_RTS_API_NATIVE)
+GHC_STATIC_ASSERT(sizeof(PauseToken) == sizeof(void *), "Rust pause token size");
+#endif
+
 Capability *pauseTokenCapability(PauseToken *pauseToken) {
+#if defined(GHC_RUST_RTS_API_NATIVE)
+    return ghc_rust_rts_pause_token_capability(pauseToken);
+#else
     return pauseToken->capability;
+#endif
 }
 
 #if defined(THREADED_RTS)
@@ -1026,6 +1082,12 @@ PauseToken *rts_pause (void)
     // called (and compete with other threads calling rts_pause). The blocking
     // behavior is implied by the use of `stopAllCapabilities`.
     Task * task = getMyTask();
+#if defined(GHC_RUST_RTS_API_NATIVE)
+    bool owns_cap = task->cap && RELAXED_LOAD(&task->cap->running_task) == task;
+    return ghc_rust_rts_pause(task, &rts_pausing_task, &task->cap,
+                              owns_cap, owns_cap && task->cap->in_haskell,
+                              stopAllCapabilities);
+#else
     if (rts_pausing_task == task)
     {
         // This task already passed the RTS.
@@ -1063,6 +1125,7 @@ PauseToken *rts_pause (void)
     PauseToken *token = stgMallocBytes(sizeof(PauseToken), "rts_pause");
     token->capability = task->cap;
     return token;
+#endif
 }
 
 static void assert_isPausedOnMyTask(const char *functionName);
@@ -1074,6 +1137,10 @@ void rts_resume (PauseToken *pauseToken)
     assert_isPausedOnMyTask("rts_resume");
     Task * task = getMyTask();
 
+#if defined(GHC_RUST_RTS_API_NATIVE)
+    ghc_rust_rts_resume(task, &rts_pausing_task, pauseToken,
+                        getNumCapabilities(), releaseAllCapabilities);
+#else
     // Now we own all capabilities so we own rts_pausing_task and may write to
     // it.
     rts_pausing_task = NULL;
@@ -1083,6 +1150,7 @@ void rts_resume (PauseToken *pauseToken)
     releaseAllCapabilities(getNumCapabilities(), NULL, task);
     exitMyTask();
     stgFree(pauseToken);
+#endif
 
     if (RtsFlags.GcFlags.useNonmoving) {
         nonmovingUnblockConcurrentMark();
@@ -1092,7 +1160,11 @@ void rts_resume (PauseToken *pauseToken)
 // See RtsAPI.h
 bool rts_isPaused(void)
 {
+#if defined(GHC_RUST_RTS_API_NATIVE)
+    return ghc_rust_rts_is_paused(&rts_pausing_task);
+#else
     return rts_pausing_task != NULL;
+#endif
 }
 
 // Check that the rts_pause was called on this thread/task and this thread owns
@@ -1100,7 +1172,7 @@ bool rts_isPaused(void)
 static void assert_isPausedOnMyTask(const char *functionName)
 {
     Task * task = getMyTask();
-    if (rts_pausing_task == NULL)
+    if (RTS_PAUSING_TASK_READ() == NULL)
     {
         errorBelch (
             "error: %s: the rts is not paused. Did you forget to call rts_pause?",
@@ -1108,7 +1180,7 @@ static void assert_isPausedOnMyTask(const char *functionName)
         stg_exit(EXIT_FAILURE);
     }
 
-    if (task != rts_pausing_task)
+    if (task != RTS_PAUSING_TASK_READ())
     {
         // We don't have ownership of rts_pausing_task, so it may have changed
         // just after the above read. Still, we are guaranteed that
@@ -1158,6 +1230,7 @@ void rts_listThreads(ListThreadsCb cb, void *user)
     }
 }
 
+#if !defined(GHC_RUST_RTS_API_NATIVE)
 struct list_roots_ctx {
     ListRootsCb cb;
     void *user;
@@ -1168,18 +1241,23 @@ static void list_roots_helper(void *user, StgClosure **p) {
     struct list_roots_ctx *ctx = (struct list_roots_ctx *) user;
     ctx->cb(ctx->user, *p);
 }
+#endif
 
 // See RtsAPI.h
 void rts_listMiscRoots (ListRootsCb cb, void *user)
 {
     assert_isPausedOnMyTask("rts_listMiscRoots");
 
+#if defined(GHC_RUST_RTS_API_NATIVE)
+    ghc_rust_rts_list_misc_roots(cb, user);
+#else
     struct list_roots_ctx ctx;
     ctx.cb = cb;
     ctx.user = user;
 
     threadStableNameTable(&list_roots_helper, (void *)&ctx);
     threadStablePtrTable(&list_roots_helper, (void *)&ctx);
+#endif
 }
 
 #else
