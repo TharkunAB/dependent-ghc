@@ -9,47 +9,75 @@
   -- beneficial SpecConstr to fire in the rest of the module.
 
 module GHC.Tc.Solver.Rewrite(
-   rewrite, rewriteForErrors, rewriteArgsNom,
-   rewriteType
+   rewrite, rewriteForErrors, rewriteArgsNom, rewriteWithSourceProofs,
+   rewriteType, rewriteFamilyAxioms, rewriteFamilyAxiomsWithSourceProofs,
+   rewriteTyConAppArgsNom, expandedProofSynonyms, isReducedProofSynonym
  ) where
 
 import GHC.Prelude
 
 import GHC.Core.TyCo.Ppr ( pprTyVar )
+import GHC.Builtin.CoercionRules ( proveClassAppMethod, proveClassAppSuper )
+import qualified GHC.Core as Core
 import GHC.Tc.Types
 import GHC.Tc.Types.Constraint
-import GHC.Tc.Types.CtLoc( CtLoc, resetCtLocDepth )
+import GHC.Tc.Types.CtLoc( CtLoc, ctLocDepth, resetCtLocDepth, subGoalDepthRemaining )
+import GHC.Tc.Types.Origin ( CtOrigin(GivenOrigin) )
 import GHC.Core.Predicate
 import GHC.Tc.Utils.TcType
 import GHC.Core.Type
+import GHC.Core.DataCon (promoteDataCon)
 import GHC.Tc.Types.Evidence
+import GHC.Tc.Errors.Types
 import GHC.Core.TyCon
 import GHC.Core.TyCo.Rep   -- performs delicate algorithm on types
-import GHC.Core.TyCo.FVs( univCoDepsDeepCoVars, univCoDepsHasHoles
+import GHC.Core.TyCo.Subst ( mkIdSubst )
+import GHC.Core.TyCo.FVs( univCoDepsDeepCoVars, univCoDepsDeepHoles, univCoDepsHasHoles
+                        , coHolesOfCo, coHolesOfTypes
                         , emptyUnivCoDeps, isEmptyUnivCoDeps
                         , addUnivCoDep, addUnivCoDepCoVar, addUnivCoDepHole
-                        , unionUnivCoDeps
+                        , unionUnivCoDeps, noFreeVarsOfTypes
                         )
 import GHC.Core.Coercion
+import GHC.Core.Coercion.Axiom ( CoAxiomRule(BranchedAxiom), coAxiomName, coAxiomTyCon
+                               , co_ax_source_proof_rules, sourceProofAxiomRules )
+import GHC.Core.FamInstEnv ( reduceTyFamApp_maybe )
 import GHC.Core.Lint( lintTcCoercion )
 import GHC.Core.Reduction
+import qualified GHC.LanguageExtensions as LangExt
+import GHC.Settings.Constants (mAX_REDUCTION_DEPTH)
+import GHC.Types.Basic (infinity, intGtLimit, mkIntWithInf)
+import GHC.Types.Name ( Name, SourceProofRule, nameOccName, sourceTableTermOcc )
+import GHC.Types.Id ( idName, idType )
 import GHC.Types.Unique.FM
+import GHC.Types.Unique.Set ( nonDetEltsUniqSet )
 import GHC.Types.Var
 import GHC.Types.Var.Set
 import GHC.Types.Var.Env
 import GHC.Driver.Config.Core.Lint( initLintConfig )
 import GHC.Driver.DynFlags
 import GHC.Tc.Utils.Monad (rewriterTcMPlugins)
+import qualified GHC.Tc.Utils.Monad as TcM
+import GHC.Tc.Zonk.TcType (zonkId)
+import GHC.Tc.Gen.OpenTypeEval (tryTypeEvalPlugin)
+import GHC.Tc.Gen.SourceTable
+  ( SourceMethodPlan(..), isSourceFilterGuard, lookupSourceSubDFunTreeForSuper
+  , recordSourceDFunUses, recordSourceMethodUse, sourceTableFamilyAppUse )
 import GHC.Utils.Outputable
 import GHC.Utils.Panic
 import GHC.Tc.Solver.Monad as TcS
+import GHC.Tc.Solver.InertSet (inert_irreds, findIndexGiven)
 
 import GHC.Utils.Misc
 import GHC.Data.Maybe
 import GHC.Exts (oneShot)
 import Control.Monad
 import Control.Applicative (liftA3)
-import GHC.Builtin.WiredIn.Types (tYPETyCon)
+import GHC.Builtin.WiredIn.Types
+  ( tYPETyCon, falseDataCon, trueDataCon
+  , unmatchableDataConTyCon, matchableDataConTyCon, matchableDataConTy
+  , manyDataConTyCon, oneDataConTyCon
+  , boxedRepDataConTyCon, liftedDataConTyCon, unliftedDataConTyCon )
 import Data.List ( find )
 import GHC.Data.List.Infinite (Infinite)
 import GHC.Data.Bag( listToBag, bagToList, isEmptyBag )
@@ -65,7 +93,11 @@ import qualified GHC.Data.List.Infinite as Inf
 ************************************************************************
 -}
 
--- | The 'RewriteM' monad is a wrapper around 'TcS' with a 'RewriteEnv'
+-- | The family evidence on the current path.
+-- See Note [Mixed-flavour family rewrite cycles].
+type FamilyEvidencePath = [(EqRel, TcType)]
+
+-- | The 'RewriteM' monad is a wrapper around 'TcS' with a 'RewriteEnv'.
 newtype RewriteM a
   = RewriteM { runRewriteM :: RewriteEnv -> TcS a }
 
@@ -98,23 +130,47 @@ liftTcS thing_inside
 -- the rewriting operation
 runRewriteCtEv :: CtEvidence -> RewriteM a -> TcS (a, CoHoleSet)
 runRewriteCtEv ev
-  = runRewrite (ctEvLoc ev) (ctEvFlavour ev) (ctEvRewriteEqRel ev)
+  = runRewrite (isWanted ev && eq_rel == NomEq) (ctEvLoc ev) (ctEvFlavour ev) eq_rel
+  where eq_rel = ctEvRewriteEqRel ev
 
 -- Run thing_inside (which does the rewriting)
 -- Also returns the set of Wanteds which rewrote a Wanted;
 -- See Note [Wanteds rewrite Wanteds: rewriter-sets] in GHC.Tc.Types.Constraint
-runRewrite :: CtLoc -> CtFlavour -> EqRel -> RewriteM a -> TcS (a, CoHoleSet)
-runRewrite loc flav eq_rel thing_inside
+runRewrite :: Bool -> CtLoc -> CtFlavour -> EqRel -> RewriteM a -> TcS (a, CoHoleSet)
+runRewrite allow_type_eval loc flav eq_rel thing_inside
   = do { dflags <- getDynFlags
+       ; !installed_plugins <- if xopt LangExt.DependentTypes dflags
+                               then do { -- Inspect the list here to avoid a projection thunk.
+                                         !plugins <- wrapTcS TcM.getTypeEvalPlugins
+                                       ; pure plugins }
+                               else pure []
+       ; coercion_policy <- case installed_plugins of
+           [] | gopt Opt_ZapCoercions dflags -> pure ZapRewriteCoercions
+              | otherwise                    -> pure KeepRewriteCoercions
+           plugins -> do
+             { ev_ref <- newTcRef noTypeEvalEvents
+             ; let !active = if allow_type_eval then plugins else []
+             ; pure $! TrackTypeEvalEvidence (gopt Opt_ZapCoercions dflags) active ev_ref }
+       ; native_binders <- getNativeBinderScope
+       ; source_lets <- getSourceLetScope
        ; used_cos_ref  <- newTcRef emptyUnivCoDeps
        ; rewriters_ref <- newTcRef emptyCoHoleSet
+       ; class_givens_ref <- newTcRef Nothing
        ; let fmode = RE { re_loc       = resetCtLocDepth loc
                             -- Start reducing from zero
                         , re_flavour   = flav
                         , re_eq_rel    = eq_rel
                         , re_rewriters = rewriters_ref
                         , re_used_cos  = used_cos_ref
-                        , re_zap_coercions = gopt Opt_ZapCoercions dflags }
+                        , re_source_proof = Nothing
+                        , re_evidence_path = []
+                        , re_native_lifting = emptyLiftingContext emptyInScopeSet
+                        , re_source_lets = source_lets
+                        , re_index_expanding = emptyVarSet
+                        , re_native_binders = native_binders
+                        , re_fam_axioms_only = False
+                        , re_coercion_policy = coercion_policy
+                        , re_class_givens = class_givens_ref }
        ; res <- runRewriteM thing_inside fmode
        ; rewriters <- readTcRef rewriters_ref
        ; return (res, rewriters) }
@@ -124,12 +180,17 @@ traceRewriteM herald doc = liftTcS $ traceTcS herald doc
 {-# INLINE traceRewriteM #-}  -- see Note [INLINE conditional tracing utilities]
 
 getRewriteEnv :: RewriteM RewriteEnv
-getRewriteEnv
-  = mkRewriteM $ \env -> return env
+getRewriteEnv = getRewriteEnvField id
 
 getRewriteEnvField :: (RewriteEnv -> a) -> RewriteM a
 getRewriteEnvField accessor
   = mkRewriteM $ \env -> return (accessor env)
+
+-- | Update the rewriting environment in a nested scope.
+withRewriteEnv :: (RewriteEnv -> RewriteEnv) -> RewriteM a -> RewriteM a
+withRewriteEnv f action = mkRewriteM $ \env ->
+  runRewriteM action (f env)
+{-# INLINE withRewriteEnv #-}
 
 getEqRel :: RewriteM EqRel
 getEqRel = getRewriteEnvField re_eq_rel
@@ -154,6 +215,30 @@ setEqRel new_eq_rel thing_inside
     then runRewriteM thing_inside env
     else runRewriteM thing_inside (env { re_eq_rel = new_eq_rel })
 {-# INLINE setEqRel #-}
+
+-- | Normalize a retained body with its runtime binder in scope.
+-- See Note [Rewriting retained dependent functions].
+withNativeBinder :: Id -> RewriteM a -> RewriteM a
+withNativeBinder b thing_inside
+  = withRewriteEnv (\env -> env { re_native_binders = extendVarSet (re_native_binders env) b }) thing_inside
+{-# INLINE withNativeBinder #-}
+
+-- | Extend the runtime relation together with its side-effect scope.
+withNativeLifting :: LiftingContext -> Id -> RewriteM a -> RewriteM a
+withNativeLifting lc b thing_inside =
+  withRewriteEnv (\env -> env { re_native_lifting = lc }) (withNativeBinder b thing_inside)
+
+-- | Skip external evidence during axiom-only reduction or under a runtime binder.
+-- See Note [Solving retained function equalities] in GHC.Tc.Solver.Equality.
+withoutExternalEvidence :: a -> RewriteM a -> RewriteM a
+withoutExternalEvidence fallback thing_inside
+  = mkRewriteM $ \env ->
+    if not (re_fam_axioms_only env) && isEmptyVarSet (re_native_binders env)
+    then do { mode <- getTcSMode
+            ; if tcsmGivenOnly mode then return fallback
+              else runRewriteM thing_inside env }
+    else return fallback
+{-# INLINE withoutExternalEvidence #-}
 
 bumpReductionDepthRM :: Type -> RewriteM a -> RewriteM a
 bumpReductionDepthRM ty (RewriteM thing_inside)
@@ -255,6 +340,44 @@ rewrite ev ty
        ; traceTcS "rewrite }" (ppr $ reductionReducedType redn)
        ; return result }
 
+-- | Rewrite a nominal Wanted and return checked branch dependencies.
+-- See Note [Committing checked source family branches].
+rewriteWithSourceProofs :: CtEvidence -> TcType
+                        -> TcS ((Reduction, [(Name, [SourceProofRule])]), CoHoleSet)
+rewriteWithSourceProofs ev ty
+  = do { traceTcS "rewrite {" (ppr ty)
+       ; result@((redn, _), _) <- runRewriteCtEv ev $
+           collectSourceProofs (rewrite_one ty)
+       ; traceTcS "rewrite }" (ppr $ reductionReducedType redn)
+       ; return result }
+
+-- | Return the checked branches that supply part of this reduction.
+collectSourceProofs :: RewriteM Reduction -> RewriteM (Reduction, [(Name, [SourceProofRule])])
+collectSourceProofs action = do
+  (redn, _, uses) <- collectSourceProofsAndTables action
+  return (redn, uses)
+
+-- | Return both private source-table applications and checked proof branches.
+collectSourceProofsAndTables
+  :: RewriteM Reduction
+  -> RewriteM (Reduction, [(TyCon, [TcType])], [(Name, [SourceProofRule])])
+collectSourceProofsAndTables action = do
+  proof_ref <- liftTcS $ newTcRef (False, [])
+  withRewriteEnv (\env -> env { re_source_proof = Just proof_ref }) $ do
+    redn <- action
+    (marked_family, synonyms) <- liftTcS $ readTcRef proof_ref
+    let axioms = if marked_family
+                 then sourceProofAxioms (not (null synonyms)) (reductionCoercion redn)
+                 else []
+        tables =
+          [ (tc, args)
+          | (BranchedAxiom axiom _, proof) <- axioms
+          , let tc = coAxiomTyCon axiom
+          , isMethodSourceFamily tc
+          , Just (tc', args) <- [splitTyConAppNoView_maybe (coercionLKind proof)]
+          , tc == tc' ]
+    return (redn, tables, sourceProofUses axioms synonyms)
+
 -- | See Note [Rewriting]
 -- `rewriteForErrors` is a variant of 'rewrite' that rewrites
 -- w.r.t. nominal equality only, as this is better than full rewriting
@@ -265,7 +388,7 @@ rewriteForErrors :: CtEvidence -> TcType
 rewriteForErrors ev ty
   = do { traceTcS "rewriteForErrors {" (ppr ty)
        ; result@(redn, rewriters) <-
-           runRewrite (ctEvLoc ev) (ctEvFlavour ev) NomEq (rewrite_one ty)
+           runRewrite False (ctEvLoc ev) (ctEvFlavour ev) NomEq (rewrite_one ty)
        ; traceTcS "rewriteForErrors }" (ppr $ reductionReducedType redn)
        ; return $ case ctEvRewriteEqRel ev of
            NomEq -> result
@@ -298,13 +421,47 @@ rewriteArgsNom ev tc tys
 -- only givens.
 rewriteType :: CtLoc -> TcType -> TcS TcType
 rewriteType loc ty
-  = do { (redn, _) <- runRewrite loc Given NomEq $
+  = do { (redn, _) <- runRewrite False loc Given NomEq $
                        rewrite_one ty
                      -- use Given flavor so that it is rewritten
                      -- only w.r.t. Givens, never Wanteds
                      -- (Shouldn't matter, if only Givens are present
                      -- anyway)
        ; return $ reductionReducedType redn }
+
+-- | Rewrite the arguments of an application at nominal role with Givens.
+-- Keep its head. Callers that require no family reduction supply
+-- family-free arguments and Givens.
+rewriteTyConAppArgsNom :: CtLoc -> TyCon -> [TcType] -> TcS Reduction
+rewriteTyConAppArgsNom loc tc args
+  = do { (redn, rewriters) <- runRewrite False loc Given NomEq $
+           withRewriteEnv (\env -> env { re_coercion_policy = disableZapAndTypeEval (re_coercion_policy env)
+                                      , re_source_lets = emptyVarEnv })
+             (rewrite_ty_con_app tc args)
+       ; massert (isEmptyCoHoleSet rewriters)
+       ; return redn }
+
+-- | Reduce family axioms at nominal role with the solver reduction-depth limit.
+-- See Note [Solving retained function equalities] in GHC.Tc.Solver.Equality.
+rewriteFamilyAxioms :: CtLoc -> TcType -> TcS Reduction
+rewriteFamilyAxioms loc ty = runFamilyAxioms loc (rewrite_one ty)
+
+-- | Also return source-table applications and checked branches selected by axiom-only reduction.
+rewriteFamilyAxiomsWithSourceProofs
+  :: CtLoc -> TcType
+  -> TcS (Reduction, [(TyCon, [TcType])], [(Name, [SourceProofRule])])
+rewriteFamilyAxiomsWithSourceProofs loc ty =
+  runFamilyAxioms loc (collectSourceProofsAndTables (rewrite_one ty))
+
+-- | Disable inert equalities, plugins and local definitions for this rewrite.
+runFamilyAxioms :: CtLoc -> RewriteM a -> TcS a
+runFamilyAxioms loc rewrite_action
+  = do { (result, rewriters) <- runRewrite False loc Given NomEq $
+           withRewriteEnv (\env -> env { re_fam_axioms_only = True
+                                      , re_coercion_policy = KeepRewriteCoercions
+                                      , re_source_lets = emptyVarEnv }) rewrite_action
+       ; massert (isEmptyCoHoleSet rewriters)
+       ; return result }
 
 {- *********************************************************************
 *                                                                      *
@@ -486,6 +643,12 @@ one of the following shapes:
     but only after rewriting one of its arguments.
   (WorthCaching2)
     We rewrote a type family application using an exactly-matching inert.
+  (WorthCaching3)
+    We rewrote a type family application to a non-family-headed RHS (such as a
+    promoted data constructor) and rewriting that RHS performed at least one
+    nested type-family reduction. This caches recursive functions that build
+    constructors around recursive calls (such as Length, plus, or fibPair)
+    without caching trivial single-step base equations or stuck unfoldings.
 
 In particular, if every step in the chain reduces immediately, using a type
 family equation (or a previously cached reduction) without having to rewrite any
@@ -554,48 +717,108 @@ rewrite_args_tc
                    -- Otherwise: no assumptions; use roles provided
   -> [Type]
   -> RewriteM ArgsReductions -- See the commentary on rewrite_args
-rewrite_args_tc tc = rewrite_args all_bndrs any_named_bndrs inner_ki emptyVarSet
-  -- NB: TyCon kinds are always closed
+rewrite_args_tc tc m_roles tys
+  = case kind_pi_shape tc_kind of
+      KindNoNamedPi ->
+        case m_roles of
+          Nothing    -> rewrite_args_fast tys
+          Just roles -> rewrite_args_roles_fast roles tys
+      KindHasNamedPi
+        -- Saturated fast path: avoid splitting tc_kind.
+        -- See Note [Rewriting arguments with the TyCon binders].
+        | tys `lengthAtLeast` tyConArity tc ->
+          let !tc_bndrs = ty_con_binders_pi_tys (tyConBinders tc)
+              (res_bndrs, res_inner_ki, _) = split_pi_tys' (tyConResKind tc)
+              !all_bndrs = tc_bndrs `chkAppend` res_bndrs
+          in rewrite_args_slow all_bndrs res_inner_ki emptyVarSet
+               (fromMaybe (Inf.repeat Nominal) m_roles) tys
+      _ ->
+        let (kind_bndrs, kind_inner_ki, _) = split_pi_tys' tc_kind
+            (res_bndrs, res_inner_ki, _) = split_pi_tys' (tyConResKind tc)
+            tc_bndrs = tyConBindersPiTyBinders (tyConBinders tc)
+            -- See Note [Rewriting arguments with the TyCon binders].
+            (all_bndrs, inner_ki)
+              | kind_bndrs `lengthAtLeast` length tc_bndrs
+              = ( zipWith (\ (ma, _) bndr -> (ma, bndr)) kind_bndrs tc_bndrs
+                  ++ res_bndrs
+                , res_inner_ki )
+              | otherwise
+              = (kind_bndrs, kind_inner_ki)
+        in rewrite_args_slow all_bndrs inner_ki emptyVarSet
+             (fromMaybe (Inf.repeat Nominal) m_roles) tys
   where
-  -- There are many bang patterns in here. It's been observed that they
-  -- greatly improve performance of an optimized build.
-  -- The T9872 test cases are good witnesses of this fact.
+    tc_kind = tyConKind tc
 
-    (bndrs, named)
-      = ty_con_binders_ty_binders' (tyConBinders tc)
-    -- it's possible that the result kind has arrows (for, e.g., a type family)
-    -- so we must split it
-    (inner_bndrs, inner_ki, inner_named) = split_pi_tys' (tyConResKind tc)
-    !all_bndrs                           = bndrs `chkAppend` inner_bndrs
-    !any_named_bndrs                     = named || inner_named
-    -- NB: Those bangs there drop allocations in T9872{a,c,d} by 8%.
+{- Note [Rewriting arguments with the TyCon binders]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+rewrite_args_tc gives each argument its binder in the kind of the TyCon. Take
+the binders from tyConBinders, and split only tyConResKind, as stock GHC does.
+Do not split tyConKind: a synonym in the kind can bind the same variable twice.
+For example (polykinds/T19092):
 
-{-# INLINE rewrite_args #-}
-rewrite_args :: [PiTyBinder] -> Bool -- Binders, and True iff any of them are
-                                     -- named.
-             -> Kind -> TcTyCoVarSet -- function kind; kind's free vars
-             -> Maybe (Infinite Role) -> [Type]    -- these are in 1-to-1 correspondence
-                                          -- Nothing: use all Nominal
-             -> RewriteM ArgsReductions
--- This function returns ArgsReductions (Reductions cos xis) res_co
---   coercions: co_i :: ty_i ~ xi_i, at roles given
---   types:     xi_i
---   coercion:  res_co :: typeKind(fun tys) ~N typeKind(fun xis)
--- That is, the result coercion relates the kind of some function (whose kind is
--- passed as the first parameter) instantiated at tys to the kind of that
--- function instantiated at the xis. This is useful in keeping rewriting
--- homogeneous. The list of roles must be at least as long as the list of
--- types.
-rewrite_args orig_binders
-             any_named_bndrs
-             orig_inner_ki
-             orig_fvs
-             orig_m_roles
-             orig_tys
-  = case (orig_m_roles, any_named_bndrs) of
-      (Nothing, False) -> rewrite_args_fast orig_tys
-      _ -> rewrite_args_slow orig_binders orig_inner_ki orig_fvs orig_roles orig_tys
-        where orig_roles = fromMaybe (Inf.repeat Nominal) orig_m_roles
+  type PolyKinded res = forall (k :: Type). k -> res
+  type (===) :: PolyKinded (PolyKinded Bool)
+
+The expansion of the kind is forall k. k -> forall k. k -> Bool, with one
+variable k for both foralls. simplifyArgsWorker binds each forall variable in
+its lifting context. A reflexive coercion goes to the substitution, another
+coercion goes to the coercion map, and a lookup tries the coercion map first.
+So if the first kind argument rewrites and the second does not, the fourth
+argument gets the coercion of the first kind argument. The result is an
+ill-kinded coercion, and checkZappedRedn panics. The variables of
+tyConBinders are distinct.
+
+simplifyArgsWorker ignores the matchability of every consumed binder and reads
+it only for unapplied binders when it builds final_kind. When the application
+supplies at least tyConArity arguments and tc_kind has no dependent term
+binder, every binder of tyConBinders is consumed. Use tyConBinders directly
+with matchableDataConTy and split only tyConResKind, avoiding split_pi_tys' on
+tc_kind on the hot path (see T9872d).
+
+For an undersaturated application, take the matchability of each tyConBinder
+from split_pi_tys' tc_kind so final_kind keeps the declared matchabilities.
+split_pi_tys' does not split a dependent term binder (DepFunTy). When tc_kind
+has such a binder and it stops the split before the end of tyConBinders, use
+the split of tc_kind as before.
+-}
+
+data KindPiShape
+  = KindNoNamedPi    -- ^ No ForAllTy, DepFunTy, or DepDictTy
+  | KindHasNamedPi   -- ^ At least one ForAllTy, and no DepFunTy or DepDictTy
+  | KindHasDepTermPi -- ^ Contains a DepFunTy or DepDictTy
+
+-- | Zero-allocation classification of the outer binders of a 'Kind'.
+kind_pi_shape :: Kind -> KindPiShape
+kind_pi_shape = go False
+  where
+    go !has_fa (FunTy { ft_res = res })     = go has_fa res
+    go _       (ForAllTy _ _ res)           = go True res
+    go _       (DepFunTy {})                = KindHasDepTermPi
+    go _       (DepDictTy {})               = KindHasDepTermPi
+    go has_fa  ty | Just ty' <- coreView ty = go has_fa ty'
+    go True    _                            = KindHasNamedPi
+    go False   _                            = KindNoNamedPi
+
+-- | Zero-allocation check that a 'Kind' has no dependent 'ForAllTy',
+-- 'DepFunTy', or 'DepDictTy' binders.
+no_named_pi :: Kind -> Bool
+no_named_pi (FunTy { ft_res = res })     = no_named_pi res
+no_named_pi (ForAllTy {})                = False
+no_named_pi (DepFunTy {})                = False
+no_named_pi (DepDictTy {})               = False
+no_named_pi ty | Just ty' <- coreView ty = no_named_pi ty'
+no_named_pi _                            = True
+
+-- | Convert 'TyConBinder's to matchability-tagged 'PiTyBinder's for the
+-- saturated path of 'rewrite_args_tc'.
+ty_con_binders_pi_tys :: [TyConBinder] -> [(Type, PiTyBinder)]
+ty_con_binders_pi_tys [] = []
+ty_con_binders_pi_tys (Bndr tv vis : bs) =
+  let !b = case vis of
+             NamedTCB f -> Named (Bndr tv f)
+             AnonTCBWith af -> Anon (tymult (varType tv)) af
+      !rest = ty_con_binders_pi_tys bs
+  in (matchableDataConTy, b) : rest
 
 {-# INLINE rewrite_args_fast #-}
 -- | fast path rewrite_args, in which none of the binders are named and
@@ -616,34 +839,217 @@ rewrite_args_fast orig_tys
     finish :: Reductions -> ArgsReductions
     finish redns = ArgsReductions redns MRefl
 
+{-# INLINE rewrite_args_roles_fast #-}
+-- | Fast path for non-Nominal rewriting when none of the binders are named.
+rewrite_args_roles_fast :: Infinite Role -> [Type] -> RewriteM ArgsReductions
+rewrite_args_roles_fast orig_roles orig_tys
+  = fmap (`ArgsReductions` MRefl) (go orig_roles orig_tys)
+  where
+    go :: Infinite Role -> [Type] -> RewriteM Reductions
+    go _ [] = pure $ Reductions [] []
+    go (Inf.Inf r rs) (ty : tys) = do
+      Reduction  co  xi  <- rewrite_arg_at_role r ty
+      Reductions cos xis <- go rs tys
+      pure $ Reductions (co : cos) (xi : xis)
+
+{-# INLINE rewrite_arg_at_role #-}
+rewrite_arg_at_role :: Role -> Type -> RewriteM Reduction
+rewrite_arg_at_role Nominal ty
+  = setEqRel NomEq $ rewrite_one ty
+rewrite_arg_at_role Representational ty
+  = setEqRel ReprEq $ rewrite_one ty
+rewrite_arg_at_role Phantom ty
+  -- See Note [Phantoms in the rewriter]
+  = do { ty' <- liftTcS $ zonkTcType ty
+       ; lc <- getRewriteEnvField re_native_lifting
+       ; return $! mkReflRedn Phantom (lcSubstLeftRefl lc ty') }
+
 {-# INLINE rewrite_args_slow #-}
 -- | Slow path, compared to rewrite_args_fast, because this one must track
 -- a lifting context.
-rewrite_args_slow :: [PiTyBinder] -> Kind -> TcTyCoVarSet
+rewrite_args_slow :: [(Type, PiTyBinder)] -> Kind -> TcTyCoVarSet
                   -> Infinite Role -> [Type]
                   -> RewriteM ArgsReductions
 rewrite_args_slow binders inner_ki fvs roles tys
-  = do { rewritten_args <- zipWithM rw (Inf.toList roles) tys
+  = do { rewritten_args <- zipWithM rewrite_arg_at_role (Inf.toList roles) tys
        ; return $
            simplifyArgsWorker binders inner_ki fvs roles tys rewritten_args
        }
-  where
-    {-# INLINE rw #-}
-    rw :: Role -> Type -> RewriteM Reduction
-    rw Nominal ty
-      = setEqRel NomEq $
-        rewrite_one ty
-
-    rw Representational ty
-      = setEqRel ReprEq $
-        rewrite_one ty
-
-    rw Phantom ty
-    -- See Note [Phantoms in the rewriter]
-      = do { ty <- liftTcS $ zonkTcType ty
-           ; return $! mkReflRedn Phantom ty }
 
 ------------------
+{- Note [Rewriting retained dependent functions]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+A retained function has a local Many runtime binder of lifted type. Normalize
+an open domain nominally before installing its relation in the common body
+prefix. Keep a closed domain unchanged; see Note [Closed retained domains] in
+GHC.Core.FamInstEnv. Still install the binder relation and rewrite its body.
+DepFunCo binds that runtime Id and its nominal domain evidence in the proof.
+Each endpoint can independently become an ordinary Many arrow. A bound runtime
+index remains rigid. Do not inspect its definition or add a singleton witness.
+Eligible ordinary function heads keep their separate fixed-domain policy.
+See Note [Function-valued retained binders] in GHC.Core.Type.
+
+The ordinary ForAllTy case recurses into its body, but it does not establish a
+solver scope for runtime Ids. In particular, a plugin can emit a Wanted, and a
+family cache can retain a reduction with a free occurrence of the inner Id.
+An inert equality can also import evidence from outside the retained binder.
+Wrapping the final proof in DepFunCo does not bind an Id in any such side effect.
+
+Track every active retained runtime Id in re_native_binders throughout body
+normalization. Nested binders extend this set. Leaving a body restores the
+previous environment. A separate body Wanted inherits the TcS native binder
+scope. See Note [Native runtime binder scopes] in GHC.Tc.Solver.Monad.
+In this mode:
+
+* Do not query or call rewriting plugins. They can emit Wanted constraints.
+* Do not read or write the family application cache for applications whose
+  arguments, reduct, or coercion dependencies mention an active retained Id
+  or local source-let. Applications independent of those local binders may
+  still use the cache safely.
+* Do not rewrite family applications with inert equalities.
+* A type variable can follow an inert Given only when its predicate, canonical
+  RHS and evidence coercion have no deep free occurrence of an active retained
+  Id. Include variable kinds and CoVar predicates in this check. Reject coercion
+  holes in the predicate, RHS and these variable types: free-variable collection
+  alone does not detect a hole. This allows an outer runtime index in the Given.
+  Preserve eqCanRewriteFR, role conversion and recordRewriter. Do not follow
+  Wanted evidence. This read-only path emits no new constraints.
+* Do not zap coercions whose endpoints or dependencies mention an active
+  retained Id or local source-let. Keep the explicit scoped DepFunCo proof,
+  and do not run an intermediate lint check on a body whose runtime Id is not
+  yet bound. Reductions independent of those local binders may still be zapped.
+
+Global family axioms can still reduce. Ordinary type meta-variables can still be
+read and zonked. These paths emit no new constraints or index assignments.
+Coercions are only zonked, as in rewrite_co; do not rewrite CoVar predicates.
+No runtime binder or local equality enters the outer inert set or a cache.
+The existing depth, role, and location context remains active. Nested retained
+binders inherit the same restrictions. Ordinary rewriting keeps its existing
+evidence paths without the additional dependency scans. The scope checks are
+inlined.
+
+A retained index occurrence starts with a homogeneous reduction at the
+left domain. When an earlier argument changes that domain, simplifyArgsWorker
+applies the domain coercion. A heterogeneous reduction here would apply the
+same coercion twice.
+
+This rule supplies congruence for normalization. It does not enable retained
+meta-variable assignment, inferred retained bindings, or structural unification.
+Agda's context extension and conversion motivate the scoped rule (Norell, 2007;
+Weirich et al., ICFP 2017). Haskell keeps explicit FC evidence and its own
+evaluation rules; see Note [Retained dependent function coercions] in
+GHC.Core.TyCo.Rep.
+-}
+
+{- Note [Rewriting checked local indices]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+In let { cells = r * c; count = S cells } the second equation gives
+count ~ S cells. To check the final body at S (times r c), compose this
+proof with the first one under S. Keep only the original, selected
+source-let CoVars in a lexical solver environment. The RHS of each
+nonrecursive definition can refer only to earlier definitions. Arbitrary
+Given equalities do not enter this environment.
+
+Install a proof after solving the Givens for its definition. Its scope
+covers the remaining Wanteds and their nested implications. Later Givens
+must use the same normal form as their Wanteds. For example, Flag cells
+from a GADT match must still solve a request for Flag cells. Return the
+actual coercion, weakened to the requested role, and rewrite the RHS by
+the remaining definitions and global family axioms. A local Given in the
+body can equate a family application to the alias itself. Following that
+Given while expanding the RHS would reintroduce the alias. Static forms and shortcut instance solving start
+without these local equations, like their ordinary Given environments.
+Count each expansion against the reduction depth. Record
+the CoVar as a dependency. Keep reductions with local definitions out of
+the family cache and preserve their evidence without coercion zapping.
+Axiom-only and retained-binder comparisons retain their existing scope.
+-}
+
+rewrite_source_let :: RewriteEnv -> TcType -> Role -> Id -> CoVar -> CoercionN
+                   -> RewriteM Reduction
+rewrite_source_let env ty role v proof nominal_co = do
+  liftTcS $ updTcRef (re_used_cos env) (addUnivCoDepCoVar proof)
+  let redn = downgradeRedn role Nominal (coercionRedn nominal_co)
+      rhs_env = env { re_source_lets = delVarEnv (re_source_lets env) v
+                    , re_index_expanding = extendVarSet (re_index_expanding env) v
+                    , re_fam_axioms_only = True }
+  withRewriteEnv (const rhs_env) (bumpReductionDepthRM ty (rewrite_reduction redn))
+
+{- Note [Rewriting with a Given on a retained index]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+A match on a retained index gives a Given equality between the index and
+a constructor form. For example, matching Refl at i :~: S Z gives
+`TermVarTy i ~# S Z`. Eisenberg's thesis (section 4.3.3, "Dependent pattern
+match") describes "the equality assumption of interest ... between the
+scrutinee and the constructor". In Pico (section 5.5.1), every match binds a
+coercion variable that "witnesses the equality between the scrutinee ... and
+the applied data constructor". A coercion can be used at every position of a
+type, also in the argument of a type family.
+
+`TermVarTy i` is not a CanEqLHS, so such a Given stays an inert irreducible.
+The rewriter uses it in the same way as a Given equality on a type variable:
+when it meets `TermVarTy i`, it looks for an inert Given that
+'orientGivenTermIndex' orients to `i := rhs` ('findIndexGiven'), and rewrites
+`i` to `rhs`. So `plus i i` becomes `plus (S Z) (S Z)`, which the axioms of
+`plus` reduce. This also holds in Given-only mode, which the pattern-match
+checker uses. The Given itself stays in the inert irreducibles, so the
+other rules that read it still see it.
+
+The orientation follows a Given on a type variable:
+  * The right side must not mention `i`. So `i ~ S i` rewrites nothing.
+  * For two retained indices, `i ~ j`, the index with the larger unique is
+    the left side.
+  * A Given `F args ~ i` with a type family call is a type-function equality.
+    It is not an irreducible, so it does not rewrite `i`, as for a type
+    variable.
+
+Before such a Given becomes inert, 'kickOutForIndexGiven' in
+GHC.Tc.Solver.Irred kicks out the inert constraints that mention `i`
+('KOAfterAddingIndex'), as GHC does for a new equality on a type variable.
+So the Givens `plus i i ~ j` and `i ~ S Z` give `j ~ S (S Z)` in both
+orders. The Given itself is not in the inert set yet, so it is not kicked
+out, and it does not rewrite itself.
+
+While the rewriter expands the right side of a Given for `i`, it does not
+expand `i` again ('re_index_expanding'). Each expansion also bumps the
+reduction depth. So two Givens `i ~ S j` and `j ~ S i` cannot make the
+rewriter loop. The lookup is off in a retained-function comparison and under
+a lifting context, as for a checked local definition ('allowSourceLet'). It is
+also off during axiom-only reduction ('re_fam_axioms_only').
+-}
+
+-- | The inert Given that fixes this retained index, if any.
+-- See Note [Rewriting with a Given on a retained index].
+lookupIndexGiven :: RewriteEnv -> Id -> RewriteM (Maybe (CtEvidence, Coercion))
+lookupIndexGiven env v
+  | not (allowSourceLet env v) || re_fam_axioms_only env
+    || v `elemVarSet` re_index_expanding env
+  = return Nothing
+  | otherwise
+  = do { inerts <- liftTcS getInertCans
+       ; return (findIndexGiven (inert_irreds inerts) v) }
+
+-- | Rewrite a retained index with its Given @co :: v ~ rhs@, and go on
+-- rewriting @rhs@.
+-- See Note [Rewriting with a Given on a retained index].
+rewrite_index_given :: RewriteEnv -> TcType -> Role -> Id -> CtEvidence -> CoercionN
+                    -> RewriteM Reduction
+rewrite_index_given env ty role v ev co = do
+  recordRewriter ev
+  let redn = downgradeRedn role Nominal (coercionRedn co)
+      rhs_env = env { re_index_expanding = extendVarSet (re_index_expanding env) v }
+  withRewriteEnv (const rhs_env) (bumpReductionDepthRM ty (rewrite_reduction redn))
+
+-- | Allow expanding a checked local definition outside binder-lifting scopes.
+-- Inner Wanteds opened by 'can_eq_nc_depfun' carry their fresh binder in
+-- 're_native_binders' with an empty lifting context, so outer definitions may
+-- still unfold there without capturing the fresh binder.
+allowSourceLet :: RewriteEnv -> Id -> Bool
+allowSourceLet env v =
+  not (v `elemVarSet` re_native_binders env)
+  && case re_native_lifting env of
+       LC _ tv_env native_env -> isEmptyVarEnv tv_env && isEmptyVarEnv native_env
+
 rewrite_one :: TcType -> RewriteM Reduction
 -- Rewrite a type to get rid of type function applications, returning
 -- the new type-function-free type, and a collection of new equality
@@ -654,7 +1060,249 @@ rewrite_one :: TcType -> RewriteM Reduction
 
 rewrite_one ty
   | Just ty' <- rewriterView ty  -- See Note [Rewriting synonyms]
-  = rewrite_one ty'
+  = case checkedSynonymOrigin ty of
+      Just origin -> rewrite_checked_synonym [origin] ty'
+      Nothing -> rewrite_one ty'
+
+  where
+    -- Keep the origin only along this expansion, never in its arguments.
+    rewrite_checked_synonym origins expanded
+      | Just expanded' <- rewriterView expanded
+      = rewrite_checked_synonym (maybe origins (: origins) (checkedSynonymOrigin expanded)) expanded'
+      | TyConApp family args <- expanded
+      , isMethodSourceFamily family, lengthIs args (tyConArity family)
+      = rewriteExactFamAppWithOrigins origins family args
+      | otherwise = rewrite_one expanded
+
+-- Rewrite the value operand of a scoped class application by congruence, and
+-- reduce Wanted ground or superclass applications when safe.
+-- See Note [Reduction rules for scoped class applications] in GHC.Builtin.CoercionRules.
+rewrite_one ty@ClassAppTy{}
+  = do { ty' <- liftTcS $ zonkTcType ty
+       ; case ty' of
+           ClassAppTy sel insts (TermVarTy dict) op kind ->
+             rewrite_class_app sel insts dict op kind
+           _ -> liftTcS $ failTcS $ TcRnRetainedQuantificationError (RetainedSolverType ty') }
+  where
+    rewrite_class_app sel insts dict op kind = do
+      env <- getRewriteEnv
+      role <- getRole
+      let lc = re_native_lifting env
+      case ( traverse (lcOpaqueTypeRefl_maybe lc) insts
+           , lcOpaqueTypeRefl_maybe lc (TermVarTy dict)
+           , lcOpaqueTypeRefl_maybe lc kind ) of
+        (Just insts_l, Just (TermVarTy dict_l), Just kind_l) -> do
+          Reduction op_co op' <- setEqRel NomEq $ rewrite_one op
+          let co_cong = mkClassAppCongCo sel insts_l dict_l op_co kind_l
+              lhs_ty  = ClassAppTy sel insts_l (TermVarTy dict_l) op' kind_l
+              keep_cong = return $! downgradeRedn role Nominal (mkReduction co_cong lhs_ty)
+          case re_flavour env of
+            Wanted
+              | not (re_fam_axioms_only env)
+              , allowSourceLet env dict_l -> do
+                  mode <- liftTcS getTcSMode
+                  if tcsmGivenOnly mode
+                    then keep_cong
+                    else reduce_class_app env role sel insts_l dict_l op' kind_l co_cong lhs_ty keep_cong
+            _ -> keep_cong
+        _ -> liftTcS $ failTcS $ TcRnRetainedQuantificationError
+               (RetainedSolverType (ClassAppTy sel insts (TermVarTy dict) op kind))
+
+    get_class_givens env = liftTcS $ do
+      let ref = re_class_givens env
+      cached <- readTcRef ref
+      case cached of
+        Just res -> return res
+        Nothing -> do
+          givens <- getInertGivens
+          pairs <- sequence
+            [ do { ev_id <- wrapTcS (TcM.liftZonkM (zonkId (ctEvEvId ev)))
+                 ; let is_direct = case ctEvOrigin ev of
+                                     GivenOrigin {} -> True
+                                     _              -> False
+                 ; return (ev_id, is_direct) }
+            | CDictCan (DictCt { di_ev = ev }) <- givens ]
+          let all_ids    = map fst pairs
+              direct_ids = [ v | (v, True) <- pairs ]
+              res        = (all_ids, direct_ids)
+          writeTcRef ref (Just res)
+          return res
+
+    reduce_class_app env role sel insts_l dict_l op' kind_l co_cong lhs_ty keep_cong =
+      case Core.nativeClassSelectorTys sel insts_l of
+        Just (predicate, _domain, _result) -> do
+          (all_given_ids, direct_given_ids) <- get_class_givens env
+          if dict_l `elem` all_given_ids
+            then keep_cong
+            else
+              -- First equate a Wanted direct dictionary with its unique lexical
+              -- superclass Given so polymorphic superclass wrappers unify cleanly.
+              -- Verify that the Wanted dictionary actually solves via a superclass
+              -- projection from d_sub (either already bound or via DE_SourceSuper).
+              case Core.projectUniqueClassDict predicate direct_given_ids of
+                Core.ScopedSuperclassDict d_sub _
+                  | idType dict_l `tcEqType` predicate
+                  , d_sub /= dict_l
+                  , let rhs_super = ClassAppTy sel insts_l (TermVarTy d_sub) op' kind_l
+                  , Just co_super <- proveClassAppSuper lhs_ty rhs_super -> do
+                      bindings <- liftTcS (getInScopeEvBindsVars >>= traverse getTcEvBindsMap)
+                      case firstJusts (map (`lookupEvBind` dict_l) bindings) of
+                        Just _ -> do
+                          matches <- liftTcS (sourceSuperEvidenceMatches bindings dict_l d_sub)
+                          if matches
+                            then return $! downgradeRedn role Nominal (mkReduction (mkTransCo co_cong co_super) rhs_super)
+                            else keep_cong
+                        Nothing -> do
+                          liftTcS (emitDelayedErrorTcS (DE_SourceSuper dict_l d_sub (idName sel) (re_loc env)))
+                          return $! downgradeRedn role Nominal (mkReduction (mkTransCo co_cong co_super) rhs_super)
+                _ | all (\t -> noFreeVarsOfType t && isTyFamFree t) insts_l
+                  , not (any (\g -> varType g `tcEqType` predicate) all_given_ids)
+                  , not (any (\g -> varType g `tcEqType` idType dict_l) all_given_ids)
+                  -> do
+                      mb_plan <- liftTcS (lookupSourceClassMethodCached sel insts_l)
+                      case mb_plan of
+                        Just plan
+                          | not (any (\p -> any (\g -> varType g `tcEqType` p) all_given_ids) (smp_predicates plan)) -> do
+                              mb_expected_tree <-
+                                if idType dict_l `tcEqType` predicate
+                                  then return (Just (smp_expected plan, []))
+                                  else case (getClassPredTys_maybe (idType dict_l), Core.projectUniqueClassDict predicate [dict_l]) of
+                                    (Just (sub_cls, sub_insts), Core.ScopedSuperclassDict d sc_expr)
+                                      | d == dict_l ->
+                                          liftTcS (wrapTcS (lookupSourceSubDFunTreeForSuper sub_cls sub_insts dict_l sc_expr sel (smp_expected plan)))
+                                    _ -> return Nothing
+                              case mb_expected_tree of
+                                Just (expected_tree, extra_rule_ids)
+                                  | let fam_ty = mkTyConApp (smp_table plan) (smp_prefix plan ++ [op'])
+                                  , Just co_method <- proveClassAppMethod lhs_ty fam_ty -> do
+                                      liftTcS (wrapTcS (mapM_ (\(df, s, w) -> recordSourceMethodUse df s w) (smp_uses plan)))
+                                      liftTcS (wrapTcS (recordSourceDFunUses extra_rule_ids))
+                                      liftTcS (emitDelayedErrorTcS (DE_SourceMethod dict_l expected_tree (idName sel) (re_loc env)))
+                                      Reduction fam_co fam_nf <- bumpReductionDepthRM lhs_ty (rewrite_one fam_ty)
+                                      let step_co = downgradeRole role Nominal (mkTransCo co_cong co_method)
+                                      return $! mkReduction (mkTransCo step_co fam_co) fam_nf
+                                _ -> keep_cong
+                        _ -> keep_cong
+                  | otherwise -> keep_cong
+        _ -> keep_cong
+rewrite_one ty@DepDictTy{}
+  = do { ty' <- liftTcS $ zonkTcType ty
+       ; role <- getRole
+       ; lc <- getRewriteEnvField re_native_lifting
+       ; case lcOpaqueTypeRefl_maybe lc ty' of
+           Just left -> return $! mkReflRedn role left
+           Nothing   -> liftTcS $ failTcS $ TcRnRetainedQuantificationError (RetainedSolverType ty') }
+
+-- Nominal argument evidence gives forward congruence under the same head,
+-- or unfolds a checked local function definition from re_source_lets.
+-- See Note [Opaque native call indices] in GHC.Core.TyCo.Rep and
+-- Note [Rewriting checked local indices].
+rewrite_one ty@(TermAppTy f arg)
+  | Just (domain, _) <- nativeIndexFunctionTys_maybe f
+  , typeKind arg `eqType` domain
+  = do { role <- getRole
+       ; env <- getRewriteEnv
+       ; Reduction arg_co arg' <- setEqRel NomEq $ rewrite_one arg
+       ; case lookupVarEnv (re_source_lets env) f of
+           Just proof | allowSourceLet env f ->
+             rewrite_source_let env ty role f proof (mkAppCo (mkCoVarCo proof) arg_co)
+           _ -> return $! downgradeRedn role Nominal $
+                  mkReduction (mkTermAppCo f arg_co) (TermAppTy f arg') }
+  | otherwise
+  = liftTcS $ failTcS $ TcRnRetainedQuantificationError (RetainedSolverType ty)
+
+rewrite_one ty@(TermVarTy v)
+  | isNativeOpaqueValueId v || isNativeNamedOpaqueValueId v
+  = do { role <- getRole
+       ; env <- getRewriteEnv
+       ; case lookupVarEnv (re_source_lets env) v of
+           Just proof | allowSourceLet env v ->
+             rewrite_source_let env ty role v proof (mkCoVarCo proof)
+           _ -> do
+             { mb_given <- lookupIndexGiven env v
+             ; case mb_given of
+                 Just (ev, co) -> rewrite_index_given env ty role v ev co
+                 Nothing -> return $! mkReflRedn role
+                   (coercionLKind (liftCoSubstNative (re_native_lifting env) role v)) } }
+  -- Certified functions keep their identity unless unfolded via re_source_lets.
+  | isNativeIndexFunctionId v
+  = do { role <- getRole
+       ; env <- getRewriteEnv
+       ; case lookupVarEnv (re_source_lets env) v of
+           Just proof | allowSourceLet env v ->
+             rewrite_source_let env ty role v proof (mkCoVarCo proof)
+           _ -> return $! mkReflRedn role ty }
+  | otherwise
+  = liftTcS $ failTcS $ TcRnRetainedQuantificationError (RetainedSolverType ty)
+rewrite_one ty@(DepFunTy vis b body)
+  -- See Note [Rewriting retained dependent functions].
+  | isNativeOpaqueValueId b || isNativeIndexFunctionId b
+  , tcIsLiftedTypeKind (typeKind body)
+  = do { lc <- getRewriteEnvField re_native_lifting
+       ; domain <- case retainedReflDomain_maybe lc (varType b) of
+             Just ty -> return (mkReflRedn Nominal ty)
+             Nothing -> setEqRel NomEq $ rewrite_one (varType b)
+       ; let body_fvs = tyCoVarsOfType body `delVarSet` b
+             lc_scoped = case lc of
+               LC subst env native -> LC (extendSubstInScopeSet subst body_fvs) env native
+             (lc', b', _) = liftCoSubstNativeBndrUsing reductionCoercion
+                              (\_ _ -> domain) lc_scoped b
+       -- Alpha-rename a shadowed retained binder in body before recursing
+       -- so eager Step-1 family reductions see the fresh binder directly.
+       ; (lc_body, body') <-
+           if b' == b
+             then return (lc', body)
+             else do
+               { body_z <- liftTcS $ zonkTcType body
+               ; b_z    <- liftTcS $ wrapTcS (TcM.liftZonkM (zonkId b))
+               ; if varType b' `eqType` varType b_z && idMult b' `eqType` idMult b_z
+                   then let body_scope = lcInScopeSet lc'
+                                           `extendInScopeSetSet` tyCoVarsOfType body_z
+                                           `extendInScopeSet` b'
+                            subst = mkIdSubst body_scope (unitVarEnv b (Core.varToCoreExpr b'))
+                            delta = coToMCo (reductionCoercion domain)
+                            lc_renamed = case lc_scoped of
+                              LC s env native ->
+                                extendLiftingContextNative
+                                  (LC (extendSubstInScope s b') env native)
+                                  b' b' delta
+                        in return (lc_renamed, substTy subst body_z)
+                   else return (lc', body) }
+       ; Reduction body_co _ <- withNativeLifting lc_body b' $ rewrite_one body'
+       ; let co = mkDepFunCoWithVis vis vis b' (coToMCo (reductionCoercion domain)) body_co
+       -- Zonk the coercion RHS so xi satisfies Note [Rewriting] (F1): body_co
+       -- can retain filled metavariables dropped as Refl by mkTransCo.
+       ; rhs_ty <- liftTcS $ zonkTcType (coercionRKind co)
+       ; return $! mkReduction co rhs_ty }
+  | otherwise
+  = liftTcS $ failTcS $ TcRnRetainedQuantificationError (RetainedSolverType ty)
+
+-- Lift payload rewriting and enclosing runtime-binder domain rewrites under
+-- an erased existential via existsCoRule.
+rewrite_one ty@ExistsTy{}
+  = do { ty' <- liftTcS $ zonkTcType ty
+       ; role <- getRole
+       ; lc <- getRewriteEnvField re_native_lifting
+       ; case ty' of
+           ExistsTy flag tv body
+             | role /= Phantom
+             , isTyVar tv
+             , typeKind (varType tv) `eqType` liftedTypeKind
+             , typeKind body `eqType` liftedTypeKind
+             -> do { let in_scope = lcInScopeSet lc `extendInScopeSetSet` tyCoVarsOfType ty'
+                         tv1 = uniqAway in_scope tv
+                         body1 | tv1 == tv = body
+                               | otherwise = substTyWith [tv] [mkTyVarTy tv1] body
+                   ; Reduction scoped_co _ <- rewrite_one (existsCoScope tv1 body1)
+                   ; if isReflCo scoped_co
+                     then return $! mkReflRedn role (lcSubstLeftRefl lc ty')
+                     else if typeKind (coercionRKind scoped_co) `eqType` liftedTypeKind
+                          then do { let co = mkExistsCo flag role scoped_co
+                                  -- Zonk the coercion RHS so xi satisfies Note [Rewriting] (F1).
+                                  ; rhs_ty <- liftTcS $ zonkTcType (coercionRKind co)
+                                  ; return $! mkReduction co rhs_ty }
+                          else return $! mkReflRedn role (lcSubstLeftRefl lc ty') }
+           _ -> return $! mkReflRedn role (lcSubstLeftRefl lc ty') }
 
 rewrite_one xi@(LitTy {})
   = do { role <- getRole
@@ -668,15 +1316,16 @@ rewrite_one (AppTy ty1 ty2)
 
 rewrite_one (TyConApp tc tys)
   -- If it's a type family application, try to reduce it
-  | isTypeFamilyTyCon tc
+  | isTypeFamilyTyCon tc, tys `lengthAtLeast` tyConArity tc
   = rewrite_fam_app tc tys
 
   | otherwise -- We just recursively rewrite the arguments.
               -- See Note [Do not rewrite newtypes]
   = rewrite_ty_con_app tc tys
 
-rewrite_one (FunTy { ft_af = vis, ft_mult = mult, ft_arg = ty1, ft_res = ty2 })
-  = do { arg_redn <- rewrite_one ty1
+rewrite_one (FunTy { ft_af = vis, ft_ma = ma, ft_mult = mult, ft_arg = ty1, ft_res = ty2 })
+  = do { ma_redn <- rewrite_nominal_closed ma
+       ; arg_redn <- rewrite_one ty1
        ; res_redn <- rewrite_one ty2
 
         -- Important: look at the *reduced* type, so that any unzonked variables
@@ -685,39 +1334,54 @@ rewrite_one (FunTy { ft_af = vis, ft_mult = mult, ft_arg = ty1, ft_res = ty2 })
        ; let arg_rep = getRuntimeRep (reductionReducedType arg_redn)
              res_rep = getRuntimeRep (reductionReducedType res_redn)
 
-       ; (w_redn, arg_rep_redn, res_rep_redn) <- setEqRel NomEq $
-           liftA3 (,,) (rewrite_one mult)
-                       (rewrite_one arg_rep)
-                       (rewrite_one res_rep)
+       ; (w_redn, arg_rep_redn, res_rep_redn) <-
+           liftA3 (,,) (rewrite_nominal_closed mult)
+                       (rewrite_nominal_closed arg_rep)
+                       (rewrite_nominal_closed res_rep)
        ; role <- getRole
 
        ; let arg_rep_co = reductionCoercion arg_rep_redn
-                -- :: arg_rep ~ arg_rep_xi
-             arg_ki_co  = mkTyConAppCo Nominal tYPETyCon [arg_rep_co]
-                -- :: TYPE arg_rep ~ TYPE arg_rep_xi
-             casted_arg_redn = mkCoherenceRightRedn role arg_redn arg_ki_co
-                -- :: ty1 ~> arg_xi |> arg_ki_co
+             casted_arg_redn
+               | isReflCo arg_rep_co = arg_redn
+               | otherwise = mkCoherenceRightRedn role arg_redn
+                               (mkTyConAppCo Nominal tYPETyCon [arg_rep_co])
 
              res_rep_co = reductionCoercion res_rep_redn
-             res_ki_co  = mkTyConAppCo Nominal tYPETyCon [res_rep_co]
-             casted_res_redn = mkCoherenceRightRedn role res_redn res_ki_co
+             casted_res_redn
+               | isReflCo res_rep_co = res_redn
+               | otherwise = mkCoherenceRightRedn role res_redn
+                               (mkTyConAppCo Nominal tYPETyCon [res_rep_co])
 
           -- We must rewrite the representations, because that's what would
           -- be done if we used TyConApp instead of FunTy. These rewritten
           -- representations are seen only in casts of the arg and res, below.
           -- Forgetting this caused #19677.
-       ; return $! mkFunRedn role vis w_redn casted_arg_redn casted_res_redn }
+       ; return $! mkFunRedn role vis ma_redn w_redn casted_arg_redn casted_res_redn }
 
-rewrite_one ty@(ForAllTy {})
+rewrite_one (ForAllTy ma bndr@(Bndr tv vis) rho)
 -- TODO (RAE): This is inadequate, as it doesn't rewrite the kind of
 -- the bound tyvar. Doing so will require carrying around a substitution
 -- and the usual substTyVarBndr-like silliness. Argh.
 
 -- We allow for-alls when, but only when, no type function
 -- applications inside the forall involve the bound type variables.
-  = do { let (bndrs, rho) = tcSplitForAllTyVarBinders ty
+  | is_closed_matchability ma
+  = let !(bndrs, body) = split_closed_foralls [(ma, bndr)] rho
+    in mkHomoForAllRedn bndrs <$> rewrite_one body
+  | otherwise
+  = do { ma_redn <- setEqRel NomEq $ rewrite_one ma
        ; redn <- rewrite_one rho
-       ; return $! mkHomoForAllRedn bndrs redn }
+       ; return $! mkForAllRedn vis tv ma_redn
+                     (mkReflRedn Nominal (varType tv)) redn }
+  where
+    is_closed_matchability (TyConApp tc [])
+      = tc == unmatchableDataConTyCon || tc == matchableDataConTyCon
+    is_closed_matchability _ = False
+
+    split_closed_foralls acc (ForAllTy ma' bndr' rest)
+      | is_closed_matchability ma'
+      = split_closed_foralls ((ma', bndr') : acc) rest
+    split_closed_foralls acc rest = (reverse acc, rest)
 
 rewrite_one (CastTy ty g)
   = do { redn <- rewrite_one ty
@@ -733,6 +1397,18 @@ rewrite_one (CoercionTy co)
   = do { co' <- rewrite_co co
        ; role <- getRole
        ; return $! mkReflCoRedn role co' }
+
+rewrite_nominal_closed :: TcType -> RewriteM ReductionN
+rewrite_nominal_closed ty@(TyConApp tc [])
+  | tc == unmatchableDataConTyCon || tc == matchableDataConTyCon
+    || tc == manyDataConTyCon || tc == oneDataConTyCon
+  = pure $! mkReflRedn Nominal ty
+rewrite_nominal_closed ty@(TyConApp tc [TyConApp lev []])
+  | tc == boxedRepDataConTyCon
+  , lev == liftedDataConTyCon || lev == unliftedDataConTyCon
+  = pure $! mkReflRedn Nominal ty
+rewrite_nominal_closed ty = setEqRel NomEq $ rewrite_one ty
+{-# INLINE rewrite_nominal_closed #-}
 
 -- | "Rewrite" a coercion. Really, just zonk it so we can uphold
 -- (F1) of Note [Rewriting]
@@ -802,7 +1478,14 @@ rewrite_app_ty_args fun_redn@(Reduction fun_co fun_xi) arg_tys
                 ; return $ mkHetReduction (mkAppRedns fun_redn redns) kind_co }
 
        ; role <- getRole
-       ; return (homogeniseHetRedn role het_redn) }
+       ; let redn = homogeniseHetRedn role het_redn
+       ; case tcSplitTyConApp_maybe fun_xi of
+           Just (tc, prefix)
+             | isTypeFamilyTyCon tc
+             , let missing = tyConArity tc - length prefix
+             , missing > 0, arg_tys `lengthAtLeast` missing ->
+                 rewrite_reduction redn
+           _ -> return redn }
 
 rewrite_ty_con_app :: TyCon -> [TcType] -> RewriteM Reduction
 rewrite_ty_con_app tc tys
@@ -823,13 +1506,17 @@ rewrite_vector :: Kind   -- of the function being applied to these arguments
                -> [Type] -- the args to rewrite
                -> RewriteM ArgsReductions
 rewrite_vector ki roles tys
+  | no_named_pi ki
   = do { eq_rel <- getEqRel
-       ; let mb_roles = case eq_rel of { NomEq -> Nothing; ReprEq -> Just roles }
-       ; rewrite_args bndrs any_named_bndrs inner_ki fvs mb_roles tys
-       }
-  where
-    (bndrs, inner_ki, any_named_bndrs) = split_pi_tys' ki
-    fvs                                = tyCoVarsOfType ki
+       ; case eq_rel of
+           NomEq  -> rewrite_args_fast tys
+           ReprEq -> rewrite_args_roles_fast roles tys }
+  | otherwise
+  = do { eq_rel <- getEqRel
+       ; let (bndrs, inner_ki, _) = split_pi_tys' ki
+             fvs                  = tyCoVarsOfType ki
+             eff_roles            = case eq_rel of { NomEq -> Inf.repeat Nominal; ReprEq -> roles }
+       ; rewrite_args_slow bndrs inner_ki fvs eff_roles tys }
 {-# INLINE rewrite_vector #-}
 
 
@@ -866,6 +1553,14 @@ we err on the side of more expansion.
 
 We also, of course, must expand type synonyms that mention type families,
 so those families can get reduced.
+
+Consider Consume f = f True. Substituting an unsaturated family for f
+can expose a redex. Include an application at a possibly unmatchable
+arrow when computing the family-free summary of a synonym RHS. This
+also covers an equality that fixes f after checking the synonym.
+For Id f = f the application can come entirely from oversaturation:
+Id Flip True must reduce Flip True. Inspect the extra arguments in
+synAppCanReduce. Use the same condition for pure type normalisation.
 
 ************************************************************************
 *                                                                      *
@@ -933,6 +1628,9 @@ STEP 4c (like STEP 1c). Try top-level instances again.
 
   If an instance is found, jump to REWRITE-RESULT.
 
+After the checked filter guard fallback, query a type-evaluation plugin if
+one is available. See Note [Type-evaluation plugins] in GHC.Tc.Gen.OpenTypeEval.
+
 STEP 5: GIVEUP. No progress to be made. Return what we have.
   (Do not REWRITE-RESULT.)
 
@@ -977,47 +1675,251 @@ rewriteExactFamApp
   :: TyCon      -- ^ @F@
   -> [TcType]   -- ^ @tys@, exactly saturating @F@
   -> RewriteM Reduction
-rewriteExactFamApp tc tys =
+rewriteExactFamApp = rewriteExactFamAppWithOrigins []
+
+-- | Rewrite a family application reached through checked synonym expansion.
+rewriteExactFamAppWithOrigins :: [(Name, [SourceProofRule])] -> TyCon -> [TcType] -> RewriteM Reduction
+rewriteExactFamAppWithOrigins origins tc tys =
   do { let !fam_ty = mkTyConApp tc tys
+     ; env <- getRewriteEnv
+     ; !ev0 <- case re_coercion_policy env of
+         TrackTypeEvalEvidence _ _ ev_ref -> liftTcS (readTcRef ev_ref)
+         _                                -> pure noTypeEvalEvents
      ; (deps, res) <- trackingDependencies $
-                      rewrite_exact_fam_app fam_ty tc tys
+                      rewrite_exact_fam_app origins fam_ty tc tys
      ; case res of
          FamAppNotReduced redn ->
             -- We only rewrote the arguments: nothing to zap nor cache.
            return redn
-         FamAppReduced redn worth_caching ->
-           do { -- Zap the reduction (when -fzap-coercions is on).
-              ; zapped_redn <- zapRedn deps fam_ty redn
+         FamAppReduced redn worth_caching _ ->
+           do { -- Zap the reduction (when -fzap-coercions is on and no
+                -- type-evaluation plugin step contributed to it).
+                -- See Note [Type-evaluation plugins and rewrite caching].
+              ; source_proof <- not . null <$> reductionSourceAxioms redn
+              ; (has_type_eval, stuck_seen, plugin_accepted) <- case re_coercion_policy env of
+                  TrackTypeEvalEvidence _ _ ev_ref -> do
+                    !ev1 <- liftTcS (readTcRef ev_ref)
+                    pure ( True
+                         , tee_stuck ev1 /= tee_stuck ev0
+                         , tee_accepted ev1 /= tee_accepted ev0 )
+                  _ -> pure (False, False, False)
+              ; let cache_eligible =
+                      worth_caching && not source_proof && not (isMarkedSourceFamily tc)
+                      && not (re_fam_axioms_only env)
+                      && re_eq_rel env == NomEq        -- (FAC_Role)
+                      && not (univCoDepsHasHoles deps) -- (FAC_Holes)
+                      && not stuck_seen
+                      && (not has_type_eval || noFreeVarsOfTypes tys)
+              ; can_zap <- if (not source_proof && not plugin_accepted && re_zap_coercions env) || cache_eligible
+                           then liftTcS $ canZapInScopeM env deps fam_ty (reductionReducedType redn)
+                           else return False
+              ; zapped_redn <- if source_proof || plugin_accepted || not can_zap
+                               then return redn
+                               else zapRedn deps fam_ty redn
 
                 -- See Note [The family application cache]
-              ; eq_rel <- getEqRel
-              ; when (  worth_caching                 -- (FAC_WorthCaching)
-                     && eq_rel == NomEq               -- (FAC_Role)
-                     && not (univCoDepsHasHoles deps) -- (FAC_Holes)
-                     ) $
-                  -- NB: (FAC_Flag) is checked in 'extendFamAppCache'.
-                  liftTcS $ extendFamAppCache tc tys zapped_redn
+              ; when (cache_eligible && can_zap) $ do
+                  { mode <- liftTcS getTcSMode
+                  ; when (not (tcsmGivenOnly mode)) $
+                      -- NB: (FAC_Flag) is checked in 'extendFamAppCache'.
+                      liftTcS $ extendFamAppCache tc tys zapped_redn
+                  }
 
               ; return zapped_redn
               }}
 
+-- | Inspect the coercion only after a relevant family reduced.
+-- See Note [Committing checked source family branches].
+reductionSourceAxioms :: Reduction -> RewriteM [(CoAxiomRule, Coercion)]
+reductionSourceAxioms redn = mkRewriteM $ \env ->
+    case re_source_proof env of
+      Nothing -> return []
+      Just ref -> do
+        (marked_family, synonyms) <- readTcRef ref
+        return $ if marked_family
+                 then sourceProofAxioms (not (null synonyms)) (reductionCoercion redn)
+                 else []
+
+-- | Collect selected branches and private source-family axioms in a reduction.
+sourceProofAxioms :: Bool -> Coercion -> [(CoAxiomRule, Coercion)]
+sourceProofAxioms has_synonyms co = go co []
+  where
+    go proof@(AxiomCo rule args) rest =
+      let arg_uses = foldr go rest args
+      in if has_synonyms || relevant rule then (rule, proof) : arg_uses else arg_uses
+    go (TyConAppCo _ _ args) rest = foldr go rest args
+    go (AppCo fun arg) rest = go fun (go arg rest)
+    go (TermAppCo _ arg) rest = go arg rest
+    go (DepFunCo _ _ _ domain body) rest = go_mco domain (go body rest)
+    go (ForAllCo { fco_ma = ma, fco_kind = kind, fco_body = body }) rest =
+      go ma (go_mco kind (go body rest))
+    go (FunCo { fco_ma = ma, fco_mult = mult, fco_arg = arg, fco_res = res }) rest =
+      go ma (go mult (go arg (go res rest)))
+    go (GRefl _ _ kind) rest = go_mco kind rest
+    go (SymCo inner) rest = go inner rest
+    go (TransCo first second) rest = go first (go second rest)
+    go (SelCo _ inner) rest = go inner rest
+    go (LRCo _ inner) rest = go inner rest
+    go (InstCo inner arg) rest = go inner (go arg rest)
+    go (KindCo inner) rest = go inner rest
+    go (SubCo inner) rest = go inner rest
+    go Refl{} rest = rest
+    go CoVarCo{} rest = rest
+    go HoleCo{} rest = rest
+    go UnivCo{} rest = rest
+
+    go_mco MRefl rest = rest
+    go_mco (MCo inner) rest = go inner rest
+
+    relevant rule@(BranchedAxiom axiom _) =
+      isMethodSourceFamily (coAxiomTyCon axiom) || not (null (sourceProofAxiomRules rule))
+    relevant _ = False
+
+-- | Collect checked synonyms whose expansion is required to equate two equal types.
+expandedProofSynonyms :: Type -> Type -> [(Name, [SourceProofRule])]
+expandedProofSynonyms = go Nothing
+  where
+    eq_under Nothing  a b = a `tcEqType` b
+    eq_under (Just e) a b = eqTypeX e a b
+
+    init_env a b = mkRnEnv2 (mkInScopeSet (tyCoVarsOfTypes [a, b]))
+    bind_env mb a b v1 v2 = rnBndr2 (fromMaybe (init_env a b) mb) v1 v2
+
+    go env (CastTy t1 _) t2 = go env t1 t2
+    go env t1 (CastTy t2 _) = go env t1 t2
+    go env (TyConApp tc1 as1) (TyConApp tc2 as2)
+      | tc1 == tc2
+      , equalLength as1 as2
+      , and (zipWith (eq_under env) as1 as2)
+      = concat (zipWith (go env) as1 as2)
+    go env t1 t2
+      | Just t1' <- coreView t1 = maybeToList (reduced_origin t1) ++ go env t1' t2
+      | Just t2' <- coreView t2 = maybeToList (reduced_origin t2) ++ go env t1 t2'
+    go env (TyConApp _ as1) (TyConApp _ as2)
+      = concat (zipWith (go env) as1 as2)
+    go env (FunTy _ ma1 m1 a1 r1) (FunTy _ ma2 m2 a2 r2)
+      = go env ma1 ma2 ++ go env m1 m2 ++ go env a1 a2 ++ go env r1 r2
+    go env t1@(ForAllTy ma1 (Bndr tv1 _) b1) t2@(ForAllTy ma2 (Bndr tv2 _) b2)
+      = go env ma1 ma2 ++ go env (varType tv1) (varType tv2)
+        ++ go (Just (bind_env env t1 t2 tv1 tv2)) b1 b2
+    go env t1@(DepFunTy _ v1 b1) t2@(DepFunTy _ v2 b2)
+      = go env (idMult v1) (idMult v2) ++ go env (varType v1) (varType v2)
+        ++ go (Just (bind_env env t1 t2 v1 v2)) b1 b2
+    go env t1@(ExistsTy _ tv1 b1) t2@(ExistsTy _ tv2 b2)
+      = go env (varType tv1) (varType tv2)
+        ++ go (Just (bind_env env t1 t2 tv1 tv2)) b1 b2
+    go env t1@(DepDictTy v1 b1) t2@(DepDictTy v2 b2)
+      = go env (varType v1) (varType v2)
+        ++ go (Just (bind_env env t1 t2 v1 v2)) b1 b2
+    go env (TermAppTy f1 a1) (TermAppTy f2 a2)
+      = go env (varType f1) (varType f2) ++ go env a1 a2
+    go env (ClassAppTy _ as1 d1 x1 k1) (ClassAppTy _ as2 d2 x2 k2)
+      = concat (zipWith (go env) (as1 ++ [d1, x1, k1]) (as2 ++ [d2, x2, k2]))
+    go env t1 t2
+      | Just (f1, a1) <- splitAppTyNoView_maybe t1
+      , Just (f2, a2) <- splitAppTyNoView_maybe t2
+      = go env f1 f2 ++ go env a1 a2
+      | otherwise = []
+
+    reduced_origin t@(TyConApp tc _)
+      | isReducedProofSynonym tc = checkedSynonymOrigin t
+    reduced_origin _ = Nothing
+
+-- | The private family that implements a checked source method.
+isMethodSourceFamily :: TyCon -> Bool
+isMethodSourceFamily = isJust . sourceTableTermOcc . nameOccName . tyConName
+
+-- | True when a checked proof synonym's RHS already embeds a completed
+-- reduction rather than naming an unreduced source-method family application.
+isReducedProofSynonym :: TyCon -> Bool
+isReducedProofSynonym tc
+  | not (null (synTyConSourceProofRules tc))
+  , Just (_, rhs) <- synTyConDefn_maybe tc
+  = not (unreduced rhs)
+  | otherwise = False
+  where
+    unreduced (CastTy ty _) = unreduced ty
+    unreduced ty
+      | Just ty' <- coreView ty = unreduced ty'
+      | TyConApp family args <- ty
+      = isMethodSourceFamily family && lengthIs args (tyConArity family)
+      | otherwise = False
+
+-- | Report the provenance carried by a synonym, if any.
+checkedSynonymOrigin :: TcType -> Maybe (Name, [SourceProofRule])
+checkedSynonymOrigin (TyConApp synonym _)
+  | deps@(_ : _) <- synTyConSourceProofRules synonym = Just (tyConName synonym, deps)
+checkedSynonymOrigin _ = Nothing
+
+-- | Attribute uses to the selected axioms and to the synonyms whose
+-- selected applications occur in the reduction proof.
+sourceProofUses :: [(CoAxiomRule, Coercion)]
+                -> [(CoAxiomRule, Coercion, Name, [SourceProofRule])]
+                -> [(Name, [SourceProofRule])]
+sourceProofUses axioms synonyms =
+    [ (coAxiomName axiom, deps)
+    | (rule@(BranchedAxiom axiom _), _) <- axioms
+    , deps@(_ : _) <- [sourceProofAxiomRules rule] ] ++
+    [ (owner, deps) | (rule, proof, owner, deps) <- synonyms
+                    , any (matches rule proof) axioms ]
+  where
+    matches rule proof (other_rule, other_proof) = rule == other_rule && eqCoercion proof other_proof
+
+{- Note [Committing checked source family branches]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+Reading back a checked method call can give the same type as a literal.
+Keep the selected family axiom in the coercion. Its branch index tells
+us which equation supplied the result. If a reduction first rewrites a
+family argument, that argument's proof is part of the reduction too.
+
+Follow the explicit coercion operands of congruence, casts,
+composition, substitution and projection. A forall or dependent
+function can carry proofs in its domain or body. Collect branch names
+and dependencies, which do not refer to local binders. Do not inspect
+endpoint types, coercion variables, holes or universal coercion
+dependency sets. They do not identify the family equation selected by
+this rewrite. A proof-irrelevant coercion type uses reflexivity and
+does not itself select an equation.
+
+A checked synonym such as Mapped f x can expand to a private source
+family. Pass its origin to the reduction of that application only.
+Record the origin when that reduction selects a family equation.
+The final proof must contain that axiom application. This also covers
+a reduction that rewrites x before selecting an equation, or an
+enclosing family that must inspect the synonym's result. An enclosing
+family with an eager constant equation never rewrites the argument.
+Naming the synonym or proving reflexivity can succeed without using
+the equation.
+
+A successful reduction of a relevant family sets a flag for the
+current rewrite. This lets ordinary rewrites leave coercions lazy.
+Preserve selected axioms through zapping and keep these reductions
+out of the cache. A cache hit would otherwise hide their selection.
+
+Rewriting can be speculative. The nominal equality solver records
+dependencies at the original Wanted when the rewritten equality
+is solved by reflexivity.
+-}
+
 -- | Reduce an exactly-saturated type family application.
 --
 -- See Note [How to normalise a family application].
-rewrite_exact_fam_app :: TcType -> TyCon -> [TcType] -> RewriteM FamAppRewrite
-rewrite_exact_fam_app fam_ty tc tys
+rewrite_exact_fam_app :: [(Name, [SourceProofRule])] -> TcType -> TyCon -> [TcType] -> RewriteM FamAppRewrite
+rewrite_exact_fam_app origins fam_ty tc tys
   = assertPpr (fam_ty `eqType` mkTyConApp tc tys)
               (ppr fam_ty $$ ppr tc $$ ppr tys) $
-    do { step <- rewrite_exact_fam_app_step tc tys
+    do { step <- rewrite_exact_fam_app_step origins tc tys
        ; case step of
            -- STEP 5 (GIVEUP): the type family application did not reduce.
            FamAppNotReduced {} -> return step
            -- REWRITE-RESULT: 'F tys' rewrote to 'rhs'; now rewrite 'rhs'.
-           FamAppReduced (Reduction co rhs) worth_caching
-             -> do { (rest_redn, rest_worth_caching)
-                       <- bumpReductionDepthRM fam_ty $ rewrite_rhs rhs
+           FamAppReduced (Reduction co rhs) worth_caching evidence_args
+             -> do { liftTcS bumpFamStepCountTcS
+                   ; (rest_redn, rest_worth_caching)
+                       <- withFamilyEvidence tc evidence_args $
+                          bumpReductionDepthRM fam_ty $ rewrite_rhs rhs
                    ; return $! FamAppReduced (co `mkTransRedn` rest_redn)
-                                             (worth_caching || rest_worth_caching) } }
+                                             (worth_caching || rest_worth_caching) Nothing } }
   where
     -- Rewrite the right-hand side of a type family reduction.
     -- Also returns whether the reduction is worth adding to the famapp cache.
@@ -1025,29 +1927,38 @@ rewrite_exact_fam_app fam_ty tc tys
     rewrite_rhs rhs
       | Just (fam_ty', tc', tys', tys_rest) <- splitTyFamApp_maybe rhs
       -- Another family application: go round the loop again.
-      = do { res <- rewrite_exact_fam_app fam_ty' tc' tys'
+      = do { res <- rewrite_exact_fam_app [] fam_ty' tc' tys'
            ; let (redn, worth_caching) = famAppRewriteRedn res
            ; redn' <- rewrite_app_ty_args redn tys_rest
            ; return (redn', worth_caching) }
       | otherwise
-      = do { redn <- rewrite_one rhs
-           ; return (redn, False) }
+      -- See (WorthCaching3) in Note [When is a reduction worth caching?].
+      = case rhs of
+          TyVarTy {}    -> (, False) <$> rewrite_one rhs
+          LitTy {}      -> (, False) <$> rewrite_one rhs
+          TermVarTy {}  -> (, False) <$> rewrite_one rhs
+          TyConApp _ [] -> (, False) <$> rewrite_one rhs
+          _ -> do { steps0 <- liftTcS getFamStepCountTcS
+                  ; redn <- rewrite_one rhs
+                  ; steps1 <- liftTcS getFamStepCountTcS
+                  ; return (redn, steps1 > steps0) }
 
 -- | Try to reduce the an exactly-saturated type family application once:
 -- STEPs 1-5 of Note [How to normalise a family application].
-rewrite_exact_fam_app_step :: TyCon -> [TcType] -> RewriteM FamAppRewrite
-rewrite_exact_fam_app_step tc tys
+rewrite_exact_fam_app_step :: [(Name, [SourceProofRule])] -> TyCon -> [TcType] -> RewriteM FamAppRewrite
+rewrite_exact_fam_app_step origins tc tys
   = do { -- Query the typechecking plugins for all their rewriting functions
          -- which apply to a type family application headed by the TyCon 'tc'.
        ; tc_rewriters <- getTcPluginRewritersForTyCon tc
 
        -- STEP 1. Try to reduce without reducing arguments first.
-       ; result1 <- try_to_reduce tc tys tc_rewriters
+       ; result1 <- try_reduce tys tc_rewriters
        ; case result1 of
              -- We reduced without rewriting any arguments: not worth caching.
              -- See Note [When is a reduction worth caching?]
-         { Just redn -> return $! FamAppReduced redn False
-         ; Nothing ->
+         { FreshReduction redn -> return $! FamAppReduced redn False Nothing
+         ; CachedReduction redn -> return $! FamAppReduced redn False (Just tys)
+         ; NoFamilyReduction ->
 
         -- That didn't work. So reduce the arguments, in STEP 2.
     do { eq_rel <- getEqRel
@@ -1089,14 +2000,16 @@ rewrite_exact_fam_app_step tc tys
 
          -- STEP 3: try the inerts
        ; flavour <- getFlavour
-       ; mb_eq <- liftTcS $ lookupFamAppInert (`eqCanRewriteFR` (flavour, eq_rel)) tc xis
+       ; mb_eq <- withoutExternalEvidence Nothing $
+                    lookupOnceAtFamilyApp tc xis $
+                      lookupFamAppInert (`eqCanRewriteFR` (flavour, eq_rel)) tc xis
        ; case mb_eq of
          { Just (EqCt { eq_ev = inert_ev, eq_rhs = inert_rhs, eq_eq_rel = inert_eq_rel })
              -> do { traceRewriteM "rewrite family application with inert"
                                 (ppr tc <+> ppr xis $$ ppr redn)
                    ; recordRewriter inert_ev
                      -- (WorthCaching2) in Note [When is a reduction worth caching?]
-                   ; return $! FamAppReduced (redn_args_and_then downgraded_redn) True }
+                   ; return $! FamAppReduced (redn_args_and_then downgraded_redn) True (Just xis) }
                -- This will sometimes duplicate an inert in the cache,
                -- but avoiding doing so had no impact on performance, and
                -- it seems easier not to weed out that special case
@@ -1109,12 +2022,229 @@ rewrite_exact_fam_app_step tc tys
          ; _ ->
 
          -- Inerts didn't work. Try to reduce again, in STEP 4.
-    do { result3 <- try_to_reduce tc xis tc_rewriters
+    do { result3 <- try_reduce xis tc_rewriters
        ; case result3 of
            -- (WorthCaching1) in Note [When is a reduction worth caching?]
-           Just redn -> return $! FamAppReduced (redn_args_and_then redn) True
-           -- We have made no progress at all: STEP 5 (GIVEUP).
-           _         -> return $! FamAppNotReduced give_up }}}}}
+           FreshReduction redn -> return $! FamAppReduced (redn_args_and_then redn) True Nothing
+           CachedReduction redn -> return $! FamAppReduced (redn_args_and_then redn) True (Just xis)
+           NoFamilyReduction -> do
+             guarded <- rewriteFilterGuard tc xis tc_rewriters
+             case guarded of
+               Just redn -> return $! FamAppReduced (redn_args_and_then redn) True Nothing
+               Nothing -> do
+                 plugin <- tryTypeEvalReduction tc xis
+                 return $! case plugin of
+                   Just redn -> FamAppReduced (redn_args_and_then redn) False Nothing
+                   -- We have made no progress at all: STEP 5 (GIVEUP).
+                   Nothing -> FamAppNotReduced give_up }}}}}
+  where
+    try_reduce args rewriters = do
+      result <- try_to_reduce tc args rewriters
+      case result of
+        FreshReduction (Reduction co _) -> do
+          mb_ref <- getRewriteEnvField re_source_proof
+          case (mb_ref, axiom_step co) of
+            (Just ref, Just (rule, proof)) -> do
+              let arg_syns = expandedProofSynonyms (mkTyConApp tc args) (coercionLKind proof)
+                  recorded = (if matches_origin rule then origins else []) ++ arg_syns
+              unless (null recorded) $
+                liftTcS $ updTcRef ref $ \(_, syns) ->
+                  (True, [(rule, proof, owner, deps) | (owner, deps) <- recorded] ++ syns)
+            _ -> return ()
+        _ -> return ()
+      return result
+      where
+        axiom_step proof@(AxiomCo rule _) = Just (rule, proof)
+        axiom_step (TransCo _ proof@(AxiomCo rule _)) = Just (rule, proof)
+        axiom_step _ = Nothing
+
+        matches_origin (BranchedAxiom axiom _) = coAxiomTyCon axiom == tc
+        matches_origin _ = False
+
+{- Note [Type-evaluation plugins and rewrite caching]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+When a module enables DependentTypes and installs type-evaluation plugins,
+ordinary native type-family reductions must stay fast. Disabling coercion
+zapping and the family application cache globally adds large allocation
+overhead even when no plugin callback fires.
+
+Instead, 'runRewrite' allocates a per-rewrite 'TypeEvalEvents' reference inside
+'TrackTypeEvalEvidence'. It records two monotonic counters:
+
+  1. 'tee_stuck': incremented at STEP 5 ('tryTypeEvalReduction') whenever a
+     saturated family application fails all native reducers. This runs even in
+     Given or representational rewrites where plugin dispatch is inactive, and
+     even when a plugin declines.
+  2. 'tee_accepted': incremented when a type-evaluation plugin returns a valid
+     reduction that makes progress.
+
+'rewriteExactFamAppWithOrigins' compares the counters before and after reducing
+a family application:
+
+  - Coercion zapping stays enabled unless 'tee_accepted' increased inside this
+    reduction. Any reduction that uses accepted plugin evidence, and every
+    enclosing family reduction around it, keeps its unzapped nominal proof.
+    Pure native reductions (including earlier argument reductions) still zap
+    normally without peeking at the lazy coercion field.
+  - Family application cache insertion requires both that 'tee_stuck' did not
+    increase and that the cache key arguments have no free variables
+    ('noFreeVarsOfTypes'). A reduction whose sub-tree hit a stuck family (even
+    with a declining plugin or under a Given rewrite) is never cached, so a
+    later occurrence still invokes the plugin with the same arguments and fuel.
+    Requiring ground arguments prevents a later metavariable unification or
+    nested skolem Given equality from introducing a stuck family behind a
+    cached key. Because canonical Givens already reduce ground family heads, a
+    ground stuck-free entry cannot suppress a plugin call in any consistent
+    inert extension.
+
+The per-rewrite 'TypeEvalEvents' record also caches the zonked inert Given
+scope ('tee_given_scope') across stuck family applications in the same rewrite.
+-}
+
+-- | Offer a stuck, saturated family application to a type-evaluation plugin.
+-- The RHS goes through the normal rewriter and consumes one solver depth step.
+-- See Note [Type-evaluation plugins and rewrite caching].
+tryTypeEvalReduction :: TyCon -> [TcType] -> RewriteM (Maybe Reduction)
+tryTypeEvalReduction tc tys = mkRewriteM $ \env -> case re_coercion_policy env of
+  TrackTypeEvalEvidence _ plugins ev_ref -> do
+    updTcRef ev_ref (\e -> e { tee_stuck = tee_stuck e + 1 })
+    case plugins of
+      (_ : _) | re_eq_rel env == NomEq ->
+        runRewriteM (withoutExternalEvidence Nothing (liftTcS (try_plugins env plugins ev_ref))) env
+      _ -> pure Nothing
+  _ -> pure Nothing
+  where
+    try_plugins env plugins ev_ref = do
+      dflags <- getDynFlags
+      let loc = re_loc env
+          limit | reductionDepth dflags == infinity = mkIntWithInf mAX_REDUCTION_DEPTH
+                | otherwise = reductionDepth dflags
+          fuel = subGoalDepthRemaining limit (ctLocDepth loc)
+          lhs = mkTyConApp tc tys
+      ev <- readTcRef ev_ref
+      given_scope <- case tee_given_scope ev of
+        Just scope -> pure scope
+        Nothing -> do
+          givens <- getInertGivens
+          let covars = filter isCoVar (map ctEvId givens)
+          scope <- if null covars
+                   then pure emptyVarSet
+                   else do
+                     checked <- mapM TcS.zonkTyCoVarKind covars
+                     pure $! mkVarSet checked `unionVarSet` tyCoVarsOfTypes (map varType checked)
+          updTcRef ev_ref (\e -> e { tee_given_scope = Just scope })
+          pure scope
+      result <- wrapTcS $ TcM.setCtLocM loc $ tryTypeEvalPlugin plugins fuel given_scope lhs
+      forM_ result $ \redn -> do
+        -- Like the built-in matcher, report exhaustion only if a step
+        -- would reduce this type. A plugin that declines leaves it stuck.
+        when (intGtLimit 1 fuel) $
+          wrapTcS $ TcM.setCtLocM loc $
+            TcM.failWithTc (TcRnOpenTypeEval (tyConName tc) Nothing
+              "The type-evaluation plugin reduction budget is exhausted.")
+        traceTcS "Type-evaluation plugin accepted a rewrite" (ppr lhs $$ ppr (reductionReducedType redn))
+        updTcRef ev_ref (\e -> e { tee_accepted = tee_accepted e + 1 })
+        updTcRef (re_used_cos env) (`addUnivCoDep` reductionCoercion redn)
+      pure result
+
+-- | Follow inert or cached family evidence while rewriting its right-hand side.
+-- See Note [Mixed-flavour family rewrite cycles].
+withFamilyEvidence :: TyCon -> Maybe [TcType] -> RewriteM a -> RewriteM a
+withFamilyEvidence _ Nothing action = action
+withFamilyEvidence tc (Just args) action =
+  withRewriteEnv (\env -> env { re_evidence_path = (re_eq_rel env, mkTyConApp tc args) : re_evidence_path env }) action
+
+-- | Look up family evidence that this path has yet to use.
+lookupFamilyEvidence :: EqRel -> FamilyEvidencePath -> TyCon -> [TcType]
+                     -> TcS (Maybe a) -> TcS (Maybe a)
+lookupFamilyEvidence eq_rel path tc args lookup_evidence = do
+  { evidence <- lookup_evidence
+  ; case evidence of
+      Just _ | any same_key path -> return Nothing
+      _ -> return evidence }
+  where
+    app = mkTyConApp tc args
+    same_key (role, ty) = role == eq_rel && app `eqType` ty
+
+-- | Look up family evidence in the current rewriting context.
+lookupOnceAtFamilyApp :: TyCon -> [TcType] -> TcS (Maybe a) -> RewriteM (Maybe a)
+lookupOnceAtFamilyApp tc args lookup_evidence = mkRewriteM $ \env ->
+  lookupFamilyEvidence (re_eq_rel env) (re_evidence_path env) tc args lookup_evidence
+
+{- Note [Mixed-flavour family rewrite cycles]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+Suppose the inert set contains [G] F p ~ F q and [W] q ~ p. When
+rewriting a Wanted that mentions F q, the Wanted in the inert set can
+rewrite the argument q to p. The Given then rewrites F p back to F q.
+Wanted equalities cannot rewrite or kick out the Given, so the two
+rules can coexist even though they cycle when applied to this Wanted.
+See Note [inert_eqs: the inert equalities] in GHC.Tc.Solver.InertSet.
+
+Keep the family application and equality relation used by an inert or
+cached reduction on the path while rewriting its result. If we reach
+the same key again, leave the inert or cached evidence alone. We can
+still use a family axiom or a plugin rewrite, and the reduction-depth
+limit still applies to those rewrites. The path is local to the right-hand side:
+another occurrence in the enclosing type can use the same evidence.
+The returned coercion and its rewriter set contain only the reductions
+we performed.
+-}
+
+{- Note [Given results of checked filter predicates]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+The cons equation for checked filter calls a private family with arguments
+`(p x), p, x, xs`. A nominal Given for the Boolean result of `p x` can
+select its branch. Canonicalization keeps that Given as an irreducible
+equality. Its left side is neither a variable nor a family application.
+
+Use that coercion only on the first visible argument of the guard. Lift
+it through the guard family, then apply its ordinary family axiom.
+Keep the predicate, head, and tail unchanged. In particular, a proof
+about a different application supplies no equation here. See
+Note [Decomposing AppTy equalities] in GHC.Tc.Solver.Equality.
+
+Record the Given with the rewriter. This keeps the coercion dependency
+for zapping and caching. Skip the lookup during axiom-only reduction.
+-}
+
+-- | Use an exact nominal Given to select a checked filter branch.
+-- See Note [Given results of checked filter predicates].
+rewriteFilterGuard :: TyCon -> [TcType] -> [TcPluginRewriter] -> RewriteM (Maybe Reduction)
+rewriteFilterGuard tc tys tc_rewriters
+  | isSourceFilterGuard tc
+  , let (params, operands) = splitAt (tyConArity tc - 4) tys
+  , test@(AppTy fun arg) : rest@[predicate, head_ty, _] <- operands
+  , not (isMatchableFunTy (typeKind fun))
+  , fun `tcEqType` predicate, arg `tcEqType` head_ty
+  = withoutExternalEvidence Nothing $ do
+      inerts <- liftTcS getInertCans
+      case firstJusts (map (givenResult test . irredCtEvidence) (bagToList (inert_irreds inerts))) of
+        Nothing -> return Nothing
+        Just (ev, result, co) -> do
+          reduced <- try_to_reduce tc (params ++ (result : rest)) tc_rewriters
+          case reduced of
+            NoFamilyReduction -> return Nothing
+            FreshReduction redn -> Just <$> compose ev co params rest redn
+            CachedReduction redn -> Just <$> compose ev co params rest redn
+  | otherwise = return Nothing
+  where
+    givenResult test ev
+      | isGiven ev
+      , EqPred NomEq lhs rhs <- classifyCtEvidence ev
+      , lhs `tcEqType` test, isResult rhs = Just (ev, rhs, ctEvCoercion ev)
+      | isGiven ev
+      , EqPred NomEq lhs rhs <- classifyCtEvidence ev
+      , rhs `tcEqType` test, isResult lhs = Just (ev, lhs, mkSymCo (ctEvCoercion ev))
+      | otherwise = Nothing
+
+    isResult ty = ty `tcEqType` mkTyConTy (promoteDataCon falseDataCon)
+               || ty `tcEqType` mkTyConTy (promoteDataCon trueDataCon)
+
+    compose ev co params rest redn = do
+      recordRewriter ev
+      role <- getRole
+      let args_co = mkTyConAppCo role tc (map mkNomReflCo params ++ (co : map mkNomReflCo rest))
+      return $! args_co `mkTransRedn` redn
 
 -- | The result of rewriting an exactly-saturated type family application.
 --
@@ -1125,6 +2255,7 @@ data FamAppRewrite
       !Reduction -- ^ the type family reduction @F tys ~ rhs@
       !Bool -- ^ is this reduction worth caching?
             -- See (FAC_WorthCaching) in Note [The family application cache].
+      !(Maybe [TcType]) -- ^ arguments used to find inert or cached evidence
 
   -- | The type family application was not reduced, but we have rewritten
   -- its arguments.
@@ -1133,7 +2264,7 @@ data FamAppRewrite
 -- | The 'Reduction' obtained by rewriting a type family application, together
 -- with whether it is worth recording in the family application cache.
 famAppRewriteRedn :: FamAppRewrite -> (Reduction, Bool)
-famAppRewriteRedn (FamAppReduced redn worth_caching) = (redn, worth_caching)
+famAppRewriteRedn (FamAppReduced redn worth_caching _) = (redn, worth_caching)
 famAppRewriteRedn (FamAppNotReduced redn)            = (redn, False)
 
 -- | Is this type a (possibly oversaturated) type family application?
@@ -1143,9 +2274,11 @@ famAppRewriteRedn (FamAppNotReduced redn)            = (redn, False)
 splitTyFamApp_maybe :: TcType -> Maybe (TcType, TyCon, [TcType], [TcType])
 splitTyFamApp_maybe ty
   | Just ty' <- rewriterView ty  -- See Note [Rewriting synonyms]
+  , Nothing <- checkedSynonymOrigin ty
   = splitTyFamApp_maybe ty'
   | TyConApp tc tys <- ty
   , isTypeFamilyTyCon tc
+  , tys `lengthAtLeast` tyConArity tc
   = Just $! case splitFamAppArgs tc tys of
       (_   , [])       -> (ty                , tc, tys , [])
       (tys1, tys_rest) -> (mkTyConApp tc tys1, tc, tys1, tys_rest)
@@ -1158,7 +2291,7 @@ splitTyFamApp_maybe ty
 --
 -- See Note [Computing coercion dependencies].
 trackingDependencies :: RewriteM a -> RewriteM (UnivCoDeps, a)
-trackingDependencies thing_inside = mkRewriteM $ \ env ->
+trackingDependencies thing_inside = mkRewriteM $ \env ->
   do { let ref = re_used_cos env
      ; outer_deps <- readTcRef ref
      ; unless (isEmptyUnivCoDeps outer_deps) $
@@ -1342,6 +2475,16 @@ Core Lint is enabled. We check the following:
     The coercion we are about to zap proves what it claims to: it has the right
     role, and its LHS (RHS) type equals the redex we are rewriting (respectively,
     the rewritten type), up to zonking.
+
+    Zonk the rewritten type too, not only the redex and the coercion. The
+    rewritten type can contain a cast whose coercion contains an earlier zapped
+    'UnivCo'. 'zapRedn' gives that 'UnivCo' the redex as its LHS, without a
+    zonk. Thus the kind of the cast can mention filled metavariables. 'eqType'
+    compares the kinds of two types that contain casts, and an unzonked kind
+    does not match the zonked kind of the coercion. For example, the rewriter
+    rewrites the reduct 'B (F a) (G a) :: hom (F a) (G a)'. An inert equality
+    rewrites 'F a', and the rewriter casts the result back to the kind
+    'hom (F a) (G a)'.
 
   (ZapCheck2)
     The dependencies we are about to declare (the 'UnivCoDeps'), together with
@@ -1612,6 +2755,46 @@ significant implementation cost).
 -- See (ZapRewrite) in Note [Coercion zapping].
 --
 -- No-op under @-fno-zap-coercions@.
+-- | Check whether a family reduction is independent of active local retained
+-- binders and local source-let definitions, so that zapping and caching are
+-- safe. Zonk 'lhs', 'xi', and dependency 'CoVar' types when local binders or
+-- source-lets are active so filled metavariables cannot hide a local binder.
+-- See Note [Rewriting retained dependent functions].
+canZapInScopeM :: RewriteEnv -> UnivCoDeps -> TcType -> TcType -> TcS Bool
+canZapInScopeM env deps lhs xi
+  | isEmptyVarSet native_binders && isEmptyVarEnv source_lets
+  = return True
+  | otherwise
+  = do { lhs' <- zonkTcType lhs
+       ; let bad_type ty =
+               (not (isEmptyVarSet native_binders) && mentions_native ty)
+               || (not (isEmptyVarEnv source_lets) && mentions_source_let ty)
+       ; if bad_type lhs'
+           then return False
+           else do
+             { xi' <- zonkTcType xi
+             ; if bad_type xi'
+                 then return False
+                 else if isEmptyVarSet dep_cvs
+                   then return True
+                   else do
+                     { let direct_bad =
+                             (not (isEmptyVarSet native_binders)
+                              && not (disjointVarSet native_binders dep_cvs))
+                             || (not (isEmptyVarEnv source_lets)
+                                 && any (`elemVarSet` dep_cvs) (nonDetEltsUFM source_lets))
+                     ; if direct_bad
+                         then return False
+                         else do
+                           { dep_tys <- mapM (zonkTcType . varType) (nonDetEltsUniqSet dep_cvs)
+                           ; return (not (any bad_type dep_tys)) } } } }
+  where
+    native_binders      = re_native_binders env
+    source_lets         = re_source_lets env
+    dep_cvs             = univCoDepsDeepCoVars deps
+    mentions_native     = anyFreeVarsOfType (`elemVarSet` native_binders)
+    mentions_source_let = anyFreeVarsOfType (`elemVarEnv` source_lets)
+
 zapRedn :: UnivCoDeps -- ^ dependencies of the coercion being zapped
         -> TcType     -- ^ LHS type of the reduction
         -> Reduction
@@ -1666,6 +2849,9 @@ checkZappedRedn dflags deps r lhs_ty (Reduction co xi)
          -- See (F0) in Note [Rewriting].
          lhs_ty <- zonkTcType lhs_ty
        ; co     <- zonkCo co
+         -- The kind of a cast in xi can mention filled metavariables.
+         -- See (ZapCheck1) in Note [Core Lint and zapped coercions].
+       ; xi     <- zonkTcType xi
 
        ; let (Pair co_lhs co_rhs, co_role) = coercionKindRole co
 
@@ -1679,12 +2865,16 @@ checkZappedRedn dflags deps r lhs_ty (Reduction co xi)
                       2 $ vcat [ text "expected:" <+> ppr expected
                                , text "  actual:" <+> ppr actual ]
 
-             -- The CoVars of the LHS and RHS types count as declared: they are
-             -- stored in the 'UnivCo' we are about to build.
+             -- The CoVars and CoercionHoles of the LHS and RHS types count as
+             -- declared: they are stored in the 'UnivCo' we are about to build.
              deep_deps =
                 univCoDepsDeepCoVars deps
                   `unionVarSet` coVarsOfTypes [lhs_ty, xi]
              co_cvs = coVarsOfCo co
+             deep_holes =
+                univCoDepsDeepHoles deps
+                  `unionCoHoleSet` coHolesOfTypes [lhs_ty, xi]
+             co_holes = coHolesOfCo co
 
              (_warns, lint_errs) = lintTcCoercion (initLintConfig dflags []) co
 
@@ -1705,6 +2895,15 @@ checkZappedRedn dflags deps r lhs_ty (Reduction co xi)
                              , text "declared deps:" <+> ppr deps
                              , text " missing deps:" <+> ppr (co_cvs `minusVarSet` deep_deps)
                              ]
+                , if co_holes `subCoHoleSet` deep_holes
+                  then Nothing
+                  else
+                    Just $
+                      hang (text "unrecorded coercion hole dependency") 2 $
+                        vcat [ text "coercion holes:" <+> ppr co_holes
+                             , text "declared deps:" <+> ppr deps
+                             , text "missing holes:" <+> ppr (co_holes `minusCoHoleSet` deep_holes)
+                             ]
                 ]
               ++
                 -- (ZapCheck3): the coercion we are zapping is valid (passes Core Lint).
@@ -1721,59 +2920,84 @@ checkZappedRedn dflags deps r lhs_ty (Reduction co xi)
                          ]
        }
 
--- | Try to reduce a type family application.
--- Returns a 'Reduction' whose role is the role in the 'RewriteM' monad.
---
--- See Note [How to normalise a family application]
-try_to_reduce :: TyCon -> [TcType] -> [TcPluginRewriter]
-              -> RewriteM (Maybe Reduction)
-try_to_reduce tc tys tc_rewriters
-  = do { rewrite_env <- getRewriteEnv
-       ; let -- Record the dependencies of this reduction, to handle any
-             -- reduction introduced by plugins or looked up in the famapp cache.
-             record_deps :: Maybe Reduction -> TcS (Maybe Reduction)
-             record_deps mb_redn
-               | Just redn <- mb_redn
-               = do { updTcRef (re_used_cos rewrite_env)
-                        ( `addUnivCoDep` reductionCoercion redn )
-                    ; return mb_redn }
-               | otherwise
-               = return mb_redn
+-- | Record whether a family reduction uses a cached equality.
+data FamilyReduction = NoFamilyReduction
+                     | FreshReduction !Reduction
+                     | CachedReduction !Reduction
 
-       ; result <-
-            liftTcS $ firstJustsM
-              [ -- STEP 1a & STEP 4a
-                record_deps
-                  =<< runTcPluginRewriters rewrite_env tc_rewriters tys
-              , -- STEP 1b & STEP 4b
-                record_deps
-                  =<< lookupFamAppCache tc tys
-              , -- STEP 1c & STEP 4c
-                matchFam tc tys
-              ]
-       ; traverse downgrade result }
-  where
-    -- The result above is always Nominal. We might want a Representational
-    -- coercion; this downgrades (and prints, out of convenience).
-    downgrade :: Reduction -> RewriteM Reduction
-    downgrade redn
-      = do { traceRewriteM "Eager T.F. reduction success" $
-             vcat [ ppr tc
-                  , ppr tys
-                  , ppr redn
-                  ]
-           ; eq_rel <- getEqRel
-              -- manually doing it this way avoids allocation in the vastly
-              -- common NomEq case
-           ; case eq_rel of
-               NomEq  -> return redn
-               ReprEq -> return $! mkSubRedn redn }
+-- | Try to reduce a type family application at the current role.
+-- | True when a closed type family carries source-proof rules or method
+-- source equations that must remain visible in the coercion rather than
+-- hidden behind 'inert_famapp_cache'.
+isMarkedSourceFamily :: TyCon -> Bool
+isMarkedSourceFamily tc = case closedFamilyTyConCoAxiom_maybe tc of
+  Just ax -> isMethodSourceFamily tc || not (null (co_ax_source_proof_rules ax))
+  Nothing -> False
+
+-- | Try to reduce a saturated type family application with plugins,
+-- the family application cache, or top-level family instances.
+-- See Note [How to normalise a family application].
+try_to_reduce :: TyCon -> [TcType] -> [TcPluginRewriter] -> RewriteM FamilyReduction
+try_to_reduce tc tys tc_rewriters = mkRewriteM $ \env ->
+  do { let eq_rel = re_eq_rel env
+
+           finish origin redn = do
+             { traceTcS "Eager T.F. reduction success" (vcat [ppr tc, ppr tys, ppr redn])
+             ; case re_source_proof env of
+                 Just ref
+                   | isMarkedSourceFamily tc ->
+                     updTcRef ref (\(_, syns) -> (True, syns))
+                 _ -> return ()
+             ; return $! origin $! case eq_rel of
+                 NomEq  -> redn
+                 ReprEq -> mkSubRedn redn }
+
+           use_external origin redn = do
+             { wrapTcS $ TcM.setCtLocM (re_loc env) $ sourceTableFamilyAppUse tc tys
+             ; updTcRef (re_used_cos env) (`addUnivCoDep` reductionCoercion redn)
+             ; finish origin redn }
+
+           match_fam
+             | re_fam_axioms_only env, isJust (re_source_proof env) = do
+                 fam_envs <- TcS.getFamInstEnvs
+                 maybe (return NoFamilyReduction) (finish FreshReduction)
+                   (reduceTyFamApp_maybe fam_envs Nominal tc tys)
+             | otherwise = do
+                 match <- wrapTcS $ TcM.setCtLocM (re_loc env) $ matchFamTcM tc tys
+                 maybe (return NoFamilyReduction) (finish FreshReduction) match
+
+           no_scoped_vars
+             = (isEmptyVarSet (re_native_binders env)
+                || not (anyFreeVarsOfTypes (`elemVarSet` re_native_binders env) tys))
+               && (isEmptyVarEnv (re_source_lets env)
+                   || not (anyFreeVarsOfTypes (`elemVarEnv` re_source_lets env) tys))
+
+           can_use_cache
+             = not (re_fam_axioms_only env)
+               && (isNothing (re_source_proof env) || not (isMarkedSourceFamily tc))
+               && no_scoped_vars
+
+           -- STEP 1b & STEP 4b, followed by the top-level instances.
+           try_cache
+             | can_use_cache = do
+               { cached <- lookupFamilyEvidence eq_rel (re_evidence_path env) tc tys (lookupFamAppCache tc tys)
+               ; maybe match_fam (use_external CachedReduction) cached }
+             | otherwise = match_fam
+
+       ; if re_fam_axioms_only env || not (isEmptyVarSet (re_native_binders env))
+         -- See Note [Rewriting retained dependent functions].
+         then try_cache
+         else case tc_rewriters of
+                [] -> try_cache
+                _  -> do { plugin <- runTcPluginRewriters env tc_rewriters tys
+                         ; maybe try_cache (use_external FreshReduction) plugin } }
 
 -- Retrieve all type-checking plugins that can rewrite a (saturated) type-family application
 -- headed by the given 'TyCon`.
 getTcPluginRewritersForTyCon :: TyCon -> RewriteM [TcPluginRewriter]
 getTcPluginRewritersForTyCon tc
-  = liftTcS $ do { tcg_env <- getGblEnv
+  = withoutExternalEvidence [] $
+    liftTcS $ do { tcg_env <- getGblEnv
                  ; plugins <- readTcRef (tcg_plugins tcg_env)
                  ; let rewriters = rewriterTcMPlugins plugins
                  ; return (lookupWithDefaultUFM rewriters [] tc) }
@@ -1800,7 +3024,7 @@ runTcPluginRewriters rewriteEnv rewriterFunctions tys
     = return Nothing
   runRewriters givens (rewriter:rewriters)
     = do
-        rewriteResult <- wrapTcS . runTcPluginM $ rewriter rewriteEnv givens tys
+        rewriteResult <- runTcPluginTcS $ rewriter rewriteEnv givens tys
         case rewriteResult of
            TcPluginRewriteTo
              { tcPluginReduction    = redn
@@ -1868,10 +3092,14 @@ rewrite_tyvar2 :: TcTyVar -> CtFlavourRole -> RewriteM RewriteTvResult
 -- See Note [Stability of rewriting] in GHC.Tc.Solver.Monad
 
 rewrite_tyvar2 tv fr@(_, eq_rel)
-  = do { ieqs <- liftTcS $ getInertEqs
+  = do { axioms_only <- getRewriteEnvField re_fam_axioms_only
+       ; native_binders <- getRewriteEnvField re_native_binders
+       ; expanding <- getRewriteEnvField re_index_expanding
+       ; ieqs <- liftTcS $ getInertEqs
        ; case lookupDVarEnv ieqs tv of
            Just equal_ct_list
-             | Just ct <- find can_rewrite equal_ct_list
+             | not axioms_only || not (isEmptyVarSet expanding)
+             , Just ct <- find (can_rewrite axioms_only native_binders expanding) equal_ct_list
              , EqCt { eq_ev = ctev, eq_lhs = TyVarLHS tv
                     , eq_rhs = rhs_ty, eq_eq_rel = ct_eq_rel } <- ct
              -> do { traceRewriteM "Following inert tyvar" $
@@ -1895,9 +3123,23 @@ rewrite_tyvar2 tv fr@(_, eq_rel)
            _other -> return RTRNotFollowed }
 
   where
-    can_rewrite :: EqCt -> Bool
-    can_rewrite ct = eqCtFlavourRole ct `eqCanRewriteFR` fr
+    can_rewrite :: Bool -> VarSet -> VarSet -> EqCt -> Bool
+    can_rewrite axioms_only native_binders expanding ct
+      = eqCtFlavourRole ct `eqCanRewriteFR` fr
+        && (not axioms_only || (isGiven ev && disjointVarSet expanding fvs))
+        && (isEmptyVarSet native_binders
+            || (isGiven ev
+                && disjointVarSet native_binders fvs
+                && not (hasCoercionHole predicate || hasCoercionHole rhs
+                        || anyVarSet (hasCoercionHole . varType) fvs)))
       -- This is THE key call of eqCanRewriteFR
+      -- See Note [Rewriting retained dependent functions].
+      where
+        ev = eq_ev ct
+        predicate = ctEvPred ev
+        rhs = eq_rhs ct
+        fvs = tyCoVarsOfTypes [predicate, rhs]
+              `unionVarSet` tyCoVarsOfCo (ctEvCoercion ev)
 
 {-
 Note [An alternative story for the inert substitution]
@@ -1934,31 +3176,19 @@ the new story.
 
 -- | Like 'splitPiTys'' but comes with a 'Bool' which is 'True' iff there is at
 -- least one named binder.
-split_pi_tys' :: Type -> ([PiTyBinder], Type, Bool)
+split_pi_tys' :: Type -> ([(Type, PiTyBinder)], Type, Bool)
 split_pi_tys' ty = split ty ty
   where
      -- put common cases first
-  split _       (ForAllTy b res) = let -- This bang is necessary lest we see rather
+  split _       (ForAllTy ma b res) = let -- This bang is necessary lest we see rather
                                        -- terrible reboxing, as noted in #19102.
                                        !(bs, ty, _) = split res res
-                                   in  (Named b : bs, ty, True)
-  split _       (FunTy { ft_af = af, ft_mult = w, ft_arg = arg, ft_res = res })
+                                   in  ((ma, Named b) : bs, ty, True)
+  split _       (FunTy { ft_af = af, ft_ma = ma, ft_mult = w, ft_arg = arg, ft_res = res })
                                  = let -- See #19102
                                        !(bs, ty, named) = split res res
-                                   in  (Anon (mkScaled w arg) af : bs, ty, named)
+                                   in  ((ma, Anon (mkScaled w arg) af) : bs, ty, named)
 
   split orig_ty ty | Just ty' <- coreView ty = split orig_ty ty'
   split orig_ty _                = ([], orig_ty, False)
 {-# INLINE split_pi_tys' #-}
-
--- | Like 'tyConBindersPiTyBinders' but you also get a 'Bool' which is true iff
--- there is at least one named binder.
-ty_con_binders_ty_binders' :: [TyConBinder] -> ([PiTyBinder], Bool)
-ty_con_binders_ty_binders' = foldr go ([], False)
-  where
-    go (Bndr tv (NamedTCB vis)) (bndrs, _)
-      = (Named (Bndr tv vis) : bndrs, True)
-    go (Bndr tv AnonTCB)   (bndrs, n)
-      = (Anon (tymult (tyVarKind tv)) FTF_T_T : bndrs, n)
-    {-# INLINE go #-}
-{-# INLINE ty_con_binders_ty_binders' #-}

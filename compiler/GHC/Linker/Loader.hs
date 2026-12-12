@@ -34,6 +34,7 @@ module GHC.Linker.Loader
    , rmDupLinkables
    , modifyLoaderState
    , initLinkDepsOpts
+   , executableDependenciesAvailable
    , getGccSearchDirectory
    , mkDynLoadLib
    , loadMoreUnits
@@ -44,7 +45,6 @@ where
 import GHC.Prelude
 
 import GHC.Settings
-import GHC.Utils.Misc
 
 import GHC.Platform
 import GHC.Platform.Ways
@@ -79,6 +79,7 @@ import GHC.SysTools
 import GHC.Types.Basic
 import GHC.Types.Name
 import GHC.Types.Name.Env
+import GHC.Types.Name.Set (mkNameSet, elemNameSet)
 import GHC.Types.SrcLoc
 import GHC.Types.Unique.DSet
 import GHC.Types.Unique.DFM
@@ -205,6 +206,38 @@ emptyLoaderState unit_env = LoaderState
                      in foldr addToUDFM' emptyUDFM $ [
                        pkg_to_dfm rtsUnitId
                      ] ++ fmap pkg_to_dfm deps
+
+-- | Plan the same dependencies as the interpreter, without loading code.
+-- Check for concrete libraries. A system DLL with no resolved path cannot
+-- establish that this staged type call has an executable dependency.
+executableDependenciesAvailable :: Interp -> HscEnv -> SrcSpan -> Module -> IO Bool
+executableDependenciesAvailable interp hsc_env span mod = do
+  pls <- fromMaybe (emptyLoaderState (hsc_unit_env hsc_env)) <$> getLoaderState interp
+  plan <- getLinkDepsIfAvailable (initLinkDepsOpts hsc_env) interp pls span [mod]
+  case plan of
+    Nothing -> pure False
+    Just units -> do
+      (packages, _) <- loadMoreUnits hsc_env units (pkgs_loaded pls)
+      registered <- allM (concreteLibraries []) packages
+      if registered
+        then pure True
+        else do
+          let dflags = hsc_dflags hsc_env
+          paths <- getGCCPaths (hsc_logger hsc_env) (targetPlatform dflags) (configureLd dflags)
+          allM (concreteLibraries paths) packages
+  where
+    concreteLibraries gcc_paths pkg
+      | [] <- libraries = pure (unitId pkg /= moduleUnitId mod)
+      | otherwise = do
+          dirs <- addEnvPaths "LIBRARY_PATH" (libraryDirsForWay' (interpreterDynamic interp) pkg)
+          let bytecode_dirs = map ST.unpack (Packages.unitLibraryBytecodeDirs pkg)
+              find_lib = locateLibWithWarning False interp hsc_env True bytecode_dirs dirs gcc_paths
+          allM (fmap concrete . find_lib) libraries
+      where
+        libraries = map ST.unpack (Packages.unitLibraries pkg)
+
+    concrete DLL{} = False
+    concrete _ = True
 
 extendLoadedEnv :: Interp -> BytecodeLoaderStateModifier -> [(Name,ForeignHValue)] -> IO ()
 extendLoadedEnv interp modify_bytecode_loader_state new_bindings =
@@ -652,35 +685,38 @@ initLinkDepsOpts hsc_env = opts
             , ldMsgOpts     = initIfaceMessageOpts dflags
             , ldWays        = ways dflags
             , ldGetDependencies = get_reachable_nodes hsc_env
-            , ldLoadByteCode
+            , ldFindByteCode
             }
     dflags = hsc_dflags hsc_env
 
-    ldLoadByteCode mod locn = do
-      bytecode_linkable <-  findBytecodeLinkableMaybe hsc_env locn
+    ldFindByteCode mod locn = do
+      bytecode_linkable <- findBytecodeLinkableMaybe hsc_env locn
       case bytecode_linkable of
         Nothing -> findWholeCoreBindings hsc_env mod
         Just bco -> return (Just bco)
 
-findWholeCoreBindings :: HscEnv -> Module -> IO (Maybe Linkable)
+findWholeCoreBindings :: HscEnv -> Module -> IO (Maybe (IO Linkable))
 findWholeCoreBindings hsc_env mod = do
       _ <- initIfaceLoad hsc_env $
              loadInterface (text "get_reachable_nodes" <+> parens (ppr mod))
                  mod ImportBySystem
       EPS {eps_iface_bytecode} <- hscEPS hsc_env
-      sequence (lookupModuleEnv eps_iface_bytecode mod)
+      pure (lookupModuleEnv eps_iface_bytecode mod)
 
 
-findBytecodeLinkableMaybe :: HscEnv -> ModLocation -> IO (Maybe Linkable)
+findBytecodeLinkableMaybe :: HscEnv -> ModLocation -> IO (Maybe (IO Linkable))
 findBytecodeLinkableMaybe hsc_env locn = do
-  let bytecode_fn    = ml_bytecode_file locn
-      bytecode_fn_os = ml_bytecode_file_ospath locn
-  maybe_bytecode_time <- modificationTimeIfExists bytecode_fn_os
-  case maybe_bytecode_time of
-    Nothing -> return Nothing
-    Just bytecode_time -> do
-      bco <- readBinByteCode hsc_env bytecode_fn
-      return $ Just $ mkModuleByteCodeLinkable bytecode_time bco
+  let bytecode_fn = ml_bytecode_file locn
+  exists <- doesFileExist bytecode_fn
+  if not exists
+    then return Nothing
+    else do
+      on_disk <- readOnDiskModuleByteCode hsc_env bytecode_fn
+      -- The serialized foreign object bytes travel with the .gbc.
+      -- Leave unpacking them to the actual load, along with bytecode.
+      return $ Just $ do
+        bco <- decodeOnDiskModuleByteCode hsc_env on_disk
+        pure (mkModuleByteCodeLinkable bco)
 
 get_reachable_nodes :: HscEnv -> [Module] -> IO ([Module], UniqDSet UnitId)
 get_reachable_nodes hsc_env mods
@@ -732,33 +768,39 @@ get_reachable_nodes hsc_env mods
 -- | Load the dependencies of a linkable, and then load the linkable itself.
 loadDecls :: Interp -> HscEnv -> SrcSpan -> Linkable -> IO ([LinkableUsage], PkgsLoaded)
 loadDecls interp hsc_env span linkable = do
-    -- Initialise the linker (if it's not been done already)
     initLoaderState interp hsc_env
-
-    -- Take lock for the actual work.
     modifyLoaderState interp $ \pls0 -> do
-      -- Link the packages and modules required
-      (pls, ok, links_needed, units_needed) <- loadDependencies interp hsc_env pls0 span needed_mods
-      if failed ok
-        then throwGhcExceptionIO (ProgramError "could not load dependencies for decls")
-        else do
-          (pls2, ok2) <- loadInternalModuleLinkables interp hsc_env pls [linkable]
-          when (failed ok2) $
-            throwGhcExceptionIO (ProgramError "could not load linkable for decls")
-          return (pls2, (links_needed, units_needed))
+      let bco_st = bco_loader_state pls0
+          in_bco_st n = isJust (lookupNameBytecodeState bco_st n)
+                        || isJust (lookupInfoTableBytecodeState bco_st n)
+          loaded_home_mod m = not (isInteractiveModule m)
+                              && (isJust (lookupModuleEnv (bcos_loaded pls0) m)
+                                  || isJust (lookupModuleEnv (objs_loaded pls0) m))
+          needed_mods =
+            [ mod
+            | n <- free_names
+            , isExternalName n       -- Names from other modules
+            , not (isWiredInName n)  -- Exclude wired-in names (see note below)
+            , not (n `elemNameSet` local_itbls)
+            , let mod = nameModule n
+            , not (in_bco_st n) || loaded_home_mod mod
+            ]
+      (pls, ok, links, packages) <- loadDependencies interp hsc_env pls0 span needed_mods
+      when (failed ok) $
+        throwGhcExceptionIO (ProgramError "could not load dependencies for decls")
+      (pls2, ok2) <- loadInternalModuleLinkables interp hsc_env pls [linkable]
+      when (failed ok2) $
+        throwGhcExceptionIO (ProgramError "could not load linkable for decls")
+      pure (pls2, (links, packages))
   where
     cbcs = linkableBCOs linkable
+
+    local_itbls = mkNameSet [ nm | cbc <- cbcs, (nm, _) <- bc_itbls cbc ]
 
     free_names = uniqDSetToList $
       foldl'
         (\acc cbc -> foldl' (\acc' bco -> bcoFreeNames bco `unionUniqDSets` acc') acc (bc_bcos cbc))
         emptyUniqDSet cbcs
-
-    needed_mods :: [Module]
-    needed_mods = [ nameModule n | n <- free_names,
-                    isExternalName n,       -- Names from other modules
-                    not (isWiredInName n)   -- Exclude wired-in names
-                  ]                         -- (see note below)
     -- Exclude wired-in names because we may not have read
     -- their interface files, so getLinkDeps will fail
     -- All wired-in names are in the base package, which we link
@@ -834,7 +876,7 @@ linkableInSet :: Linkable -> LinkableSet LinkableUsage -> Bool
 linkableInSet l objs_loaded =
   case lookupModuleEnv objs_loaded (linkableModule l) of
         Nothing -> False
-        Just m  -> linkableTime l == linkableTime m
+        Just m  -> linkableHash l == linkableHash m
 
 
 {- **********************************************************************
@@ -1390,7 +1432,7 @@ loadBytecodeLibrary :: HscEnv -> Interp -> LoaderState -> FilePath -> IO LoaderS
 loadBytecodeLibrary hsc_env interp pls path = do
   path' <- canonicalizePath path -- Note [loadObj and relative paths]
   -- 1. Read the bytecode library
-  (BytecodeLib uid cbcs stubs_so) <- decodeOnDiskBytecodeLib hsc_env =<< readBytecodeLib hsc_env path'
+  (BytecodeLib uid _hash cbcs stubs_so) <- decodeOnDiskBytecodeLib hsc_env =<< readBytecodeLib hsc_env path'
   debugTraceMsg (hsc_logger hsc_env) 3 $ text "loadBytecodeLibrary: " $$ vcat [ text "uid: " <+> ppr uid
                                                                              , text "cbcs: " <+> ppr (length cbcs)
                                                                              , text "stubs_so: " <+> ppr stubs_so ]
@@ -1508,7 +1550,12 @@ locateLib
   -> [FilePath]
   -> String
   -> IO LibrarySpec
-locateLib interp hsc_env is_hs bc_dirs lib_dirs gcc_dirs lib0
+locateLib = locateLibWithWarning True
+
+locateLibWithWarning
+  :: Bool -> Interp -> HscEnv -> Bool -> [FilePath] -> [FilePath] -> [FilePath]
+  -> String -> IO LibrarySpec
+locateLibWithWarning warn_missing interp hsc_env is_hs bc_dirs lib_dirs gcc_dirs lib0
   | not is_hs
     -- For non-Haskell libraries (e.g. gmp, iconv):
     --   first look in library-dirs for a dynamic library (on User paths only)
@@ -1675,7 +1722,8 @@ locateLib interp hsc_env is_hs bc_dirs lib_dirs gcc_dirs lib0
      -- But only for haskell libraries, as C libraries don't have a
      -- profiling/non-profiling distinction to begin with.
      assumeDll
-      | is_hs
+      | warn_missing
+      , is_hs
       , not loading_dynamic_hs_libs
       , interpreterProfiled interp
       = do

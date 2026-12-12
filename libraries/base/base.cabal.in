@@ -224,6 +224,7 @@ Library
         , GHC.IsList
         , GHC.Ix
         , GHC.List
+        , GHC.Matchability
         , GHC.Maybe
         , GHC.MVar
         , GHC.Natural
@@ -249,6 +250,7 @@ Library
         , GHC.Stack.Types
         , GHC.Stats
         , GHC.Storable
+        , GHC.TerminationMode
         , GHC.TopHandler
         , GHC.TypeError
         , GHC.TypeLits

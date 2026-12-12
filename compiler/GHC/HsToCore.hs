@@ -20,7 +20,7 @@ import GHC.Prelude
 
 import GHC.Driver.DynFlags
 import GHC.Driver.Config
-import GHC.Driver.Config.Core.Lint ( endPassHscEnvIO )
+import GHC.Driver.Config.Core.Lint ( endPassHscEnvIOWithBodies )
 import GHC.Driver.Config.HsToCore.Ticks
 import GHC.Driver.Env
 import GHC.Driver.Backend
@@ -46,13 +46,24 @@ import GHC.Tc.Utils.Monad
   , getGblEnv, setEnvs
   )
 import GHC.Tc.Module ( runTcInteractive )
+import GHC.Tc.Gen.Totality
+  ( SharedDesugar (..)
+  , checkModuleTotality
+  , enableSharedPmcFlags
+  , filterUserDsMessages
+  , ordinaryTotalityRequested
+  , setTotalityVerdicts
+  )
 
 import GHC.Core.Type
+import GHC.Core.Termination (checkLogicalDefinitionBinds, isFiniteLogicalArgument)
 import GHC.Core.TyCo.Compare( eqType )
 import GHC.Core.TyCon       ( tyConDataCons )
 import GHC.Core
-import GHC.Core.FVs       ( exprsSomeFreeVarsList, exprFreeVars )
-import GHC.Core.SimpleOpt ( simpleOptExpr )
+import GHC.Core.Dependent ( hasExistentialExpr, hasNativeDependentExpr )
+import GHC.Core.FVs       ( exprsSomeFreeVarsList, exprFreeVars, exprsFreeVars )
+import GHC.Core.SimpleOpt ( simpleOptExpr, simpleOptNativeExpr )
+import GHC.Core.Subst     ( extendIdSubst, substExpr )
 import GHC.Core.Utils
 import GHC.Core.Unfold.Make
 import GHC.Core.Coercion
@@ -65,11 +76,13 @@ import GHC.Core.Ppr
 
 import GHC.Builtin.KnownKeys
 import GHC.Builtin.WiredIn.Prim
+import GHC.Builtin.WiredIn.Size ( isSizeEvidencePredTy )
 import GHC.Builtin.WiredIn.Types
 import GHC.Builtin.WiredIn.Ids ( mkRepPolyIdConcreteTyVars )
 
 import GHC.Data.Maybe    ( expectJust, MaybeErr (..) )
 import GHC.Data.OrdList
+import qualified GHC.LanguageExtensions as LangExt
 import GHC.Data.SizedSeq ( sizeSS )
 import GHC.Data.FastString (mkFastStringShortText)
 
@@ -89,27 +102,36 @@ import GHC.Utils.Logger
 
 import GHC.Types.Id
 import GHC.Types.Id.Info
-import GHC.Types.InlinePragma ( alwaysInlinePragma, competesWith )
+import GHC.Types.InlinePragma ( alwaysInlinePragma, competesWith, isNeverActive )
 import GHC.Types.ForeignStubs
+import GHC.Types.Error (addMessage)
 import GHC.Types.Avail
-import GHC.Types.Var ( isNonCoVarId )
+import GHC.Types.Var ( TerminationMode(LogicalMode), isNonCoVarId, varTermMode )
+import GHC.Types.Var.Env ( isEmptyVarEnv, mkInScopeSet )
 import GHC.Types.Var.Set
 import GHC.Types.SrcLoc
 import GHC.Types.SourceFile
 import GHC.Types.TypeEnv
 import GHC.Types.Name
 import GHC.Types.Name.Set
+import GHC.Types.Name.Env (NameEnv, emptyNameEnv, isEmptyNameEnv, lookupNameEnv, mkNameEnv, plusNameEnv)
+import GHC.Types.Totality ( TotalityInfo(TotalityFun), TotalityVerdict(VerdictTotalAssuming)
+                          , terminatingAssumptions, trustedAssumptions )
 import GHC.Types.Name.Ppr
 import GHC.Types.HpcInfo
 import GHC.Types.Unique.FM
+import GHC.Types.Unique.Set (nonDetEltsUniqSet)
 
 import GHC.Unit
 import GHC.Unit.Module.ModGuts
 import GHC.Unit.Module.ModIface
 import GHC.Unit.Module.Deps
+import GHC.Unit.External (eps_rule_base)
 
+import Control.Monad (when)
 import Data.List (partition)
 import Data.IORef
+import Data.Maybe (isJust)
 
 {-
 ************************************************************************
@@ -191,9 +213,30 @@ deSugar hsc_env
               pure $ HpcInfo (fromIntegral $ sizeSS hpcTicks) hashNo
             _ -> pure $ emptyHpcInfo
 
-        ; (msgs, mb_res) <- initDs hsc_env tcg_env $
+        ; total_pragmas <- readIORef (tcg_total tcg_env)
+        ; funext_proofs <- readIORef (tcg_funext_proofs tcg_env)
+        ; let scoped_totality = gopt Opt_LogicalTotalityScope dflags
+              want_binding_totality =
+                not (isHsBootOrSig hsc_src)
+                && (ordinaryTotalityRequested hsc_env
+                    || not (isEmptyNameSet total_pragmas)
+                    || not (null funext_proofs))
+              want_totality =
+                want_binding_totality
+                || (not (isHsBootOrSig hsc_src)
+                    && (wopt Opt_WarnNonPositiveDatatypes dflags
+                        || isJust (tcg_module_trusted tcg_env)))
+              ds_hsc_env
+                | want_binding_totality = hscUpdateFlags enableSharedPmcFlags hsc_env
+                | otherwise             = hsc_env
+
+        ; mb_tot_inc_ref <- if want_binding_totality
+                              then Just <$> newIORef False
+                              else pure Nothing
+        ; (raw_msgs, mb_res) <- initDs ds_hsc_env tcg_env $
                        do { dsEvBinds ev_binds $ \ ds_ev_binds -> do
-                          { core_prs <- dsTopLHsBinds binds_cvr
+                          { core_prs <- withTotalityIncompleteRef mb_tot_inc_ref $
+                                          dsTopLHsBinds binds_cvr
                           ; core_prs <- patchMagicDefns core_prs
                           ; (spec_prs, spec_rules) <- dsImpSpecs imp_specs
                           ; (ds_fords, foreign_prs) <- dsForeigns fords
@@ -203,6 +246,7 @@ deSugar hsc_env
                                   | gopt Opt_Hpc dflags = hpcInitCode (targetPlatform $ hsc_dflags hsc_env) mod ds_hpc_info
                                   | otherwise = mempty
                           ; return ( ds_ev_binds
+                                   , core_prs
                                    , static_prs
                                      `appOL` foreign_prs
                                      `appOL` core_prs
@@ -210,15 +254,19 @@ deSugar hsc_env
                                    , spec_rules ++ ds_rules
                                    , ds_fords `appendStubC` hpc_init) } }
 
+        ; let msgs
+                | want_binding_totality = filterUserDsMessages dflags raw_msgs
+                | otherwise             = raw_msgs
+
         ; case mb_res of {
            Nothing -> return (msgs, Nothing) ;
-           Just (ds_ev_binds, all_prs, all_rules, ds_fords) ->
+           Just (ds_ev_binds, core_prs, all_prs, all_rules, ds_fords) ->
 
      do {       -- Add export flags to bindings
           keep_alive <- readIORef keep_var
         ; let (rules_for_locals, ds_rules_for_imps) = partition isLocalRule all_rules
               final_prs = addExportFlagsAndRules bcknd export_set keep_alive
-                                                 rules_for_locals (fromOL all_prs)
+                              rules_for_locals (mapFst (restoreSourceTableId type_env) (fromOL all_prs))
 
               ds_binds = combineEvBinds ds_ev_binds final_prs
         -- Notice that we put the whole lot in a big Rec, even the foreign binds
@@ -227,7 +275,57 @@ deSugar hsc_env
         -- You might think it doesn't matter, but the simplifier brings all top-level
         -- things into the in-scope set before simplifying; so we get no unfolding for F#!
 
-        ; endPassHscEnvIO hsc_env name_ppr_ctx CoreDesugar ds_binds ds_rules_for_imps
+        ; logical_bodies <- scs_logical_bodies <$> readIORef (tcg_source_check tcg_env)
+        ; has_logical_imports <- readIORef (tcg_has_logical_imports tcg_env)
+        ; let has_logical_constructs = xopt LangExt.LogicalTypes dflags
+                                    || has_logical_imports
+                                    || not (isEmptyVarEnv logical_bodies)
+        ; endPassHscEnvIOWithBodies has_logical_constructs logical_bodies hsc_env name_ppr_ctx CoreDesugar ds_binds ds_rules_for_imps
+
+        ; skip_pmc_inc <- maybe (pure False) readIORef mb_tot_inc_ref
+        ; (totality_msgs, raw_verdicts) <-
+            if want_totality
+              then let shared
+                         | want_binding_totality = Just SharedDesugar
+                             { sd_binds = mapFst (restoreSourceTableId type_env) (fromOL core_prs)
+                             , sd_msgs  = raw_msgs
+                             , sd_skip_pmc_incomplete = skip_pmc_inc
+                             }
+                         | otherwise = Nothing
+                   in checkModuleTotality hsc_env tcg_env shared
+              else return (emptyMessages, emptyNameEnv)
+
+        -- Always record TERMINATING/TRUSTED assumptions on Ids so clients
+        -- under -XLogicalTypes can reject assumed-total imports even when the
+        -- provider did not pass -fwrite-totality.
+        -- See Note [Logical sorts and universe stratification] in GHC.Core.Termination.
+        ; verdicts <-
+            if scoped_totality || isEmptyNameEnv raw_verdicts
+              then do
+                terminating_pragmas <- readIORef (tcg_terminating tcg_env)
+                trusted_pragmas     <- readIORef (tcg_trusted tcg_env)
+                partial_pragmas     <- readIORef (tcg_partial tcg_env)
+                let mod_trusted = isJust (tcg_module_trusted tcg_env)
+                if not mod_trusted
+                   && isEmptyNameSet terminating_pragmas
+                   && isEmptyNameSet trusted_pragmas
+                  then return raw_verdicts
+                  else do
+                    let bind_names = [idName b | (b, _) <- flattenBinds ds_binds]
+                        entries =
+                          [ (n, TotalityFun (VerdictTotalAssuming (trustedAssumptions [n])))
+                          | n <- bind_names
+                          , not (n `elemNameSet` partial_pragmas)
+                          , mod_trusted || n `elemNameSet` trusted_pragmas
+                          ] ++
+                          [ (n, TotalityFun (VerdictTotalAssuming (terminatingAssumptions [n])))
+                          | n <- bind_names
+                          , not (n `elemNameSet` partial_pragmas)
+                          , not (mod_trusted || n `elemNameSet` trusted_pragmas)
+                          , n `elemNameSet` terminating_pragmas
+                          ]
+                    return (mkNameEnv entries `plusNameEnv` raw_verdicts)
+              else return raw_verdicts
 
         ; let pluginModules = map lpModule (loadedPlugins (hsc_plugins hsc_env))
               home_unit     = hsc_home_unit hsc_env
@@ -247,9 +345,28 @@ deSugar hsc_env
         ; massert (id_mod == mod)
 
         ; foreign_files <- readIORef th_foreign_files_var
+        ; has_dep_imports <- readIORef (tcg_has_dep_imports tcg_env)
 
         ; docs <- extractDocs dflags tcg_env
 
+        ; (checked_binds, logical_msgs) <-
+            if xopt LangExt.Logical dflags
+              then checkLogicalModuleBinds hsc_env tcg_env ds_binds
+              else pure (ds_binds, emptyMessages)
+
+        ; when ((scoped_totality || xopt LangExt.Logical dflags)
+                && logHasDumpFlag logger Opt_D_dump_totality) $
+            putDumpFileMaybe' logger name_ppr_ctx Opt_D_dump_totality "Logical totality"
+              FormatText $ vcat $
+                [ if want_binding_totality
+                    then text "Ordinary advisory binding scan: whole module (TOTAL or transitive assumption audit)"
+                    else text "Ordinary advisory binding scan: skipped"
+                | scoped_totality
+                ] ++
+                [ ppr (getOccName (idName b)) <> colon <+> text "checked under declared premises"
+                | b <- bindersOfBinds checked_binds
+                , hasDeclaredLogicalResult (idInfo b)
+                ]
         ; let mod_guts = ModGuts {
                 mg_module       = mod,
                 mg_hsc_src      = hsc_src,
@@ -270,7 +387,7 @@ deSugar hsc_env
                 mg_boot_exports = bootExports self_boot,
                 mg_patsyns      = patsyns,
                 mg_rules        = ds_rules_for_imps,
-                mg_binds        = ds_binds,
+                mg_binds        = setTotalityVerdicts verdicts checked_binds,
                 mg_foreign      = ds_fords,
                 mg_foreign_files = foreign_files,
                 mg_hpc_info     = ds_hpc_info,
@@ -278,21 +395,140 @@ deSugar hsc_env
                 mg_safe_haskell = safe_mode,
                 mg_trust_pkg    = imp_trust_own_pkg imports,
                 mg_complete_matches = complete_matches,
-                mg_docs         = docs
+                mg_docs         = docs,
+                mg_has_dep_constructs = xopt LangExt.DependentTypes dflags || has_dep_imports,
+                mg_has_logical_constructs = has_logical_constructs,
+                mg_logical_bodies = logical_bodies
               }
-        ; return (msgs, Just mod_guts)
+        ; let all_msgs = msgs `unionMessages` totality_msgs `unionMessages` logical_msgs
+        ; if errorsFound all_msgs
+            then return (all_msgs, Nothing)
+            else return (all_msgs, Just mod_guts)
         }}}}
+
+-- | Check source declarations before an optimisation can discard their bodies.
+-- See Note [Checking logical module definitions] in GHC.Core.Termination.
+checkLogicalModuleBinds :: HscEnv -> TcGblEnv -> CoreProgram
+                        -> IO (CoreProgram, Messages DsMessage)
+checkLogicalModuleBinds hsc env binds = do
+  programmatic <- readIORef (tcg_programmatic env)
+  proof_hosts <- mkNameEnv . map (\(host, (proof, _)) -> (proof, host))
+                    <$> readIORef (tcg_funext_proofs env)
+  trusted_tcs <- readIORef (tcg_trusted_tcs env)
+  eps <- hscEPS hsc
+  let mod = tcg_mod env
+      src = tcg_src env
+      orphans = tcVisibleOrphanMods env
+  home <- hugRulesBelow hsc (homeUnitId (hsc_home_unit hsc))
+                        (GWIB (moduleName mod) (hscSourceToIsBoot src))
+  unloaded <- visibleSourceRuleHeads hsc mod src orphans
+  let visible = emptyRuleEnv { re_home_rules = home, re_eps_rules = eps_rule_base eps
+                             , re_visible_orphs = orphans }
+      blocks_rule BuiltinRule{} = False
+      blocks_rule r = not (isAutoRule r) && not (isNeverActive (ruleActivation r))
+      has_rule v = idName v `elemNameSet` unloaded
+                   || any blocks_rule (getRules visible (globaliseId v))
+      definitions = case tcg_rn_decls env of
+        Just group -> collectHsValBinders CollNoDictBinders (hs_valds group)
+        Nothing    -> pprPanic "Missing renamed declarations in a logical module" (ppr mod)
+      selected = mkNameSet (filter (not . (`elemNameSet` programmatic)) definitions)
+      checked = checkLogicalDefinitionBinds selected
+                    (trusted_tcs `unionNameSet` programmatic) has_rule binds
+      checked_names = mkNameSet
+        (map idName (nonDetEltsUniqSet checked) ++
+         [ idName b | (b, rhs) <- flattenBinds binds, idName b `elemNameSet` selected
+                    , not (has_rule b), isFunExtProjection proof_hosts (idName b) rhs ])
+      msgs = foldr add_error emptyMessages
+               [ name | name <- definitions, name `elemNameSet` selected
+                      , not (name `elemNameSet` checked_names) ]
+      add_error name = addMessage $
+        mkPlainErrorMsgEnvelope (nameSrcSpan name) (DsLogicalDefinition name)
+      mark b
+        | b `elemVarSet` checked = b `setIdInfo` setLogicalResultStatus (idInfo b) DeclaredPremisesResult
+        | otherwise = b
+      mark_bind (NonRec b rhs) = NonRec (mark b) rhs
+      mark_bind (Rec pairs) = Rec [(mark b, rhs) | (b, rhs) <- pairs]
+  pure (map mark_bind binds, msgs)
+
+{- Note [Exported pointwise projections]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+A logical declaration can return the result of one funextAt projection
+under a retained logical binder. The type checker records the proof
+binder with its source declaration. Check that the input to the proof
+has a finite-value premise in that declaration and that the declaration
+returns the proof application itself. The result can carry a cast
+between applications of the same equality type constructor at the same
+closed structural index kind. This cast can occur when the signature
+expands an endpoint type lambda. The mandatory totality check checks the
+proof and its captures.
+
+This path gives no DeclaredPremisesResult certificate. The return type
+is a dependent equality. An ordinary caller can apply the declaration at
+checked indices and use the equality by matching on Refl. Evaluation of
+the application still demands the proof.
+-}
+
+-- | Recognize the desugared body of a logical pointwise projection.
+isFunExtProjection :: NameEnv Name -> Name -> CoreExpr -> Bool
+isFunExtProjection proof_hosts host rhs
+  | Lam n body <- strip rhs
+  , isId n, varTermMode n == LogicalMode
+  , Let (NonRec proof _) projected <- strip body
+  , lookupNameEnv proof_hosts (idName proof) == Just host
+  , App fun index <- strip_result_cast projected
+  , Var applied <- strip fun
+  , applied == proof
+  = isFiniteLogicalArgument (== n) index
+  | otherwise = False
+  where
+    strip = stripTicksTopE (const True)
+    strip_result_cast expr
+      | Cast e co <- strip expr
+      , coercionRole co == Representational
+      , let lhs_ty = coercionLKind co
+      , exprType e `eqType` lhs_ty
+      , Just (lhs_tc, [lhs_kind, _, _]) <- splitTyConApp_maybe lhs_ty
+      , Just (rhs_tc, [rhs_kind, _, _]) <- splitTyConApp_maybe (coercionRKind co)
+      , lhs_tc == rhs_tc
+      , lhs_kind `eqType` rhs_kind
+      , isNativeClosedIndexType lhs_kind
+      = strip_result_cast e
+      | otherwise = strip expr
 
 combineEvBinds :: [CoreBind] -> [(Id,CoreExpr)] -> [CoreBind]
 -- Top-level bindings can include coercion bindings, but not via superclasses
 -- See Note [Top-level evidence]
-combineEvBinds [] val_prs
-  = [Rec val_prs]
-combineEvBinds (NonRec b r : bs) val_prs
-  | isId b    = combineEvBinds bs ((b,r):val_prs)
-  | otherwise = NonRec b r : combineEvBinds bs val_prs
-combineEvBinds (Rec prs : bs) val_prs
-  = combineEvBinds bs (prs ++ val_prs)
+combineEvBinds ev_binds val_prs
+  | any is_top_size_ev ev_binds = go init_subst ev_binds val_prs
+  | otherwise                   = go_plain ev_binds val_prs
+  where
+    is_top_size_ev (NonRec b _) = isId b && isSizeEvidencePredTy (idType b)
+    is_top_size_ev _            = False
+
+    init_subst =
+      let fvs = exprsFreeVars (map snd val_prs ++ concatMap rhssOfBind ev_binds)
+          bvs = mkVarSet (map fst val_prs ++ bindersOfBinds ev_binds)
+      in mkEmptySubst (mkInScopeSet (fvs `unionVarSet` bvs))
+
+    go subst [] prs
+      = [Rec [ (b, substExpr subst r) | (b, r) <- prs ]]
+    go subst (NonRec b r : bs) prs
+      | isId b && isSizeEvidencePredTy (idType b)
+      = let r'     = substExpr subst r
+            subst' = extendIdSubst subst b r'
+        in go subst' bs prs
+      | isId b    = go subst bs ((b, substExpr subst r) : prs)
+      | otherwise = NonRec b (substExpr subst r) : go subst bs prs
+    go subst (Rec rprs : bs) prs
+      = go subst bs ([ (b, substExpr subst r) | (b, r) <- rprs ] ++ prs)
+
+    go_plain [] prs
+      = [Rec prs]
+    go_plain (NonRec b r : bs) prs
+      | isId b    = go_plain bs ((b,r):prs)
+      | otherwise = NonRec b r : go_plain bs prs
+    go_plain (Rec rprs : bs) prs
+      = go_plain bs (rprs ++ prs)
 
 {-
 Note [Top-level evidence]
@@ -459,7 +695,13 @@ dsRule (L loc (HsRule { rd_name = name
                 -- because they don't show up in the bindings until just before code gen
               fn_name   = idName fn_id
               simpl_opts = initSimpleOpts dflags
-              final_rhs = simpleOptExpr simpl_opts rhs''    -- De-crap it
+              final_rhs
+                -- See Note [Pattern-match checking on native dependent expressions]
+                -- in GHC.HsToCore.Pmc.Solver.
+                | hasNativeDependentExpr rhs'' || hasExistentialExpr rhs''
+                = simpleOptNativeExpr rhs''
+                | otherwise
+                = simpleOptExpr simpl_opts rhs''    -- De-crap it
               rule_name = mkFastStringShortText (unLoc name)
               rule = mkRule this_mod False is_local rule_name rule_act
                             fn_name final_bndrs args final_rhs
@@ -512,7 +754,7 @@ unfold_coerce bndrs lhs rhs = do
         , tc `hasKey` coercibleTyConKey = do
             u <- newUnique
 
-            let ty' = mkTyConApp eqReprPrimTyCon [k, k, t1, t2]
+            let ty' = mkTyConApp eqReprPrimTyCon [k, t1, t2]
                 v'  = mkLocalCoVar
                         (mkDerivedInternalName mkRepEqOcc u (getName v)) ty'
                 box = Var (dataConWrapId coercibleDataCon) `mkTyApps`
@@ -801,9 +1043,10 @@ mkUnsafeCoercePrimPair _old_id old_expr
                                 `setUnfoldingInfo` mkCompulsoryUnfolding rhs
                                 `setArityInfo`     arity
 
-             ty = mkSpecForAllTys [ runtimeRep1TyVar, runtimeRep2TyVar
-                                  , openAlphaTyVar, openBetaTyVar ] $
-                  mkVisFunTyMany openAlphaTy openBetaTy
+             ty = mkSpecForAllTys [(unmatchableDataConTy, tv)
+                                  | tv <- [runtimeRep1TyVar, runtimeRep2TyVar
+                                          , openAlphaTyVar, openBetaTyVar]] $
+                  mkVisFunTyManyU openAlphaTy openBetaTy
 
              arity = 1
 

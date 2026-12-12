@@ -28,6 +28,7 @@ import {-#SOURCE#-} GHC.HsToCore.Expr (dsLExpr)
 import GHC.Types.Basic
 
 import GHC.Driver.DynFlags
+import qualified GHC.LanguageExtensions as LangExt
 import GHC.Hs
 import GHC.Hs.Syn.Type
 import GHC.Tc.Types.Evidence
@@ -48,6 +49,8 @@ import GHC.HsToCore.Match.Literal
 
 import GHC.Core
 import GHC.Core.Utils
+import GHC.Core.FVs (exprFreeVars)
+import qualified GHC.Core.Subst as Subst
 import GHC.Core.Make
 import GHC.Core.ConLike
 import GHC.Core.DataCon
@@ -55,13 +58,16 @@ import GHC.Core.PatSyn
 import GHC.Core.Type
 import GHC.Core.TyCo.Compare( eqType, eqTypes )
 import GHC.Core.Coercion ( eqCoercion )
-import GHC.Core.TyCon    ( isNewTyCon )
+import GHC.Core.TyCon
+  ( isAbstractTyCon, isAlgTyCon, isEnumerationTyCon, isFamilyTyCon, isNewTyCon
+  , tyConDataCons_maybe, tyConSingleDataCon_maybe )
 import GHC.Core.Multiplicity
 import GHC.Builtin.WiredIn.Types
 
 import GHC.Types.Id
 import GHC.Types.Literal
 import GHC.Types.SrcLoc
+import GHC.Types.Var.Env (mkInScopeSet, extendInScopeSetList)
 
 import GHC.Data.Maybe
 import GHC.Utils.Misc
@@ -69,10 +75,14 @@ import GHC.Types.Name
 import GHC.Utils.Outputable
 import GHC.Utils.Panic
 import GHC.Data.FastString
+import GHC.Data.Bag ( listToBag )
+import GHC.Core.Predicate ( isPredTy )
 import GHC.Types.Unique
 import GHC.Types.Unique.DFM
+import GHC.Types.Unique.Set ( mkUniqSet, elementOfUniqSet )
 
 import Control.Monad ( zipWithM, unless )
+import Data.Foldable ( find )
 import Data.List.NonEmpty (NonEmpty(..), nonEmpty)
 import qualified Data.List.NonEmpty as NE
 import qualified Data.Map as Map
@@ -254,13 +264,25 @@ match (v:vs) ty eqns    -- Eqns can be empty, but each equation is nonempty
 
         -- Match each group separately
         ; match_results <- match_groups grouped
-
-        -- And combine the results
+        ; unless (isManyTy (matchIdMult v)) $
+            check_linear_fallthrough (zip grouped (NE.toList match_results))
         ; return $ foldr (.) id aux_binds <$>
             foldr1 combineMatchResults match_results
         }
   where
     vars = v :| vs
+
+    -- A later group would match the original package after this group
+    -- consumed it. Fallthrough within the package's field matrix is safe.
+    check_linear_fallthrough ((group, result) : later@(_ : _))
+      | not (matchCanFail result) = return ()
+      | Just (_, row) <- find is_retained_package group
+      = putSrcSpanDsA (getLoc (eqn_pat row)) $ failWithDs DsLinearRetainedPackageRows
+      | otherwise = check_linear_fallthrough later
+    check_linear_fallthrough _ = return ()
+
+    is_retained_package (PgCon con, _) = not (null (dataConRepArgBinders con))
+    is_retained_package _ = False
 
     dropGroup :: Functor f => f (PatGroup,EquationInfo) -> f EquationInfo
     dropGroup = fmap snd
@@ -283,6 +305,7 @@ match (v:vs) ty eqns    -- Eqns can be empty, but each equation is nonempty
             PgBang    -> matchBangs      vars ty (dropGroup eqns)
             PgCo {}   -> matchCoercion   vars ty (dropGroup eqns)
             PgView {} -> matchView       vars ty (dropGroup eqns)
+            PgExists {} -> matchExists     vars ty (dropGroup eqns)
       where eqns' = NE.toList eqns
             ne l = case NE.nonEmpty l of
               Just nel -> nel
@@ -323,8 +346,9 @@ matchBangs :: NonEmpty MatchId -> Type -> NonEmpty EquationInfoNE -> DsM (MatchR
 -- See (GE1) in Note [Grouping equations]
 matchBangs (var :| vars) ty eqns
   = do  { match_result <- match (var:vars) ty $ NE.toList $
-                          decomposeFirstPat getBangPat <$> eqns
-        ; return (mkEvalMatchResult (matchId var) ty match_result) }
+            decomposeFirstPat getBangPat <$> eqns
+        ; indices <- getRuntimeIndices
+        ; return (mkEvalMatchResult indices (matchId var) match_result) }
 
 matchCoercion :: NonEmpty MatchId -> Type -> NonEmpty EquationInfoNE -> DsM (MatchResult CoreExpr)
 -- Match against a coercion pattern (CoPat)
@@ -337,10 +361,37 @@ matchCoercion (var :| vars) ty eqns@(eqn1 :| _)
             Nothing ->
               do { let pat_ty' = hsPatType pat
                  ; var' <- newUniqueId (matchId var) (matchIdMult var) pat_ty'
-                 ; match_result <- match (mkMatchId var' : vars) ty inner_eqns
+                 ; match_result <- match (cloneMatchId var var' : vars) ty inner_eqns
                  ; dsHsWrapper wrap $ \core_wrap -> do
                  { let bind = NonRec var' (core_wrap (matchIdExpr var))
                  ; return (mkCoLetMatchResult bind match_result) } } }
+
+-- | Open the package once for this group at the selected match column.
+matchExists :: NonEmpty MatchId -> Type -> NonEmpty EquationInfoNE
+            -> DsM (MatchResult CoreExpr)
+matchExists (var :| vars) ty eqns@(first :| _)
+  | XPat (NativeExistsPat _ witness payload _ _) <- firstPat first
+  = do { results <- traverse (match_row witness payload) eqns
+       ; return (fmap (Unpack witness payload (matchIdExpr var))
+                     (foldr1 combineMatchResults results)) }
+  where
+    match_row witness payload eqn
+      | XPat (NativeExistsPat _ row_witness row_payload ev_binds pat) <- firstPat eqn
+      = dsTcEvBinds ev_binds $ \binds ->
+        do { result <- match (cloneMatchId var row_payload : vars) ty
+                              [decomposeFirstPat (fmap (const pat)) eqn]
+           ; let share body
+                   | row_witness == witness = body
+                   | otherwise =
+                       let scope = mkInScopeSet (exprFreeVars body)
+                                     `extendInScopeSetList` [witness, payload]
+                           subst = Subst.mkOpenSubst scope
+                                     [(row_witness, Type (mkTyVarTy witness)),
+                                      (row_payload, Var payload)]
+                       in Subst.substExpr subst body
+           ; return (fmap (share . mkCoreLets binds) result) }
+      | otherwise = panic "matchExists: incompatible row"
+matchExists _ _ _ = panic "matchExists"
 
 matchView :: NonEmpty MatchId -> Type -> NonEmpty EquationInfoNE -> DsM (MatchResult CoreExpr)
 -- Apply the view function to the scrutinee and then match that
@@ -352,7 +403,7 @@ matchView (var :| vars) ty eqns@(eqn1 :| _)
          -- do the rest of the compilation
         ; let pat_ty' = hsLPatType pat
         ; var' <- newUniqueId (matchId var) (matchIdMult var) pat_ty'
-        ; match_result <- match (mkMatchId var' : vars) ty $ NE.toList $
+        ; match_result <- match (cloneMatchId var var' : vars) ty $ NE.toList $
             decomposeFirstPat getViewPat <$> eqns
          -- compile the view expressions
         ; viewExpr' <- dsLExpr viewExpr
@@ -363,7 +414,7 @@ matchView (var :| vars) ty eqns@(eqn1 :| _)
 -- decompose the first pattern and leave the rest alone
 decomposeFirstPat :: (LPat GhcTc -> LPat GhcTc) -> EquationInfoNE -> EquationInfoNE
 decomposeFirstPat extract eqn@(EqnMatch { eqn_pat = pat }) = eqn { eqn_pat = extract pat }
-decomposeFirstPat _ (EqnDone {}) = panic "decomposeFirstPat"
+decomposeFirstPat _ _ = panic "decomposeFirstPat"
 
 getCoPat :: LPat GhcTc -> LPat GhcTc
 getCoPat (L loc (XPat (CoPat _ pat _))) = L loc pat
@@ -471,6 +522,9 @@ tidyEqnInfo :: MatchId -> EquationInfo
         --      one of these for which patGroup is defined.
 
 tidyEqnInfo _ eqn@(EqnDone {}) = return (idDsWrapper, eqn)
+tidyEqnInfo v (EqnScope binds rest) = do
+  (wrap, eqn) <- tidyEqnInfo v rest
+  return (mkCoreLets binds . wrap, eqn)
 
 tidyEqnInfo v eqn@(EqnMatch { eqn_pat = pat })
   = do { (wrap, pat') <- tidyLPat v pat
@@ -614,9 +668,36 @@ tidyLPat _ (L loc (OrPat ty lpats))
     single_grhs e = GRHSs emptyComments [noLocA $ GRHS noAnn [] e]
                           (noLocA $ EmptyLocalBinds noExtField)
 
+-- Unwrap reflexive CoPats before pattern classification.
+-- See Note [Eliminating reflexive CoPats].
+tidyLPat v (L loc (XPat (CoPat wrap pat _)))
+  | isReflHsWrapper wrap
+  = tidyLPat v (L loc pat)
+
 -- Everything else goes through unchanged...
 tidyLPat _ non_interesting_pat
   = return (idDsWrapper, non_interesting_pat)
+
+{- Note [Eliminating reflexive CoPats]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+During pattern typechecking, `matchExpectedConTy` can defer an equality on an
+unfilled type metavariable (such as `(:+:) f1 g1 a ~# h0 a`) into a coercion
+hole and wrap the constructor pattern in `CoPat (WpCast (SubCo hole))`. If a
+later branch unifies `h0` directly, `matchExpectedConTy` sees the resolved
+`TyConApp` and emits a bare `ConPat` with no `CoPat`.
+
+After constraint solving and zonking fill `hole` with `Refl`, keeping the
+no-op `CoPat` around the earlier constructor pattern classifies that branch as
+`PgCo` while the later branch is `PgCon`. `groupEquations` then splits an
+exhaustive constructor match across two separate `case` expressions. Under
+`-XLinearTypes`, the first `case` acquires an unreachable `__DEFAULT` branch
+that does not consume its multiplicity-polymorphic scrutinee, which fails Core
+Lint's linearity check.
+
+Both `zonk_pat` and `tidyLPat` strip `CoPat` wrappers whose zonked `HsWrapper`
+is reflexive (`isReflCo`, where the left and right types are identical) so that
+all constructor branches stay in the same `PgCon` group.
+-}
 
 --------------------
 tidy_bang_pat :: MatchId -> LPat GhcTc
@@ -884,7 +965,8 @@ JJQC 30-Nov-1997
 matchWrapper ctxt scrs (MG { mg_alts = L _ matches
                            , mg_ext = MatchGroupTc arg_tys rhs_ty origin
                            })
-  = do  { dflags <- getDynFlags
+  = withRuntimeIndexTypes (rhs_ty : map scaledThing arg_tys ++ map idType pattern_binders) $
+    do  { dflags <- getDynFlags
         ; locn   <- getSrcSpanDs
         ; new_vars    <- case matches of
                            []    -> newSysLocalsDs arg_tys
@@ -892,7 +974,7 @@ matchWrapper ctxt scrs (MG { mg_alts = L _ matches
                             selectMatchVars (zipWithEqual
                                               (\a b -> (scaledMult a, unLoc b))
                                                 arg_tys
-                                                (hsLMatchPats m))
+                                                (fst (enum_alias dflags (hsLMatchPats m))))
 
         -- Pattern match check warnings for /this match-group/.
         -- @rhss_nablas@ is a flat list of covered Nablas for each RHS.
@@ -910,40 +992,186 @@ matchWrapper ctxt scrs (MG { mg_alts = L _ matches
 
             -- See Note [Long-distance information] in GHC.HsToCore.Pmc
             then addCoreScrutTmCs (concat scrs) new_vars $
-                 pmcMatches origin (DsMatchContext ctxt locn) new_vars matches
+                 -- An evidence argument of a retained match group holds in
+                 -- every row. See Note [Implicit absurd clauses of retained
+                 -- matches] in GHC.HsToCore.Pmc.Utils.
+                 addTyCs origin (listToBag (filter (isPredTy . idType) new_vars)) $
+                 pmcMatches origin (DsMatchContext ctxt locn) (map scaledThing arg_tys) new_vars matches
 
             -- When we're not doing PM checks on the match group,
-            -- we still need to propagate long-distance information.
-            -- See Note [Long-distance information in matchWrapper]
-            else do { ldi_nablas <- getLdiNablas
-                    ; pure $ initNablasMatches ldi_nablas matches }
+            -- we still need to propagate long-distance information
+            -- (including GADT pattern evidence from skipped dependent dispatches).
+            -- When the shared totality pass is active, also verify
+            -- exhaustiveness of non-trivially-exhaustive SkipPmc match groups
+            -- without emitting user diagnostics.
+            -- See Note [Long-distance information in matchWrapper],
+            -- Note [Pattern evidence in skipped match groups] in GHC.HsToCore.Pmc,
+            -- and Note [Sharing desugaring with totality checking] in GHC.Tc.Gen.Totality.
+            else do { mb_tot_ref <- dsTotalityIncompleteRef
+                    ; case (mb_tot_ref, origin) of
+                        (Just tot_ref, Generated reason SkipPmc)
+                          | exhaustive dflags ctxt
+                          , not (isSyntacticallyExhaustiveMatches matches)
+                          -> let checked_origin = Generated reason DoPmc
+                             in addCoreScrutTmCs (concat scrs) new_vars $
+                                addTyCs checked_origin (listToBag (filter (isPredTy . idType) new_vars)) $
+                                pmcMatchesTotalityOnly tot_ref checked_origin (DsMatchContext ctxt locn) new_vars matches
+                        _ | needToRunPmCheck dflags FromSource
+                          -> addTyCs FromSource (listToBag (filter (isPredTy . idType) new_vars)) $ do
+                               ldi_nablas <- getLdiNablas
+                               initNablasMatchesWithPatEvs ldi_nablas matches
+                          | otherwise
+                          -> do { ldi_nablas <- getLdiNablas
+                                ; pure (initNablasMatches ldi_nablas matches) } }
 
-        ; eqns_info   <- zipWithM mk_eqn_info matches matches_nablas
+        -- See Note [Coverage checking under total arguments] in GHC.HsToCore.Pmc.
+        ; assume_total <- dsAssumeTotalArgs
+        ; let total_arg_vars
+                | assume_total, isTotalArgMatchCtxt ctxt = new_vars
+                | otherwise                              = []
+        ; eqns_info   <- addDsTotalVars total_arg_vars $
+                         zipWithM mk_eqn_info matches matches_nablas
 
+        -- See Note [Implicit absurd clauses of retained matches] in
+        -- GHC.HsToCore.Pmc.Utils.
+        ; let forced = retainedAbsurdForcedVars new_vars matches
         ; result_expr <- discard_warnings_if_skip_pmc origin $
-                         matchEquations ctxt new_vars eqns_info rhs_ty
+                         matchEquationsForcing forced ctxt new_vars eqns_info rhs_ty
 
         ; return (new_vars, result_expr) }
   where
+    pattern_binders = concatMap (collectPatsBinders CollWithDictBinders . hsLMatchPats) matches
+
+    -- See Note [Desugaring evaluated enumeration aliases].
+    enum_alias dflags pats
+      | CaseAlt <- ctxt
+      , xopt LangExt.LogicalTypes dflags
+      , [pat] <- pats
+      , L _ (AsPat _ (L _ alias) inner) <- strip_parens pat
+      , L _ ConPat { pat_con = L _ (RealDataCon con)
+                   , pat_con_ext = ConPatTc { cpt_dicts = [] }
+                   , pat_args = PrefixCon _ [] } <- strip_parens inner
+      , Just (tc, []) <- splitTyConApp_maybe (idType alias)
+      , dataConTyCon con == tc
+      , isEnumerationTyCon tc
+      , isNativeClosedIndexType (idType alias)
+      = ([inner], Just (NonRec alias (Var (dataConWorkId con))))
+      | otherwise = (pats, Nothing)
+
+    strip_parens (L _ (ParPat _ inner)) = strip_parens inner
+    strip_parens pat = pat
+
     -- Called once per equation in the match, or alternative in the case
     mk_eqn_info :: LMatch GhcTc (LHsExpr GhcTc)
                 -> (LdiNablas, NonEmpty LdiNablas)
                 -> DsM EquationInfo
     mk_eqn_info (L _ (Match { m_pats = L _ pats, m_grhss = grhss })) (pat_nablas, rhss_nablas)
       = do { dflags <- getDynFlags
-           ; let upats = map (decideBangHood dflags) pats
+           ; let (pats', alias_bind) = enum_alias dflags pats
+                 upats = map (decideBangHood dflags) pats'
            -- pat_nablas is the covered set *after* matching the pattern, but
            -- before any of the GRHSs. We extend the environment with pat_nablas
            -- (via updPmNablas) so that the where-clause of 'grhss' can profit
            -- from that knowledge (#18533)
            ; match_result <- updPmNablas pat_nablas $
                              dsGRHSs ctxt grhss rhs_ty rhss_nablas
-           ; return $ mkEqnInfo upats match_result }
+           ; let rhs = maybe match_result (\bind -> Let bind <$> match_result) alias_bind
+           ; return $ mkEqnInfo upats rhs }
 
     discard_warnings_if_skip_pmc orig =
       if requiresPMC orig
       then id
       else discardWarningsDs
+
+    isTotalArgMatchCtxt FunRhs{} = True
+    isTotalArgMatchCtxt LamAlt{} = True
+    isTotalArgMatchCtxt _        = False
+
+{- Note [Desugaring evaluated enumeration aliases]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+A named nullary constructor of a closed enumeration determines the value
+of an outer as-pattern alias. Keep the constructor match on the original
+scrutinee, and bind the alias to the constructor in its branch. Do not
+reuse that alias as the match variable. The branch binding supplies a
+finite constructor to Core Lint and keeps the source Id in term and type
+uses. In particular, both occurrences of b in
+
+  case p of b@True -> continue @b (erased @b)
+
+refer to the same binding. Float-out can move uses of the constructor
+binding without treating the original programmatic input as finite.
+The case still forces the original scrutinee.
+See Note [Evaluated enumeration aliases] in GHC.Tc.Gen.Match.
+-}
+
+-- | True if a pattern covers every WHNF value of its type without refuting
+-- any constructor, literal, or view pattern.
+isSyntacticallyIrrefutablePat :: Pat GhcTc -> Bool
+isSyntacticallyIrrefutablePat pat = case pat of
+  WildPat {}                       -> True
+  VarPat {}                        -> True
+  LazyPat {}                       -> True
+  ParPat _ p                       -> isSyntacticallyIrrefutablePat (unLoc p)
+  BangPat _ p                      -> isSyntacticallyIrrefutablePat (unLoc p)
+  AsPat _ _ p                      -> isSyntacticallyIrrefutablePat (unLoc p)
+  SigPat _ p _                     -> isSyntacticallyIrrefutablePat (unLoc p)
+  ModifiedPat _ _ p                -> isSyntacticallyIrrefutablePat (unLoc p)
+  TuplePat _ ps _                  -> all (isSyntacticallyIrrefutablePat . unLoc) ps
+  ConPat { pat_con = L _ (RealDataCon dc), pat_args = details }
+    | let tc = dataConTyCon dc
+    , isAlgTyCon tc
+    , not (isFamilyTyCon tc)
+    , not (isAbstractTyCon tc)
+    , Just dc' <- tyConSingleDataCon_maybe tc
+    , dc' == dc
+    -> all (isSyntacticallyIrrefutablePat . unLoc) (hsConPatArgs details)
+  XPat (CoPat _ p _)               -> isSyntacticallyIrrefutablePat p
+  XPat (ExpansionPat _ p)          -> isSyntacticallyIrrefutablePat p
+  XPat (NativeExistsPat _ _ _ _ p) -> isSyntacticallyIrrefutablePat p
+  _                                -> False
+
+-- | Fast syntactic check that a generated @SkipPmc@ match group covers all
+-- constructors of its scrutinized type with unguarded right-hand sides.
+-- See Note [Sharing desugaring with totality checking] in GHC.Tc.Gen.Totality.
+isSyntacticallyExhaustiveMatches :: [LMatch GhcTc (LHsExpr GhcTc)] -> Bool
+isSyntacticallyExhaustiveMatches matches
+  = any is_irref_match matches || covers_all_cons matches
+  where
+    has_unguarded_grhs (GRHSs _ grhss _) =
+      any (\(L _ (GRHS _ guards _)) -> null guards) grhss
+
+    is_irref_match (L _ (Match { m_pats = L _ pats, m_grhss = grhss })) =
+      has_unguarded_grhs grhss && all (isSyntacticallyIrrefutablePat . unLoc) pats
+
+    covers_all_cons ms =
+      case [ dc
+           | L _ (Match { m_pats = L _ [L _ pat], m_grhss = grhss }) <- ms
+           , has_unguarded_grhs grhss
+           , Just dc <- [flat_con_pat pat] ] of
+        [] -> False
+        dcs@(dc0 : _) ->
+          let tc = dataConTyCon dc0
+          in isAlgTyCon tc
+             && not (isFamilyTyCon tc)
+             && not (isAbstractTyCon tc)
+             && case tyConDataCons_maybe tc of
+                  Just all_dcs@(_ : _) ->
+                    let covered = mkUniqSet dcs
+                    in all (`elementOfUniqSet` covered) all_dcs
+                  _ -> False
+
+    flat_con_pat pat = case pat of
+      ParPat _ p              -> flat_con_pat (unLoc p)
+      BangPat _ p             -> flat_con_pat (unLoc p)
+      AsPat _ _ p             -> flat_con_pat (unLoc p)
+      SigPat _ p _            -> flat_con_pat (unLoc p)
+      ModifiedPat _ _ p       -> flat_con_pat (unLoc p)
+      XPat (CoPat _ p _)      -> flat_con_pat p
+      XPat (ExpansionPat _ p) -> flat_con_pat p
+      ConPat { pat_con = L _ (RealDataCon dc), pat_args = details }
+        | all (isSyntacticallyIrrefutablePat . unLoc) (hsConPatArgs details)
+        -> Just dc
+      _ -> Nothing
 
 {- Note [Long-distance information in matchWrapper]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -995,12 +1223,66 @@ on the user-written case statement).
 matchEquations  :: HsMatchContextRn
                 -> [Id] -> [EquationInfo] -> Type
                 -> DsM CoreExpr
-matchEquations ctxt vars eqns_info rhs_ty
+matchEquations = matchEquationsForcing []
+
+-- | Like 'matchEquations', but force the given variables, from left to
+-- right, before the pattern-match failure. Do not force a variable again
+-- along a failure path inside a 'Case' that already scrutinized it, because
+-- a forced variable can be linear.
+-- See Note [Implicit absurd clauses of retained matches] in GHC.HsToCore.Pmc.Utils.
+matchEquationsForcing :: [Id] -> HsMatchContextRn
+                      -> [Id] -> [EquationInfo] -> Type
+                      -> DsM CoreExpr
+matchEquationsForcing forced ctxt vars eqns_info rhs_ty
   = do  { match_result <- match (map mkMatchId vars) rhs_ty eqns_info
 
         ; fail_expr <- mkFailExpr ctxt rhs_ty
 
-        ; extractMatchResult match_result fail_expr }
+        ; let force v body = mkDefaultCase (Var v) (mkWildValBinder (idMult v) (idType v)) body
+        ; case forced of
+            [] -> extractMatchResult match_result fail_expr
+            -- Do not share the failure in a let: a forced variable can be
+            -- linear, and each failure point must force only variables not
+            -- already scrutinized along the enclosing case path.
+            _  -> do { fail_marker <- newSysLocalMDs rhs_ty
+                     ; expr <- runMatchResult (Var fail_marker) match_result
+                     ; return (placeForcedFailure fail_marker force fail_expr forced expr) } }
+
+-- | Replace the failure marker with @fail_expr@, forcing only those variables
+-- from @forced@ that have not already been scrutinized by an enclosing 'Case'.
+placeForcedFailure :: Id -> (Id -> CoreExpr -> CoreExpr) -> CoreExpr
+                   -> [Id] -> CoreExpr -> CoreExpr
+placeForcedFailure fail_marker force fail_expr = go
+  where
+    scrut_var (Var v)    = Just v
+    scrut_var (Cast e _) = scrut_var e
+    scrut_var (Tick _ e) = scrut_var e
+    scrut_var _          = Nothing
+
+    go rem_vars (Var v)
+      | v == fail_marker = foldr force fail_expr rem_vars
+      | otherwise        = Var v
+    go _        e@(Lit _)      = e
+    go _        e@(Type _)     = e
+    go _        e@(Coercion _) = e
+    go rem_vars (App f a)      = App (go rem_vars f) (go rem_vars a)
+    go rem_vars (Lam b e)      = Lam b (go rem_vars e)
+    go rem_vars (Cast e co)    = Cast (go rem_vars e) co
+    go rem_vars (Tick t e)     = Tick t (go rem_vars e)
+    go rem_vars (Pack s w e)   = Pack s w (go rem_vars e)
+    go rem_vars (Unpack w p pkg body)
+      = Unpack w p (go rem_vars pkg) (go rem_vars body)
+    go rem_vars (Let (NonRec b r) body)
+      = Let (NonRec b (go rem_vars r)) (go rem_vars body)
+    go rem_vars (Let (Rec prs) body)
+      = Let (Rec [(b, go rem_vars r) | (b, r) <- prs]) (go rem_vars body)
+    go rem_vars (Case scrut b ty alts)
+      = Case (go rem_vars scrut) b ty
+             [Alt con bs (go rem_alts rhs) | Alt con bs rhs <- alts]
+      where
+        rem_alts = case scrut_var scrut of
+          Just v  -> filter (/= v) rem_vars
+          Nothing -> rem_vars
 
 -- | @matchSimply@ is a wrapper for 'match' which deals with the
 -- situation where we want to match a single expression against a single
@@ -1054,6 +1336,7 @@ matchSinglePatVar :: Id   -- See Note [Match Ids] in GHC.HsToCore.Monad
                   -> Type -> MatchResult CoreExpr -> DsM (MatchResult CoreExpr)
 matchSinglePatVar var mb_scrut ctx pat ty match_result
   = assertPpr (isInternalName (idName var)) (ppr var) $
+    withRuntimeIndexTypes (ty : map idType (collectPatBinders CollWithDictBinders pat)) $
     do { dflags <- getDynFlags
        ; locn   <- getSrcSpanDs
        -- Pattern match check warnings.
@@ -1104,6 +1387,7 @@ data PatGroup
   | PgView (LHsExpr GhcTc) -- view pattern (e -> p):
                         -- the LHsExpr is the expression e
            Type         -- the Type is the type of p (equivalently, the result type of e)
+  | PgExists Type       -- Checked package type
 
 instance Show PatGroup where
   show PgAny = "PgAny"
@@ -1236,6 +1520,7 @@ sameGroup (PgCo t1)     (PgCo t2)     = t1 `eqType` t2
         -- enclosed pattern is the same. The patterns outside the CoPat
         -- always have the same type, so this boils down to saying that
         -- the two coercions are identical.
+sameGroup (PgExists t1) (PgExists t2) = t1 `eqType` t2
 sameGroup (PgView e1 t1) (PgView e2 t2) = viewLExprEq (e1,t1) (e2,t2)
        -- ViewPats are in the same group iff the expressions
        -- are "equal"---conservatively, we use syntactic equality
@@ -1399,6 +1684,7 @@ patGroup _ EmbTyPat{} = PgAny
 patGroup platform (XPat ext) = case ext of
   CoPat _ p _      -> PgCo (hsPatType p) -- Type of inner pattern
   ExpansionPat _ p -> patGroup platform p
+  NativeExistsPat ty _ _ _ _ -> PgExists ty
 patGroup _ pat                          = pprPanic "patGroup" (ppr pat)
 
 {-

@@ -1,0 +1,12 @@
+NativeGadtRetainedSumDeclRejects.hs:16:46: error: [GHC-83605]
+    • GHC cannot check a retained dependent sum in this position.
+      A top-level type synonym can name the sum and take its outer indices as parameters.
+    • In the definition of data constructor ‘HiddenKind’
+      In the data type declaration for ‘HiddenKind’
+
+NativeGadtRetainedSumDeclRejects.hs:20:3: error: [GHC-83605]
+    • A retained constructor requires an ordinary data declaration (not a newtype) with a lifted result kind.
+      Its erased quantifiers must name the datatype parameters first, in datatype order.
+      A record field that a later field type mentions requires datatype parameters of kind Type and no result refinement.
+    • In the definition of data constructor ‘UnmatchedErased’
+      In the data type declaration for ‘UnmatchedErased’

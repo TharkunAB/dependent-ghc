@@ -31,6 +31,7 @@
 #include "sm/OSMem.h"
 #include "sm/BlockAlloc.h" // for countBlocks()
 #include "IOManager.h"
+#include "IdleGC.h"
 
 #include <string.h>
 
@@ -88,7 +89,7 @@ STATIC_INLINE bool
 globalWorkToDo (void)
 {
     return getSchedState() >= SCHED_INTERRUPTING
-      || getRecentActivity() == ACTIVITY_INACTIVE; // need to check for deadlock
+        || isIdleGcPending();
 }
 #endif
 

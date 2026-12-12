@@ -153,11 +153,6 @@ rs :: SrcSpan -> RealSrcSpan
 rs (RealSrcSpan s _) = s
 rs _ = badRealSrcSpan
 
-range2rs :: (Pos,Pos) -> RealSrcSpan
-range2rs (s,e) = mkRealSrcSpan (mkLoc s) (mkLoc e)
-  where
-    mkLoc (l,c) = mkRealSrcLoc (fsLit "ghc-exactprint") l c
-
 badRealSrcSpan :: RealSrcSpan
 badRealSrcSpan = mkRealSrcSpan bad bad
   where
@@ -171,12 +166,6 @@ spanLength = (-) <$> srcSpanEndCol <*> srcSpanStartCol
 eloc2str :: EpaLocation -> String
 eloc2str (EpaSpan r) = "EpaSpan " ++ show (ss2range r)
 eloc2str epaLoc = show epaLoc
-
--- ---------------------------------------------------------------------
--- | Checks whether a SrcSpan has zero length.
-isPointSrcSpan :: RealSrcSpan -> Bool
-isPointSrcSpan ss = spanLength ss == 0
-                  && srcSpanStartLine ss == srcSpanEndLine ss
 
 -- ---------------------------------------------------------------------
 
@@ -284,8 +273,8 @@ sortEpAnnComments (EpaCommentsBalanced pc fc)
   = EpaCommentsBalanced (sortEpaComments pc) (sortEpaComments fc)
 
 insertTopLevelCppComments ::  HsModule GhcPs -> [LEpaComment] -> (HsModule GhcPs, [LEpaComment])
-insertTopLevelCppComments (HsModule (XModulePs an lo mdeprec mbDoc) mmn mexports imports decls) cs
-  = (HsModule (XModulePs an4 lo mdeprec mbDoc) mmn mexports imports' decls', cs3)
+insertTopLevelCppComments (HsModule (XModulePs an lo mdeprec mtrusted mbDoc) mmn mexports imports decls) cs
+  = (HsModule (XModulePs an4 lo mdeprec mtrusted mbDoc) mmn mexports imports' decls', cs3)
     -- `debug` ("insertTopLevelCppComments: (cs2,cs3,hc0,hc1,hc_cs)" ++ showAst (cs2,cs3,hc0,hc1,hc_cs))
     -- `debug` ("insertTopLevelCppComments: (cs2,cs3,hc0i,hc0,hc1,hc_cs)" ++ showAst (cs2,cs3,hc0i,hc0,hc1,hc_cs))
   where

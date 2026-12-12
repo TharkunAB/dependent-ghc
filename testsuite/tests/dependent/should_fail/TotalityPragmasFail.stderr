@@ -1,0 +1,17 @@
+TotalityPragmasFail.hs:11:1: error: [GHC-92844]
+    Binding ‘badRec’ has a TOTAL pragma, but could not be verified as total: recursion does not decrease: ‘badRec’ -> ‘badRec’ at 11:12.
+
+TotalityPragmasFail.hs:15:1: error: [GHC-92844]
+    Binding ‘badMissing’ has a TOTAL pragma, but could not be verified as total: missing cases: Zero.
+
+TotalityPragmasFail.hs:23:1: error: [GHC-92844]
+    Binding ‘callAssumed’ has a TOTAL pragma, but could not be verified as total: relies on TERMINATING (‘assumed’).
+
+TotalityPragmasFail.hs:28:1: error: [GHC-92844]
+    Binding ‘assumedDirect’ has a TOTAL pragma, but could not be verified as total: relies on TERMINATING (‘assumedDirect’).
+
+TotalityPragmasFail.hs:36:1: error: [GHC-92844]
+    Binding ‘callPartial’ has a TOTAL pragma, but could not be verified as total: calls ‘intPartial’, which is not total (recursion does not decrease: ‘intPartial’ -> ‘intPartial’) at 36:17.
+
+TotalityPragmasFail.hs:41:1: error: [GHC-92844]
+    Binding ‘bothPrags’ has a TOTAL pragma, but could not be verified as total: also carries a PARTIAL pragma.

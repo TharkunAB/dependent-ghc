@@ -42,6 +42,7 @@
    (EpVirtualBraces
     (EpaSpan { ZeroWidthSemi.hs:6:1 }))
    (Nothing)
+   (Nothing)
    (Nothing))
   (Just
    (L

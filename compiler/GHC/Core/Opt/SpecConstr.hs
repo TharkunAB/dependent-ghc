@@ -26,7 +26,8 @@ import GHC.Core.Subst
 import GHC.Core.Utils
 import GHC.Core.Unfold
 import GHC.Core.Opt.Simplify.Inline
-import GHC.Core.FVs     ( exprsFreeVarsList, exprFreeVars )
+import GHC.Core.FVs     ( exprsFreeVarsList, exprFreeVars, exprAnnotationFreeVars
+                        , hasFreeVarInCoreAnnotations )
 import GHC.Core.Opt.Monad
 import GHC.Core.Opt.WorkWrap.Utils
 import GHC.Core.DataCon
@@ -35,6 +36,8 @@ import GHC.Core.Coercion hiding( substCo )
 import GHC.Core.Rules
 import GHC.Core.Predicate ( scopedSort, typeDeterminesValue )
 import GHC.Core.Type     hiding ( substTy )
+import GHC.Core.TyCo.Rep (Type(DepFunTy, DepDictTy, ForAllTy, FunTy), ft_arg, ft_res)
+import GHC.Core.TyCo.Compare ( eqType )
 import GHC.Core.TyCon   (TyCon, tyConName )
 import GHC.Core.Multiplicity
 import GHC.Core.Ppr     ( pprParendExpr )
@@ -684,7 +687,7 @@ But regardless, SpecConstr can and should!  It's easy:
 Wrinkles:
 
 * This should all work perfectly fine for newtype classes.  Mind you,
-  currently newtype classes are inlined fairly agressively, but we
+  currently newtype classes are inlined fairly aggressively, but we
   may change that. And it would take extra code to exclude them, as
   well as being unnecessary.
 
@@ -1113,7 +1116,8 @@ extendCaseBndrs :: ScEnv -> OutExpr -> OutId -> AltCon -> [Var] -> (ScEnv, [Var]
 -- we want to bind b, to (C x y)
 -- NB1: Extends only the sc_vals part of the envt
 -- NB2: Kill the dead-ness info on the pattern binders x,y, since
---      they are potentially made alive by the [b -> C x y] binding
+--      they are potentially made alive by the [b -> C x y] binding.
+--      Use these live binders in the constructor value recorded for b.
 extendCaseBndrs env scrut case_bndr con alt_bndrs
    = (env2, alt_bndrs')
  where
@@ -1135,7 +1139,7 @@ extendCaseBndrs env scrut case_bndr con alt_bndrs
                 DataAlt {} -> Just (ConVal True con vanilla_args)
                       where
                         vanilla_args = map Type (tyConAppArgs (idType case_bndr)) ++
-                                       varsToCoreExprs alt_bndrs
+                                       varsToCoreExprs alt_bndrs'
 
    zap v | isTyVar v = v                -- See NB2 above
          | otherwise = zapIdOccInfo v
@@ -1178,7 +1182,14 @@ ignoreTyCon env tycon
 forceSpecBndr env var = forceSpecFunTy env . snd . splitForAllTyCoVars . varType $ var
 
 forceSpecFunTy :: ScEnv -> Type -> Bool
-forceSpecFunTy env = any (forceSpecArgTy env) . map scaledThing . fst . splitFunTys
+forceSpecFunTy env = go
+  where
+    go ty = case coreFullView ty of
+      ForAllTy _ _ res                 -> go res
+      FunTy { ft_arg = a, ft_res = r } -> forceSpecArgTy env a || go r
+      DepFunTy _ b r                   -> forceSpecArgTy env (varType b) || go r
+      DepDictTy _ r                    -> go r
+      _                                -> False
 
 forceSpecArgTy :: ScEnv -> Type -> Bool
 forceSpecArgTy env ty
@@ -1529,6 +1540,39 @@ scExpr' env (Cast e co)  = do (usg, e', ws) <- scExpr env e
                               return (usg, mkCast e' (scSubstCo env co), ws)
                               -- Important to use mkCast here
                               -- See Note [SpecConstr call patterns]
+scExpr' env (Pack schema witness payload)
+  -- See Note [Specialising dependent Core].
+  = do { let !(MkSolo schema') = scSubstTy env schema
+             !(MkSolo witness') = scSubstTy env witness
+       ; (usg, payload', ws) <- scExpr env payload
+       ; return (usg, Pack schema' witness' payload', ws) }
+scExpr' env (Unpack witness payload package body)
+  = do { (pkg_usg, package', pkg_ws) <- scExpr env package
+       ; let (w_env, witness') = extendBndr env witness
+             (body_env, payload') = extendBndr w_env payload
+       ; (body_usg, body', body_ws) <- scExpr body_env body
+       ; return (combineUsage pkg_usg body_usg, Unpack witness' payload' package' body',
+                 combineSpecWarning pkg_ws body_ws) }
+{- Note [Specialising dependent Core]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+A Pack carries its schema and witness as type arguments. Apply the same
+substitution to those types as to an ordinary type argument. Calls in the
+payload still contribute to specialisation. An Unpack binds the witness
+in the payload's type and both binders in the body. Check the package in
+the outer environment and combine the calls from both expressions.
+
+A retained case can bind a nominal proof after the constructor fields.
+Keep such a case intact. A constructor value describes only the fields
+and cannot supply that proof. Keep the constructor occurrence unknown
+when its alternative binds this evidence. Also keep a known-constructor
+case intact when the constructor has retained fields or when the case
+binder or field binders occur in annotations, because a ConVal can hold
+arbitrary non-index expressions that cannot be substituted into TermVarTy.
+For a retained application the argument domain is the
+type of the value binder. applyTypeToArgs substitutes the selected
+argument pattern in the rest of the telescope.
+-}
+
 scExpr' env e@(App _ _)  = scApp env (collectArgs e)
 scExpr' env (Lam b e)    = do let (env', b') = extendBndr env b
                               (usg, e', ws) <- scExpr env' e
@@ -1543,7 +1587,10 @@ scExpr' env (Case scrut b ty alts)
   = do  { (scrut_usg, scrut', ws) <- scExpr env scrut
         ; case isValue (sc_vals env) scrut' of
                 Just (ConVal args_are_work_free con args)
-                   | args_are_work_free -> sc_con_app con args scrut' ws
+                   | args_are_work_free
+                   , not (any binds_index_evidence alts)
+                   , not (binds_annotation_vars con)
+                   -> sc_con_app con args scrut' ws
                      -- Don't duplicate work!!  #7865
                      -- See Note [ConVal work-free-ness] (1)
                 _other -> sc_vanilla scrut_usg scrut' ws
@@ -1574,14 +1621,30 @@ scExpr' env (Case scrut b ty alts)
 
     single_alt = isSingleton alts
 
-    sc_alt env scrut' b' (Alt con bs rhs)
+    -- Constructor arguments do not include the nominal branch proof.
+    -- Also skip known-constructor reduction when the constructor has retained
+    -- fields or when the case binder or field binders occur in annotations,
+    -- because ConVal arguments can be arbitrary non-index expressions.
+    -- See Note [Specialising dependent Core].
+    binds_index_evidence alt = isNativeIndexAlt alt || isNativeIndexAliasAlt alt
+    binds_annotation_vars con
+      | DataAlt dc <- con
+      , not (null (dataConRepArgBinders dc))
+      = True
+      | Just (Alt _ bs rhs) <- findAlt con alts
+      = any (\v -> hasFreeVarInCoreAnnotations v rhs) (b : bs)
+      | otherwise = False
+
+    sc_alt env scrut' b' alt@(Alt con bs rhs)
      = do { let (env1, bs1) = extendBndrsWith RecArg env bs
-                (env2, bs2) = extendCaseBndrs env1 scrut' b' con bs1
+                (env2, bs2) | binds_index_evidence alt = (env1, bs1)
+                            | otherwise = extendCaseBndrs env1 scrut' b' con bs1
           ; (usg, rhs', ws) <- scExpr env2 rhs
           ; let (usg', b_occ:|arg_occs) = lookupOccs usg (b':|bs2)
                 scrut_occ = case con of
                                DataAlt dc -- See Note [Do not specialise evals]
-                                  | not (single_alt && all deadArgOcc arg_occs)
+                                  | not (binds_index_evidence alt)
+                                  , not (single_alt && all deadArgOcc arg_occs)
                                   -> ScrutOcc (unitUFM dc arg_occs)
                                _  -> UnkOcc
           ; return (usg', b_occ `combineOcc` scrut_occ, Alt con bs2 rhs', ws) }
@@ -2068,7 +2131,12 @@ mkSeqs seqees res_ty rhs =
         -- Argument representing strict field and it's worth passing via cbv
         | wantCbvForId arg_id
         = Case (Var arg_id)
-               (localiseId arg_id)  -- See (SCF1) in Note [SpecConstr and strict fields]
+               (mkCaseBndrFromLetBndr arg_id)
+                   -- mkCaseBndrFromLetBndr: arg_id may have IdInfo (e.g. an unfolding,
+                   --   if it is a global) that a case binder must not have;
+                   --   see Note [Core binder IdInfo invariants] in GHC.Core
+                   -- Note that mkCaseBndrFromLetBndr also does localiseId:
+                   --    see (SCF1) in Note [SpecConstr and strict fields]
                res_ty
                ([Alt DEFAULT [] rhs])
 
@@ -2330,6 +2398,46 @@ We do not use the type of the actual argument: it is not necessarily
 syntactically equal to the type of f's argument, and so may mention other
 variables, e.g. with a phantom type synonym (#5458)
   x::T b   with  type T b = Int
+
+Note [SpecConstr and runtime indices in types]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+Under DependentTypes, a type can mention a term variable as a runtime index.
+Core Lint checks a binder type against the binders that come before it. At
+top level, it checks the binder types in program order. See
+Note [Opaque runtime index values] in GHC.Core.Type.
+
+SpecConstr puts all top-level binders in scope at the start (see initScEnv),
+and it puts a specialisation next to its function. Thus a call from a later
+binding can give a type argument that mentions a later top-level binder:
+
+    mapVec :: (a -> b) -> Vec a n -> Vec b n          -- comes first
+    col0   :: Cols                                    -- comes later
+    main   = ... mapVec @Bool @Bool @(T:field col0) not ...
+
+A specialisation for this call has the type
+    Vec Bool (T:field col0) -> Vec Bool (T:field col0)
+This binder comes before col0, so its type mentions a binder that is not in
+scope.
+
+So callToPat rejects a call pattern if the type of the specialisation
+mentions a term variable that the RULE does not quantify and that the type of
+the function does not mention. A variable in the type of the function is in
+scope at the function. A quantified variable becomes a binder of the
+specialisation. The check looks at the type of the call pattern and at the
+types of the quantified variables. It ignores coercion variables; see
+Note [SpecConstr and casts] for those.
+
+The check does not know the binding order. Thus it also rejects a pattern
+whose index is in scope at the function, for example an outer lambda binder
+of a local function. This loses a specialisation, but it is sound. A program
+without term variables in types gets the same specialisations as before.
+
+Cost: if the rejected call is the only seed of a recursive group, SpecConstr
+makes no specialisation for the group. An alternative is to replace such a
+type argument with a fresh type variable that the RULE quantifies, for example
+(forall n. mapVec @Bool @Bool @n not). That needs a fresh variable and a new
+check of the kinds of the later arguments. Do this if a dependent program
+needs the lost specialisation.
 
 Note [SpecConstr call patterns]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -2633,19 +2741,43 @@ callToPat env bndr_occs call@(Call fn args con_env)
                 -- See Note [Free type variables of the qvar types]
                 -- See Note [Shadowing in SpecConstr] at the top
 
-              (qktvs, qids) = partition isTyVar qvars
-              qvars'        = scopedSort qktvs ++ qids
-                -- Order into kind variables, type variables, term variables
-                -- The kind of a type variable may mention a kind variable
-                -- and the type of a term variable may mention a type variable
+              (_qktvs, qids) = partition isTyVar qvars
+              qvars'         = scopedSort qvars
+                -- Order into dependency order across kind, type, and retained term variables
 
         -- Check for bad coercion variables: see Note [SpecConstr and casts]
         ; let bad_covars = filter isCoVar qids
+
+        -- Check for a runtime index that the specialisation cannot bind.
+        -- Reject:
+        -- * an in-scope runtime Id outside fn's type that appears in annotations;
+        -- * a quantified runtime Id that appears in annotations without a value
+        --   pattern binding it (unmatchable rule) or with an unlifted result
+        --   type (DepFunTy requires a lifted body in mkLamType).
+        ; let fn_fvs       = tyCoVarsOfType (idType fn)
+              res_ty       = exprType (mkApps (Var fn) pats)
+              ann_fvs      = tyCoVarsOfTypes (res_ty : map varType qvars)
+                             `unionVarSet` foldMap exprAnnotationFreeVars pats
+              pat_val_fvs  = unionVarSets (map val_fvs pats)
+              val_fvs (Var v)    = unitVarSet v
+              val_fvs (App f a)  = val_fvs f `unionVarSet` val_fvs a
+              val_fvs (Cast e _) = val_fvs e
+              val_fvs (Tick _ e) = val_fvs e
+              val_fvs (Lam b e)  = delVarSet (val_fvs e) b
+              val_fvs _          = emptyVarSet
+              free_index v = isId v && not (isCoVar v) && is_in_scope v
+                             && not (v `elemVarSet` fn_fvs)
+              bad_qid v    = isId v && not (isCoVar v)
+                             && v `elemVarSet` ann_fvs
+                             && (not (v `elemVarSet` pat_val_fvs)
+                                 || not (tcIsLiftedTypeKind (typeKind res_ty)))
+              bad_index    = anyVarSet free_index ann_fvs
+                             || any bad_qid qids
         ; warnPprTrace (not (null bad_covars))
               "SpecConstr: bad covars"
               (ppr bad_covars $$ ppr call) $
 
-          if interesting && null bad_covars
+          if interesting && null bad_covars && not bad_index
           then do { let cp_res = CP { cp_qvars = qvars', cp_args = pats
                                     , cp_strict_args = concat cbv_ids }
 --                  ; pprTraceM "callToPatOut" $
@@ -2676,7 +2808,10 @@ argsToPats env in_scope val_env = go
       = do { (pat, strs') <- case arg of
                Type {} -> do { pat <- argToPat env in_scope val_env arg_ty arg occ NotMarkedStrict
                              ; return (pat, strs) }
-               _ | str : strs' <- strs
+               _ | is_dep_dict, _ : strs' <- strs
+                       -> do { pat <- wildCardPat arg_ty NotMarkedStrict
+                             ; return (pat, strs') }
+                 | str : strs' <- strs
                        -> do { pat <- argToPat env in_scope val_env arg_ty arg occ str
                              ; return (pat, strs') }
                  | otherwise
@@ -2685,7 +2820,12 @@ argsToPats env in_scope val_env = go
            ; pats <- go (applyTypeToArgs fun_ty [sndOf3 pat]) args occs strs'
            ; return (pat : pats) }
       where
-        arg_ty = piTyBinderType (fst (splitPiTy fun_ty))
+        is_dep_dict = case coreFullView fun_ty of
+                        DepDictTy {} -> True
+                        _            -> False
+        arg_ty | DepFunTy _ binder _ <- coreFullView fun_ty = varType binder
+               | DepDictTy binder _  <- coreFullView fun_ty = varType binder
+               | otherwise = let (_, bndr, _) = splitPiTy fun_ty in piTyBinderType bndr
 
 -- | 'argToPat' takes an actual argument, and returns an abstracted
 -- version, consisting of just the "constructor skeleton" of the
@@ -2748,6 +2888,49 @@ argToPat1 env in_scope val_env pat_ty (Let _ arg) arg_occ arg_str
         -- Here we can specialise for f (v,w)
         -- because the rule-matcher will look through the let.
 
+   -- When an earlier retained dependent argument was abstracted to a wildcard or
+   -- partial constructor pattern, pat_ty no longer matches exprType arg.
+argToPat1 _env _in_scope _val_env pat_ty arg _arg_occ arg_str
+  | not (pat_ty `eqType` exprType arg)
+  = wildCardPat pat_ty arg_str
+
+   -- Coercion arguments: see Note [SpecConstr and GADT coercion arguments]
+argToPat1 _env in_scope _val_env pat_ty arg@(Coercion co) _arg_occ _arg_str
+  | not (anyFreeVarsOfCo bad_var co)
+  = return (False, arg, [])
+  where
+    pat_ty_fvs = tyCoVarsOfType pat_ty
+    bad_var v  = not (v `elemInScopeSet` in_scope)
+                 && (not (isTyVar v) || not (v `elemVarSet` pat_ty_fvs))
+
+{- Note [SpecConstr and GADT coercion arguments]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+A GADT constructor carries an equality coercion argument, for example:
+
+    VCons @Int @N4 @N3 @~(<N4>_N) x xs
+
+Without a 'Coercion' clause, 'argToPat1' turns that coercion argument into a
+fresh wildcard 'CoVar', which then fails the 'bad_covars' check in 'callToPat'
+(Note [SpecConstr and casts]) and blocks specialisation of every GADT pattern.
+
+Preserve 'Coercion co' verbatim when 'pat_ty' matches 'coercionType co' and
+every free variable of 'co' outside 'in_scope' is a 'TyVar' that already
+appears in 'pat_ty':
+
+* Rejecting out-of-scope 'CoVar's preserves the invariant that SpecConstr
+  never quantifies over a coercion variable (#14270, #23209).
+* Rejecting out-of-scope runtime 'Id's prevents 'TermVarTy' occurrences inside
+  a GADT coercion from entering 'qvars' without a value pattern binder or with
+  an unlifted return type.
+* Requiring every out-of-scope variable of 'co' to appear in 'pat_ty' prevents
+  'optCoercion' in 'simplRules' from dropping a quantified type variable that
+  occurred only inside a cancelled proof step (#10602).
+* Rule matching in 'GHC.Core.Rules.match_co' matches template coercions with
+  no template 'CoVar's by role and endpoint types (proof irrelevance), so
+  closed and type-variable-indexed GADT coercions match reliably even after
+  coercion optimisation.
+-}
+
    -- Casts: see Note [SpecConstr and casts]
 argToPat1 env in_scope val_env pat_ty (Cast arg co) arg_occ arg_str
   | not (ignoreType env ty2)
@@ -2759,12 +2942,26 @@ argToPat1 env in_scope val_env pat_ty (Cast arg co) arg_occ arg_str
   where
     Pair ty1 ty2 = coercionKind co
 
+{- Note [SpecConstr and constructor telescopes]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+A constructor with a retained field can bind type variables and coercions
+between or after its fields, and the kind of such a type variable can mention
+an earlier field (Note [Constructor telescope after the fields] in
+GHC.Core.DataCon). A specialisation binds the type variables of its call
+pattern before its value arguments, so it would bind such a type variable
+before the field that its kind mentions. Do not specialise on a call pattern
+of such a constructor; worker/wrapper also declines to unbox a retained
+constructor (GHC.Core.Opt.WorkWrap.Utils). A specialisation that binds the
+pattern variables in dependency order would lift this restriction.
+-}
+
   -- Check for a constructor application
   -- NB: this *precedes* the Var case, so that we catch nullary constrs
 argToPat1 env in_scope val_env _pat_ty arg arg_occ _arg_str
   | Just (ConVal _wf (DataAlt dc) args) <- isValue val_env arg
     -- Ignore `_wf` here; see Note [ConVal work-free-ness] (2)
   , not (ignoreDataCon env dc)        -- See Note [NoSpecConstr]
+  , null (dataConTeleBndrs dc)        -- See Note [SpecConstr and constructor telescopes]
   , Just arg_occs <- mb_scrut dc
   = do { let (ty_args, rest_args) = splitAtList (dataConUnivTyVars dc) args
              con_str :: [StrictnessMark]
@@ -2878,6 +3075,7 @@ isValue env (Var v)
                -- case we are in, which is the whole point
 
   | not (isLocalId v)
+  , not (isRetainedUserUnfolding unf)
   , isCheapUnfolding unf
   , Just rhs <- maybeUnfoldingTemplate unf  -- Succeds if isCheapUnfolding does
   = isValue env rhs   -- Can't use isEvaldUnfolding because

@@ -22,6 +22,7 @@ import GHC.Tc.Types.Evidence
 import GHC.Tc.Types.Constraint
 
 import GHC.Core.FamInstEnv
+import GHC.Core.Type( isMatchableFunTy, typeKind )
 import GHC.Core.Coercion
 import GHC.Core.TyCo.Rep( Type(..) )
 import GHC.Core.TyCo.Subst( deepSubstTy, elemSubst, extendTvSubstWithClone )
@@ -31,7 +32,8 @@ import GHC.Core.Unify( AmIUnifying(..)
                      , tcUnifyTysForInjectivity, typeListsAreApart )
 import GHC.Core.Coercion.Axiom
 
-import GHC.Builtin.WiredIn.TypeLits( tryInteractTopFam, tryInteractInertFam )
+import GHC.Builtin.WiredIn.TypeLits( tryInteractTopFam, tryInteractInertFam
+                                   , isCmpTypeLitTyCon, tryCmpAntisymGiven, tryCmpTransGiven )
 
 import GHC.Types.Var( TyVar, updateVarType, tyVarKind )
 import GHC.Types.Var.Set
@@ -40,9 +42,11 @@ import GHC.Types.Var.Env( mkInScopeSet )
 import GHC.Utils.Outputable
 import GHC.Utils.Panic
 
-import Control.Monad( unless )
+import Control.Monad( when )
 import GHC.Data.Pair
-import Data.Maybe( isJust, mapMaybe )
+import Data.List.NonEmpty( NonEmpty(..), nonEmpty )
+import qualified Data.List.NonEmpty as NE
+import Data.Maybe( isJust, mapMaybe, maybeToList )
 
 
 {- Note [Overview of functional dependencies in type inference]
@@ -448,7 +452,11 @@ insolubleFunDep is_top ev
 tryDictFunDepsTop :: DictCt -> SolverStage ()
 tryDictFunDepsTop dict_ct@(DictCt { di_ev = ev, di_cls = cls, di_tys = xis })
   = Stage $
-    do { inst_envs <- getInstEnvs
+    do { mode <- getTcSMode
+       ; if tcsmGivenOnly mode then continueWith () else improve }
+  where
+    improve = do
+       { inst_envs <- getInstEnvs
 
        ; traceTcS "tryDictFunDepsTop {" (ppr dict_ct)
        ; let eqns :: [FunDepEqns]
@@ -584,10 +592,8 @@ tryFamEqFunDeps mode eqs_for_me fam_tc work_args
               eqns <- mkLocalBuiltinFamEqFDs eqs_for_me fam_tc ops work_args work_rhs
             ; tryFDEqns False fam_tc work_args work_item eqns
 
-            ; unless (hasRelevantGiven eqs_for_me work_args work_item) $
-              -- hasRelevantGiven: See (CF1) in Note [Exploiting closed type families]
-              do { eqns <- mkTopBuiltinFamEqFDs fam_tc ops work_args work_rhs
-                 ; tryFDEqns True fam_tc work_args work_item eqns } }
+            ; eqns <- mkTopBuiltinFamEqFDs eqs_for_me fam_tc ops work_args work_item
+            ; tryFDEqns True fam_tc work_args work_item eqns }
 
   | isGiven ev  -- See (INJFAM:Given)
   , not (tcsmResumable mode)   -- In the pattern-match checker, continue even for
@@ -598,20 +604,16 @@ tryFamEqFunDeps mode eqs_for_me fam_tc work_args
 
   | otherwise   -- Wanted, user-defined type families
   = do { -- Note [Do local fundeps before top-level instances]
-         case tyConInjectivityInfo fam_tc of
-           NotInjective  -> nopStage ()
-           Injective inj -> do { eqns <- mkLocalFamEqFDs eqs_for_me fam_tc inj work_args work_rhs
-                               ; tryFDEqns False fam_tc work_args work_item eqns }
+         eqns <- mkLocalFamEqFDs eqs_for_me fam_tc work_args work_rhs
+       ; tryFDEqns False fam_tc work_args work_item eqns
          -- NB: tryFDEqns bales out on an insoluble fundep
          -- See (CF4) in Note [Exploiting closed type families]
 
-       ; unless (hasRelevantGiven eqs_for_me work_args work_item) $
-         -- hasRelevantGiven: See (CF1) in Note [Exploiting closed type families]
-         do { eqns <- mkTopFamEqFDs fam_tc work_args work_item
-            ; tryFDEqns True fam_tc work_args work_item eqns } }
+       ; eqns <- mkTopFamEqFDs eqs_for_me fam_tc work_args work_item
+       ; tryFDEqns True fam_tc work_args work_item eqns }
 
-mkTopFamEqFDs :: TyCon -> [TcType] -> EqCt -> SolverStage [FunDepEqns]
-mkTopFamEqFDs fam_tc work_args work_item
+mkTopFamEqFDs :: [EqCt] -> TyCon -> [TcType] -> EqCt -> SolverStage [FunDepEqns]
+mkTopFamEqFDs eqs_for_me fam_tc work_args work_item
   -- NB: work_args exactly saturate fam_tc
   | isOpenTypeFamilyTyCon fam_tc
   , Injective inj_flags <- tyConInjectivityInfo fam_tc
@@ -621,7 +623,11 @@ mkTopFamEqFDs fam_tc work_args work_item
   -- Non built-in closed type families
   -- (Built-in closed type families were dealt with in 'tryFamEqFunDeps'.)
   | Just ax <- closedFamilyTyConCoAxiom_maybe fam_tc
-  = mkTopClosedFamEqFDs ax work_args work_item
+  = if hasRelevantGiven eqs_for_me work_args work_item
+       -- hasRelevantGiven: See (CF1) in Note [Exploiting closed type families]
+       -- NB: (CF1) applies only to /closed/ type families (#28082)
+    then return []
+    else mkTopClosedFamEqFDs ax work_args work_item
 
   | otherwise
   = -- Anything else: data families, open type families that are not injective,
@@ -630,6 +636,8 @@ mkTopFamEqFDs fam_tc work_args work_item
 
 tryFDEqns :: Bool -> TyCon -> [TcType] -> EqCt -> [FunDepEqns] -> SolverStage ()
 tryFDEqns is_top fam_tc work_args work_item@(EqCt { eq_ev = ev, eq_rhs= rhs }) fd_eqns
+  | null fd_eqns = return () -- nothing to do
+  | otherwise
   = Stage $
     do { traceTcS "tryFDEqns" (vcat [ text "lhs:" <+> ppr fam_tc <+> ppr work_args
                                     , text "rhs:" <+> ppr rhs
@@ -663,15 +671,20 @@ mkTopClosedFamEqFDs ax work_args (EqCt { eq_ev = ev, eq_rhs = work_rhs })
   = Stage $ continueWith []
 
 isGenerativeType :: Type -> Bool
--- True <=> This type cannot rewrite to, or be substituted to,
---          a saturated type-family application
+-- True if the outer head rules out a saturated type-family application.
 -- See (CF5) in Note [Exploiting closed type families]
 isGenerativeType ty | Just ty' <- coreView ty = isGenerativeType ty'
+isGenerativeType (TermAppTy {}) = False
+isGenerativeType (TermVarTy {})  = False
+isGenerativeType (ClassAppTy {}) = False
+isGenerativeType (DepFunTy {})   = False
+isGenerativeType (DepDictTy {})  = False
+isGenerativeType (ExistsTy {})   = False
 isGenerativeType (FunTy {})      = True
 isGenerativeType (CastTy ty _)   = isGenerativeType ty
 isGenerativeType (ForAllTy {})   = True
 isGenerativeType (TyConApp tc _) = isGenerativeTyCon tc Nominal
-isGenerativeType (AppTy {})      = True
+isGenerativeType (AppTy fun _)   = isMatchableFunTy (typeKind fun)
 isGenerativeType (LitTy {})      = True
 isGenerativeType (TyVarTy {})    = False
 isGenerativeType (CoercionTy {}) = False
@@ -699,7 +712,7 @@ getRelevantBranches :: CoAxiom Branched -> [TcType] -> Xi -> [FunDepEqns]
 getRelevantBranches ax work_args work_rhs
   = go (fromBranches (coAxiomBranches ax))
   where
-    work_tys = work_rhs : work_args
+    work_tys = work_rhs :| work_args
 
     go [] = []
     go (branch:branches)
@@ -710,26 +723,27 @@ getRelevantBranches ax work_args work_rhs
          is_relevant branch@(CoAxBranch { cab_tvs = qtvs
                                         , cab_lhs = lhs_tys
                                         , cab_rhs = rhs_ty })
-            | Just subst <- tcUnifyTysForInjectivity Unifying (rhs_ty:lhs_tys) work_tys
+            | Just subst <- tcUnifyTysForInjectivity Unifying (rhs_ty:lhs_tys) (NE.toList work_tys)
                             -- See (RW1)-(RW3) in Note [Relevance]
             , let lhs_tys' = map (deepSubstTy subst) lhs_tys
                   -- deepSubstTy: see (CF8) in Note [Exploiting closed type families]
-            , noEarlierMatchCheck lhs_tys' branch  -- See (RW4) in Note [Relevance]
+            , noEarlierMatchCheck (coAxiomTyCon ax) lhs_tys' branch
+                -- See (RW4) in Note [Relevance]
             = -- Ignore the substitution, except for `noEarlierMatchCheck`
               Just $
               if all (`elemSubst` subst) qtvs
               then -- `subst` eliminates all qtvs; and no qtvs in range of subst
                    -- See (CF7)(A) in Note [Exploiting closed type families]
                    FDEqns { fd_qtvs = []
-                          , fd_eqs  = zipWith Pair (substTy subst rhs_ty : lhs_tys')
-                                                   work_tys }
+                          , fd_eqs  = NE.zipWith Pair (substTy subst rhs_ty :| lhs_tys')
+                                                      work_tys }
                           -- Do not apply `subst` to `work_tys`;
                           -- See (CF9) in Note [Exploiting closed type families]
 
               else -- Abandon `subst`; re-create it from (rhs_ty ~ work_rhs)
                    -- See (CF7)(B) in Note [Exploiting closed type families]
                    FDEqns { fd_qtvs = qtvs
-                          , fd_eqs  = zipWith Pair (rhs_ty:lhs_tys) work_tys }
+                          , fd_eqs  = NE.zipWith Pair (rhs_ty :| lhs_tys) work_tys }
 
             | otherwise
             = Nothing
@@ -757,32 +771,36 @@ mkTopOpenFamEqFDs fam_tc inj_flags work_args (EqCt { eq_rhs = work_rhs })
             branch_lhs_tys' = substTys subst' branch_lhs_tys
         -- We must apply the substitution here see
         -- the Basic Plan in Note [Exploiting open type families]
-      = Just (mkInjectivityFDEqn qtvs' inj_flags branch_lhs_tys' work_args)
+      = mkInjectivityFDEqn qtvs' inj_flags branch_lhs_tys' work_args
 
       | otherwise
       = Nothing
 
-mkLocalFamEqFDs :: [EqCt] -> TyCon -> [Bool] -> [TcType] -> Xi -> SolverStage [FunDepEqns]
+mkLocalFamEqFDs :: [EqCt] -> TyCon -> [TcType] -> Xi -> SolverStage [FunDepEqns]
 -- Wanted constraints only
 -- Both open and closed type families, but only ones with declared injectivity
 -- See Note [Exploiting local type-family injectivity]
-mkLocalFamEqFDs eqs_for_me fam_tc inj_flags work_args work_rhs
-  = do { let -- eqns_from_inerts: see (INJFAM:Wanted/other)
-             eqns_from_inerts = mapMaybe do_one eqs_for_me
-             -- eqns_from_self: see (INJFAM:Wanted/Self)
-             eqns_from_self = case saturatedFamApp_maybe work_rhs of
-                                Just (tc, rhs_tys) | fam_tc == tc -> [mk_eqn rhs_tys]
-                                _                                 -> []
+mkLocalFamEqFDs eqs_for_me fam_tc work_args work_rhs
+  | Injective inj_flags <- tyConInjectivityInfo fam_tc
+  = let -- eqns_from_inerts: see (INJFAM:Wanted/other)
+        eqns_from_inerts = mapMaybe do_one eqs_for_me
+        -- eqns_from_self: see (INJFAM:Wanted/Self)
+        eqns_from_self = case saturatedFamApp_maybe work_rhs of
+                           Just (tc, rhs_tys) | fam_tc == tc -> maybeToList (mk_eqn rhs_tys)
+                           _                                 -> []
 
-       ; return (eqns_from_inerts ++ eqns_from_self) }
-  where
-    do_one :: EqCt -> Maybe FunDepEqns
-    do_one (EqCt { eq_lhs = TyFamLHS _ inert_args, eq_rhs = inert_rhs })
-      | work_rhs `tcEqType` inert_rhs = Just (mk_eqn inert_args)
-      | otherwise                     = Nothing
-    do_one _ = pprPanic "interactFunEq 2" (ppr fam_tc)  -- TyVarLHS
+        do_one :: EqCt -> Maybe FunDepEqns
+        do_one (EqCt { eq_lhs = TyFamLHS _ inert_args, eq_rhs = inert_rhs })
+          | work_rhs `tcEqType` inert_rhs = mk_eqn inert_args
+          | otherwise                     = Nothing
+        do_one _ = pprPanic "interactFunEq 2" (ppr fam_tc)  -- TyVarLHS
 
-    mk_eqn iargs = mkInjectivityFDEqn [] inj_flags work_args iargs
+        mk_eqn iargs = mkInjectivityFDEqn [] inj_flags work_args iargs
+
+    in return (eqns_from_inerts ++ eqns_from_self)
+
+  | otherwise    -- Not injective
+  = return []
 
 
 trimQtvs :: Subst -> [TyVar] -> (Subst, [TyVar])
@@ -835,6 +853,39 @@ tryGivenBuiltinFamEqFDs eqs_for_me fam_tc ops work_args
            | (ax, _) <- tryInteractTopFam ops fam_tc work_args work_rhs
            , let new_co = mkAxiomCo ax [work_co] ]
 
+       -- Apply strict-order antisymmetry and transitivity on CmpNat,
+       -- CmpSymbol, and CmpChar.
+       -- See Note [Ordering laws for CmpNat, CmpSymbol, and CmpChar]
+       -- in GHC.Builtin.WiredIn.TypeLits.
+       ; when (isCmpTypeLitTyCon fam_tc) $ do
+           { all_given_eqs <- getInertGivenFamEqs fam_tc
+           ; let already_given args rhs
+                   = (rhs `tcEqType` work_rhs && same_args args work_args)
+                     || any matches all_given_eqs
+                   where
+                     matches (EqCt { eq_lhs = TyFamLHS _ iargs, eq_rhs = irhs })
+                       = irhs `tcEqType` rhs && same_args iargs args
+                     matches _ = False
+                 same_args [a1, b1] [a2, b2] = a1 `tcEqType` a2 && b1 `tcEqType` b2
+                 same_args xs ys = length xs == length ys && and (zipWith tcEqType xs ys)
+
+                 antisym_givens =
+                   [ (Nominal, mkAxiomCo ax [work_co])
+                   | Just (ax, rev_args, rev_rhs) <- [tryCmpAntisymGiven fam_tc work_args work_rhs]
+                   , not (already_given rev_args rev_rhs) ]
+
+                 trans_givens =
+                   [ (Nominal, mkAxiomCo ax cos)
+                   | EqCt { eq_ev = inert_ev, eq_lhs = TyFamLHS _ inert_args, eq_rhs = inert_rhs }
+                       <- all_given_eqs
+                   , (ax, cos, res_args, res_rhs)
+                       <- tryCmpTransGiven fam_tc
+                            (work_args, work_rhs, work_co)
+                            (inert_args, inert_rhs, ctEvCoercion inert_ev)
+                   , not (already_given res_args res_rhs) ]
+
+           ; emitNewGivens (ctEvLoc work_ev) (antisym_givens ++ trans_givens) }
+
        -- All done
        ; continueWith () }
   where
@@ -871,28 +922,34 @@ tryGivenBuiltinFamEqFDs eqs_for_me fam_tc ops work_args
 
     do_one _ = return ()
 
-mkTopBuiltinFamEqFDs :: TyCon -> BuiltinClosedTyFam -> [TcType] -> Xi -> SolverStage [FunDepEqns]
-mkTopBuiltinFamEqFDs fam_tc ops work_args work_rhs
-  = return [FDEqns { fd_qtvs = []
-                   , fd_eqs = map snd $ tryInteractTopFam ops fam_tc work_args work_rhs }]
+mkTopBuiltinFamEqFDs :: [EqCt] -> TyCon -> BuiltinClosedTyFam -> [TcType] -> EqCt
+                     -> SolverStage [FunDepEqns]
+mkTopBuiltinFamEqFDs eqs_for_me fam_tc ops work_args work_item@(EqCt { eq_rhs = work_rhs })
+  | hasRelevantGiven eqs_for_me work_args work_item
+    -- hasRelevantGiven: See (CF1) in Note [Exploiting closed type families]
+    -- A built-in family is very like a closed type family
+  = return []
+  | otherwise
+  = return [ FDEqns { fd_qtvs = [], fd_eqs = eqs }
+           | Just eqs <- [nonEmpty $ map snd $ tryInteractTopFam ops fam_tc work_args work_rhs] ]
 
 mkLocalBuiltinFamEqFDs :: [EqCt] -> TyCon -> BuiltinClosedTyFam
                        -> [TcType] -> Xi -> SolverStage [FunDepEqns]
 mkLocalBuiltinFamEqFDs eqs_for_me fam_tc ops work_args work_rhs
   = do { let do_one :: EqCt -> [FunDepEqns]
              do_one (EqCt { eq_lhs = TyFamLHS _ inert_args, eq_rhs = inert_rhs })
-               | inert_rhs `tcEqType` work_rhs = [mk_eqn inert_args]
+               | inert_rhs `tcEqType` work_rhs = maybeToList (mk_eqn inert_args)
                | otherwise                     = []
              do_one _ = pprPanic "interactFunEq 1" (ppr fam_tc) -- TyVarLHS
 
-             mk_eqn :: [TcType] -> FunDepEqns
-             mk_eqn iargs = FDEqns { fd_qtvs = []
-                                   , fd_eqs = map snd $ tryInteractInertFam ops fam_tc
-                                                                     work_args iargs }
+             mk_eqn :: [TcType] -> Maybe FunDepEqns
+             mk_eqn iargs = do { eqs <- nonEmpty $ map snd $
+                                        tryInteractInertFam ops fam_tc work_args iargs
+                               ; return (FDEqns { fd_qtvs = [], fd_eqs = eqs }) }
 
        ; let eqns_from_inerts = concatMap do_one eqs_for_me
              eqns_from_self   = case tcSplitTyConApp_maybe work_rhs of
-                                  Just (tc,rhs_tys) | tc==fam_tc -> [mk_eqn rhs_tys]
+                                  Just (tc,rhs_tys) | tc==fam_tc -> maybeToList (mk_eqn rhs_tys)
                                   _                              -> []
        ; return (eqns_from_inerts ++ eqns_from_self) }
 
@@ -900,7 +957,7 @@ mkLocalBuiltinFamEqFDs eqs_for_me fam_tc ops work_args work_rhs
 mkInjectivityFDEqn :: [TcTyVar]             -- Quantify these
                    -> [Bool]                -- Injectivity flags
                    -> [TcType] -> [TcType]  -- Make these equal
-                   -> FunDepEqns
+                   -> Maybe FunDepEqns
 -- When F s1 s2 s3 ~ F t1 t2 t3, and F has injectivity info [True,False,True]
 --   return the FDEqns { fd_eqs = [Pair s1 t1, Pair s3 t3] }
 -- The injectivity flags [Bool] will not all be False,
@@ -912,10 +969,11 @@ mkInjectivityFDEqn qtvs inj_args lhs_args rhs_args
                     , text "lhs_args:" <+> ppr lhs_args
                     , text "rhs_args:" <+> ppr rhs_args ]) $
     -- Need inj_args lhs_args and rhs_args to be same length for zip3
-    FDEqns { fd_qtvs = qtvs, fd_eqs = eqs }
+    do { eqs <- nonEmpty eqs_list
+       ; return (FDEqns { fd_qtvs = qtvs, fd_eqs = eqs }) }
   where
-    eqs = [ Pair lhs_arg rhs_arg
-          | (True, lhs_arg, rhs_arg) <- zip3 inj_args lhs_args rhs_args ]
+    eqs_list = [ Pair lhs_arg rhs_arg
+               | (True, lhs_arg, rhs_arg) <- zip3 inj_args lhs_args rhs_args ]
 
 getInertFamEqsFor :: TyCon -> [TcType] -> Xi -> TcS [EqCt]
 -- Look in the InertSet, and return all inert equalities
@@ -935,6 +993,17 @@ getInertFamEqsFor fam_tc work_args work_rhs
                                  <- equal_ct_list
                            , NomEq == eq_rel
                            , eqnIsRelevant inert_args inert_rhs work_args work_rhs ] }
+
+-- | Return all inert nominal Given equalities for @fam_tc@, without
+-- filtering out apart RHS values (so @LT@ sees @GT@).
+-- See Note [Ordering laws for CmpNat, CmpSymbol, and CmpChar]
+-- in GHC.Builtin.WiredIn.TypeLits.
+getInertGivenFamEqs :: TyCon -> TcS [EqCt]
+getInertGivenFamEqs fam_tc
+  = do { IC { inert_funeqs = funeqs } <- getInertCans
+       ; return [ funeq_ct | equal_ct_list <- findFunEqsByTyCon funeqs fam_tc
+                           , funeq_ct@(EqCt { eq_eq_rel = NomEq, eq_ev = ev }) <- equal_ct_list
+                           , isGiven ev ] }
 
 eqnIsRelevant :: [TcType] -> TcType
               -> [TcType] -> TcType
@@ -1381,6 +1450,14 @@ Key point: equations that are not relevant do not need to be considered for fund
   sure of that is if `rhs` is headed by a generative type constructor. See
   `isGenerativeType`.
 
+  A retained variable can stand for the result of a family application.
+  For example, the induction hypothesis for right identity of addition
+  relates the runtime index m to Plus m Zero. Seeing m does not tell us
+  which equation of Plus produced it. The same applies to an opaque
+  callback or selector result. For an application, check the matchability
+  of the consumed binder before relying on its head. We also skip this
+  optional improvement for retained, dictionary and existential binders.
+
   Otherwise prinicple (FUNDEP-COMPLETENESS) is threatened.
 
   It's important for `isGenerativeType` to look through casts.  Consider T13822
@@ -1603,8 +1680,8 @@ instantiateFunDepEqns (FDEqns { fd_qtvs = qtvs, fd_eqs = eqs })
        ; (_, subst) <- instFlexiXTcM empty_subst qtvs  -- Takes account of kind substitution
        ; return (map (subst_pair subst) rev_eqs) }
   where
-    rev_eqs = reverse eqs
-       -- (reverse eqs): See Note [Reverse order of fundep equations]
+    rev_eqs = reverse $ NE.toList eqs
+       -- reverse: See Note [Reverse order of fundep equations]
 
     -- The kinds of `qtvs` can have free variables;
     -- in the FDEqns produced by GHC.Tc.Instance.FunDeps.improveFromInstEnv

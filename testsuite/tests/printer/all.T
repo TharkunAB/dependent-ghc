@@ -1,6 +1,8 @@
 req_ppr_deps = req_hadrian_deps(['test:check-ppr','test:check-exact'])
 
 test('Ppr001', [ignore_stderr,req_ppr_deps], makefile_test, ['ppr001'])
+test('RetainedPrint', [ignore_stderr,req_ppr_deps,extra_files(['RetainedPrintUnicode.hs'])], makefile_test, ['RetainedPrint'])
+test('LogicalDeclMode', [ignore_stderr,req_ppr_deps], makefile_test, ['LogicalDeclMode'])
 test('Ppr002', [ignore_stderr,req_ppr_deps], makefile_test, ['ppr002'])
 test('Ppr002a', [ignore_stderr,req_ppr_deps], makefile_test, ['ppr002a'])
 test('Ppr003', [ignore_stderr,req_ppr_deps], makefile_test, ['ppr003'])
@@ -226,3 +228,4 @@ test('PprQualifiedStrings', [ignore_stderr,req_ppr_deps], makefile_test, ['PprQu
 test('Haddock1', [ignore_stderr,req_ppr_deps], makefile_test, ['Haddock1'])
 test('T27423c', [ignore_stderr,req_ppr_deps], makefile_test, ['T27423c'])
 test('T27424c', [ignore_stderr,req_ppr_deps], makefile_test, ['T27424c'])
+test('Layout', [ignore_stderr, req_ppr_deps], makefile_test, ['Layout'])

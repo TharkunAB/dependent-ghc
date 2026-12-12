@@ -13,6 +13,7 @@ module GHC.Runtime.Interpreter
   , abandonStmt
   , evalIO
   , evalString
+  , evalStringInterruptible
   , evalStringToIOString
   , mallocData
   , createBCOs
@@ -38,6 +39,7 @@ module GHC.Runtime.Interpreter
   , lookupSymbol
   , lookupSymbolInDLL
   , lookupClosure
+  , interpHasSymbol
   , loadDLLs
   , loadArchive
   , loadObj
@@ -100,12 +102,14 @@ import GHC.Unit.Env
 
 #if defined(HAVE_INTERNAL_INTERPRETER)
 import GHCi.Run
+import Control.DeepSeq (force)
+import Unsafe.Coerce (unsafeCoerce)
 #endif
 
 import Control.Concurrent
 import Control.Monad
 import Control.Monad.IO.Class
-import Control.Monad.Catch as MC (mask)
+import Control.Monad.Catch as MC (mask, mask_)
 import Data.Binary
 import Data.ByteString (ByteString)
 import qualified Data.ByteString.Short as SBS
@@ -341,6 +345,67 @@ evalString interp fhv =
   liftIO $ withForeignRef fhv $ \fhv ->
     interpCmd interp (EvalString fhv) >>= fromEvalResult
 
+-- | Execute an action of type @IO String@ that the caller can interrupt.
+-- Return 'Left' with the message of a synchronous exception that the action
+-- raises, in the format of 'toSerializableException' for both interpreters.
+-- Throw every other exception: an asynchronous exception (an interrupt, heap
+-- exhaustion, a killed thread) or a failure of the external interpreter
+-- process.
+--
+-- For the internal interpreter, run the action directly: 'evalString' catches
+-- asynchronous exceptions too and returns them as ordinary failures. For an
+-- external interpreter, run the blocking IPC call on a worker thread so the
+-- caller remains interruptible, and terminate and reset the external
+-- interpreter process if the caller is interrupted.
+evalStringInterruptible :: Interp -> ForeignHValue -> IO (Either String String)
+evalStringInterruptible interp fhv = case interpInstance interp of
+#if defined(HAVE_INTERNAL_INTERPRETER)
+  InternalInterp -> do
+    action <- wormhole interp fhv
+    res <- Ex.try $ do
+      str <- unsafeCoerce action :: IO String
+      evaluate (force str)
+    case res of
+      Left ex
+        | Just (_ :: SomeAsyncException) <- fromException ex -> throwIO ex
+        | otherwise -> pure (Left (failureMessage (toSerializableException ex)))
+      Right str -> pure (Right str)
+#endif
+  ExternalInterp ext ->
+    withForeignRef fhv $ \ref -> do
+      res_var <- newEmptyMVar
+      MC.mask $ \restore -> do
+        tid <- forkIOWithUnmask $ \unmask -> do
+          r <- Ex.try $ unmask $ withExtInterp ext $ \inst ->
+            uninterruptibleMask_ $ sendMessage inst (EvalString ref)
+          putMVar res_var r
+        let cancel_worker = do
+              abortExtInterp ext
+              killThread tid
+        res <- restore (takeMVar res_var) `Ex.onException` cancel_worker
+        case res of
+          Left (ex :: Ex.SomeException) -> Ex.throwIO ex
+          Right (EvalSuccess str) -> pure (Right str)
+          Right (EvalException EUserInterrupt) -> throwIO UserInterrupt
+          Right (EvalException ex) -> pure (Left (failureMessage ex))
+  where
+    failureMessage (EOtherException msg) = msg
+    failureMessage (EExitCode code) = show code
+    failureMessage EUserInterrupt = show UserInterrupt
+
+-- | Forcefully terminate a running external interpreter process and reset its
+-- status to 'InterpPending' so a subsequent operation spawns a fresh process.
+abortExtInterp :: ExtInterp -> IO ()
+abortExtInterp ext = withExtInterpStatus ext $ \mstate ->
+  MC.mask_ $ modifyMVar_ mstate $ \state -> case state of
+    InterpPending -> pure InterpPending
+    InterpRunning i -> do
+      let ph = interpHandle (instProcess i)
+      _ <- Ex.try @Ex.SomeException $ do
+        terminateProcess ph
+        void (waitForProcess ph)
+      pure InterpPending
+
 -- | Execute an action of type @String -> IO String@
 evalStringToIOString :: Interp -> ForeignHValue -> String -> IO String
 evalStringToIOString interp fhv str =
@@ -531,6 +596,19 @@ interpSymbolToCLabel s = eliminateInterpSymbol s interpretedInterpSymbol $ \is -
 lookupClosure :: Interp -> InterpSymbol s -> IO (Maybe HValueRef)
 lookupClosure interp str =
   interpCmd interp (LookupClosure (fastStringToShortByteString (interpSymbolToCLabel str)))
+
+-- | Look up an optional native symbol. Use the normal readback path when
+-- a custom server can use a different message protocol.
+interpHasSymbol :: Interp -> InterpSymbol s -> IO Bool
+interpHasSymbol interp sym = case interpInstance interp of
+#if defined(HAVE_INTERNAL_INTERPRETER)
+  InternalInterp -> query
+#endif
+  ExternalInterp (ExtIServ iserv)
+    | iservConfHasSymbol (interpConfig iserv) -> query
+  _ -> pure False
+  where
+    query = interpCmd interp (HasSymbol (fastStringToShortByteString (interpSymbolToCLabel sym)))
 
 -- | 'withSymbolCache' tries to find a symbol in the 'interpLookupSymbolCache'
 -- which maps symbols to the address where they are loaded.

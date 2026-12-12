@@ -10,6 +10,10 @@ module GHC.Iface.Ext.Fields
    , writeFieldWith
    -- * Deletion
    , deleteField
+   -- * Known field names
+   , sourceRuleHeadsField
+   , typeEvalBodiesField
+   , charTablesField
    )
 where
 
@@ -84,7 +88,7 @@ writeField name x = writeFieldWith name (`put_` x)
 
 writeFieldWith :: FieldName -> (WriteBinHandle -> IO ()) -> ExtensibleFields -> IO ExtensibleFields
 writeFieldWith name write fields = do
-  bh <- openBinMem (1024 * 1024)
+  bh <- openBinMem 4096
   write bh
   --
   bd <- handleData bh
@@ -92,3 +96,21 @@ writeFieldWith name write fields = do
 
 deleteField :: FieldName -> ExtensibleFields -> ExtensibleFields
 deleteField name (ExtensibleFields fs) = ExtensibleFields $ Map.delete name fs
+
+-- | Extensible interface field recording active non-auto rule head 'Name's,
+-- preserved when @-fno-code@ or @-fomit-interface-pragmas@ strips 'mi_rules'.
+sourceRuleHeadsField :: FieldName
+sourceRuleHeadsField = "ghc.source-rule-heads.v1"
+
+-- | Extensible interface field recording type-level evaluation bodies and
+-- ground dictionary method maps for non-withheld definitions, independent of
+-- runtime @-O1@ unfoldings.
+-- See Note [Type-level evaluation bodies in interfaces] in GHC.Iface.Make.
+typeEvalBodiesField :: FieldName
+typeEvalBodiesField = "ghc.type-eval-bodies.v1"
+
+-- | Extensible interface field storing delta/run-length encoded large unary
+-- Char closed type-family axioms.
+-- See Note [Compact character tables in interfaces] in GHC.Iface.Binary.
+charTablesField :: FieldName
+charTablesField = "ghc.char-tables.v1"

@@ -56,6 +56,22 @@ test('plugins04',
 test('plugins05', [extra_files(['HomePackagePlugin.hs'])],
      multimod_compile_and_run, ['plugins05', '-package ghc ' + config.plugin_way_flags ])
 
+test('DeferredHeterogeneous',
+     [extra_files(['DeferredHeterogeneousPlugin.hs'])],
+     multimod_compile,
+     ['DeferredHeterogeneous', '-v0 -package ghc -dcore-lint ' + config.plugin_way_flags])
+
+test('HomogeneousSelectorGivens',
+     [only_ways(['normal']),
+      extra_files(['DeferredHeterogeneousPlugin.hs', 'HomogeneousSelectorGivensProvider.hs'])],
+     multimod_compile_and_run,
+     ['HomogeneousSelectorGivens', '-v0 -package ghc -dcore-lint -dstg-lint ' + config.plugin_way_flags])
+test('CoercionForall',
+     [req_host_target_ghc, only_ways(['normal']), extra_files(['CoercionForallWitness.hs']),
+      extra_run_opts(f'"{config.libdir}"')],
+     compile_and_run, ['-package ghc'])
+test('HomogeneousSelectorRole', normal, compile_fail, [''])
+
 test('plugins06',
      [extra_files(['LinkerTicklingPlugin.hs']),
       unless(have_dynamic(), skip)],
@@ -246,16 +262,27 @@ test('test-hole-plugin',
       req_th
       ],
      compile, ['-fdefer-typed-holes'])
-test('test-hooks-plugin',
-     [extra_files(['hooks-plugin/']),
-      pre_cmd('$MAKE -s --no-print-directory -C hooks-plugin package.hooks-plugin TOP={top}'),
-      # The following doesn't seem to work, even though it
-      # seems identical to the previous test...?
-      # extra_hc_opts('-package-db hooks-plugin/pkg.hooks-plugin/local.package.conf '+ config.plugin_way_flags),
+test('test-expr-hole-plugin',
+     [extra_files(['expr-hole-fit-plugin/']),
+      pre_cmd('$MAKE -s --no-print-directory -C expr-hole-fit-plugin package.expr-hole-fit-plugin TOP={top}'),
+      extra_hc_opts('-package-db expr-hole-fit-plugin/pkg.expr-hole-fit-plugin/local.package.conf ' + config.plugin_way_flags),
       req_th
       ],
-     compile_and_run,
-     ['-package-db hooks-plugin/pkg.hooks-plugin/local.package.conf '+ config.plugin_way_flags])
+     compile_fail, [''])
+test('test-expr-hole-plugin-notype',
+     [extra_files(['expr-hole-fit-plugin/']),
+      pre_cmd('$MAKE -s --no-print-directory -C expr-hole-fit-plugin package.expr-hole-fit-plugin TOP={top}'),
+      extra_hc_opts('-package-db expr-hole-fit-plugin/pkg.expr-hole-fit-plugin/local.package.conf ' + config.plugin_way_flags),
+      req_th
+      ],
+     compile, ['-fdefer-typed-holes'])
+hooks_plugin = [extra_files(['hooks-plugin/']),
+                pre_cmd('$MAKE -s --no-print-directory -C hooks-plugin package.hooks-plugin TOP={top}'),
+                req_th]
+hooks_plugin_flags = '-package-db hooks-plugin/pkg.hooks-plugin/local.package.conf ' + config.plugin_way_flags
+
+test('test-hooks-plugin', hooks_plugin, compile_and_run, [hooks_plugin_flags])
+test('HooksRetainedSplice', hooks_plugin, compile, [hooks_plugin_flags + ' -fno-code'])
 
 test('plugins-ghci', [extra_files(['HomePackagePlugin.hs']), only_ways(['ghci'])], compile_and_run, ['-package ghc'])
 
