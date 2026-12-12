@@ -656,10 +656,13 @@ logical arguments from finite constructors at the call site.
 
 **Reason.** A logical binder constrains its caller. The result can still
 diverge. An interface records the mode, and each client must satisfy it,
-including clients with both extensions disabled. A source `case` on a
-boxed equality keeps its normal evaluation behavior. Only an explicit
-`reflectEq` can request checked reflection. The native producer also
-requires `-fchecked-native-nat-transport`.
+including clients with both extensions disabled. An ordinary `case` on a
+boxed proof brings its equality into scope in the `Refl` branch. With
+`-ferase-total-proofs`, GHC can remove calls to eligible proof functions
+assuming their arguments are finite and bottom-free. Use
+`-fno-erase-total-proofs` to disable this optimization. Use `reflectEq` to
+request checked reflection. The native producer also requires
+`-fchecked-native-nat-transport`.
 
 With `Logical`, a declaration can return a single lifted equality over a
 closed enumeration, with zero or one retained logical index and no proof
