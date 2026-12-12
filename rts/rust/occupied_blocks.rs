@@ -1,4 +1,7 @@
-core::arch::global_asm!(".hidden ghc_rust_count_occupied");
+core::arch::global_asm!(
+    ".hidden ghc_rust_count_occupied",
+    ".hidden ghc_rust_gc_thread_live_words",
+);
 
 /// Count occupied words in a block-descriptor chain.
 ///
@@ -25,4 +28,24 @@ unsafe extern "C" fn ghc_rust_count_occupied(
         head = unsafe { head.add(link_offset).cast::<*const u8>().read_unaligned() };
     }
     words
+}
+
+/// Sum occupied descriptors and a GC thread's partial and scavenged words.
+///
+/// # Safety
+///
+/// `head` and the offsets must meet the requirements of
+/// `ghc_rust_count_occupied`. The caller must keep the descriptor chain stable.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn ghc_rust_gc_thread_live_words(
+    head: *const u8,
+    start_offset: usize,
+    free_offset: usize,
+    link_offset: usize,
+    partial_words: usize,
+    scavenged_words: usize,
+) -> usize {
+    unsafe { ghc_rust_count_occupied(head, start_offset, free_offset, link_offset) }
+        .wrapping_add(partial_words)
+        .wrapping_add(scavenged_words)
 }

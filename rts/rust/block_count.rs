@@ -3,6 +3,7 @@ core::arch::global_asm!(
     ".hidden ghc_rust_sum_storage_words",
     ".hidden ghc_rust_gen_uncopied_words",
     ".hidden ghc_rust_gen_uncopied_blocks",
+    ".hidden ghc_rust_gc_thread_live_blocks",
 );
 
 // BlockAlloc.c supplies the descriptor offsets and megablock geometry.
@@ -23,6 +24,25 @@ unsafe extern "C" fn ghc_rust_count_blocks(
         bd = unsafe { bd.add(link_offset).cast::<*const u8>().read() };
     }
     count
+}
+
+/// Sum a GC thread's descriptor, partial, and scavenged blocks.
+///
+/// # Safety
+///
+/// `head` must point to a valid descriptor chain or be null. The offsets
+/// must identify the link pointer and 32-bit block count in each descriptor.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn ghc_rust_gc_thread_live_blocks(
+    head: *const u8,
+    link_offset: usize,
+    blocks_offset: usize,
+    partial_blocks: usize,
+    scavenged_blocks: usize,
+) -> usize {
+    unsafe { ghc_rust_count_blocks(head, link_offset, blocks_offset, 0, 0) }
+        .wrapping_add(partial_blocks)
+        .wrapping_add(scavenged_blocks)
 }
 
 /// Sum one native word field from each storage record.

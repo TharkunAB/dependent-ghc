@@ -873,6 +873,11 @@ RTS_PRIVATE W_ ghc_rust_gen_uncopied_blocks(W_ large_blocks,
                                             W_ nonmoving_marked_large,
                                             W_ nonmoving_compact,
                                             W_ nonmoving_marked_compact);
+RTS_PRIVATE W_ ghc_rust_gc_thread_live_blocks(const bdescr *head,
+                                               size_t link_offset,
+                                               size_t blocks_offset,
+                                               W_ partial_blocks,
+                                               W_ scavenged_blocks);
 #endif
 W_
 countNurseryBlocks (void)
@@ -1800,6 +1805,12 @@ RTS_PRIVATE W_ ghc_rust_count_occupied(const bdescr *head,
                                         size_t start_offset,
                                         size_t free_offset,
                                         size_t link_offset);
+RTS_PRIVATE W_ ghc_rust_gc_thread_live_words(const bdescr *head,
+                                              size_t start_offset,
+                                              size_t free_offset,
+                                              size_t link_offset,
+                                              W_ partial_words,
+                                              W_ scavenged_words);
 #endif
 W_ countOccupied (bdescr *bd)
 {
@@ -1892,6 +1903,13 @@ W_ genLiveBlocks (generation *gen)
 
 W_ gcThreadLiveWords (uint32_t i, uint32_t g)
 {
+#if defined(GHC_RUST_COUNT_OCCUPIED)
+    return ghc_rust_gc_thread_live_words(
+        gc_threads[i]->gens[g].todo_bd,
+        offsetof(bdescr, start), offsetof(bdescr, free),
+        offsetof(bdescr, link), gc_threads[i]->gens[g].n_part_words,
+        gc_threads[i]->gens[g].n_scavd_words);
+#else
     W_ a, b, c;
 
     a = countOccupied(gc_threads[i]->gens[g].todo_bd);
@@ -1900,10 +1918,18 @@ W_ gcThreadLiveWords (uint32_t i, uint32_t g)
 
 //    debugBelch("cap %d, g%d, %ld %ld %ld\n", i, g, a, b, c);
     return a + b + c;
+#endif
 }
 
 W_ gcThreadLiveBlocks (uint32_t i, uint32_t g)
 {
+#if defined(GHC_RUST_STORAGE_TOTALS)
+    return ghc_rust_gc_thread_live_blocks(
+        gc_threads[i]->gens[g].todo_bd,
+        offsetof(bdescr, link), offsetof(bdescr, blocks),
+        gc_threads[i]->gens[g].n_part_blocks,
+        gc_threads[i]->gens[g].n_scavd_blocks);
+#else
     W_ blocks;
 
     blocks  = countBlocks(gc_threads[i]->gens[g].todo_bd);
@@ -1911,6 +1937,7 @@ W_ gcThreadLiveBlocks (uint32_t i, uint32_t g)
     blocks += gc_threads[i]->gens[g].n_scavd_blocks;
 
     return blocks;
+#endif
 }
 
 /* Determine which generation will be collected next, and approximate
