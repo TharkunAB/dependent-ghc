@@ -3950,9 +3950,13 @@ by using a wildcard. This is safe for source arguments known to have
 multiplicity Many. A linear argument needs a new binding for subsequent
 uses. Reject a bang on a linear retained argument when the shortcut would
 discard it. Field columns inherit unrestricted matching from known
-unrestricted scrutinees. Restrict this to lifted fields of ordinary data
-constructors. Keep a complete enum match together when every earlier row
-already forces its only discriminator. See Note [Forcing a linear runtime index] in
+unrestricted scrutinees. Restrict this to lifted fields of constructors
+without a retained telescope. A newtype constructor match casts the
+scrutinee and matches its field. Preserve an explicit bang on that field.
+When grouping an outer bang on a lifted newtype constructor, move the bang
+to the field as in Note [Bang patterns and newtypes] in GHC.HsToCore.Match.
+Keep a complete enum match together when every earlier row already forces
+its only discriminator. See Note [Forcing a linear runtime index] in
 GHC.HsToCore.Utils.
 -}
 
@@ -4151,7 +4155,7 @@ completeClauseEnum cons@(first : _) =
 -- | Lifted fields available for unrestricted matching.
 clauseForceableFields :: Bool -> DataCon -> [(Name, Bool)] -> [Name]
 clauseForceableFields unrestricted con fields
-  | unrestricted, null (dataConRepArgBinders con), not (isNewTyCon (dataConTyCon con))
+  | unrestricted, null (dataConRepArgBinders con)
   = [name | ((name, _), field) <- zip fields (dataConOrigArgTys con)
           , isLiftedTypeKind (typeKind (scaledThing field))]
   | otherwise = []
@@ -4339,7 +4343,16 @@ compileDepClauseCols mg_ann mk_join forceable_args linear_args ((v, can_alias) :
                  let as_prs = [(old, v) | old <- collectPatAsNames p, old /= v]
                      ps'    = renameRetainedMatch as_prs ps
                      rhs'   = renameRetainedMatch as_prs rhs
-                 pure (Right (dc, (cname, subs, ps', rhs', rh)))
+                     subs'
+                       | v `elemNameSet` forceable_args
+                       , isNewTyCon (dataConTyCon dc)
+                       , [field] <- dataConOrigArgTys dc
+                       , isLiftedTypeKind (typeKind (scaledThing field))
+                       , hasClausePatBang p
+                       , [sub] <- subs
+                       = [L (getLoc p) (BangPat noExtField sub)]
+                       | otherwise = subs
+                 pure (Right (dc, (cname, subs', ps', rhs', rh)))
                _ -> mzero }
     classify_head _ = mzero
 
