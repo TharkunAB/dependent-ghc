@@ -19,6 +19,7 @@ import GHC.Driver.DynFlags
 import GHC.Hs
 import GHC.Hs.Syn.Type (hsPatType)
 import GHC.Tc.Utils.TcMType (shortCutLit)
+import GHC.Types.Basic (Origin)
 import GHC.Types.Id
 import GHC.Core.ConLike
 import GHC.Types.Name
@@ -34,7 +35,7 @@ import GHC.Core.Coercion
 import GHC.Tc.Types.Evidence (HsWrapper(..), isIdHsWrapper)
 import {-# SOURCE #-} GHC.HsToCore.Expr (dsExpr, dsLExpr, dsSyntaxExpr)
 import {-# SOURCE #-} GHC.HsToCore.Binds (dsHsWrapper)
-import GHC.HsToCore.Utils (isTrueLHsExpr, selectMatchVar, decideBangHood)
+import GHC.HsToCore.Utils (isTrueLHsExpr, selectMatchVar, decideMatchBangHood)
 import GHC.HsToCore.Match.Literal (dsLit, dsOverLit)
 import GHC.HsToCore.Monad
 import GHC.Core.TyCo.Rep
@@ -408,17 +409,17 @@ desugarEmptyCase var = pure PmEmptyCase { pe_var = var }
 
 -- | Desugar the non-empty 'Match'es of a 'MatchGroup'.
 -- See Note [Suppress warnings in PMC desugaring]
-desugarMatches :: [Id] -> NonEmpty (LMatch GhcTc (LHsExpr GhcTc))
+desugarMatches :: Origin -> [Id] -> NonEmpty (LMatch GhcTc (LHsExpr GhcTc))
                -> DsM (PmMatchGroup Pre)
-desugarMatches vars matches = discardWarningsDs $
-  PmMatchGroup <$> traverse (desugarMatch vars) matches
+desugarMatches origin vars matches = discardWarningsDs $
+  PmMatchGroup <$> traverse (desugarMatch origin vars) matches
 
 -- Desugar a single match
-desugarMatch :: [Id] -> LMatch GhcTc (LHsExpr GhcTc) -> DsM (PmMatch Pre)
-desugarMatch vars (L match_loc (Match { m_pats = L _ pats, m_grhss = grhss })) = do
+desugarMatch :: Origin -> [Id] -> LMatch GhcTc (LHsExpr GhcTc) -> DsM (PmMatch Pre)
+desugarMatch origin vars (L match_loc (Match { m_pats = L _ pats, m_grhss = grhss })) = do
   dflags <- getDynFlags
   -- decideBangHood: See Note [Desugaring -XStrict matches in Pmc]
-  let banged_pats = map (decideBangHood dflags) pats
+  let banged_pats = map (decideMatchBangHood origin dflags) pats
   pats'  <- sequenceGrdDags <$> zipWithM desugarLPat vars banged_pats
   grhss' <- desugarGRHSs (locA match_loc) (sep (map ppr pats)) grhss
   -- tracePm "desugarMatch" (vcat [ppr pats, ppr pats', ppr grhss'])

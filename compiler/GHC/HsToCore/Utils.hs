@@ -38,7 +38,7 @@ module GHC.HsToCore.Utils (
         mkSelectorBinds,
 
         selectSimpleMatchVarL, selectMatchVars, selectMatchVar,
-        mkOptTickBox, mkBinaryTickBox, decideBangHood,
+        mkOptTickBox, mkBinaryTickBox, decideBangHood, decideMatchBangHood,
         isTrueLHsExpr,
     ) where
 
@@ -71,6 +71,7 @@ import GHC.Core.Coercion
 import GHC.Core.TyCo.Rep( Scaled(..) )
 import GHC.Core.ConLike
 
+import GHC.Types.Basic (Origin(Generated), GenReason(DepClauseNewtype))
 import GHC.Types.Id
 import GHC.Types.Id.Info( hasRulesOrInline )
 import GHC.Types.Literal
@@ -1104,6 +1105,11 @@ Specifically:
 Retained pattern matching can generate patterns for primitive equality
 evidence. Coercions have no runtime value to force. Skip the implicit bang
 on these patterns. Boxed equality proofs still have runtime values.
+
+Clause lowering can turn a nested newtype pattern into a separate case.
+Strict adds no bang at that source depth. Use the same rule for Core
+and the pattern-match checker. See Note [Strict and nested newtype patterns]
+in GHC.Tc.Gen.Match.
 -}
 
 
@@ -1126,6 +1132,11 @@ decideBangHood dflags lpat
            BangPat _ _   -> lp
            _ | isCoVarType (hsPatType p) -> lp
              | otherwise -> wrapGenSpan' (locA l) (BangPat noExtField lp)
+
+-- | Apply Strict to a match at its source pattern depth.
+decideMatchBangHood :: Origin -> DynFlags -> LPat GhcTc -> LPat GhcTc
+decideMatchBangHood (Generated DepClauseNewtype _) _ = id
+decideMatchBangHood _ dflags = decideBangHood dflags
 
 isTrueLHsExpr :: LHsExpr GhcTc -> Maybe (CoreExpr -> DsM CoreExpr)
 

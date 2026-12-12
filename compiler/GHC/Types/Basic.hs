@@ -546,6 +546,8 @@ data GenReason = DoExpansion HsDoFlavour
                  -- See Note [Coverage of lowered foreach equations] in "GHC.Tc.Gen.Match".
                | DepClauseForce
                  -- ^ Force the original field or argument of a lowered clause.
+               | DepClauseNewtype
+                 -- ^ Match a lifted newtype in a nested source pattern.
                deriving (Eq, Data)
 
 instance Outputable GenReason where
@@ -554,6 +556,7 @@ instance Outputable GenReason where
   ppr OtherExpansion = text "OtherExpansion"
   ppr DepClauseCoverage{} = text "DepClauseCoverage"
   ppr DepClauseForce = text "DepClauseForce"
+  ppr DepClauseNewtype = text "DepClauseNewtype"
 
 doExpansionFlavour :: Origin -> Maybe HsDoFlavour
 doExpansionFlavour (Generated (DoExpansion f) _) = Just f
