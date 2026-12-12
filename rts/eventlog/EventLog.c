@@ -124,6 +124,30 @@ typedef struct _EventsBuf {
   EventCapNo capno; // which capability this buffer belongs to, or -1
 } EventsBuf;
 
+#if defined(USE_RUST_RTS) && !defined(TSAN_ENABLED) && \
+    defined(linux_HOST_OS) && defined(x86_64_HOST_ARCH)
+#define USE_RUST_USER_EVENT 1
+GHC_STATIC_ASSERT(offsetof(EventsBuf, begin) == 0 &&
+                  offsetof(EventsBuf, pos) == sizeof(void *) &&
+                  offsetof(EventsBuf, marker) == 2 * sizeof(void *) &&
+                  offsetof(EventsBuf, size) == 3 * sizeof(void *) &&
+                  sizeof(EventTypeNum) == 2 &&
+                  sizeof(EventTimestamp) == 8 &&
+                  sizeof(EventPayloadSize) == 2 &&
+                  sizeof(EventThreadID) == 4 &&
+                  TIME_RESOLUTION == 1000000000,
+                  "Rust user event buffer layout");
+RTS_PRIVATE void ghc_rust_post_user_text_event(
+    EventsBuf *eb, EventTypeNum type, const char *msg,
+    void (*flush)(EventsBuf *));
+RTS_PRIVATE void ghc_rust_post_user_binary_event(
+    EventsBuf *eb, EventTypeNum type, const uint8_t *msg, size_t size,
+    void (*flush)(EventsBuf *));
+RTS_PRIVATE void ghc_rust_post_thread_label(
+    EventsBuf *eb, EventTypeNum type, EventThreadID id,
+    const char *label, size_t len, void (*flush)(EventsBuf *));
+#endif
+
 static EventsBuf *capEventBuf; // one EventsBuf for each Capability
 
 static EventsBuf eventBuf; // an EventsBuf not associated with any Capability
@@ -1057,6 +1081,10 @@ void postCapMsg(Capability *cap, char *msg, va_list ap)
 
 void postUserEvent(Capability *cap, EventTypeNum type, char *msg)
 {
+#if defined(USE_RUST_USER_EVENT)
+    ghc_rust_post_user_text_event(&capEventBuf[cap->no], type, msg,
+                                  printAndClearEventBuf);
+#else
     const size_t size = strlen(msg);
     if (size > EVENT_PAYLOAD_SIZE_MAX) {
         errorBelch("Event size exceeds EVENT_PAYLOAD_SIZE_MAX, bail out");
@@ -1076,6 +1104,7 @@ void postUserEvent(Capability *cap, EventTypeNum type, char *msg)
     postEventHeader(eb, type);
     postPayloadSize(eb, size);
     postBuf(eb, (StgWord8*) msg, size);
+#endif
 }
 
 void postUserBinaryEvent(Capability   *cap,
@@ -1083,6 +1112,10 @@ void postUserBinaryEvent(Capability   *cap,
                          uint8_t      *msg,
                          size_t        size)
 {
+#if defined(USE_RUST_USER_EVENT)
+    ghc_rust_post_user_binary_event(&capEventBuf[cap->no], type, msg, size,
+                                    printAndClearEventBuf);
+#else
     if (size > EVENT_PAYLOAD_SIZE_MAX) {
         errorBelch("Event size exceeds EVENT_PAYLOAD_SIZE_MAX, bail out");
         return;
@@ -1101,6 +1134,7 @@ void postUserBinaryEvent(Capability   *cap,
     postEventHeader(eb, type);
     postPayloadSize(eb, size);
     postBuf(eb, (StgWord8*) msg, size);
+#endif
 }
 
 void postThreadLabel(Capability    *cap,
@@ -1108,6 +1142,10 @@ void postThreadLabel(Capability    *cap,
                      char          *label,
                      size_t         len)
 {
+#if defined(USE_RUST_USER_EVENT)
+    ghc_rust_post_thread_label(&capEventBuf[cap->no], EVENT_THREAD_LABEL,
+                                id, label, len, printAndClearEventBuf);
+#else
     const int strsize = (int) len;
     const int size = strsize + sizeof(EventThreadID);
     if (size > EVENT_PAYLOAD_SIZE_MAX) {
@@ -1129,6 +1167,7 @@ void postThreadLabel(Capability    *cap,
     postPayloadSize(eb, size);
     postThreadID(eb, id);
     postBuf(eb, (StgWord8*) label, strsize);
+#endif
 }
 
 void postConcUpdRemSetFlush(Capability *cap)

@@ -43,10 +43,14 @@ mod exec_page;
 #[cfg(target_os = "linux")]
 mod fd_wakeup;
 mod eventlog_file_writer;
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+mod eventlog_user_event;
 mod file_lock;
 mod finalizer_batch;
 mod foreign_exports;
 mod gc_budget;
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+mod gc_todo;
 mod hash_chain;
 mod hash_insert;
 mod hash_walk;
@@ -61,6 +65,12 @@ mod hpc_word;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 mod idle_gc;
 mod pool;
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+mod posix_memory;
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+mod posix_resources;
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+mod posix_signal_delivery;
 #[cfg(target_os = "linux")]
 mod posix_time;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
@@ -100,11 +110,15 @@ mod native_code_ranges;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 mod m32_size;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+mod m32_page_pool;
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 mod native_adjustor;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 mod osthreads;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 mod nonmoving_allocate;
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+mod nonmoving_prune_groups;
 #[cfg(ghc_use_large_address_space)]
 mod mblock_extents;
 mod prim_float;
@@ -133,6 +147,8 @@ mod stm_lookup;
 mod stable_name;
 mod stable_ptr;
 mod static_ptr_table;
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+mod storage_need;
 mod simd_minmax;
 mod symbol_info;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]

@@ -32,6 +32,7 @@ extra-source-files:
     rust/compact.rs
     rust/compact_move.rs
     rust/nonmoving.rs
+    rust/nonmoving_prune_groups.rs
     rust/closure_table.rs
     rust/closure_type_names.rs
     rust/clone_stack.rs
@@ -46,10 +47,12 @@ extra-source-files:
     rust/encode.rs
     rust/exec_page.rs
     rust/eventlog_file_writer.rs
+    rust/eventlog_user_event.rs
     rust/file_lock.rs
     rust/finalizer_batch.rs
     rust/foreign_exports.rs
     rust/gc_budget.rs
+    rust/gc_todo.rs
     rust/hash_chain.rs
     rust/hash_insert.rs
     rust/hash_walk.rs
@@ -69,6 +72,9 @@ extra-source-files:
     rust/pool.rs
     rust/posix_getenv.rs
     rust/posix_signals.rs
+    rust/posix_memory.rs
+    rust/posix_resources.rs
+    rust/posix_signal_delivery.rs
     rust/pathdir.rs
     rust/prim_float.rs
     rust/physical_memory.rs
@@ -86,6 +92,7 @@ extra-source-files:
     rust/stm_lookup.rs
     rust/stable_name.rs
     rust/stable_ptr.rs
+    rust/storage_need.rs
     rust/static_ptr_table.rs
     rust/suspended_calls.rs
     rust/sweep.rs
@@ -107,6 +114,7 @@ extra-source-files:
     rust/idle_gc.rs
     rust/init_fini.rs
     rust/m32_size.rs
+    rust/m32_page_pool.rs
     rust/message_inbox.rs
     rust/mio.rs
     rust/native_adjustor.rs

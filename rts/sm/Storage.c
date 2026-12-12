@@ -1950,6 +1950,18 @@ W_ gcThreadLiveBlocks (uint32_t i, uint32_t g)
  * that will be collected next time will therefore need twice as many
  * blocks since all the data will be copied.
  */
+#if defined(USE_RUST_RTS) && defined(linux_HOST_OS) && \
+    defined(x86_64_HOST_ARCH) && !defined(TSAN_ENABLED)
+#define GHC_RUST_CALC_NEEDED 1
+RTS_PRIVATE W_ ghc_rust_needed_for_generation(
+    uint32_t generation_no, W_ blocks, W_ generation_blocks,
+    W_ max_blocks, bool mark, bool compact, bool nonmoving_oldest,
+    uint32_t *collect);
+GHC_STATIC_ASSERT(sizeof(W_) == sizeof(size_t) &&
+                  BITS_IN(W_) == sizeof(size_t) * 8,
+                  "Rust allocation forecast word size");
+#endif
+
 extern W_
 calcNeeded (bool force_major, memcount *blocks_needed)
 {
@@ -1972,6 +1984,15 @@ calcNeeded (bool force_major, memcount *blocks_needed)
         blocks += RELAXED_LOAD(&gen->n_large_blocks)
                 + RELAXED_LOAD(&gen->n_compact_blocks);
 
+#if defined(GHC_RUST_CALC_NEEDED)
+        uint32_t collect;
+        needed += ghc_rust_needed_for_generation(
+            g, blocks, gen->n_blocks, gen->max_blocks,
+            gen->mark != 0, gen->compact != 0,
+            RtsFlags.GcFlags.useNonmoving && gen == oldest_gen,
+            &collect);
+        if (collect) N = stg_max(N, g);
+#else
         // we need at least this much space
         needed += blocks;
 
@@ -1994,6 +2015,7 @@ calcNeeded (bool force_major, memcount *blocks_needed)
                 needed += gen->n_blocks;
             }
         }
+#endif
     }
 
     if (blocks_needed != NULL) {

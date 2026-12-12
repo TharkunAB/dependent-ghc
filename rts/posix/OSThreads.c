@@ -234,6 +234,20 @@ struct ThreadDesc {
     char *name;
 };
 
+#if defined(GHC_RUST_OSTHREAD_OPS)
+GHC_STATIC_ASSERT(sizeof(struct ThreadDesc) == 24 &&
+                  offsetof(struct ThreadDesc, startProc) == 0 &&
+                  offsetof(struct ThreadDesc, param) == 8 &&
+                  offsetof(struct ThreadDesc, name) == 16,
+                  "Rust thread descriptor layout");
+RTS_PRIVATE int ghc_rust_create_thread(OSThreadId *id, const char *name,
+                                       OSThreadProc *start, void *param,
+                                       OSThreadProc *trampoline, bool detached);
+RTS_PRIVATE int ghc_rust_fork_os(OSThreadProc *entry, void *stable);
+RTS_PRIVATE void ghc_rust_free_thread_desc(struct ThreadDesc *desc);
+#endif
+
+// See Note [POSIX thread entry] in rts/rust/posix_resources.rs.
 // N.B. Darwin's pthread_setname_np only allows the name of the
 // calling thread to be set. Consequently we must use this
 // trampoline.
@@ -254,8 +268,12 @@ start_thread (void *param)
     pthread_setname_np(pthread_self(), "%s", desc->name);
 #endif
 
+#if defined(GHC_RUST_OSTHREAD_OPS)
+    ghc_rust_free_thread_desc(desc);
+#else
     stgFree(desc->name);
     stgFree(desc);
+#endif
 
     return startProc(startParam);
 }
@@ -270,17 +288,24 @@ int
 createOSThread (OSThreadId* pId, const char *name,
                 OSThreadProc *startProc, void *param)
 {
+#if defined(GHC_RUST_OSTHREAD_OPS)
+  return ghc_rust_create_thread(pId, name, startProc, param, start_thread, true);
+#else
   int result = createAttachedOSThread(pId, name, startProc, param);
   if (!result) {
     pthread_detach(*pId);
   }
   return result;
+#endif
 }
 
 int
 createAttachedOSThread (OSThreadId *pId, const char *name,
                         OSThreadProc *startProc, void *param)
 {
+#if defined(GHC_RUST_OSTHREAD_OPS)
+  return ghc_rust_create_thread(pId, name, startProc, param, start_thread, false);
+#else
   struct ThreadDesc *desc = stgMallocBytes(sizeof(struct ThreadDesc), "createAttachedOSThread");
   desc->startProc = startProc;
   desc->param = param;
@@ -293,6 +318,7 @@ createAttachedOSThread (OSThreadId *pId, const char *name,
       stgFree(desc);
   }
   return result;
+#endif
 }
 
 OSThreadId
@@ -356,23 +382,40 @@ forkOS_createThreadWrapper ( void * entry )
 int
 forkOS_createThread ( HsStablePtr entry )
 {
+#if defined(GHC_RUST_OSTHREAD_OPS)
+    return ghc_rust_fork_os(forkOS_createThreadWrapper, (void *)entry);
+#else
     pthread_t tid;
     int result = pthread_create(&tid, NULL,
                                 forkOS_createThreadWrapper, (void*)entry);
     if(!result)
         pthread_detach(tid);
     return result;
+#endif
 }
 
 void freeThreadingResources (void) { /* nothing */ }
 
+#if defined(GHC_RUST_OSTHREAD_OPS) && defined(HAVE_SCHED_GETAFFINITY) && \
+    defined(HAVE_SYSCONF) && defined(_SC_NPROCESSORS_ONLN)
+#define GHC_RUST_PROCESSOR_COUNT 1
+GHC_STATIC_ASSERT(sizeof(pid_t) == sizeof(int) && CPU_SETSIZE == 1024 &&
+                  sizeof(cpu_set_t) == 128 && _Alignof(cpu_set_t) == _Alignof(uint64_t),
+                  "Rust CPU affinity mask layout");
+RTS_PRIVATE uint32_t ghc_rust_processor_count(
+    int online, int (*affinity)(pid_t, size_t, cpu_set_t *));
+#else
 static uint32_t nproc_cache = 0;
+#endif
 
 // Get the number of logical CPU cores available to us. Note that this is
 // different from the number of physical cores (see #14781).
 uint32_t
 getNumberOfProcessors (void)
 {
+#if defined(GHC_RUST_PROCESSOR_COUNT)
+    return ghc_rust_processor_count(_SC_NPROCESSORS_ONLN, sched_getaffinity);
+#else
     uint32_t nproc = RELAXED_LOAD(&nproc_cache);
     if (nproc == 0) {
 #if defined(HAVE_SCHED_GETAFFINITY)
@@ -427,6 +470,7 @@ getNumberOfProcessors (void)
     }
 
     return nproc;
+#endif
 }
 
 #else /* !defined(THREADED_RTS) */

@@ -114,10 +114,14 @@ void reportMemoryMap(void) {
 // Linux et al.
 #if defined(USE_RUST_RTS) && !defined(TSAN_ENABLED) && \
     defined(linux_HOST_OS) && defined(x86_64_HOST_ARCH)
-RTS_PRIVATE void ghc_rust_report_memory_map(FILE *f);
+RTS_PRIVATE void ghc_rust_report_memory_map(void);
 #endif
 
 void reportMemoryMap(void) {
+#if defined(USE_RUST_RTS) && !defined(TSAN_ENABLED) && \
+    defined(linux_HOST_OS) && defined(x86_64_HOST_ARCH)
+    ghc_rust_report_memory_map();
+#else
     debugBelch("\nMemory map:\n");
     FILE *f = fopen("/proc/self/maps", "r");
     if (f == NULL) {
@@ -125,10 +129,6 @@ void reportMemoryMap(void) {
         return;
     }
 
-#if defined(USE_RUST_RTS) && !defined(TSAN_ENABLED) && \
-    defined(linux_HOST_OS) && defined(x86_64_HOST_ARCH)
-    ghc_rust_report_memory_map(f);
-#else
     while (true) {
         char buf[256];
         size_t n = fread(buf, 1, sizeof(buf)-1, f);
@@ -144,9 +144,9 @@ void reportMemoryMap(void) {
             break;
         }
     }
-#endif
     debugBelch("\n");
     fclose(f);
+#endif
 }
 
 #endif

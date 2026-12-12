@@ -62,6 +62,23 @@ static sigset_t savedSignals;
 static Mutex sig_mutex; // protects signal_handlers, nHandlers
 #endif
 
+#if defined(USE_RUST_RTS) && !defined(TSAN_ENABLED) && \
+    defined(linux_HOST_OS) && defined(x86_64_HOST_ARCH)
+#define GHC_RUST_SIGNAL_HANDLERS 1
+GHC_STATIC_ASSERT(sizeof(StgInt) == sizeof(void *), "signal handler slot size");
+GHC_STATIC_ASSERT(STG_SIG_RST == -5 && STG_SIG_HAN == -4, "Rust handler actions");
+RTS_PRIVATE void ghc_rust_more_signal_handlers(StgInt **table, StgInt *count,
+                                                int sig, StgInt default_action);
+RTS_PRIVATE void ghc_rust_free_signal_handlers(StgInt **table, StgInt *count);
+RTS_PRIVATE void ghc_rust_record_signal_handler(StgInt *slot, sigset_t *mask,
+                                                int sig, int action);
+#if !defined(THREADED_RTS)
+GHC_STATIC_ASSERT(sizeof(siginfo_t) == 128, "Rust signal payload size");
+RTS_PRIVATE siginfo_t *ghc_rust_pending_signal(const siginfo_t *info,
+                                              StgInt action, StgInt default_action);
+#endif
+#endif
+
 /* -----------------------------------------------------------------------------
  * Initialisation / deinitialisation
  * -------------------------------------------------------------------------- */
@@ -77,11 +94,15 @@ initUserSignals(void)
 
 void
 freeSignalHandlers(void) {
+#if defined(GHC_RUST_SIGNAL_HANDLERS)
+    ghc_rust_free_signal_handlers(&signal_handlers, &nHandlers);
+#else
     if (signal_handlers != NULL) {
         stgFree(signal_handlers);
         signal_handlers = NULL;
         nHandlers = 0;
     }
+#endif
 #if defined(THREADED_RTS)
     closeMutex(&sig_mutex);
 #endif
@@ -95,14 +116,6 @@ void finiUserSignals(void)
 /* -----------------------------------------------------------------------------
  * Allocate/resize the table of signal handlers.
  * -------------------------------------------------------------------------- */
-
-#if defined(USE_RUST_RTS) && !defined(TSAN_ENABLED) && \
-    defined(linux_HOST_OS) && defined(x86_64_HOST_ARCH)
-#define GHC_RUST_SIGNAL_HANDLERS 1
-GHC_STATIC_ASSERT(sizeof(StgInt) == sizeof(void *), "signal handler slot size");
-RTS_PRIVATE void ghc_rust_more_signal_handlers(StgInt **table, StgInt *count,
-                                                int sig, StgInt default_action);
-#endif
 
 static void
 more_handlers(int sig)
@@ -291,6 +304,9 @@ stg_sig_install(int sig, int spi, void *mask)
         return STG_SIG_ERR;
     }
 
+#if defined(GHC_RUST_SIGNAL_HANDLERS)
+    ghc_rust_record_signal_handler(&signal_handlers[sig], &userSignals, sig, spi);
+#else
     signal_handlers[sig] = spi;
 
     switch(spi) {
@@ -303,6 +319,7 @@ stg_sig_install(int sig, int spi, void *mask)
         sigdelset(&userSignals, sig);
         break;
     }
+#endif
 
     if (sigprocmask(SIG_SETMASK, &osignals, NULL))
     {
@@ -335,6 +352,10 @@ startPendingSignalHandlers(Capability *cap)
     next_pending_handler--;
 
     sig = next_pending_handler->si_signo;
+#if defined(GHC_RUST_SIGNAL_HANDLERS)
+    info = ghc_rust_pending_signal(next_pending_handler, signal_handlers[sig], STG_SIG_DFL);
+    if (info == NULL) continue;
+#else
     if (signal_handlers[sig] == STG_SIG_DFL) {
         continue; // handler has been changed.
     }
@@ -342,6 +363,7 @@ startPendingSignalHandlers(Capability *cap)
     info = stgMallocBytes(sizeof(siginfo_t), "startPendingSignalHandlers");
            // freed by runHandler
     memcpy(info, next_pending_handler, sizeof(siginfo_t));
+#endif
 
     debugTrace(DEBUG_iomanager,
                "Handling pending signal, no %d", info->si_signo);

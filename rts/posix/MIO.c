@@ -34,6 +34,11 @@
 RTS_PRIVATE void ghc_rust_timer_control_fd_store(int fd);
 RTS_PRIVATE int ghc_rust_timer_control_fd_load(void);
 RTS_PRIVATE int ghc_rust_timer_control_fd_load_seq_cst(void);
+#if defined(THREADED_RTS)
+#define GHC_RUST_SIGNAL_PACKET 1
+GHC_STATIC_ASSERT(sizeof(siginfo_t) == 128, "Rust signal payload size");
+RTS_PRIVATE void ghc_rust_signal_packet(StgWord8 *packet, int sig, const siginfo_t *info);
+#endif
 #define TIMER_CONTROL_FD_STORE(fd) ghc_rust_timer_control_fd_store(fd)
 #define TIMER_CONTROL_FD_LOAD() ghc_rust_timer_control_fd_load()
 #define TIMER_CONTROL_FD_LOAD_SEQ_CST() ghc_rust_timer_control_fd_load_seq_cst()
@@ -59,6 +64,9 @@ void timerManagerNotifySignal(int sig, siginfo_t *info)
     StgWord8 buf[sizeof(siginfo_t) + 1];
     int r;
 
+#if defined(GHC_RUST_SIGNAL_PACKET)
+    ghc_rust_signal_packet(buf, sig, info);
+#else
     buf[0] = sig;
     if (info == NULL) {
         // info may be NULL on Solaris (see #3790)
@@ -66,6 +74,7 @@ void timerManagerNotifySignal(int sig, siginfo_t *info)
     } else {
         memcpy(buf+1, info, sizeof(siginfo_t));
     }
+#endif
 
     int timer_control_fd = TIMER_CONTROL_FD_LOAD();
     if (0 <= timer_control_fd)

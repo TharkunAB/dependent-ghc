@@ -28,12 +28,12 @@ core::arch::global_asm!(".hidden ghc_rust_ticky_sample_tick");
 
 #[unsafe(no_mangle)]
 unsafe extern "C" fn ghc_rust_context_switch_tick(interval: c_int) -> bool {
-    tick(&CONTEXT_TICKS, interval)
+    interval > 0 && tick(&CONTEXT_TICKS, interval)
 }
 
 #[unsafe(no_mangle)]
-unsafe extern "C" fn ghc_rust_eventlog_flush_tick(interval: c_int) -> bool {
-    tick(&EVENTLOG_TICKS, interval)
+unsafe extern "C" fn ghc_rust_eventlog_flush_tick(interval: c_int, running: bool) -> bool {
+    running && interval > 0 && tick(&EVENTLOG_TICKS, interval)
 }
 
 #[unsafe(no_mangle)]
