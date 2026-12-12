@@ -7,6 +7,7 @@ import GHC.Prelude
 import GHC.Core (CoreRule, CoreExpr, RuleName)
 import GHC.Core.DataCon
 import GHC.Core.ConLike
+import GHC.Core.Termination (LogicalIndexedFailure)
 import GHC.Core.Type
 import GHC.Driver.DynFlags (DynFlags, xopt)
 import GHC.Driver.Flags (WarningFlag)
@@ -134,7 +135,7 @@ data DsMessage
   | DsLazyPatCantBindVarsOfUnliftedType [Var]
 
   | DsNotYetHandledByTH !ThRejectionReason
-  | DsLogicalDefinition !Name
+  | DsLogicalDefinition !Name !(Maybe LogicalIndexedFailure)
 
   | DsAggregatedViewExpressions [[LHsExpr GhcTc]]
 

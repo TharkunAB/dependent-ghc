@@ -1,0 +1,40 @@
+{-# LANGUAGE DataKinds, DependentTypes, EmptyCase, GADTs, ListTuplePuns, Logical #-}
+
+module LogicalIndexedDecisionProvider (Dec (..), Member (..), find, forceEmpty, forceInhabited) where
+
+import Data.Type.Equality ((:~:) (Refl))
+import LogicalIndexedDecisionData (Dec (..))
+
+data Member (t :: Bool) (ts :: [Bool]) where
+  Here :: forall {t :: Bool} {u :: Bool} {us :: [Bool]}.
+    t :~: u -> Member t (u : us)
+  There :: forall {t :: Bool} {u :: Bool} {us :: [Bool]}.
+    Member t us -> Member t (u : us)
+
+decide :: foreach (l %L :: Bool) (r %L :: Bool) -> Dec (l :~: r)
+decide l r = case l of
+  False -> case r of
+    False -> Yes Refl
+    True -> No (\eq -> case eq of {})
+  True -> case r of
+    False -> No (\eq -> case eq of {})
+    True -> Yes Refl
+
+find :: foreach (t %L :: Bool) (ts %L :: [Bool]) -> Dec (Member t ts)
+find t ts = case ts of
+  [] -> No (\ix -> case ix of {})
+  u : us -> case decide t u of
+    Yes Refl -> Yes (Here Refl)
+    No different -> case find t us of
+      Yes present -> Yes (There present)
+      No absent -> No (\ix -> case ix of
+        Here eq -> different eq
+        There later -> absent later)
+
+{-# PROGRAMMATIC forceEmpty #-}
+forceEmpty :: Member True '[] %P -> Bool
+forceEmpty x = case x of {}
+
+{-# PROGRAMMATIC forceInhabited #-}
+forceInhabited :: Bool %P -> Bool
+forceInhabited x = case x of {}

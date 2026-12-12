@@ -4,6 +4,7 @@
 module GHC.HsToCore.Errors.Ppr where
 
 import GHC.Core.Predicate (isEvId)
+import GHC.Core.Termination (LogicalIndexedFailure (..))
 import GHC.Core.Type
 import GHC.Driver.Flags
 import GHC.Hs
@@ -164,8 +165,20 @@ instance Diagnostic DsMessage where
           hang (text "A lazy (~) pattern cannot bind variables of unlifted type." $$
                 text "Unlifted variables:")
              2 (vcat (map (\id -> ppr id <+> dcolon <+> ppr (idType id)) unlifted_bndrs))
-    DsLogicalDefinition name -> mkSimpleDecorated $
-      text "Cannot check the logical definition of" <+> quotes (ppr name) <> dot
+    DsLogicalDefinition name failure -> mkSimpleDecorated $
+      (text "Cannot check the logical definition of" <+> quotes (ppr name) <> dot) $$
+      case failure of
+        Nothing -> empty
+        Just LogicalIndexedSignature ->
+          text "An indexed logical definition requires visible unrestricted logical indices and a supported indexed data result."
+        Just LogicalIndexedBody ->
+          text "The definition does not establish a checked value for the indexed result under its declared premises."
+        Just LogicalIndexedRecursive ->
+          text "The checker cannot prove that the recursive calls decrease on checked inductive inputs."
+        Just LogicalIndexedRecursionLimit ->
+          text "The size-change analysis could not prove termination within its call-graph limit."
+        Just LogicalIndexedRule ->
+          text "An active rewrite rule can replace this indexed logical definition."
     DsLogicalHpcOperand -> mkSimpleDecorated $
       text "Coverage instrumentation (-fhpc) is not supported on a logical argument."
     DsNotYetHandledByTH reason

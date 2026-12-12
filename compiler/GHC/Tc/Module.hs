@@ -1360,12 +1360,13 @@ checkLogicalSignatures HsGroup{hs_valds = vals@(XValBindsLR (HsVBG _ sigs))} = d
     unless (all ((`elemNameSet` programmatic) . unLoc) names) $
       setSrcSpanA loc $
         unless (complete_signature sig) $
-          logicalModuleError (text "Logical requires a complete signature with no forall or foreach.")
+          logicalModuleError (text "Logical requires a complete signature. Only leading visible foreach binders are supported here.")
   where
     complete_signature (HsWC { hswc_ext = [], hswc_body = L _ sig })
       | HsSig{sig_bndrs = HsOuterImplicit{}, sig_body = body} <- sig
       = hsTypeHasNoAnonWildcards body
-        && (pointwise_signature body || proof_signature body || not (contains_quantifier body))
+        && (pointwise_signature body || proof_signature body || indexed_signature body
+            || not (contains_quantifier body))
     complete_signature _ = False
 
     -- Defer this shape to the typed projection check. The binder mode and
@@ -1389,6 +1390,15 @@ checkLogicalSignatures HsGroup{hs_valds = vals@(XValBindsLR (HsVBG _ sigs))} = d
       = proof_arrow result
       | HsFunTy _ _ premise result <- unLoc (ignoreParens body)
       = equality_head premise && not (contains_quantifier result)
+      | otherwise = False
+
+    -- This only admits syntax for type checking. The mandatory body check
+    -- checks the modes, formations and all value evidence.
+    -- See Note [Checked indexed decisions] in GHC.Core.Termination.
+    indexed_signature body
+      | HsForEachTy (_, Left {}) binders@(_ : _) result <- unLoc (ignoreParens body)
+      = all (not . contains_quantifier) binders
+        && (indexed_signature result || not (contains_quantifier result))
       | otherwise = False
 
     equality_head ty

@@ -18,6 +18,7 @@ module GHC.Core.Termination
   , certifyLogicalResultBindsWith
   , checkLogicalDefinitionBinds
   , checkLogicalDefinitionBindsWithBreakpoints
+  , LogicalIndexedFailure(..)
   , logicalProofEqualityKind_maybe
   , isLogicalProofResultType
   , isLogicalProofArrow
@@ -76,13 +77,14 @@ import GHC.Builtin.WiredIn.Types (manyDataConTy, tupleTyCon, unboxedUnitDataCon,
 import GHC.Core (Alt(..), AltCon(..), Bind(..), CoreExpr, CoreProgram, CoreRule(..),
                  Expr(..), collectArgs, collectArgsTicks, collectBinders, flattenBinds, isAutoRule,
                  isTypeArg, isValArg, ltAlt, mkApps, ruleActivation)
-import GHC.Core.Coercion (Role(Nominal, Representational), coercionKind, coercionRole, isReflCo)
+import GHC.Core.Coercion (Role(Nominal, Representational), coercionKind, coercionRole, coercionType, isReflCo)
 import GHC.Core.Coercion.Axiom (Branched, ClosedTyFam(..), CoAxiom, CoAxiomRule(BranchedAxiom, UnbranchedAxiom),
                                 coAxBranchRHS, sourceProofAxiomRules,
                                 coAxBranchTyVars, coAxiomBranches, fromBranches)
-import GHC.Core.DataCon (DataCon, dataConEqSpecPreds, dataConExTyCoVars, dataConFullSig,
+import GHC.Core.DataCon (DataCon, dataConCannotMatch, dataConEqSpecPreds, dataConExTyCoVars, dataConFullSig,
                          dataConInstArgTys, dataConInstOrigArgTys, dataConOrigArgTys,
-                         dataConOrigResTy, dataConRepArgTys, dataConTyCon, dataConUnivTyVars,
+                         dataConOrigResTy, dataConOtherTheta, dataConRepArgBinders,
+                         dataConRepArgTys, dataConTyCon, dataConUnivTyVars,
                          dataConWorkId, dataConWrapId_maybe)
 import GHC.Core.FamInstEnv (FamInstEnvs, emptyFamInstEnvs, reduceTyFamApp_maybe)
 import GHC.Core.FVs (exprFreeVars)
@@ -122,12 +124,12 @@ import GHC.Core.Positivity
 import GHC.Core.Reduction (reductionReducedType)
 import GHC.Core.TyCo.Compare (eqType, eqTypes)
 import GHC.Core.TyCo.FVs (tyCoVarsOfType, tyCoVarsOfTypes)
-import GHC.Core.TyCo.Rep (Coercion(AppCo, AxiomCo, CoVarCo, FunCo, GRefl, Refl, SubCo, SymCo, TransCo,
+import GHC.Core.TyCo.Rep (Coercion(AppCo, AxiomCo, CoVarCo, FunCo, GRefl, Refl, SelCo, SubCo, SymCo, TransCo,
                                    TyConAppCo, UnivCo, fco_afl,
                                    fco_afr, fco_arg, fco_ma, fco_mult, fco_res, uco_lty, uco_rty),
-                          Kind, Mult, MCoercion(..), Type(..), UnivCoDeps(NoUnivCoDeps),
+                          CoSel(SelTyCon), Kind, Mult, MCoercion(..), Type(..), UnivCoDeps(NoUnivCoDeps),
                           UnivCoProvenance(SubMultProv), scaledThing)
-import GHC.Core.TyCon (TyCon, closedTypeFamily_maybe,
+import GHC.Core.TyCon (TyCon, closedTypeFamily_maybe, isBoxedDataTyCon,
                        isAbstractTyCon, isAssumedTrustedTyCon,
                        isCoinductiveTyCon, isDataFamilyTyCon, isEnumerationTyCon, isFamilyTyCon, isLogicalResultTyCon,
                        isNamedTyConBinder, isNewTyCon, isPrimTyCon,
@@ -142,6 +144,8 @@ import GHC.Core.Type (coreFullView, coreView,
 import GHC.Core.Utils (applyTypeToArgs_maybe, exprType, isEmptyTy, stripTicksE)
 import GHC.Data.FastString (fsLit)
 import GHC.Data.Pair (Pair(..))
+import GHC.Tc.Gen.SizeChange (SctGraph, SctRel(..), SctVerdict(..), basicSct,
+                            callGraphWithSizeEdges, sizeChange)
 import GHC.Tc.Gen.Totality.PrimOps (isTotalPrimOp)
 import GHC.Types.Basic (Boxity(Boxed), isOneShotInfo)
 import GHC.Types.Id (Id, idCoreRules, idInfo, idInlinePragma, idMult, idName, idOneShotInfo,
@@ -163,12 +167,12 @@ import GHC.Types.Totality (TotalityInfo(..), TotalityProvenance(..), TotalityVer
 import GHC.Types.Unique (hasKey, mkUniqueGrimilyWithTag)
 import GHC.Types.Unique.Set (UniqSet, nonDetEltsUniqSet)
 import GHC.Types.Var (CoVar, Var, VarBndr(..), DepFunTyFlag(VisibleDepFun),
-                      FunTyFlag(FTF_Logical), TerminationMode(LogicalMode),
+                      FunTyFlag(FTF_Logical, FTF_T_T), TerminationMode(LogicalMode),
                       binderType, isCoVar, isFUNArg, isLocalId, isNonCoVarId,
                       isTyVar, tyVarKind, varTermMode, varType)
-import GHC.Types.Var.Env (VarEnv, emptyVarEnv, extendInScopeSet, extendVarEnv,
+import GHC.Types.Var.Env (VarEnv, delVarEnv, delVarEnvList, emptyVarEnv, extendInScopeSet, extendVarEnv,
                           extendVarEnvList, lookupVarEnv, mkInScopeSet, mkVarEnv, uniqAway)
-import GHC.Types.Var.Set (VarSet, elemVarSet, emptyVarSet,
+import GHC.Types.Var.Set (VarSet, elemVarSet, emptyVarSet, isEmptyVarSet,
                           extendVarSet, extendVarSetList,
                           mkVarSet, unionVarSet, unitVarSet)
 import GHC.Utils.Misc (equalLength, splitAtList)
@@ -1273,6 +1277,45 @@ checkedIndex (VisibleDepFun LogicalMode) b =
   isManyTy (idMult b) && logicalProofEnumeration (varType b)
 checkedIndex _ _ = False
 
+-- | Recognize the boxed data representation used by an indexed judgment.
+-- This does not check formation or prove an expression of this type.
+isLogicalIndexedBoxType :: Type -> Bool
+isLogicalIndexedBoxType ty
+  | Just (tc, args) <- splitTyConApp_maybe ty
+  = isAlgDataTyCon tc && isBoxedDataTyCon tc && not (isNewTyCon tc)
+    && tyConArity tc == length args
+  | otherwise = False
+
+-- | Check a visible retained index in a checked indexed signature.
+indexedLogicalBinder :: DepFunTyFlag -> Id -> Bool
+indexedLogicalBinder (VisibleDepFun LogicalMode) b =
+  varTermMode b == LogicalMode && isManyTy (idMult b)
+  && isNativeClosedIndexType (varType b)
+indexedLogicalBinder _ _ = False
+
+-- | Check the type of an indexed value in scope. This fragment permits
+-- constructor indices. It does not evaluate arbitrary index calls.
+indexedLogicalBox :: (Type -> Bool) -> (Var -> Bool) -> Type -> Bool
+indexedLogicalBox accept known ty =
+  isLogicalIndexedBoxType ty && simple ty && accept ty
+  where
+    simple arg = case coreFullView arg of
+      TyConApp tc args -> not (isFamilyTyCon tc) && all simple args
+      TyVarTy v -> isTyVar v && simple (tyVarKind v)
+      TermVarTy v -> known v && isNativeClosedIndexType (varType v)
+      _ -> False
+
+-- | Recognize the checked telescope of an indexed declaration or call.
+logicalIndexedSignature :: (Type -> Bool) -> Type -> Bool
+logicalIndexedSignature accept = go emptyVarSet
+  where
+    go indices ty
+      | DepFunTy vis index rest <- coreFullView ty
+      = indexedLogicalBinder vis index && accept (varType index)
+        && go (extendVarSet indices index) rest
+      | otherwise = not (isEmptyVarSet indices)
+                    && indexedLogicalBox accept (`elemVarSet` indices) ty
+
 -- | Prove a logical operand in the lexical value environment.
 -- Used by the interface reader at a lifted equality premise.
 isLogicalProofArgument :: VarEnv Bool -> CoreExpr -> Bool
@@ -1307,27 +1350,75 @@ checkLogicalProofBody certified ty0 body0 = go emptyVarEnv ty0 body0
           _ -> False
       | otherwise = False
 
+-- | Check the original retained lambdas and the instantiated indexed result.
+-- See Note [Checked indexed decisions].
+checkLogicalIndexedBody :: (Type -> Bool) -> (Id -> Bool) -> Type -> CoreExpr -> Bool
+checkLogicalIndexedBody accept certified = go emptyVarEnv
+  where
+    go values ty expr
+      | DepFunTy vis index _ <- coreFullView ty
+      , indexedLogicalBinder vis index
+      , Lam b body <- stripProofTicks expr
+      , isNonCoVarId b, not (isJoinId b), varTermMode b == LogicalMode
+      , varType b `eqType` varType index, isManyTy (idMult b)
+      , Just body_ty <- applyTypeToArgs_maybe ty [Var b]
+      = go (extendVarEnv values b True) body_ty body
+      | otherwise = exprType expr `eqType` ty
+                    && logicalProofValueWith (Just accept) False certified values expr
+
 -- | Check a proof value without changing the general structural-index grammar.
 -- The finite premise and proof premise share a lexical environment. The type
 -- of each entry determines the proposition it supplies.
 logicalProofValue :: Bool -> (Id -> Bool) -> VarEnv Bool -> CoreExpr -> Bool
-logicalProofValue through_breakpoints certified values0 expr0 = prove values0 emptyVarSet expr0
+logicalProofValue = logicalProofValueWith Nothing
+
+-- | The indexed mode is for the mandatory declaration checker only.
+-- See Note [Checked indexed decisions].
+logicalProofValueWith :: Maybe (Type -> Bool) -> Bool -> (Id -> Bool)
+                      -> VarEnv Bool -> CoreExpr -> Bool
+logicalProofValueWith indexed through_breakpoints certified values0 expr0 = prove values0 emptyVarSet expr0
   where
+    known values v = fromMaybe False (lookupVarEnv values v)
+    box values ty = maybe False (\accept -> indexedLogicalBox accept (known values) ty) indexed
+
+    refutation values ty
+      | FunTy FTF_T_T ma mult dom res <- coreFullView ty
+      , ma `eqType` unmatchableDataConTy, isManyTy mult
+      , box values dom && box values res && isEmptyTy res
+      = Just (dom, res)
+      | otherwise = Nothing
+
+    checked_type values ty = case indexed of
+      Nothing -> isLogicalProofResultType ty
+      Just _  -> box values ty || isJust (refutation values ty)
+
     prove values covars (Tick tick body)
       | skipLogicalTick through_breakpoints tick = prove values covars body
+    prove values covars (Let (NonRec v (Coercion co)) body)
+      | Just{} <- indexed, isCoVar v, coercionRole co == Nominal
+      , coercionType co `eqType` varType v
+      , proofCoercionWithSelection True (knownGiven values covars) co
+      = prove values (extendVarSet covars v) body
     prove values covars (Let (NonRec v rhs) body)
       | isNonCoVarId v, not (isJoinId v), value values covars rhs
       = prove (extendVarEnv values v True) covars body
     prove values covars expr
       | isValArg expr
       , let ty = exprType expr
-      , isLogicalProofResultType ty
+      , checked_type values ty
       = proof values covars ty expr
       | otherwise = False
 
     proof values _ _ (Var v)
       | Just valid <- lookupVarEnv values v = valid
-    proof values covars _ (Cast e co) = proofCast (knownGiven values covars) co && prove values covars e
+    proof values covars ty (Lam b rhs)
+      | Just (domain, result) <- refutation values ty
+      , isNonCoVarId b, not (isJoinId b), isManyTy (idMult b)
+      , varType b `eqType` domain, exprType rhs `eqType` result
+      = prove (extendVarEnv values b True) covars rhs
+    proof values covars ty (Cast e co) =
+      (proofCast (knownGiven values covars) co || indexedCast values covars ty co)
+      && prove values covars e
     proof values covars _ (Case scrut b _ alts)
       | isNonCoVarId b, not (isJoinId b), value values covars scrut
       = let ty = varType b
@@ -1347,6 +1438,9 @@ logicalProofValue through_breakpoints certified values0 expr0 = prove values0 em
                  [alt@(Alt (DataAlt con) _ _)] -> dataConTyCon con == tc
                                               && checkAlt in_scope covars fields alt
                  _ -> False
+            | box values ty
+            -> completeIndexed tc fields alts
+               && all (checkIndexedAlt in_scope covars tc) alts
           _ -> False
     proof values covars ty expr = case collectArgs expr of
       (lam@Lam{}, args@(_ : _))
@@ -1359,15 +1453,22 @@ logicalProofValue through_breakpoints certified values0 expr0 = prove values0 em
         | Just con <- isDataConWorkId_maybe fun <|> isDataConWrapId_maybe fun
         , Just (tc, fields) <- splitTyConApp_maybe ty
         , dataConTyCon con == tc ->
-            if tc == tupleTyCon Boxed 2
+            if tc == tupleTyCon Boxed 2 && isLogicalProofResultType ty
               then case dropWhile isTypeArg args of
                      [left, right] -> and (zipWith (\field e -> isValArg e && exprType e `eqType` field
                                                            && prove values covars e)
                                                    fields [left, right])
                      _ -> False
-              else all (proofArg values covars) args
+              else case indexed of
+                Nothing -> all (proofArg values covars) args
+                Just _  -> flatIndexedCon con && all (indexedArg values covars) args
         | certified fun, logicalProofDeclarationSignature (const True) (varType fun) ->
             provesApplication values covars ty (varType fun) args
+        | certified fun, Just accept <- indexed, logicalIndexedSignature accept (varType fun) ->
+            provesApplication values covars ty (varType fun) args
+        | known values fun, Just (dom, result) <- refutation values (varType fun)
+        , [arg] <- args, exprType arg `eqType` dom, ty `eqType` result ->
+            value values covars arg
       _ -> False
 
     provesApplication values covars = go
@@ -1388,7 +1489,7 @@ logicalProofValue through_breakpoints certified values0 expr0 = prove values0 em
 
     value values covars e
       | not (isValArg e) = False
-      | isLogicalProofResultType ty = prove values covars e
+      | checked_type values ty = prove values covars e
       | otherwise = logicalProofEnumeration ty && proofIndex values e
       where
         ty = exprType e
@@ -1404,6 +1505,33 @@ logicalProofValue through_breakpoints certified values0 expr0 = prove values0 em
          && all (\v -> not (isJoinId v)) ids
          && prove (extendVarEnvList values [(v, True) | v <- ids]) co_scope rhs
 
+    flatIndexedCon con = null (dataConRepArgBinders con) && null (dataConOtherTheta con)
+
+    completeIndexed tc args alts = case alts of
+      [] -> all (dataConCannotMatch args) (tyConDataCons tc)
+      Alt DEFAULT [] _ : _ -> True
+      _ -> let present = [con | Alt (DataAlt con) _ _ <- alts]
+           in all (\con -> con `elem` present || dataConCannotMatch args con) (tyConDataCons tc)
+
+    checkIndexedAlt values covars _ (Alt DEFAULT [] rhs) = prove values covars rhs
+    checkIndexedAlt values covars tc (Alt (DataAlt con) fields rhs)
+      | dataConTyCon con == tc, flatIndexedCon con
+      , let ids = filter isNonCoVarId fields
+      , all (not . isJoinId) ids
+      = let co_scope = extendVarSetList covars (filter isCoVar fields)
+            visible = extendVarEnvList values [(v, True) | v <- ids]
+        in all (checked_type visible . varType) ids && prove visible co_scope rhs
+    checkIndexedAlt _ _ _ _ = False
+
+    indexedCast values covars ty co
+      | coercionRole co == Representational
+      , Pair source target <- coercionKind co
+      , ty `eqType` target, box values source && box values target
+      , Just (src, _) <- splitTyConApp_maybe source
+      , Just (dst, _) <- splitTyConApp_maybe target, src == dst
+      = proofCoercionWithSelection True (knownGiven values covars) co
+    indexedCast _ _ _ _ = False
+
     -- Core lists DEFAULT first and constructor alternatives in tag order.
     -- TyCon stores constructors in that same order.
     -- See Note [Case expression invariants] in GHC.Core and
@@ -1414,6 +1542,11 @@ logicalProofValue through_breakpoints certified values0 expr0 = prove values0 em
     proofArg _ _ Type{} = True
     proofArg values covars (Coercion co) = proofCoercion (knownGiven values covars) co
     proofArg _ _ _ = False
+
+    indexedArg values covars arg
+      | isValArg arg = value values covars arg
+      | Coercion co <- arg = proofCoercionWithSelection True (knownGiven values covars) co
+      | otherwise = proofArg values covars arg
 
     knownGiven values covars v =
       v `elemVarSet` covars || fromMaybe False (lookupVarEnv values v)
@@ -1443,13 +1576,18 @@ proofCast known_given co =
 -- closed-family reductions. Reject opaque coercions and source proofs that
 -- depend on rules.
 proofCoercion :: (CoVar -> Bool) -> Coercion -> Bool
-proofCoercion known_given = go
+proofCoercion = proofCoercionWithSelection False
+
+-- | In an indexed case, allow a nominal projection from checked evidence.
+proofCoercionWithSelection :: Bool -> (CoVar -> Bool) -> Coercion -> Bool
+proofCoercionWithSelection indexed known_given = go
   where
     go Refl{} = True
     go (GRefl _ _ MRefl) = True
     go (GRefl _ _ (MCo co)) = go co
     go (TyConAppCo _ _ cos) = all go cos
     go (AppCo fun arg) = go fun && go arg
+    go (SelCo (SelTyCon _ Nominal) co) = indexed && go co
     go c@(CoVarCo v) = coercionRole c == Nominal && known_given v
     go (AxiomCo ax@BranchedAxiom{} cos) =
       null (sourceProofAxiomRules ax) && all go cos
@@ -1489,6 +1627,149 @@ supply no proof premise. The programmatic proof and the one-index
 funextAt projection have their own rules.
 -}
 
+-- | The reason an indexed logical declaration could not be certified.
+data LogicalIndexedFailure
+  = LogicalIndexedSignature
+  | LogicalIndexedBody
+  | LogicalIndexedRecursive
+  | LogicalIndexedRecursionLimit
+  | LogicalIndexedRule
+
+{- Note [Checked indexed decisions]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+A declaration may return an indexed data value after visible, unrestricted
+logical arguments. Each retained argument supplies a finite structural
+value. Check the original lambdas against that telescope. Runtime index
+expressions in the result are constructors and admitted lexical values.
+Check formation, including strict positivity, at the instantiated types.
+
+A checked constructor checks every value field, including a lazy field.
+An ordinary p -> Void field is a refutation only if its body checks with
+a checked p in scope and its result is a checked empty type. An ordinary
+caller still sees an ordinary arrow and can apply it to bottom. Only
+the indexed judgment can use the stronger property of that field, and
+only at a checked argument. An arbitrary programmatic No value supplies
+no such premise.
+
+A case first checks its scrutinee. A reached data alternative gives
+checked fields and the local nominal constructor equalities. To omit an
+alternative, require the ordinary Core constructor-apartness check to
+refute it. An explicit empty case must still demand its scrutinee. A cast
+between applications of the same boxed datatype may use checked evidence,
+including a nominal selection from a constructor equality. Desugaring
+can bind this selection or its symmetry to a local coercion variable.
+Check the nominal coercion against its declared type and the current
+scope before adding the alias to that scope.
+
+Calls to earlier checked declarations instantiate each retained argument
+in order. The existing declaration status and the complete type are
+required. Advisory totality, the legacy all-finite result status, and
+visible user rules do not supply this judgment. The interface and Lint
+rules for direct logical operands remain separate.
+
+A recursive group needs both checks. Check every original body with the
+other signatures as provisional premises. Then prove size-change
+termination on the whole group. A variable first names one retained
+argument. A direct alias keeps its size. Matching on a finite inductive
+constructor gives smaller fields. A cast other than a reflexive cast
+cannot supply a size relation. Neither a constructed argument nor a call
+result supplies one. These relations compare constructor-tree sizes,
+also when a list field and its elements have different types. Follow
+calls within refutations, arguments and all case branches. A saturated
+local lambda can introduce the variable for a written retained case.
+Check each operand for calls in the outer scope. In the body, give each
+bound variable only the size relation that its operand already has.
+Reject a recursive head that occurs without all its retained arguments. Publish
+the group only after both checks succeed. The group's provisional facts
+are invisible to later declarations if either check fails.
+-}
+
+-- | Construct size-change graphs for saturated calls within a checked group.
+-- See Note [Checked indexed decisions].
+indexedSizeGraphs :: [(Id, CoreExpr)] -> Maybe [SctGraph]
+indexedSizeGraphs group = foldM member [] numbered
+  where
+    numbered = zip [0..] group
+    functions = mkVarEnv [(b, (i, indexArity (varType b))) | (i, (b, _)) <- numbered]
+
+    indexArity :: Type -> Int
+    indexArity ty = case coreFullView ty of
+      DepFunTy vis index rest | indexedLogicalBinder vis index -> 1 + indexArity rest
+      _ -> 0
+
+    member edges (caller, (f, rhs)) = do
+      let n = indexArity (varType f)
+          binders 0 expr = Just ([], expr)
+          binders k expr = case stripProofTicks expr of
+            Lam b body -> do
+              (bs, result) <- binders (k - 1) body
+              Just (b : bs, result)
+            _ -> Nothing
+      (bs, body) <- binders n rhs
+      let initial = mkVarEnv [(b, (i, SctEq)) | (i, b) <- zip [0..] bs]
+      walk caller initial edges body
+
+    relation env expr = case stripProofTicks expr of
+      Var v -> lookupVarEnv env v
+      Cast e co | isReflCo co -> relation env e
+      _ -> Nothing
+
+    assign env v Nothing = delVarEnv env v
+    assign env v (Just edge) = extendVarEnv env v edge
+
+    walk caller env edges expr = case collectArgs expr of
+      (Var f, args) | Just (callee, n) <- lookupVarEnv functions f ->
+        if length args == n && all isValArg args
+          then let rels = [((i, j), rel) | (j, arg) <- zip [0..] args
+                                         , Just (i, rel) <- [relation env arg]]
+                   graph = callGraphWithSizeEdges basicSct caller [] callee [] rels []
+               in foldM (walk caller env) (graph : edges) args
+          else Nothing
+      (lam@Lam{}, args@(_:_))
+        | let (bs, body) = collectBinders lam
+        , equalLength bs args
+        , all (\b -> isNonCoVarId b && not (isJoinId b)) bs
+        , all isValArg args
+        -> do
+          more <- foldM (walk caller env) edges args
+          let inside = foldl' (\scope (b, arg) -> assign scope b (relation env arg))
+                              env (zip bs args)
+          walk caller inside more body
+      (head_expr, args@(_:_)) ->
+        walk caller env edges head_expr >>= \more -> foldM (walk caller env) more args
+      (Lam b body, []) -> walk caller (delVarEnv env b) edges body
+      (Let (NonRec b rhs) body, []) -> do
+        more <- walk caller env edges rhs
+        walk caller (assign env b (relation env rhs)) more body
+      (Let (Rec defs) body, []) -> do
+        let env' = delVarEnvList env (map fst defs)
+        more <- foldM (walk caller env') edges (map snd defs)
+        walk caller env' more body
+      (Case scrut b _ alts, []) -> do
+        more <- walk caller env edges scrut
+        let rel = relation env scrut
+            env' = assign env b rel
+        foldM (walk_alt caller env' b rel) more alts
+      (Cast body _, []) -> walk caller env edges body
+      (Tick _ body, []) -> walk caller env edges body
+      (Pack _ _ body, []) -> walk caller env edges body
+      (Unpack ty v package body, []) -> do
+        more <- walk caller env edges package
+        walk caller (delVarEnvList env [ty, v]) more body
+      _ -> Just edges
+
+    walk_alt caller env b rel edges (Alt con fields rhs) =
+      let clean = delVarEnvList env fields
+          field_env | DataAlt dc <- con
+                    , not (isCoinductiveTyCon (dataConTyCon dc))
+                    , isNativeClosedIndexType (varType b)
+                    , Just (i, _) <- rel
+                    = extendVarEnvList clean [(v, (i, SctStrict)) | v <- fields
+                                            , isNonCoVarId v
+                                            , isNativeClosedIndexType (varType v)]
+                    | otherwise = clean
+      in walk caller field_env edges rhs
+
 -- | Check the selected source definitions against their declared premises.
 -- The result contains exactly the bindings for which this check found a proof.
 -- See Note [Checking logical module definitions].
@@ -1497,7 +1778,8 @@ checkLogicalDefinitionBinds :: NameSet -- ^ Selected source definitions
                             -> (Id -> Bool) -- ^ Visible rule on this head
                             -> CoreProgram
                             -> VarSet
-checkLogicalDefinitionBinds = checkLogicalDefinitionBindsWithBreakpoints False
+checkLogicalDefinitionBinds selected unchecked_tcs has_rule binds =
+  fst (checkLogicalDefinitionBindsWithBreakpoints False selected unchecked_tcs has_rule binds)
 
 -- | Check logical declarations when GHCi inserts breakpoints.
 -- See Note [Logical declarations under breakpoints].
@@ -1507,9 +1789,9 @@ checkLogicalDefinitionBindsWithBreakpoints
   -> NameSet -- ^ Unchecked datatype dependencies
   -> (Id -> Bool) -- ^ Visible rule on this head
   -> CoreProgram
-  -> VarSet
+  -> (VarSet, NameEnv LogicalIndexedFailure)
 checkLogicalDefinitionBindsWithBreakpoints through_breakpoints selected unchecked_tcs has_rule binds =
-    foldl' check_component emptyVarSet components
+    foldl' check_component (emptyVarSet, emptyNameEnv) components
   where
     pairs = flattenBinds binds
     local_binders = mkVarSet (map fst pairs)
@@ -1530,13 +1812,13 @@ checkLogicalDefinitionBindsWithBreakpoints through_breakpoints selected unchecke
       | v `elemVarSet` local_binders = v `elemVarSet` known
       | otherwise = declaredResult v
 
+    certifiedProof known fun = declared known fun && not (has_rule fun)
+      && not (totalityInfoAssumesPragmas (totalityInfo (idInfo fun)))
+
     check known (b, original_rhs)
       | has_rule b = False
       | logicalProofDeclarationSignature domain_ok (varType b)
-      = checkLogicalProofBody
-          (\fun -> declared known fun && not (has_rule fun)
-                   && not (totalityInfoAssumesPragmas (totalityInfo (idInfo fun))))
-          (varType b) rhs
+      = checkLogicalProofBody (certifiedProof known) (varType b) rhs
       | Just (doms, res) <- logicalResultDomains True (varType b)
       = all domain_ok (res : map snd doms)
         && finiteLogicalFunctionBody (Just domain_ok) (declared known) (certified known) doms res rhs
@@ -1549,9 +1831,44 @@ checkLogicalDefinitionBindsWithBreakpoints through_breakpoints selected unchecke
         rhs | through_breakpoints = stripTicksE isDebuggerTick original_rhs
             | otherwise = original_rhs
 
-    check_component known (AcyclicSCC pair@(b, _))
-      | check known pair = extendVarSet known b
-    check_component known _ = known
+    check_component (known, failures) (AcyclicSCC pair@(b, original_rhs))
+      | check known pair = (extendVarSet known b, failures)
+      | indexed_candidate b
+      = let failure reason = (known, extendNameEnv failures (idName b) reason)
+        in if has_rule b then failure LogicalIndexedRule
+           else if not (logicalIndexedSignature domain_ok (varType b))
+             then failure LogicalIndexedSignature
+           else let rhs | through_breakpoints = stripTicksE isDebuggerTick original_rhs
+                        | otherwise = original_rhs
+                in if checkLogicalIndexedBody domain_ok (certifiedProof known) (varType b) rhs
+                   then (extendVarSet known b, failures)
+                   else failure LogicalIndexedBody
+    check_component state@(known, failures) (CyclicSCC group)
+      | not (any (indexed_candidate . fst) group) = state
+      | not (all (indexed_candidate . fst) group) = reject_group LogicalIndexedRecursive
+      | any (has_rule . fst) group = reject_group LogicalIndexedRule
+      | not (all (logicalIndexedSignature domain_ok . varType . fst) group) =
+          reject_group LogicalIndexedSignature
+      | not (all (\(b, rhs) -> checkLogicalIndexedBody domain_ok (certifiedProof provisional)
+                                                       (varType b) rhs) original) =
+          reject_group LogicalIndexedBody
+      | Just graphs <- indexedSizeGraphs original = case sizeChange graphs of
+          SctTerminates   -> (provisional, failures)
+          SctNoDecrease{} -> reject_group LogicalIndexedRecursive
+          SctTooLarge     -> reject_group LogicalIndexedRecursionLimit
+      | otherwise = reject_group LogicalIndexedRecursive
+      where
+        provisional = extendVarSetList known (map fst group)
+        original | through_breakpoints = [(b, stripTicksE isDebuggerTick rhs) | (b, rhs) <- group]
+                 | otherwise = group
+        reject_group reason =
+          (known, extendNameEnvList failures [(idName b, reason) | (b, _) <- group, indexed_candidate b])
+    check_component state _ = state
+
+    indexed_candidate b
+      | DepFunTy (VisibleDepFun _) _ _ <- coreFullView (varType b)
+      = not (logicalProofDeclarationSignature domain_ok (varType b))
+      | otherwise = False
 
 {- Note [Checking logical module definitions]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~

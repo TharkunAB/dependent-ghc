@@ -1081,3 +1081,9 @@ test('LogicalRetainedDefault',
 test('LogicalStructuralSynonyms',
      [only_ways(['normal']), extra_files(['LogicalStructuralSynonyms.sh'])],
      run_command, ['bash LogicalStructuralSynonyms.sh "{compiler}" "{libdir}"'])
+
+test('LogicalIndexedDecision',
+     [only_ways(['normal']),
+      extra_files(['LogicalIndexedDecision.sh', 'LogicalIndexedDecisionData.hs',
+                   'LogicalIndexedDecisionProvider.hs', 'LogicalIndexedDecisionClient.hs'])],
+     run_command, ['bash LogicalIndexedDecision.sh "{compiler}" "{libdir}"'])
