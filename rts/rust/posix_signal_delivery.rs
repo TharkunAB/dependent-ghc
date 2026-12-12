@@ -6,6 +6,9 @@ core::arch::global_asm!(
     ".hidden ghc_rust_pending_signal",
     ".hidden ghc_rust_free_signal_handlers",
     ".hidden ghc_rust_record_signal_handler",
+    ".hidden ghc_rust_signal_set_clear",
+    ".hidden ghc_rust_signal_mask_change",
+    ".hidden ghc_rust_signal_block_one",
 );
 
 unsafe extern "C" {
@@ -13,6 +16,43 @@ unsafe extern "C" {
     fn stgFree(ptr: *mut c_void);
     fn sigaddset(set: *mut c_void, sig: c_int) -> c_int;
     fn sigdelset(set: *mut c_void, sig: c_int) -> c_int;
+    fn sigemptyset(set: *mut c_void) -> c_int;
+    fn sigprocmask(how: c_int, set: *const c_void, old: *mut c_void) -> c_int;
+}
+
+/// Clear the signal set owned by C.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn ghc_rust_signal_set_clear(set: *mut c_void) -> c_int {
+    unsafe { sigemptyset(set) }
+}
+
+/// Change the calling thread's signal mask and optionally save its old mask.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn ghc_rust_signal_mask_change(
+    how: c_int,
+    set: *const c_void,
+    old: *mut c_void,
+) -> c_int {
+    unsafe { sigprocmask(how, set, old) }
+}
+
+/// Block one signal while C installs its handler.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn ghc_rust_signal_block_one(
+    set: *mut c_void,
+    old: *mut c_void,
+    signal: c_int,
+    block: c_int,
+) -> c_int {
+    let result = unsafe { sigemptyset(set) };
+    if result != 0 {
+        return result;
+    }
+    let result = unsafe { sigaddset(set, signal) };
+    if result != 0 {
+        return result;
+    }
+    unsafe { sigprocmask(block, set, old) }
 }
 
 // MIO.c and Signals.c check the size of the native opaque record.

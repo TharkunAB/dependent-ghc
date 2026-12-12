@@ -38,6 +38,8 @@ RTS_PRIVATE int ghc_rust_timer_control_fd_load_seq_cst(void);
 #define GHC_RUST_SIGNAL_PACKET 1
 GHC_STATIC_ASSERT(sizeof(siginfo_t) == 128, "Rust signal payload size");
 RTS_PRIVATE void ghc_rust_signal_packet(StgWord8 *packet, int sig, const siginfo_t *info);
+RTS_PRIVATE int ghc_rust_timer_manager_notify(const StgWord8 *packet);
+RTS_PRIVATE int ghc_rust_timer_manager_die(StgWord8 byte);
 #endif
 #define TIMER_CONTROL_FD_STORE(fd) ghc_rust_timer_control_fd_store(fd)
 #define TIMER_CONTROL_FD_LOAD() ghc_rust_timer_control_fd_load()
@@ -76,6 +78,12 @@ void timerManagerNotifySignal(int sig, siginfo_t *info)
     }
 #endif
 
+#if defined(GHC_RUST_SIGNAL_PACKET)
+    r = ghc_rust_timer_manager_notify(buf);
+    if (r == -1 && errno == EAGAIN) {
+        errorBelch("lost signal due to full pipe: %d\n", sig);
+    }
+#else
     int timer_control_fd = TIMER_CONTROL_FD_LOAD();
     if (0 <= timer_control_fd)
     {
@@ -84,6 +92,7 @@ void timerManagerNotifySignal(int sig, siginfo_t *info)
             errorBelch("lost signal due to full pipe: %d\n", sig);
         }
     }
+#endif
 
     // If the IO manager hasn't told us what the FD of the write end
     // of its pipe is, there's not much we can do here, so just ignore
@@ -102,12 +111,17 @@ ioManagerDie (void)
 
     {
         // Shut down timer manager
+#if defined(GHC_RUST_SIGNAL_PACKET)
+        r = ghc_rust_timer_manager_die(byte);
+        if (r == -1) { sysErrorBelch("ioManagerDie: write"); }
+#else
         const int fd = TIMER_CONTROL_FD_LOAD();
         if (0 <= fd) {
             r = write(fd, &byte, 1);
             if (r == -1) { sysErrorBelch("ioManagerDie: write"); }
             TIMER_CONTROL_FD_STORE(-1);
         }
+#endif
     }
 
     {

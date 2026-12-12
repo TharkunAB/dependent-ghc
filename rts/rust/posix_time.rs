@@ -37,12 +37,12 @@ unsafe extern "C" {
     fn sysconf(name: c_int) -> c_long;
     fn getrusage(who: c_int, usage: *mut Rusage) -> c_int;
     fn gettimeofday(time: *mut Timeval, zone: *mut c_void) -> c_int;
-    fn getProcessElapsedTime() -> i64;
     fn sysErrorBelch(message: *const c_char, ...);
     fn stg_exit(code: c_int) -> !;
 }
 
 core::arch::global_asm!(".hidden ghc_rust_monotonic_ns");
+core::arch::global_asm!(".hidden ghc_rust_elapsed_time");
 core::arch::global_asm!(".hidden ghc_rust_thread_cpu_time");
 core::arch::global_asm!(".hidden ghc_rust_process_cpu_time");
 core::arch::global_asm!(".hidden ghc_rust_process_times");
@@ -64,6 +64,12 @@ extern "C" fn ghc_rust_monotonic_ns(clock: c_int) -> u64 {
         }
     }
     time.sec.wrapping_mul(1_000_000_000).wrapping_add(time.nsec) as u64
+}
+
+/// Read elapsed process time in RTS nanoseconds.
+#[unsafe(no_mangle)]
+extern "C" fn ghc_rust_elapsed_time(clock: c_int) -> i64 {
+    ghc_rust_monotonic_ns(clock) as i64
 }
 
 /// Check CPU clock support before the first thread clock read.
@@ -120,10 +126,11 @@ unsafe extern "C" fn ghc_rust_process_times(
     sc_cputime: c_int,
     clock: c_int,
     who: c_int,
+    elapsed_clock: c_int,
 ) {
     unsafe {
         user.write(ghc_rust_process_cpu_time(sc_cputime, clock, who));
-        elapsed.write(getProcessElapsedTime());
+        elapsed.write(ghc_rust_elapsed_time(elapsed_clock));
     }
 }
 

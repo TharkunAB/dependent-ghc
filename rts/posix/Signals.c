@@ -72,6 +72,11 @@ RTS_PRIVATE void ghc_rust_more_signal_handlers(StgInt **table, StgInt *count,
 RTS_PRIVATE void ghc_rust_free_signal_handlers(StgInt **table, StgInt *count);
 RTS_PRIVATE void ghc_rust_record_signal_handler(StgInt *slot, sigset_t *mask,
                                                 int sig, int action);
+RTS_PRIVATE int ghc_rust_signal_set_clear(sigset_t *mask);
+RTS_PRIVATE int ghc_rust_signal_mask_change(int how, const sigset_t *mask,
+                                             sigset_t *old);
+RTS_PRIVATE int ghc_rust_signal_block_one(sigset_t *mask, sigset_t *old,
+                                           int sig, int how);
 #if !defined(THREADED_RTS)
 GHC_STATIC_ASSERT(sizeof(siginfo_t) == 128, "Rust signal payload size");
 RTS_PRIVATE siginfo_t *ghc_rust_pending_signal(const siginfo_t *info,
@@ -86,7 +91,11 @@ RTS_PRIVATE siginfo_t *ghc_rust_pending_signal(const siginfo_t *info,
 void
 initUserSignals(void)
 {
+#if defined(GHC_RUST_SIGNAL_HANDLERS)
+    ghc_rust_signal_set_clear(&userSignals);
+#else
     sigemptyset(&userSignals);
+#endif
 #if defined(THREADED_RTS)
     initMutex(&sig_mutex);
 #endif
@@ -225,13 +234,21 @@ generic_handler(int sig USED_IF_THREADS,
 void
 blockUserSignals(void)
 {
+#if defined(GHC_RUST_SIGNAL_HANDLERS)
+    ghc_rust_signal_mask_change(SIG_BLOCK, &userSignals, &savedSignals);
+#else
     sigprocmask(SIG_BLOCK, &userSignals, &savedSignals);
+#endif
 }
 
 void
 unblockUserSignals(void)
 {
+#if defined(GHC_RUST_SIGNAL_HANDLERS)
+    ghc_rust_signal_mask_change(SIG_SETMASK, &savedSignals, NULL);
+#else
     sigprocmask(SIG_SETMASK, &savedSignals, NULL);
+#endif
 }
 
 /* -----------------------------------------------------------------------------
@@ -255,10 +272,15 @@ stg_sig_install(int sig, int spi, void *mask)
 
     // Block the signal until we figure out what to do
     // Count on this to fail if the signal number is invalid
+#if defined(GHC_RUST_SIGNAL_HANDLERS)
+    if (sig < 0 || ghc_rust_signal_block_one(&signals, &osignals,
+                                             sig, SIG_BLOCK)) {
+#else
     if (sig < 0 ||
           sigemptyset(&signals) ||
           sigaddset(&signals, sig) ||
           sigprocmask(SIG_BLOCK, &signals, &osignals)) {
+#endif
         RELEASE_LOCK(&sig_mutex);
         return STG_SIG_ERR;
     }
@@ -321,7 +343,11 @@ stg_sig_install(int sig, int spi, void *mask)
     }
 #endif
 
+#if defined(GHC_RUST_SIGNAL_HANDLERS)
+    if (ghc_rust_signal_mask_change(SIG_SETMASK, &osignals, NULL))
+#else
     if (sigprocmask(SIG_SETMASK, &osignals, NULL))
+#endif
     {
         errorBelch("sigprocmask");
         RELEASE_LOCK(&sig_mutex);

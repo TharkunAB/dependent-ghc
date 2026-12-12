@@ -31,9 +31,12 @@ static void *saved_termios[3] = {NULL,NULL,NULL};
 
 #if defined(USE_RUST_RTS) && !defined(TSAN_ENABLED) && \
     defined(linux_HOST_OS) && defined(x86_64_HOST_ARCH) && \
-    defined(HAVE_TERMIOS_H)
+    defined(HAVE_TERMIOS_H) && defined(HAVE_SIGNAL_H)
 #define GHC_RUST_TTY_RESET 1
-RTS_PRIVATE void ghc_rust_restore_termios(int action);
+GHC_STATIC_ASSERT(sizeof(sigset_t) == 128 && _Alignof(sigset_t) == 8,
+                  "Rust signal mask layout");
+RTS_PRIVATE void ghc_rust_reset_terminal_settings(int action, int signal,
+                                                   int block, int restore);
 #endif
 
 void*
@@ -64,6 +67,9 @@ void
 resetTerminalSettings (void)
 {
 #if HAVE_TERMIOS_H
+#if defined(GHC_RUST_TTY_RESET)
+    ghc_rust_reset_terminal_settings(TCSANOW, SIGTTOU, SIG_BLOCK, SIG_SETMASK);
+#else
     // Reset the terminal settings on the standard file descriptors,
     // if we changed them.  See System.Posix.Internals.tcSetAttr for
     // more details, including the reason we temporarily disable
@@ -73,9 +79,6 @@ resetTerminalSettings (void)
         sigemptyset(&sigset);
         sigaddset(&sigset, SIGTTOU);
         sigprocmask(SIG_BLOCK, &sigset, &old_sigset);
-#if defined(GHC_RUST_TTY_RESET)
-        ghc_rust_restore_termios(TCSANOW);
-#else
         for (int fd = 0; fd <= 2; fd++) {
             struct termios* ts =
                 (struct termios*)__hscore_get_saved_termios(fd);
@@ -83,8 +86,8 @@ resetTerminalSettings (void)
                 tcsetattr(fd,TCSANOW,ts);
             }
         }
-#endif
         sigprocmask(SIG_SETMASK, &old_sigset, NULL);
     }
+#endif
 #endif
 }

@@ -78,9 +78,10 @@ GHC_STATIC_ASSERT(sizeof(struct timeval) == 16 &&
                   "Rust resource usage layout");
 RTS_PRIVATE StgWord64 ghc_rust_monotonic_ns(clockid_t clock);
 RTS_PRIVATE Time ghc_rust_thread_cpu_time(clockid_t clock);
+RTS_PRIVATE Time ghc_rust_elapsed_time(clockid_t clock);
 RTS_PRIVATE Time ghc_rust_process_cpu_time(int sc_cputime, clockid_t clock, int who);
 RTS_PRIVATE void ghc_rust_process_times(Time *user, Time *elapsed, int sc_cputime,
-                                        clockid_t clock, int who);
+                                        clockid_t clock, int who, clockid_t elapsed_clock);
 RTS_PRIVATE void ghc_rust_unix_epoch_time(StgWord64 *sec, StgWord32 *nsec);
 RTS_PRIVATE W_ ghc_rust_page_faults(int who);
 
@@ -225,14 +226,18 @@ StgWord64 getMonotonicNSec(void)
 
 Time getProcessElapsedTime(void)
 {
+#if defined(GHC_RUST_POSIX_CLOCK)
+    return ghc_rust_elapsed_time(CLOCK_ID);
+#else
     return NSToTime(getMonotonicNSec());
+#endif
 }
 
 void getProcessTimes(Time *user, Time *elapsed)
 {
 #if defined(GHC_RUST_POSIX_CLOCK)
     ghc_rust_process_times(user, elapsed, _SC_CPUTIME, CLOCK_PROCESS_CPUTIME_ID,
-                           RUSAGE_SELF);
+                           RUSAGE_SELF, CLOCK_ID);
 #else
     *user    = getProcessCPUTime();
     *elapsed = getProcessElapsedTime();
