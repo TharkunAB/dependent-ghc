@@ -51,6 +51,7 @@ rtsRules = priority 3 $ do
                 , "rts/rust/atomic_access.rs"
                 , "rts/rust/archive_member.rs"
                 , "rts/rust/block_count.rs"
+                , "rts/rust/occupied_blocks.rs"
                 , "rts/rust/c_finalizers.rs"
                 , "rts/rust/cafs.rs"
                 , "rts/rust/closure_table.rs"

@@ -1747,8 +1747,31 @@ updateNurseriesStats (void)
     }
 }
 
+/* Note [Rust occupied-block accounting]
+ * ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+ * Rust uses C's field offsets and follows links only during the call.
+ * Callers retain their existing synchronization. Assertion builds keep
+ * C's per-descriptor bound check. C converts the signed word difference
+ * to an unsigned sum; Rust keeps this conversion.
+ */
+#if defined(USE_RUST_RTS) && defined(linux_HOST_OS) && \
+    defined(x86_64_HOST_ARCH) && !defined(ASSERTS_ENABLED) && \
+    !defined(PROFILING) && !defined(TSAN_ENABLED)
+#define GHC_RUST_COUNT_OCCUPIED 1
+GHC_STATIC_ASSERT(sizeof(W_) == sizeof(size_t),
+                  "Rust occupied word size");
+RTS_PRIVATE W_ ghc_rust_count_occupied(const bdescr *head,
+                                        size_t start_offset,
+                                        size_t free_offset,
+                                        size_t link_offset);
+#endif
 W_ countOccupied (bdescr *bd)
 {
+#if defined(GHC_RUST_COUNT_OCCUPIED)
+    return ghc_rust_count_occupied(bd, offsetof(bdescr, start),
+                                   offsetof(bdescr, free),
+                                   offsetof(bdescr, link));
+#else
     W_ words;
 
     words = 0;
@@ -1757,6 +1780,7 @@ W_ countOccupied (bdescr *bd)
         words += bd->free - bd->start;
     }
     return words;
+#endif
 }
 
 // Returns the total number of live words

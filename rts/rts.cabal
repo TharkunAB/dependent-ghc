@@ -20,6 +20,7 @@ extra-source-files:
     rust/alloc_array.rs
     rust/archive_member.rs
     rust/block_count.rs
+    rust/occupied_blocks.rs
     rust/c_finalizers.rs
     rust/cafs.rs
     rust/ClosureLayout.h
