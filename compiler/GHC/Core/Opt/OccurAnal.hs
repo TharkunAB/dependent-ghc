@@ -2863,7 +2863,7 @@ occAnal env (Case scrut bndr ty alts)
 
       WUD alts_usage (tagged_bndr, alts')
          = addInScopeOne env bndr $ \env ->
-           let alt_env = addBndrSwap scrut' bndr alts $
+           let alt_env = addBndrSwap scrut' bndr result_uses alts $
                          setTailCtxt env  -- Kill off OccRhs
                WUD alts_usage alts' = do_alts alt_env alts
                !tagged_bndr = tagLamBinder alts_usage bndr
@@ -2872,8 +2872,9 @@ occAnal env (Case scrut bndr ty alts)
 
       total_usage = addManyOccs (markAllNonTail scrut_usage `andUDs` alts_usage) refs
                     -- Alts can have tail calls, but the scrutinee can't
+      result_uses = occTypeUses env ty
       refs | RetainedCore <- oa_core_mode (occ_opts env)
-           = occTypeUses env ty `unionVarSet` occBinderAnnUses env bndr
+           = result_uses `unionVarSet` occBinderAnnUses env bndr
            | otherwise = emptyVarSet
 
     in WUD total_usage (Case scrut' tagged_bndr ty alts')
@@ -3891,16 +3892,17 @@ doesn't use it. So this is only to satisfy the perhaps-over-picky Lint.
 
 -}
 
-addBndrSwap :: OutExpr -> Id -> [CoreAlt] -> OccEnv -> OccEnv
+addBndrSwap :: OutExpr -> Id -> VarSet -> [CoreAlt] -> OccEnv -> OccEnv
 -- See Note [Binder swap]
 -- See Note [The binder-swap substitution]
 -- See Note [Annotation variables in OccurAnal]
-addBndrSwap scrut case_bndr alts
+addBndrSwap scrut case_bndr result_uses alts
             env@(OccEnv { occ_bs_env = swap_env, occ_bs_rng = rng_vars })
   | DoBinderSwap scrut_var mco <- scrutOkForBinderSwap scrut
   , scrut_var /= case_bndr
   , oa_core_mode (occ_opts env) /= RetainedCore
       || not (isGlobalId scrut_var
+              || scrut_var `elemVarSet` result_uses
               || (maybe True (scrut_var `elemVarSet`) (occ_ann_vars env)
                   && any (usesIndex scrut_var) alts))
       -- Consider: case x of x { ... }
@@ -3921,9 +3923,19 @@ addBndrSwap scrut case_bndr alts
 {- Note [Annotation variables in OccurAnal]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 In RetainedCore mode, 'addBndrSwap' skips a binder swap for 'scrut_var' when
-'scrut_var' occurs free in an annotation of 'alts'. Scanning 'alts' at every
-case expression takes time quadratic in the nesting depth of case expressions
-and the size of their type and coercion annotations.
+'scrut_var' occurs free in the case result type or an annotation in 'alts'.
+Consider the Core generated for a 'seq' application.
+
+    case x return Box b x of wild { DEFAULT -> make @b x b }
+
+The result of the retained application depends on its value operand. No
+annotation in the alternative has to mention x. Swapping the operand for
+wild gives the alternative type `Box b wild`, but the case result type
+remains `Box b x`. Occurrence analysis already collects the variables in
+the case result type, so reuse that set for this check.
+
+Scanning 'alts' at every case expression takes time quadratic in the nesting
+depth of case expressions and the size of their type and coercion annotations.
 
 'occurAnalysePgm' and 'occurAnalyseExprWithMode' therefore store a lazy
 'VarSet' in 'occ_ann_vars' containing every variable named in annotations of

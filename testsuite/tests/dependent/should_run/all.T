@@ -1016,6 +1016,15 @@ test('NativeTypeCaseExtraSitesRunO1',
 test('NativeOptFlagsRun',
      [only_ways(['normal'])],
      compile_and_run, ['-O2 -flate-specialise -fworker-wrapper-cbv -fspec-eval-dictfun -dcore-lint -dstg-lint'])
+test('NativeSeqResultIndex',
+     [only_ways(['normal']), extra_files(['NativeSeqResultIndexData.hs'])],
+     multimod_compile_and_run,
+     ['NativeSeqResultIndex', '-O0 -fno-omit-interface-pragmas -dcore-lint -dstg-lint'])
+test('NativeSeqResultIndexO2',
+     [only_ways(['normal']),
+      extra_files(['NativeSeqResultIndex.hs', 'NativeSeqResultIndexData.hs']),
+      use_specs({'stdout': 'NativeSeqResultIndex.stdout'})],
+     multimod_compile_and_run, ['NativeSeqResultIndex', '-O2 -dcore-lint -dstg-lint'])
 test('NativeNonTypeParamRecordRun',
      normal,
      compile_and_run, ['-O0 -dcore-lint -dstg-lint'])
