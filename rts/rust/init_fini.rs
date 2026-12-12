@@ -1,5 +1,6 @@
 use core::ffi::{c_char, c_int, c_void};
 use core::mem::{offset_of, size_of};
+use core::ptr;
 
 #[repr(C)]
 struct InitFiniList {
@@ -20,6 +21,9 @@ const _: () = {
 unsafe extern "C" {
     fn stgMallocBytes(size: usize, message: *const core::ffi::c_char) -> *mut c_void;
     fn stgFree(pointer: *mut c_void);
+    fn getProgArgv(argc: *mut c_int, argv: *mut *mut *mut c_char);
+    fn getProgEnvv(envc: *mut c_int, envv: *mut *mut *mut c_char);
+    fn freeProgEnvv(envc: c_int, envv: *mut *mut c_char);
 }
 
 core::arch::global_asm!(
@@ -96,24 +100,31 @@ unsafe extern "C" fn ghc_rust_free_init_fini_list(mut node: *mut InitFiniList) {
 /// Run initializer and finalizer entries in list order.
 ///
 /// Return 1 for an unknown kind and 2 for a null function entry. C reports
-/// these errors. The caller owns the list and keeps its sections valid.
+/// these errors. Rust releases the list and environment on success.
 /// See Note [Initializers and finalizers (PEi386/ELF)] in InitFini.c.
 ///
 /// # Safety
 ///
-/// `node` must start a readable list. Each section must contain the supplied
-/// start and size fields. Array sections must contain complete function
-/// pointers. Each non-sentinel entry must use its kind's callback ABI.
-/// `argv` and `envv` must be valid for every initializer call.
+/// `head` must point to a writable, null-terminated list. Each section must
+/// contain the supplied start and size fields. Array sections must contain
+/// complete function pointers. Each non-sentinel entry must use its kind's
+/// callback ABI.
+/// The caller must keep the sections valid through every callback.
 #[unsafe(no_mangle)]
 unsafe extern "C" fn ghc_rust_run_init_fini(
-    mut node: *const InitFiniList,
-    argc: c_int,
-    argv: *mut *mut c_char,
-    envv: *mut *mut c_char,
+    head: *mut *mut InitFiniList,
     start_offset: usize,
     size_offset: usize,
 ) -> c_int {
+    let mut argc = 0;
+    let mut envc = 0;
+    let mut argv = ptr::null_mut();
+    let mut envv = ptr::null_mut();
+    unsafe {
+        getProgArgv(&raw mut argc, &raw mut argv);
+        getProgEnvv(&raw mut envc, &raw mut envv);
+    }
+    let mut node = unsafe { *head };
     unsafe {
         while !node.is_null() {
             let kind = (*node).kind;
@@ -155,6 +166,9 @@ unsafe extern "C" fn ghc_rust_run_init_fini(
             }
             node = (*node).next;
         }
+        ghc_rust_free_init_fini_list(*head);
+        *head = ptr::null_mut();
+        freeProgEnvv(envc, envv);
     }
     0
 }

@@ -25,8 +25,7 @@ RTS_PRIVATE void ghc_rust_add_init_fini(struct InitFiniList **head,
 RTS_PRIVATE void ghc_rust_free_init_fini_list(struct InitFiniList *slist);
 RTS_PRIVATE void ghc_rust_sort_init_fini_list(struct InitFiniList **head,
                                                bool increasing);
-RTS_PRIVATE int ghc_rust_run_init_fini(const struct InitFiniList *head,
-                                       int argc, char **argv, char **envv,
+RTS_PRIVATE int ghc_rust_run_init_fini(struct InitFiniList **head,
                                        size_t start_offset, size_t size_offset);
 #endif
 
@@ -145,22 +144,22 @@ void freeInitFiniList(struct InitFiniList *slist)
 
 static bool runInitFini(struct InitFiniList **head)
 {
+#if defined(USE_RUST_RTS) && !defined(TSAN_ENABLED) && \
+    defined(linux_HOST_OS) && defined(x86_64_HOST_ARCH)
+    int status = ghc_rust_run_init_fini(head, offsetof(Section, start),
+                                        offsetof(Section, size));
+    CHECK(status != 2);
+    if (status != 0) {
+        barf("unknown InitFiniKind");
+    }
+    return true;
+#else
     int argc, envc;
     char **argv, **envv;
 
     getProgArgv(&argc, &argv);
     getProgEnvv(&envc, &envv);
 
-#if defined(USE_RUST_RTS) && !defined(TSAN_ENABLED) && \
-    defined(linux_HOST_OS) && defined(x86_64_HOST_ARCH)
-    int status = ghc_rust_run_init_fini(*head, argc, argv, envv,
-                                        offsetof(Section, start),
-                                        offsetof(Section, size));
-    CHECK(status != 2);
-    if (status != 0) {
-        barf("unknown InitFiniKind");
-    }
-#else
     for (struct InitFiniList *slist = *head;
            slist != NULL;
            slist = slist->next)
@@ -223,12 +222,12 @@ static bool runInitFini(struct InitFiniList **head)
         default: barf("unknown InitFiniKind");
         }
     }
-#endif
     freeInitFiniList(*head);
     *head = NULL;
 
     freeProgEnvv(envc, envv);
     return true;
+#endif
 }
 
 // Run the constructors/initializers of an ObjectCode.
