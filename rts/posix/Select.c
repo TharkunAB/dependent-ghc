@@ -41,12 +41,15 @@
 
 #if defined(USE_RUST_RTS) && !defined(TSAN_ENABLED) && \
     defined(linux_HOST_OS) && defined(x86_64_HOST_ARCH)
-/* See Note [Select delay saturation] in rts/rust/select_delay.rs. */
+/* See Note [POSIX delay saturation] in rts/rust/select_delay.rs. */
 #define GHC_RUST_SELECT_DELAY 1
 GHC_STATIC_ASSERT(sizeof(HsInt) == sizeof(int64_t) &&
-                  sizeof(LowResTime) == sizeof(uint64_t),
+                  sizeof(LowResTime) == sizeof(uint64_t) &&
+                  sizeof(Time) == sizeof(int64_t),
                   "select delay widths");
 RTS_PRIVATE LowResTime ghc_rust_select_delay_target(HsInt us, Time elapsed);
+RTS_PRIVATE Time ghc_rust_timeout_wait_time(bool wait, bool has_timer,
+                                           Time wake_time, Time now);
 #endif
 
 // The target time for a threadDelay is stored in a one-word quantity
@@ -361,6 +364,11 @@ awaitCompletedTimeoutsOrIOSelect(CapIOManager *iomgr, bool wait)
       }
 
       Time timeout;
+#if defined(GHC_RUST_SELECT_DELAY)
+      bool has_timer = wait && iomgr->sleeping_queue != END_TSO_QUEUE;
+      Time waketime = has_timer ? (Time)iomgr->sleeping_queue->block_info.target : 0;
+      timeout = ghc_rust_timeout_wait_time(wait, has_timer, waketime, now);
+#else
       if (!wait) {
           // just poll
           timeout = 0;
@@ -370,6 +378,7 @@ awaitCompletedTimeoutsOrIOSelect(CapIOManager *iomgr, bool wait)
       } else {
           timeout = -1;
       }
+#endif
 
       if (RTS_UNLIKELY(timeout == -1 &&
                        iomgr->blocked_queue_hd == END_TSO_QUEUE)) {

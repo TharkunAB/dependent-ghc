@@ -29,10 +29,33 @@ const _: () = {
 };
 
 core::arch::global_asm!(
+    ".hidden ghc_rust_timeout_delay_target",
+    ".hidden ghc_rust_timeout_wait_time",
     ".hidden ghc_rust_timeout_as_poll_timeout",
     ".hidden ghc_rust_timeout_as_timespec",
     ".hidden ghc_rust_timeout_as_timeval",
 );
+
+#[unsafe(no_mangle)]
+extern "C" fn ghc_rust_timeout_delay_target(microseconds: c_long, now: i64) -> i64 {
+    crate::select_delay::saturating_delay_target(microseconds, now)
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn ghc_rust_timeout_wait_time(
+    wait: bool,
+    has_timer: bool,
+    wake_time: i64,
+    now: i64,
+) -> i64 {
+    if !wait {
+        0
+    } else if has_timer {
+        wake_time.wrapping_sub(now)
+    } else {
+        -1
+    }
+}
 
 #[unsafe(no_mangle)]
 unsafe extern "C" fn ghc_rust_timeout_as_poll_timeout(waittime: i64) -> c_int {

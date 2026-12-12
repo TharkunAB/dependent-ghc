@@ -293,42 +293,38 @@ enum RecentActivity {
  * We don't need an initIdleGc. All it would do is set
  * recent_activity = ACTIVITY_YES; which we can do statically.
  */
-#if defined(USE_RUST_RTS) && !defined(TSAN_ENABLED) && \
+#if defined(USE_RUST_RTS) && !defined(TSAN_ENABLED) && defined(THREADED_IDLEGC) && \
     defined(linux_HOST_OS) && defined(x86_64_HOST_ARCH)
 /* See Note [Idle GC activity state] in rts/rust/idle_gc.rs. */
 #define GHC_RUST_IDLE_ACTIVITY 1
 GHC_STATIC_ASSERT(sizeof(StgWord) == sizeof(size_t), "StgWord size");
+GHC_STATIC_ASSERT(sizeof(Time) == sizeof(int64_t) && sizeof(int) == sizeof(int32_t),
+                  "Idle GC timer widths");
 GHC_STATIC_ASSERT(ACTIVITY_YES == 0 && ACTIVITY_MAYBE_NO == 1 &&
                   ACTIVITY_INACTIVE == 2 && ACTIVITY_PAUSED == 3 &&
                   ACTIVITY_DONE_GC == 4, "RecentActivity values");
-RTS_PRIVATE StgWord ghc_rust_idle_gc_swap(StgWord value);
-RTS_PRIVATE StgWord ghc_rust_idle_gc_load(void);
 RTS_PRIVATE bool ghc_rust_idle_gc_pending(void);
 RTS_PRIVATE bool ghc_rust_idle_gc_deadlock(void);
+RTS_PRIVATE bool ghc_rust_idle_gc_tick(bool enabled, Time delay, Time inter_wait,
+                                       Time interval);
+RTS_PRIVATE bool ghc_rust_idle_gc_active(void);
+RTS_PRIVATE bool ghc_rust_idle_gc_done(bool deadlock_detect);
 #else
 static StgWord recent_activity = ACTIVITY_YES;
-#endif
 
 static inline enum RecentActivity
 setRecentActivity(enum RecentActivity new_value)
 {
-#if defined(GHC_RUST_IDLE_ACTIVITY)
-    return (enum RecentActivity) ghc_rust_idle_gc_swap((StgWord) new_value);
-#else
     StgWord old = SEQ_CST_XCHG_ALWAYS((StgPtr) &recent_activity, (StgWord) new_value);
     return (enum RecentActivity) old;
-#endif
 }
 
 static inline enum RecentActivity
 getRecentActivity(void)
 {
-#if defined(GHC_RUST_IDLE_ACTIVITY)
-    return (enum RecentActivity) ghc_rust_idle_gc_load();
-#else
     return (enum RecentActivity) RELAXED_LOAD_ALWAYS(&recent_activity);
-#endif
 }
+#endif
 
 bool isIdleGcPending(void)
 {
@@ -341,11 +337,13 @@ bool isIdleGcPending(void)
 
 #if defined(THREADED_IDLEGC)
 
+#if !defined(GHC_RUST_IDLE_ACTIVITY)
 /* - countdown for minimum idle time before we start a GC (set by -I) */
 static int idle_ticks_to_gc = 0;
 
 /* - countdown for minimum time *between* idle GCs (set by -Iw) */
 static int inter_gc_ticks_to_gc = 0;
+#endif
 
 /*
  * Called from handle_tick().
@@ -358,43 +356,49 @@ void handleIdleGcTick(void)
    * for threads that are deadlocked.  However, ensure we wait
    * at least interIdleGCWait (+RTS -Iw) between idle GCs.
    */
+  bool enabled = RtsFlags.GcFlags.doIdleGC;
+#if defined(GHC_RUST_IDLE_ACTIVITY)
+  if (!ghc_rust_idle_gc_tick(enabled, RtsFlags.GcFlags.idleGCDelayTime,
+                             RtsFlags.GcFlags.interIdleGCWait,
+                             RtsFlags.MiscFlags.tickInterval)) {
+      return;
+  }
+#else
   switch (getRecentActivity()) {
   case ACTIVITY_YES:
       setRecentActivity(ACTIVITY_MAYBE_NO);
       idle_ticks_to_gc = RtsFlags.GcFlags.idleGCDelayTime /
                          RtsFlags.MiscFlags.tickInterval;
-      break;
+      return;
   case ACTIVITY_MAYBE_NO:
-      if (idle_ticks_to_gc == 0 && inter_gc_ticks_to_gc == 0) {
-          if (RtsFlags.GcFlags.doIdleGC) {
-              setRecentActivity(ACTIVITY_INACTIVE);
-              inter_gc_ticks_to_gc = RtsFlags.GcFlags.interIdleGCWait /
-                                     RtsFlags.MiscFlags.tickInterval;
-              wakeUpRts();
-              // The scheduler will call pauseTimer() when it has done
-              // the GC.
-          } else {
-              setRecentActivity(ACTIVITY_PAUSED);
-              // disable timer signals (see #1623, #5991, #9105)
-              // but only if we're not profiling (e.g. passed -h or -p RTS
-              // flags). If we are profiling we need to keep the timer active
-              // so that samples continue to be collected.
-#if defined(PROFILING)
-              if (!(RtsFlags.ProfFlags.doHeapProfile
-                    || RtsFlags.CcFlags.doCostCentres)) {
-                  pauseTimer();
-              }
-#else
-              pauseTimer();
-#endif
-          }
-      } else {
+      if (idle_ticks_to_gc != 0 || inter_gc_ticks_to_gc != 0) {
           if (idle_ticks_to_gc) idle_ticks_to_gc--;
           if (inter_gc_ticks_to_gc) inter_gc_ticks_to_gc--;
+          return;
+      }
+      if (enabled) {
+          setRecentActivity(ACTIVITY_INACTIVE);
+          inter_gc_ticks_to_gc = RtsFlags.GcFlags.interIdleGCWait /
+                                 RtsFlags.MiscFlags.tickInterval;
+      } else {
+          setRecentActivity(ACTIVITY_PAUSED);
       }
       break;
   default:
-      break;
+      return;
+  }
+#endif
+  if (enabled) {
+      // The scheduler pauses the timer after the GC.
+      wakeUpRts();
+  } else {
+      // Keep the timer active for profiling samples (#1623, #5991, #9105).
+#if defined(PROFILING)
+      if (RtsFlags.ProfFlags.doHeapProfile || RtsFlags.CcFlags.doCostCentres) {
+          return;
+      }
+#endif
+      pauseTimer();
   }
 }
 
@@ -458,6 +462,13 @@ bool notifyIdleGcDeadlock(void)
 
 void notifyIdleGcActive(void)
 {
+#if defined(GHC_RUST_IDLE_ACTIVITY)
+    if (ghc_rust_idle_gc_active()) {
+#if !defined(PROFILING)
+        unpauseTimer();
+#endif
+    }
+#else
     switch (getRecentActivity())
     {
     case ACTIVITY_PAUSED:
@@ -483,10 +494,18 @@ void notifyIdleGcActive(void)
     default:
         setRecentActivity(ACTIVITY_YES);
     }
+#endif
 }
 
 void notifyIdleGcDone(bool deadlock_detect)
 {
+#if defined(GHC_RUST_IDLE_ACTIVITY)
+    if (ghc_rust_idle_gc_done(deadlock_detect)) {
+#if !defined(PROFILING)
+        pauseTimer();
+#endif
+    }
+#else
     switch (getRecentActivity()) {
     case ACTIVITY_INACTIVE:
         if (deadlock_detect) {
@@ -520,4 +539,5 @@ void notifyIdleGcDone(bool deadlock_detect)
     case ACTIVITY_PAUSED:
         break;
     }
+#endif
 }

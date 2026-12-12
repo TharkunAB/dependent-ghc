@@ -30,6 +30,11 @@
 
 #if defined(USE_RUST_RTS) && !defined(TSAN_ENABLED) && \
     defined(linux_HOST_OS) && defined(x86_64_HOST_ARCH)
+/* See Note [POSIX delay saturation] in rts/rust/select_delay.rs. */
+#define GHC_RUST_TIMEOUT_POLICY 1
+GHC_STATIC_ASSERT(sizeof(Time) == sizeof(int64_t) &&
+                  sizeof(HsInt) == sizeof(int64_t),
+                  "Rust timeout widths");
 GHC_STATIC_ASSERT(sizeof(struct timespec) == 16 &&
                   offsetof(struct timespec, tv_sec) == 0 &&
                   offsetof(struct timespec, tv_nsec) == 8 &&
@@ -42,6 +47,9 @@ RTS_PRIVATE struct timespec *ghc_rust_timeout_as_timespec(Time waittime,
                                                           struct timespec *tv);
 RTS_PRIVATE struct timeval *ghc_rust_timeout_as_timeval(Time waittime,
                                                         struct timeval *tv);
+RTS_PRIVATE Time ghc_rust_timeout_delay_target(HsInt microseconds, Time now);
+RTS_PRIVATE Time ghc_rust_timeout_wait_time(bool wait, bool has_timer,
+                                           Time wake_time, Time now);
 #endif
 
 bool syncDelayTimeout(CapIOManager *iomgr, StgTSO *tso, HsInt us_delay)
@@ -52,11 +60,15 @@ bool syncDelayTimeout(CapIOManager *iomgr, StgTSO *tso, HsInt us_delay)
     /* If the desired target would be larger than the maximum Time,
      * default to the maximum Time. (#7087)
      */
+#if defined(GHC_RUST_TIMEOUT_POLICY)
+    target = ghc_rust_timeout_delay_target(us_delay, now);
+#else
     if (us_delay > TimeToUS(TIME_MAX - now)) {
         target = TIME_MAX;
     } else {
         target = now + USToTime(us_delay);
     }
+#endif
 
     /* fill in a new timeout queue entry */
     StgTimeout *timeout;
@@ -157,6 +169,13 @@ static void notifyTimeoutCompletion(CapIOManager *iomgr, StgTimeout *timeout)
  */
 Time timeoutWaitTime(CapIOManager *iomgr, bool wait, Time now)
 {
+#if defined(GHC_RUST_TIMEOUT_POLICY)
+    bool has_timer = wait && !isEmptyTimeoutQueue(iomgr->timeout_queue);
+    Time waketime = has_timer ? findMinWaketimeTimeoutQueue(iomgr->timeout_queue) : 0;
+    Time waittime = ghc_rust_timeout_wait_time(wait, has_timer, waketime, now);
+    ASSERT(!has_timer || waittime > 0);
+    return waittime;
+#else
     if (!wait) {
         /* Don't wait, just poll. */
         return 0;
@@ -174,6 +193,7 @@ Time timeoutWaitTime(CapIOManager *iomgr, bool wait, Time now)
         /* No timeouts, wait forever */
         return -1;
     }
+#endif
 }
 
 
