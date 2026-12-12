@@ -18,3 +18,9 @@ TotalityOccursFail.hs:48:1: error: [GHC-92844]
 
 TotalityOccursFail.hs:58:1: error: [GHC-92844]
     Binding ‘method’ has a TOTAL pragma, but could not be verified as total: missing cases: GHC.Internal.Data.Type.Equality.Refl.
+
+TotalityOccursFail.hs:66:1: error: [GHC-92844]
+    Binding ‘castLeft’ has a TOTAL pragma, but could not be verified as total: missing cases: GHC.Internal.Data.Type.Equality.HRefl.
+
+TotalityOccursFail.hs:70:1: error: [GHC-92844]
+    Binding ‘castRight’ has a TOTAL pragma, but could not be verified as total: missing cases: GHC.Internal.Data.Type.Equality.HRefl.

@@ -3,7 +3,7 @@
 module TotalityOccursFail where
 
 import Data.Kind (Type)
-import Data.Type.Equality ((:~:))
+import Data.Type.Equality ((:~:), (:~~:))
 import GHC.Matchability (M, U, Matchability)
 
 type IdU (x :: Type) = x
@@ -56,3 +56,15 @@ instance Choose True where
 {-# TOTAL method #-}
 method :: forall (b :: Bool). Choose b => foreach (x :: Bool) -> choose @b x :~: b -> Bool
 method _ p = case p of {}
+
+type family Dom (b :: Bool) where
+  Dom True = Bool
+  Dom False = Bool
+
+{-# TOTAL castLeft #-}
+castLeft :: forall (b :: Bool) (x :: Dom b). Dom b ~ Bool => x :~~: b -> Bool
+castLeft p = case p of {}
+
+{-# TOTAL castRight #-}
+castRight :: forall (b :: Bool) (x :: Dom b). Dom b ~ Bool => b :~~: x -> Bool
+castRight p = case p of {}

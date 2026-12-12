@@ -3,7 +3,7 @@
 module TotalityOccurs where
 
 import Data.Kind (Type)
-import Data.Type.Equality ((:~:) (Refl))
+import Data.Type.Equality ((:~:) (Refl), (:~~:) (HRefl))
 import GHC.Matchability (M, U, Matchability)
 
 type IdU (x :: Type) = x
@@ -110,3 +110,18 @@ data Tree = Leaf | Branch Tree Tree
 {-# TOTAL rigidSibling #-}
 rigidSibling :: forall (t :: Tree). foreach (f :: Tree -> Tree) -> Branch (f t) t :~: t -> Bool
 rigidSibling _ p = case p of {}
+
+type family Dom (b :: Bool) where
+  Dom True = Bool
+  Dom False = Bool
+
+{-# TOTAL castLeft #-}
+castLeft :: forall (b :: Bool) (x :: Dom b). Dom b ~ Bool => x :~~: b -> Bool
+castLeft HRefl = True
+
+{-# TOTAL castRight #-}
+castRight :: forall (b :: Bool) (x :: Dom b). Dom b ~ Bool => b :~~: x -> Bool
+castRight HRefl = True
+
+inhabitedCasts :: (Bool, Bool)
+inhabitedCasts = (castLeft @True @True HRefl, castRight @True @True HRefl)

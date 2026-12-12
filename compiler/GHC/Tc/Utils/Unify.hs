@@ -4938,6 +4938,13 @@ The Right Thing to do is to check for a loop when (later) filling in `ch`.
 We don't do that right now, and it's very obscure.  But in `simpleUnifyCheck`
 we just look in the free vars of the /kind/ of the hole, which is what
 `anyFreeVarsOfCo` does.
+
+An occurrence inside a coercion prevents a cyclic assignment, but does
+not prove that the equality is impossible. For example, take x :: Dom b
+and a Given Dom b ~ Bool. Matching HRefl on x :~~: b can introduce a
+cast whose evidence mentions b. If Dom True reduces to Bool, the caller
+can supply HRefl at x = b = True. Report a soluble occurs failure in
+checkCo. Check the type under the cast separately for rigid occurrences.
 -}
 
 {- *********************************************************************
@@ -5945,10 +5952,10 @@ checkCo flags co =
         -> return $ PuFail (cteProblem cteConcrete)
 
         -- Occurs check (can promote)
-        | OC_Check lhs_tv occ_prob <- occ
+        | OC_Check lhs_tv _ <- occ
         , LC_Promote { lc_lvlp = lhs_tv_lvl, lc_term_depthp = lhs_td, lc_id_depthsp = id_ds
                      , lc_under_fam = False } <- lc
-        -> do { reason <- checkPromoteFreeVarsWithDepths occ_prob lhs_tv lhs_tv_lvl lhs_td id_ds $
+        -> do { reason <- checkPromoteFreeVarsWithDepths cteSolubleOccurs lhs_tv lhs_tv_lvl lhs_td id_ds $
                           tyCoVarsOfCo co
                            -- See Note [Occurs check and coercions]
                           --  and Note [checkCo] (2)
@@ -5958,9 +5965,9 @@ checkCo flags co =
                 else PuFail reason }
 
         -- Occurs check (no promotion)
-        | OC_Check lhs_tv occ_prob <- occ
+        | OC_Check lhs_tv _ <- occ
         , nameUnique lhs_tv `elemVarSetByKey` tyCoVarsOfCo co
-        -> return $ PuFail (cteProblem occ_prob)
+        -> return $ PuFail solubleOccursProblem
 
         | otherwise
         -> return (pure co)
