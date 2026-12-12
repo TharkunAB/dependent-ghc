@@ -1073,3 +1073,7 @@ test('GAcoDTsRun',
      [extra_files(['GAcoDTsProvider.hs'])],
      multimod_compile_and_run, ['GAcoDTsRun', '-dcore-lint -dstg-lint'])
 test('GAcoDTsStrict', normal, compile_and_run, ['-dcore-lint -dstg-lint'])
+
+test('LogicalRetainedDefault',
+     [only_ways(['normal']), extra_files(['LogicalRetainedDefault.sh'])],
+     run_command, ['bash LogicalRetainedDefault.sh "{compiler}" "{libdir}"'])

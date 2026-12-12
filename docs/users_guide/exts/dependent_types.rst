@@ -85,9 +85,18 @@ Dependent types
     :implies: :extension:`LogicalData`
     :status: Experimental
 
-    Default written value arrows to ``%L``. Check each definition in the
-    logical fragment under its declared arguments. A ``%P`` parameter supplies
-    no logical assumption. For example, a checked definition can ignore it.
+    Default written value arrows to ``%L``. The default also applies to a
+    named, annotated binder such as ``foreach (b :: Bool) ->`` in the leading
+    visible ``foreach`` telescope of a complete top-level value signature.
+    The signature must have no outer type quantifiers. A binder with domain
+    ``Type`` keeps the type-witness interpretation. The logical binder rules
+    still apply. In particular, the binder must occur in its result type.
+    Use ``%P`` on the binder to choose the programmatic mode.
+    ``LogicalTypes`` alone keeps the programmatic default.
+
+    Check each definition in the logical fragment under its declared
+    arguments. A ``%P`` parameter supplies no logical assumption. For example,
+    a checked definition can ignore it.
 
     Write ``f :: %P Bool -> Bool`` to check the definition of ``f`` as ordinary
     Haskell. Its arrow keeps the module's ``%L`` default. For a definition
@@ -111,7 +120,7 @@ Dependent types
 
         import Data.Type.Equality ((:~:)(Refl))
 
-        boolReflexive :: %L foreach (b %L :: Bool) -> b :~: b
+        boolReflexive :: foreach (b :: Bool) -> b :~: b
         boolReflexive _ = Refl
 
         trueReflexive :: %L True :~: True

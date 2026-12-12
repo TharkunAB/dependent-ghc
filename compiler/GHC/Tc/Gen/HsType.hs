@@ -1188,18 +1188,19 @@ term variable.
 -- See Note [Retained Pi type formation] in GHC.Rename.HsType.
 -- See also Note [Logical foralls after a plain arrow].
 tcCheckRetainedSigType :: Bool -> Bool -> SkolemInfo -> LHsType GhcRn -> TcKind -> TcM TcType
-tcCheckRetainedSigType allow_function allow_result_forall skol_info hs_ty kind
+tcCheckRetainedSigType allow_function empty_outer_telescope skol_info hs_ty kind
   = do { indices <- tcRetainedAmbientIndices RetainedLocalSignatureIndex hs_ty
        ; let proof_owner = case getSkolemInfo skol_info of
                SigTypeSkol (FunSigCtxt name _) | isExternalName name -> Just name
                _ -> Nothing
        ; let mode = typeLevelMode { mode_indices = indices, mode_source_proof_owner = proof_owner }
-             check = tcCheckRetainedType allow_function (Just skol_info) mode
        ; logical_types <- xoptM LangExt.LogicalTypes
        ; rank_n <- xoptM LangExt.RankNTypes
        ; let allow_callback = rank_n && isEmptyNameEnv indices
        ; logical_module <- xoptM LangExt.Logical
-       ; case if logical_types && not logical_module && (allow_result_forall || allow_callback)
+       ; let default_logical = logical_module && empty_outer_telescope && isJust proof_owner
+             check = tcCheckRetainedType allow_function (Just skol_info) default_logical mode
+       ; case if logical_types && not logical_module && (empty_outer_telescope || allow_callback)
               then checkPrefix mode allow_callback False hs_ty
               else Nothing of
            Just check_prefix -> do { level <- getThLevel
@@ -1222,10 +1223,10 @@ tcCheckRetainedSigType allow_function allow_result_forall skol_info hs_ty kind
                    ; res_ty <- check_res res_k
                    ; let arrow = tcMkVisFunTy unmatchableDataConTy manyDataConTy arg_ty res_ty
                    ; checkExpKind mode ty arrow liftedTypeKind (Check kind) } }
-      _ | allow_result_forall && after_arrow -> check_erased_forall mode False hs_prefix
+      _ | empty_outer_telescope && after_arrow -> check_erased_forall mode False hs_prefix
         | otherwise -> Nothing
       where
-        check_type = tcCheckRetainedType allow_function (Just skol_info) mode
+        check_type = tcCheckRetainedType allow_function (Just skol_info) False mode
         check_callback arg
           | allow_callback = check_erased_forall mode True arg
           | otherwise = Nothing
@@ -1243,7 +1244,7 @@ tcCheckRetainedSigType allow_function allow_result_forall skol_info hs_ty kind
         , not (isGeneratedSrcSpan (locA loc) || isEmptyNameSet names)
         -> Just $ \kind -> setSrcSpanA loc $
           do { (binders, body_ty) <- tcTKTelescopeWith names mode tele $
-                 tcCheckRetainedType allow_function (Just skol_info)
+                 tcCheckRetainedType allow_function (Just skol_info) False
                    (mode { mode_under_forall = True }) body kind
              ; let logical_binders =
                      [ (ma, Bndr tv (setForAllTermMode (varTermMode tv) vis))
@@ -1287,21 +1288,22 @@ logicalErasedBinderNames bndrs =
 
 -- | Check a retained type without changing the caller's index environment.
 -- See Note [Retained Pi type formation] in GHC.Rename.HsType.
-tcCheckRetainedType :: Bool -> Maybe SkolemInfo -> TcTyMode -> LHsType GhcRn -> TcKind -> TcM TcType
+-- See Note [Default for written retained binders].
+tcCheckRetainedType :: Bool -> Maybe SkolemInfo -> Bool -> TcTyMode -> LHsType GhcRn -> TcKind -> TcM TcType
 tcCheckRetainedType allow_function witness_skol = go
   where
-    go :: TcTyMode -> LHsType GhcRn -> TcKind -> TcM TcType
-    go mode (L _ (HsParTy _ body)) kind = go mode body kind
-    go mode (L _ (HsSpliceTy (HsUntypedSpliceTop finalizers body) _)) kind =
+    go :: Bool -> TcTyMode -> LHsType GhcRn -> TcKind -> TcM TcType
+    go default_logical mode (L _ (HsParTy _ body)) kind = go default_logical mode body kind
+    go _ mode (L _ (HsSpliceTy (HsUntypedSpliceTop finalizers body) _)) kind =
       do { addModFinalizersWithLclEnv finalizers
-         ; go mode body kind }
-    go mode (L loc (HsForAllTy { hst_tele = tele@HsForAllInvis{}, hst_body = body })) kind
+         ; go False mode body kind }
+    go _ mode (L loc (HsForAllTy { hst_tele = tele@HsForAllInvis{}, hst_body = body })) kind
       | not (isEmptyNameEnv (mode_indices mode)) || hsHasForEachTy (unLoc body)
       = setSrcSpanA loc $
         tcExtendIdEnv (nonDetNameEnvElts (mode_indices mode)) $
-        do { (binders, body_ty) <- tcTKTelescope mode tele (go (mode { mode_under_forall = True }) body kind)
+        do { (binders, body_ty) <- tcTKTelescope mode tele (go False (mode { mode_under_forall = True }) body kind)
            ; return (mkForAllTys binders body_ty) }
-    go mode (L loc ty@(HsQualTy _ ctxt body)) kind
+    go _ mode (L loc ty@(HsQualTy _ ctxt body)) kind
       | hsHasForEachTy (unLoc body)
       = setSrcSpanA loc $
         do { theta <- tc_hs_context mode ctxt
@@ -1310,22 +1312,22 @@ tcCheckRetainedType allow_function witness_skol = go
                               else pure []
            ; let body_mode = (sourceMethodContext mode theta)
                              { mode_dictionaries = dictionaries ++ mode_dictionaries mode }
-           ; body_ty <- go body_mode body liftedTypeKind
+           ; body_ty <- go False body_mode body liftedTypeKind
            ; let sigma
                    | null dictionaries = tcMkPhiTy theta body_ty
                    | otherwise = foldr bind_dictionary body_ty dictionaries
            ; checkExpKind mode ty sigma liftedTypeKind (Check kind) }
-    go mode (L loc (HsFunTy _ mult arg res)) kind
+    go _ mode (L loc (HsFunTy _ mult arg res)) kind
       = setSrcSpanA loc $
-        tc_fun_type_x (go mode) (\_ -> pure unmatchableDataConTy) mode mult arg res (Check kind)
-    go mode (L loc ty@(HsForAllTy { hst_tele = tele@HsForAllVis{}
+        tc_fun_type_x (go False mode) (\_ -> pure unmatchableDataConTy) mode mult arg res (Check kind)
+    go _ mode (L loc ty@(HsForAllTy { hst_tele = tele@HsForAllVis{}
                                  , hst_body = body })) kind
       | allow_function
       , not (isEmptyNameEnv (mode_indices mode)) || hsHasForEachTy (unLoc body)
       = setSrcSpanA loc $
         tcExtendIdEnv (nonDetNameEnvElts (mode_indices mode)) $
-        tc_vis_forall_type mode ty tele (go (mode { mode_under_forall = True }) body) (Check kind)
-    go mode (L loc ty@(HsForEachTy ann bndrs body)) kind
+        tc_vis_forall_type mode ty tele (go False (mode { mode_under_forall = True }) body) (Check kind)
+    go default_logical mode (L loc ty@(HsForEachTy ann bndrs body)) kind
       = setSrcSpanA loc $
         do { level <- getThLevel
            ; case level of
@@ -1334,26 +1336,31 @@ tcCheckRetainedType allow_function witness_skol = go
                _ -> failWithTc $ TcRnRetainedQuantificationError RetainedStaging
            ; when (null bndrs) $
                failWithTc $ TcRnRetainedQuantificationError RetainedBinderCount
-           ; body_ty <- check_bndrs mode bndrs
+           ; let default_here = case level of
+                   Comp -> default_logical && visible && not (isGeneratedSrcSpan (locA loc))
+                   _    -> False
+           ; body_ty <- check_bndrs default_here mode bndrs
            ; checkExpKind mode ty body_ty liftedTypeKind (Check kind) }
       where
-        check_bndrs :: TcTyMode -> [LHsTyVarBndr () GhcRn] -> TcM TcType
-        check_bndrs mode [] = go mode body liftedTypeKind
-        check_bndrs mode (L lb bndr : rest)
+        check_bndrs :: Bool -> TcTyMode -> [LHsTyVarBndr () GhcRn] -> TcM TcType
+        check_bndrs default_here mode [] = go default_here mode body liftedTypeKind
+        check_bndrs default_here mode (L lb bndr : rest)
           = setSrcSpanA lb $
             let inferred = not visible && isInferredForEachBndr bndr
                 mark_id  = if inferred then markInferredRetainedBinder else id
                 (bndr_mods, raw_kind) = splitForEachBndrModifiers bndr
                 tc_bndr_modifiers = case bndr_mods of
-                  [] -> pure (ManyTy, noLocA ProgrammaticMode)
+                  [] -> pure (ManyTy, Nothing)
                   _  -> do { (mb_mult, mb_term) <- tc_foreach_modifiers mode bndr_mods
                            ; mult <- maybe (pure ManyTy) (liftZonkM . zonkTcType) mb_mult
-                           ; return (mult, fromMaybe (noLocA ProgrammaticMode) mb_term) }
+                           ; return (mult, mb_term) }
                 tc_bndr_mult = do
-                  (mult, L loc term) <- tc_bndr_modifiers
-                  when (term == LogicalMode) $ setSrcSpanA loc $
-                    failWithTc TcRnLogicalModifierUnavailable
-                  return mult
+                  (mult, mb_term) <- tc_bndr_modifiers
+                  case mb_term of
+                    Just (L loc LogicalMode) -> setSrcSpanA loc $
+                      failWithTc TcRnLogicalModifierUnavailable
+                    _ -> pure mult
+                check_rest m = check_bndrs default_here m rest
                 check_not_fun domain_ty =
                   when (not allow_function && isFunTy domain_ty) $
                     failWithTc $ TcRnRetainedQuantificationError $
@@ -1373,8 +1380,15 @@ tcCheckRetainedType allow_function witness_skol = go
                      ; return (mkInfForAllTy unmatchableDataConTy tv fun_ty) }
             in case (tvb_var bndr, raw_kind) of
               (HsBndrVar _ (L _ name), HsBndrKind _ domain) ->
-                do { (bndr_mult, L term_loc term) <- tc_bndr_modifiers
+                do { (bndr_mult, mb_term) <- tc_bndr_modifiers
                    ; domain_ty <- tcRetainedBinderDomain valid_domain mode domain
+                   ; let L term_loc term = case mb_term of
+                           Just written -> written
+                           Nothing
+                             | default_here
+                             , not (isGeneratedSrcSpan (locA lb))
+                             , not (isLiftedTypeKind domain_ty) -> L lb LogicalMode
+                             | otherwise -> noLocA ProgrammaticMode
                    -- See Note [Visible logical retained arguments].
                    ; when (term == LogicalMode) $ setSrcSpanA term_loc $ do
                        tcCheckLogicalDomainType (TcRnLogicalArrowRestriction . LogicalArrowSoundness) domain_ty
@@ -1388,13 +1402,13 @@ tcCheckRetainedType allow_function witness_skol = go
                        Just skol | isLiftedTypeKind domain_ty ->
                          -- See Note [Retained Pi type formation] in GHC.Rename.HsType.
                          mk_type_witness bndr_mult skol name $ \tv ->
-                           tcExtendNameTyVarEnv [(name, tv)] (check_bndrs mode rest)
+                           tcExtendNameTyVarEnv [(name, tv)] (check_rest mode)
                        _ ->
                          do { check_not_fun domain_ty
                             ; let index = setVarTermMode term (mark_id (mkLocalId name bndr_mult domain_ty))
                                   vis = setDepFunTermMode term (hsForEachVisibility ann)
                                   mode' = mode { mode_indices = extendNameEnv (mode_indices mode) name index }
-                            ; body_ty <- tcExtendTermScopeBinders [index] (check_bndrs mode' rest)
+                            ; body_ty <- tcExtendTermScopeBinders [index] (check_rest mode')
                             ; when (term == LogicalMode && not (index `elemVarSet` tyCoVarsOfType body_ty)) $
                                 setSrcSpanA term_loc $ failWithTc TcRnLogicalModifierUnavailable
                             ; return (mkDepFunTyWithVis vis index body_ty) } }
@@ -1405,9 +1419,9 @@ tcCheckRetainedType allow_function witness_skol = go
                        ; case witness_skol of
                            Just skol | isLiftedTypeKind domain_ty ->
                              do { chosen <- newSysName (mkVarOcc "_")
-                                ; mk_type_witness bndr_mult skol chosen $ \_ -> check_bndrs mode rest }
+                                ; mk_type_witness bndr_mult skol chosen $ \_ -> check_rest mode }
                            _ ->
-                             do { body_ty <- check_bndrs mode rest
+                             do { body_ty <- check_rest mode
                                 ; return (tcMkVisFunTy unmatchableDataConTy bndr_mult domain_ty body_ty) } }
                 | otherwise ->
                     do { bndr_mult <- tc_bndr_mult
@@ -1415,11 +1429,11 @@ tcCheckRetainedType allow_function witness_skol = go
                        ; chosen <- newSysName (mkVarOcc "_")
                        ; case witness_skol of
                            Just skol | isLiftedTypeKind domain_ty ->
-                             mk_type_witness bndr_mult skol chosen $ \_ -> check_bndrs mode rest
+                             mk_type_witness bndr_mult skol chosen $ \_ -> check_rest mode
                            _ ->
                              do { check_not_fun domain_ty
                                 ; let index = mark_id (mkLocalId chosen bndr_mult domain_ty)
-                                ; body_ty <- tcExtendTermScopeBinders [index] (check_bndrs mode rest)
+                                ; body_ty <- tcExtendTermScopeBinders [index] (check_rest mode)
                                 ; return (mkDepFunTyWithVis DepFunInvisible index body_ty) } }
               (HsBndrVar _ (L _ name), HsBndrNoKind _) ->
                 do { bndr_mult <- tc_bndr_mult
@@ -1430,7 +1444,7 @@ tcCheckRetainedType allow_function witness_skol = go
                      -- a nested forall gives an equality that cannot unify on the fly.
                      -- See Note [Unannotated foreach binders under a forall].
                    ; raw_body_ty <- solveEqualities "unannotated foreach binder" $
-                                    tcExtendTermScopeBinders [temp_index] (check_bndrs mode' rest)
+                                    tcExtendTermScopeBinders [temp_index] (check_rest mode')
                    ; domain_ty0 <- liftZonkM (zonkTcType domain_meta)
                    ; domain_ty1 <- default_unannotated_domain domain_ty0
                    ; domain_ty <- if valid_domain domain_ty1
@@ -1457,7 +1471,7 @@ tcCheckRetainedType allow_function witness_skol = go
                    ; case witness_skol of
                        Just skol ->
                          do { chosen <- newSysName (mkVarOcc "_")
-                            ; mk_type_witness bndr_mult skol chosen $ \_ -> check_bndrs mode rest }
+                            ; mk_type_witness bndr_mult skol chosen $ \_ -> check_rest mode }
                        Nothing ->
                          failWithTc $ TcRnRetainedQuantificationError (RetainedUnsupportedDomain liftedTypeKind) }
 
@@ -1477,12 +1491,30 @@ tcCheckRetainedType allow_function witness_skol = go
         -- See Note [No newtype domains for retained binders] in GHC.Core.
         valid_domain ty = (isNativeRetainedBinderType ty && not (Core.isNewtypeRetainedDomain ty))
                        || (isJust witness_skol && isLiftedTypeKind ty)
-    go mode body kind = tc_check_lhs_type mode body kind
+    go _ mode body kind = tc_check_lhs_type mode body kind
 
     bind_dictionary dict body
       | isNativeClassDictionaryId dict, dict `elemVarSet` tyCoVarsOfType body
       = DepDictTy dict body
       | otherwise = tcMkPhiTy [varType dict] body
+
+{- Note [Default for written retained binders]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+Logical defaults a named, annotated binder in the leading visible foreach
+telescope of a complete top-level value signature. Select the default after
+checking the modifiers and the domain. An explicit %P remains programmatic.
+A Type domain can introduce an erased type variable with a TypeRep argument.
+It keeps its existing treatment.
+
+Parentheses and consecutive visible foreach groups keep the default.
+Arrows, foralls, contexts, invisible binders and splices end that prefix.
+The default does not apply to a generated binder or a binder in a bracket.
+
+After selecting LogicalMode, use the same domain and result checks as for
+an explicit %L. Mark both the local variable and the DepFunTy flag before
+checking the body. The caller reads the flag from the function type.
+The declaration mode independently selects definitions for body checking.
+-}
 
 {- Note [Unannotated foreach binders under a forall]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -3068,7 +3100,7 @@ tcHsType mode ty@HsForEachTy{} exp_kind
   | TypeLevel <- mode_tyki mode
   = do { experimental <- xoptM LangExt.DependentTypes
        ; unless experimental $ failWithTc TcRnRetainedQuantificationNotImplemented
-       ; ty' <- tcCheckRetainedType (mode_complete_type_arg mode == Just True) Nothing
+       ; ty' <- tcCheckRetainedType (mode_complete_type_arg mode == Just True) Nothing False
                                     mode (noLocA ty) liftedTypeKind
        ; checkExpKind mode ty ty' liftedTypeKind exp_kind }
   | otherwise
