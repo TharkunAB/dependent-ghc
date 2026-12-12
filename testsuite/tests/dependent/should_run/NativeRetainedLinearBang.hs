@@ -30,6 +30,13 @@ strictFallback !_ _ (LeftChoice _) b = (b, Refl, Refl)
 strictFallback _ _ (RightChoice _) b = (b, Refl, Refl)
 strictFallback _ _ Neither b = (b, Refl, Refl)
 
+strictSelected :: Bool -> foreach (d :: Nat) (e :: Fork (Bounds (Succ d) Zero)) (b %1 :: Bool) -> (Bool, e :~: e, b :~: b)
+strictSelected _ _ (LeftChoice A) b = (b, Refl, Refl)
+strictSelected _ _ (RightChoice A) b = (b, Refl, Refl)
+strictSelected !_ _ (LeftChoice B) b = (b, Refl, Refl)
+strictSelected _ _ (RightChoice B) b = (b, Refl, Refl)
+strictSelected _ _ Neither b = (b, Refl, Refl)
+
 observe :: String -> a -> IO ()
 observe tag expression = do
   result <- try (evaluate (expression `seq` ())) :: IO (Either SomeException ())
@@ -55,3 +62,7 @@ main = do
   observe "shared fallback right B" (strictFallback flag Zero (RightChoice B) True)
   observe "shared fallback neither" (strictFallback flag Zero Neither True)
   observe "shared fallback finite" (strictFallback True Zero Neither True)
+  observe "complete suffix left A" (strictSelected flag Zero (LeftChoice A) True)
+  observe "complete suffix left B" (strictSelected flag Zero (LeftChoice B) True)
+  observe "complete suffix right B" (strictSelected flag Zero (RightChoice B) True)
+  observe "complete suffix neither" (strictSelected flag Zero Neither True)

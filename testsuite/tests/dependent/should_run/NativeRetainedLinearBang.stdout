@@ -11,3 +11,7 @@ shared fallback left B flag
 shared fallback right B flag
 shared fallback neither flag
 shared fallback finite returned
+complete suffix left A returned
+complete suffix left B flag
+complete suffix right B flag
+complete suffix neither flag
