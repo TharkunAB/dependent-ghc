@@ -861,6 +861,18 @@ RTS_PRIVATE W_ ghc_rust_sum_storage_words(const void *records,
                                            uint32_t count, size_t stride,
                                            size_t field_offset, W_ scale,
                                            W_ initial);
+RTS_PRIVATE W_ ghc_rust_gen_uncopied_words(W_ large_words,
+                                           W_ compact_blocks, W_ block_words,
+                                           bool nonmoving_oldest,
+                                           W_ live_estimate, W_ generation_words,
+                                           W_ nonmoving_large, W_ nonmoving_compact);
+RTS_PRIVATE W_ ghc_rust_gen_uncopied_blocks(W_ large_blocks,
+                                            W_ compact_blocks,
+                                            bool nonmoving_oldest,
+                                            W_ nonmoving_large,
+                                            W_ nonmoving_marked_large,
+                                            W_ nonmoving_compact,
+                                            W_ nonmoving_marked_compact);
 #endif
 W_
 countNurseryBlocks (void)
@@ -1828,6 +1840,13 @@ W_ genLiveCopiedWords (generation *gen)
 // This includes data living in non-moving collector segments, compact blocks and large/pinned blocks.
 W_ genLiveUncopiedWords(generation *gen)
 {
+#if defined(GHC_RUST_STORAGE_TOTALS)
+  return ghc_rust_gen_uncopied_words(
+      gen->n_large_words, gen->n_compact_blocks, BLOCK_SIZE_W,
+      gen == oldest_gen && RtsFlags.GcFlags.useNonmoving,
+      gen->live_estimate, gen->n_words,
+      nonmoving_large_words, nonmoving_compact_words);
+#else
   W_ nonmoving_blocks = 0;
   // The nonmoving heap contains some blocks that live outside the regular generation structure.
   if (gen == oldest_gen && RtsFlags.GcFlags.useNonmoving){
@@ -1837,6 +1856,7 @@ W_ genLiveUncopiedWords(generation *gen)
       + nonmoving_compact_words;
   }
   return gen->n_large_words + gen->n_compact_blocks * BLOCK_SIZE_W + nonmoving_blocks;
+#endif
 }
 
 // The number of live blocks which will be copied by the copying collector.
@@ -1849,12 +1869,20 @@ W_ genLiveCopiedBlocks (generation *gen)
 // This includes non-moving collector segments, compact blocks and large/pinned blocks.
 W_ genLiveUncopiedBlocks (generation *gen)
 {
+#if defined(GHC_RUST_STORAGE_TOTALS)
+  return ghc_rust_gen_uncopied_blocks(
+      gen->n_large_blocks, gen->n_compact_blocks,
+      gen == oldest_gen && RtsFlags.GcFlags.useNonmoving,
+      n_nonmoving_large_blocks, n_nonmoving_marked_large_blocks,
+      n_nonmoving_compact_blocks, n_nonmoving_marked_compact_blocks);
+#else
   W_ nonmoving_blocks = 0;
   // The nonmoving heap contains some blocks that live outside the regular generation structure.
   if (gen == oldest_gen && RtsFlags.GcFlags.useNonmoving){
     nonmoving_blocks = n_nonmoving_large_blocks + n_nonmoving_marked_large_blocks + n_nonmoving_compact_blocks + n_nonmoving_marked_compact_blocks;
   }
   return gen->n_large_blocks + gen->n_compact_blocks + nonmoving_blocks;
+#endif
 }
 
 W_ genLiveBlocks (generation *gen)

@@ -1,6 +1,8 @@
 core::arch::global_asm!(
     ".hidden ghc_rust_count_blocks",
     ".hidden ghc_rust_sum_storage_words",
+    ".hidden ghc_rust_gen_uncopied_words",
+    ".hidden ghc_rust_gen_uncopied_blocks",
 );
 
 // BlockAlloc.c supplies the descriptor offsets and megablock geometry.
@@ -48,6 +50,58 @@ unsafe extern "C" fn ghc_rust_sum_storage_words(
                 .read()
         };
         total = total.wrapping_add(value.wrapping_mul(scale));
+    }
+    total
+}
+
+/// Count live words outside the copying collector.
+///
+/// C supplies the generation fields and nonmoving state. Arithmetic wraps
+/// at the native word width, as in the original C calculation.
+#[unsafe(no_mangle)]
+extern "C" fn ghc_rust_gen_uncopied_words(
+    large_words: usize,
+    compact_blocks: usize,
+    block_words: usize,
+    nonmoving_oldest: bool,
+    live_estimate: usize,
+    generation_words: usize,
+    nonmoving_large_words: usize,
+    nonmoving_compact_words: usize,
+) -> usize {
+    let mut total = large_words.wrapping_add(compact_blocks.wrapping_mul(block_words));
+    if nonmoving_oldest {
+        let live_words = if live_estimate != 0 {
+            live_estimate
+        } else {
+            generation_words
+        };
+        total = total
+            .wrapping_add(live_words)
+            .wrapping_add(nonmoving_large_words)
+            .wrapping_add(nonmoving_compact_words);
+    }
+    total
+}
+
+/// Count live blocks outside the copying collector.
+#[unsafe(no_mangle)]
+extern "C" fn ghc_rust_gen_uncopied_blocks(
+    large_blocks: usize,
+    compact_blocks: usize,
+    nonmoving_oldest: bool,
+    nonmoving_large_blocks: usize,
+    nonmoving_marked_large_blocks: usize,
+    nonmoving_compact_blocks: usize,
+    nonmoving_marked_compact_blocks: usize,
+) -> usize {
+    let mut total = large_blocks.wrapping_add(compact_blocks);
+    if nonmoving_oldest {
+        total = total
+            .wrapping_add(nonmoving_large_blocks)
+            .wrapping_add(nonmoving_marked_large_blocks)
+            .wrapping_add(nonmoving_compact_blocks)
+            .wrapping_add(nonmoving_marked_compact_blocks);
     }
     total
 }
