@@ -39,6 +39,8 @@ mod elf_sections;
 mod elf_section_kind;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 mod elf_util;
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+mod evac_selector;
 mod exec_page;
 #[cfg(target_os = "linux")]
 mod fd_wakeup;
@@ -118,6 +120,8 @@ mod osthreads;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 mod nonmoving_allocate;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+mod nonmoving_shortcut;
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 mod nonmoving_prune_groups;
 #[cfg(ghc_use_large_address_space)]
 mod mblock_extents;
@@ -138,6 +142,8 @@ mod rts_api;
 mod rts_messages;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 mod rts_utils;
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+mod sanity;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 mod run_queue;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
@@ -164,6 +170,8 @@ mod thread_id;
 mod timer;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 mod trace_flags;
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+mod traverse_heap;
 #[cfg(unix)]
 mod tty;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]

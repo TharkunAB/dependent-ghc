@@ -16,6 +16,15 @@
 
 #include "TraverseHeap.h"
 
+#if defined(USE_RUST_RTS) && !defined(TSAN_ENABLED) && \
+    defined(linux_HOST_OS) && defined(x86_64_HOST_ARCH)
+#define GHC_RUST_TRAVERSE_BITMAP 1
+GHC_STATIC_ASSERT(sizeof(StgWord) == sizeof(size_t), "Rust traversal word size");
+RTS_PRIVATE StgPtr ghc_rust_traverse_small_bitmap(
+    StgPtr payload, uint32_t size, StgWord bitmap, void *context,
+    void (*push)(void *, StgClosure *));
+#endif
+
 const stackData nullStackData;
 
 StgWord getTravData(const StgClosure *c)
@@ -903,10 +912,31 @@ traverseLargeBitmap(traverseState *ts, StgPtr p, StgLargeBitmap *large_bitmap,
     }
 }
 
+#if defined(GHC_RUST_TRAVERSE_BITMAP)
+struct BitmapContext {
+    traverseState *ts;
+    StgClosure *parent;
+    stackElement *sep;
+    stackData data;
+};
+
+static void pushBitmapPointer(void *opaque, StgClosure *closure)
+{
+    struct BitmapContext *ctx = opaque;
+    traversePushClosure(ctx->ts, closure, ctx->parent,
+                        ctx->sep, ctx->data);
+}
+#endif
+
 STATIC_INLINE StgPtr
 traverseSmallBitmap (traverseState *ts, StgPtr p, uint32_t size, StgWord bitmap,
                      StgClosure *c, stackElement *sep, stackData data)
 {
+#if defined(GHC_RUST_TRAVERSE_BITMAP)
+    struct BitmapContext context = {ts, c, sep, data};
+    return ghc_rust_traverse_small_bitmap(p, size, bitmap, &context,
+                                          pushBitmapPointer);
+#else
     while (size > 0) {
         if ((bitmap & 1) == 0) {
             traversePushClosure(ts, (StgClosure *)*p, c, sep, data);
@@ -916,6 +946,7 @@ traverseSmallBitmap (traverseState *ts, StgPtr p, uint32_t size, StgWord bitmap,
         size--;
     }
     return p;
+#endif
 }
 
 /**

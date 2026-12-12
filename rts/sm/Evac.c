@@ -60,6 +60,23 @@
  */
 #define MAX_THUNK_SELECTOR_DEPTH 16
 
+#if defined(USE_RUST_RTS) && defined(THREADED_RTS) && \
+    defined(linux_HOST_OS) && defined(x86_64_HOST_ARCH) && \
+    !defined(ASSERTS_ENABLED) && !defined(PROFILING) && \
+    !defined(TSAN_ENABLED)
+#define GHC_RUST_UNCHAIN_THUNK_SELECTORS 1
+RTS_PRIVATE void ghc_rust_unchain_thunk_selectors(
+    StgSelector *chain, StgClosure *value,
+    const StgInfoTable *ind_info, const StgInfoTable *selector_info);
+GHC_STATIC_ASSERT(sizeof(StgWord) == 8 &&
+                  offsetof(StgClosure, header.info) == 0 &&
+                  offsetof(StgClosure, payload) == 8 &&
+                  offsetof(StgThunk, payload) == 16 &&
+                  offsetof(StgInd, indirectee) == 8 &&
+                  offsetof(StgSelector, selectee) == 16,
+                  "Rust selector chain layout");
+#endif
+
 static void eval_thunk_selector (StgClosure **q, StgSelector *p, bool);
 ATTR_NOINLINE static void evacuate_large(StgPtr p);
 
@@ -1190,6 +1207,10 @@ evacuate_BLACKHOLE(StgClosure **p)
 static void
 unchain_thunk_selectors(StgSelector *p, StgClosure *val)
 {
+#if defined(GHC_RUST_UNCHAIN_THUNK_SELECTORS)
+    ghc_rust_unchain_thunk_selectors(p, val, &stg_IND_info,
+                                     &stg_sel_0_upd_info);
+#else
     while (p)
     {
         ASSERT(p->header.info == &stg_WHITEHOLE_info);
@@ -1236,6 +1257,7 @@ unchain_thunk_selectors(StgSelector *p, StgClosure *val)
 
         p = prev;
     }
+#endif
 }
 
 /* -----------------------------------------------------------------------------

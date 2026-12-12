@@ -48,6 +48,20 @@ static void  checkCompactObjects (bdescr *bd);
 static W_    countNonMovingSegments ( struct NonmovingSegment *segs );
 static W_    countNonMovingHeap     ( struct NonmovingHeap *heap );
 
+#if defined(USE_RUST_RTS) && defined(linux_HOST_OS) && \
+    defined(x86_64_HOST_ARCH) && !defined(TSAN_ENABLED)
+#define GHC_RUST_SANITY_BITMAP 1
+RTS_PRIVATE void ghc_rust_check_small_bitmap(
+    const StgWord *payload, StgWord bitmap, uint32_t size,
+    void (*check)(const StgClosure *));
+RTS_PRIVATE void ghc_rust_check_large_bitmap(
+    const StgWord *payload, const StgWord *bitmap, uint32_t size,
+    void (*check)(const StgClosure *));
+GHC_STATIC_ASSERT(sizeof(StgWord) == sizeof(size_t) &&
+                  BITS_IN(StgWord) == sizeof(size_t) * 8,
+                  "Rust sanity bitmap word size");
+#endif
+
 /* -----------------------------------------------------------------------------
    Debugging utility.
    -------------------------------------------------------------------------- */
@@ -67,6 +81,9 @@ static bool isNonmovingGen(generation *gen)
 static void
 checkSmallBitmap( StgPtr payload, StgWord bitmap, uint32_t size )
 {
+#if defined(GHC_RUST_SANITY_BITMAP)
+    ghc_rust_check_small_bitmap(payload, bitmap, size, checkClosureShallow);
+#else
     uint32_t i;
 
     for(i = 0; i < size; i++, bitmap >>= 1 ) {
@@ -74,11 +91,16 @@ checkSmallBitmap( StgPtr payload, StgWord bitmap, uint32_t size )
             checkClosureShallow((StgClosure *)payload[i]);
         }
     }
+#endif
 }
 
 static void
 checkLargeBitmap( StgPtr payload, StgLargeBitmap* large_bitmap, uint32_t size )
 {
+#if defined(GHC_RUST_SANITY_BITMAP)
+    ghc_rust_check_large_bitmap(payload, large_bitmap->bitmap, size,
+                                 checkClosureShallow);
+#else
     StgWord bmp;
     uint32_t i, j;
 
@@ -92,6 +114,7 @@ checkLargeBitmap( StgPtr payload, StgLargeBitmap* large_bitmap, uint32_t size )
             }
         }
     }
+#endif
 }
 
 /*

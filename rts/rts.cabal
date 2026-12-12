@@ -85,6 +85,7 @@ extra-source-files:
     rust/rts_symbols.rs
     rust/run_queue.rs
     rust/trace_flags.rs
+    rust/traverse_heap.rs
     rust/profiler_json.rs
     rust/spark_retain.rs
     rust/selectbis.rs
@@ -106,6 +107,7 @@ extra-source-files:
     rust/check_unload.rs
     rust/closure_flags.rs
     rust/elf_got.rs
+    rust/evac_selector.rs
     rust/elf_util.rs
     rust/fd_wakeup.rs
     rust/hpc_word.rs
@@ -120,6 +122,7 @@ extra-source-files:
     rust/native_adjustor.rs
     rust/native_code_ranges.rs
     rust/nonmoving_allocate.rs
+    rust/nonmoving_shortcut.rs
     rust/osthreads.rs
     rust/posix_ticker.rs
     rust/posix_time.rs
@@ -128,6 +131,7 @@ extra-source-files:
     rust/report_memory_map.rs
     rust/rts_main.rs
     rust/rts_utils.rs
+    rust/sanity.rs
     rust/select_delay.rs
     rust/simd_minmax.rs
     rust/spin_lock.rs
