@@ -40,7 +40,9 @@ Define the producer and its observations in the same declaration group.
 Write one unguarded equation per observation and use the same number of
 producer arguments in each equation. Argument patterns may be variables or
 wildcards. The producer must have at least one argument. To define a producer
-with no input, use an ignored unit argument.
+with no input, use an ignored unit argument. With :extension:`Strict`, the
+selected equation follows the usual strict argument rules. Mark a variable
+pattern with ``~`` to keep that argument lazy.
 
 An observation block can include one named constructor. Give it one plain
 field for each observation, in observation order, and return the codata type
@@ -58,6 +60,8 @@ declared codata parameters in order. With :extension:`GADTs` or
 constructor applied to distinct type variables.
 For example, ``peek :: Prefix ('Succ n) a -> a`` is available only at successor
 indices. Each producer still provides a clause for every observation.
+Bind new type or kind variables that occur only in the result with a
+``forall`` inside that result.
 Ordinary clients can use an exported observer without enabling
 :extension:`GAcoDTs`.
 

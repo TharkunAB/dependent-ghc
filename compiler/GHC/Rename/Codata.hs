@@ -9,7 +9,8 @@ import GHC.Data.FastString (fsLit)
 import GHC.Hs
 import qualified GHC.LanguageExtensions as LangExt
 import GHC.Tc.Errors.Types (TcRnMessage(..))
-import GHC.Tc.Utils.Monad (RnM, failAt, newNameAt, xoptM)
+import GHC.Tc.Utils.Env (isBrackLevel)
+import GHC.Tc.Utils.Monad (RnM, failAt, getThLevel, newNameAt, xoptM)
 import GHC.Types.Basic (Origin(FromSource))
 import GHC.Types.Name.Occurrence (dataName, isTvOcc, mkOccName, occNameString, tvName, varName)
 import GHC.Types.Name.Reader (RdrName, isUnqual, mkUnqual, nameRdrName, rdrNameOcc)
@@ -18,7 +19,7 @@ import GHC.Types.SrcLoc
 import GHC.Types.Var (Specificity(SpecifiedSpec))
 import GHC.Utils.Outputable
 
-import Control.Monad (unless)
+import Control.Monad (unless, when)
 import Data.Foldable (toList)
 import Data.List (nub)
 import Data.Maybe (isNothing, mapMaybe)
@@ -34,6 +35,8 @@ demands the receiver. The other fields remain lazy, including with StrictData.
 
 A complete set of copattern equations constructs this value. Each observation
 body is delayed in its own field and binds its own producer arguments.
+The producer accepts its arguments lazily. The selected equation applies
+the source patterns under the module's normal Strict settings.
 This gives the source forms an ordinary Haskell meaning for seq and bottom.
 It introduces no eta rule for codata and asserts no productivity verdict.
 Use the coinductive datatype mark when checking positivity, sized corecursion
@@ -72,6 +75,10 @@ expandDecl strict_data (L loc decl@DataDecl
   { tcdLName = owner, tcdTyVars = params
   , tcdDataDefn = defn@HsDataDefn { dd_cons = DataTypeCons False constructors } })
   | observations@(_:_) <- mapMaybe observation constructors = do
+      in_quote <- isBrackLevel <$> getThLevel
+      when in_quote $
+        invalidCodata (locA loc) $
+          text "GAcoDTs declarations are not supported in Template Haskell declaration quotations."
       let owner_name = unLoc owner
           names = map (unLoc . fst) observations
           generated = mkUnqual dataName (fsLit ("$GAcoDT:" ++ occNameString (rdrNameOcc owner_name)))
@@ -283,10 +290,11 @@ expandProducer observations (VbBind (L loc fun@FunBind
         Just name
           | all variablePattern (unLoc pats), Just rhs <- unguardedRhs grhss -> pure (name, (pats, rhs))
           | otherwise -> invalidCodata (locA match_loc) $
-              text "A copattern equation requires variable arguments and an unguarded right-hand side."
+              text "A copattern equation requires variables, lazy variables, or wildcards and an unguarded right-hand side."
 
     variablePattern (L _ VarPat{}) = True
     variablePattern (L _ WildPat{}) = True
+    variablePattern (L _ (LazyPat _ (L _ VarPat{}))) = True
     variablePattern _ = False
 
     slot alternatives args name = case lookup name alternatives of

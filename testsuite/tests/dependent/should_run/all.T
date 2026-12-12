@@ -1072,3 +1072,4 @@ test('LogicalEqualityResults',
 test('GAcoDTsRun',
      [extra_files(['GAcoDTsProvider.hs'])],
      multimod_compile_and_run, ['GAcoDTsRun', '-dcore-lint -dstg-lint'])
+test('GAcoDTsStrict', normal, compile_and_run, ['-dcore-lint -dstg-lint'])

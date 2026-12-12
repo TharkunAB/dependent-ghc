@@ -1458,3 +1458,6 @@ test('GAcoDTsMixed',
 test('GAcoDTsUnlifted',
      [grep_errmsg(r'(A codata observation must return a lifted type\.)', [1])],
      compile_fail, [''])
+test('GAcoDTsQuoteFail',
+     [req_th, grep_errmsg(r'(GAcoDTs declarations are not supported in Template Haskell declaration quotations\.)', [1])],
+     compile_fail, [''])
