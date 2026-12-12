@@ -9,10 +9,14 @@ Generalised algebraic codata types
     Accept codata declarations and equations that define a producer by its
     observations.
 
-Declare a codata type with lowercase observation signatures in a ``data``
-declaration. The first parameter of each observation is the fully applied
-codata type. An observation can return a value of the same codata type with
-different indices.
+Declare a codata type with lowercase observation signatures in a
+``data ... where`` declaration. The first argument of each observation has
+the fully applied codata type. An observation can return a value of that
+codata type at different indices.
+
+This syntax requires a ``data`` declaration without a context, ``CTYPE``, or
+a ``deriving`` clause. Data family instances and Template Haskell declaration
+quotations cannot contain codata declarations.
 
 .. code-block:: haskell
 
@@ -30,28 +34,36 @@ The two equations define ``repeatS``. Each defines what one observer returns
 when applied to the result of ``repeatS``. Use an observer as an ordinary
 function. For example, ``hd (tl (repeatS 42))`` returns ``42``.
 
-Each observation forces the receiver and evaluates its own result as needed.
-It leaves the other observation results unevaluated, including under
+Demanding an observation evaluates its receiver to weak head normal form.
+The projection leaves the other fields lazy, including under
 :extension:`StrictData`. Evaluating ``repeatS x`` to weak head normal form
-does not evaluate ``x`` or either observation body.
+leaves ``x`` and both observation bodies unevaluated.
 The codata type and each observation result must have lifted types.
 
-Define the producer and its observations in the same declaration group.
-Write one unguarded equation per observation and use the same number of
-producer arguments in each equation. Argument patterns may be variables or
-wildcards. With :extension:`Strict`, the
-selected equation follows the usual strict argument rules. Mark a variable
-pattern with ``~`` to keep that argument lazy.
+Write copattern equations at the top level. For local codata, put the type
+declaration and its producers in the same declaration group. Keep the
+applied equations of each producer adjacent. Write one equation per
+observation and use the same number of producer arguments in each equation.
+Use variable patterns, lazy variable patterns, or wildcards. Write an
+unguarded right-hand side. Use a ``let`` expression for local right-hand-side
+bindings.
 
-A producer with no arguments must have a signature that names the codata
-type in this declaration group. For example, write ``ones :: Stream Int``,
-``hd ones = 1`` and ``tl ones = ones``. In these equations, use the producer
-name without parentheses.
+With :extension:`Strict`, the selected equation follows the usual strict
+argument rules. Mark a variable pattern with ``~`` to keep that argument
+lazy.
 
-An observation block can include one named constructor. Give it one plain
-field for each observation, in observation order, and return the codata type
-at its declared parameters. Use the same type syntax in each constructor
-field and its observation result. For example, put
+A nullary producer requires exactly one signature in its declaration group.
+The result type must name the codata type directly. For example, write
+``ones :: Stream Int``, ``hd ones = 1`` and ``tl ones = ones``. Use the bare
+producer name. Ordinary pattern syntax still applies to ``hd (ones)``.
+Nullary clauses for different observations may be separated.
+
+An observation block can include one named prefix constructor with implicit
+quantification. Give it one plain field for each observation, in observation
+order, and return the codata type at its declared parameters. Field types can
+use names, ordinary type application, ``->``, lists, and boxed tuples. Each
+constructor field and its observation result must use the same type syntax
+up to parentheses. For example, put
 ``Cons :: a -> Stream a -> Stream a`` alongside ``hd`` and ``tl`` above.
 An explicitly named constructor can be exported and matched like an ordinary
 data constructor. Its fields remain lazy and do not provide structural
@@ -61,23 +73,26 @@ Put the receiver first in each observation
 signature and use implicit outer quantification. The receiver lists the
 declared codata parameters in order. With :extension:`GADTs` or
 :extension:`TypeFamilies`, one parameter can be replaced by a promoted
-constructor applied to distinct type variables.
-For example, ``peek :: Prefix ('Succ n) a -> a`` is available only at successor
-indices. Each producer still provides a clause for every observation.
-Bind new type or kind variables that occur only in the result with a
-``forall`` inside that result.
+constructor applied to distinct type variables. Write the promotion tick
+on that constructor. For example, with :extension:`DataKinds`,
+``peek :: Prefix ('Succ n) a -> a`` is available only at successor indices.
+Each producer still provides a clause for every observation. Bind new type
+or kind variables that occur only in the result with a ``forall`` inside
+that result. Enable :extension:`RankNTypes` for a written higher-rank result.
 Ordinary clients can use an exported observer without enabling
 :extension:`GAcoDTs`.
 
 GHC checks codata for strict positivity. It does not use projections from
 codata as structural decreases and does not treat a codata value as a finite
-logical result. Copattern syntax alone gives no productivity proof. The
-totality checker can certify recursion that decreases on inductive inputs.
-With :extension:`SizedTypes` it can also check sized corecursion.
+logical result. The unsized ``repeatS`` above works at any finite observation
+depth. The totality checker reports recursion without a decrease as unknown
+for this definition. It can certify recursion that decreases on inductive
+inputs. With :extension:`SizedTypes` it can also check sized corecursion.
 
 For example, ``delay`` gives the tail equation a size ``j`` smaller than
 the current size ``i``. The ``TOTAL`` pragma requires GHC to verify the
-producer. It accepts the recursive call at ``j``::
+producer. GHC accepts the recursive call at ``j`` and reports the definition
+as productive::
 
     {-# LANGUAGE DependentTypes, GAcoDTs, SizedTypes #-}
     import GHC.Size
