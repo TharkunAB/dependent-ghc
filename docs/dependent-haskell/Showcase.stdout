@@ -3,6 +3,7 @@ prove right identity of addition on a logical natural: Refl
 pass matched aliases to a Logical module and transport a vector using funext: ([True,True,False],[True,False])
 return and reuse a checked Boolean equality: (Refl,Refl)
 recover both True inputs from a checked conjunction: (True,True)
+find a natural with a checked list witness: (True,True)
 reflect the equality checked in a GADT branch: [True]
 supply a structural natural as an erased logical argument: Proxy
 pass a closed parameterized logical argument with a checked let: (True,False)
