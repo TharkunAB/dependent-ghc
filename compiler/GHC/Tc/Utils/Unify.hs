@@ -5482,6 +5482,54 @@ famAppArgFlags flags = case flags of
                       , lc_deep = False, lc_under_fam = True }
       lc -> lc
 
+-- | Classify an occurs failure after applying one argument.
+-- See Note [Occurs checks under type applications].
+appOccursProblems :: Kind -> CheckTyEqResult -> CheckTyEqResult
+appOccursProblems fun_kind prob
+  | prob `cterHasProblem` cteInsolubleOccurs
+  , not (isMatchableFunTy fun_kind) = cterSetOccursCheckSoluble prob
+  | otherwise                     = prob
+
+-- | Classify the failures in an oversaturated family application.
+-- See Note [Occurs checks under type applications].
+appSpineProblems :: Kind -> CheckTyEqResult -> [(Type, PuResult a Reduction)]
+                 -> CheckTyEqResult
+appSpineProblems _ prob [] = prob
+appSpineProblems fun_kind prob ((arg, res):rest)
+  = appSpineProblems (piResultTy fun_kind arg) prob' rest
+  where
+    prob' = appOccursProblems fun_kind (prob S.<> rhsProblems res)
+
+-- | Return the problems from a failed RHS check.
+rhsProblems :: PuResult a b -> CheckTyEqResult
+rhsProblems (PuFail prob) = prob
+rhsProblems (PuOK {})    = mempty
+
+{- Note [Occurs checks under type applications]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+A nominal Given a ~ f a may hold if f has kind Type %U -> Type. For
+example, f may later be instantiated with an identity synonym. A rigid
+occurrence in either operand of an application may disappear when the
+applied function reduces. This includes occurrences in the kind of f.
+An unresolved matchability can also admit such an instantiation.
+
+The RHS checks still reject a recursive metavariable assignment or a
+cyclic rewrite. After the ordinary checks, downgrade only the insoluble
+occurs bit when the consumed arrow is not known to be matchable. This
+does not change any other failure or the order of the checks.
+
+An oversaturated family is stored as one TyConApp. On failure, process
+its extra arguments in application order so a later matchable argument
+can still contribute an insoluble occurrence. Keep the existing bulk
+reduction when all the checks succeed.
+
+The initial occurrence check follows variables into their kinds. For an
+indirect occurrence, keep the insoluble bit only if the occurrence in
+the kind is visible through rigid structure. A kind such as Dom a may
+lose its occurrence of a after reduction. Retain the occurs failure
+even if the rigidity check cannot classify its path.
+-}
+
 {- Note [checkTyEqRhs]
 ~~~~~~~~~~~~~~~~~~~~~~
 The key function `checkTyEqRhs ty_eq_flags rhs` is called on the
@@ -5728,7 +5776,9 @@ check_ty_eq_rhs_bvs under_pi bound_ids flags ty
 
       AppTy fun arg -> do { fun_res <- check_ty_eq_rhs_bvs False bound_ids flags fun
                           ; arg_res <- check_ty_eq_rhs_bvs False bound_ids flags arg
-                          ; return (mkAppRedn <$> fun_res <*> arg_res) }
+                          ; return $ case mkAppRedn <$> fun_res <*> arg_res of
+                              PuFail prob -> PuFail (appOccursProblems (typeKind fun) prob)
+                              res         -> res }
 
       CastTy ty co  -> do { ty_res <- check_ty_eq_rhs_bvs False bound_ids flags ty
                           ; co_res <- checkCo flags co
@@ -6067,8 +6117,13 @@ checkTyConApp_bvs under_pi bound_ids flags tc_app tc tys
     else do { let (fun_args, extra_args) = splitAt arity tys
                   fun_app                = mkTyConApp tc fun_args
             ; fun_res   <- checkFamApp_bvs bound_ids flags fun_app tc fun_args
-            ; extra_res <- mapCheck (check_ty_eq_rhs_bvs False bound_ids flags) extra_args
-            ; return (mkAppRedns <$> fun_res <*> extra_res) }
+            ; extra_ress <- mapM (check_ty_eq_rhs_bvs False bound_ids flags) extra_args
+            ; let extra_res = unzipRedns <$> sequenceA extra_ress
+            ; return $ case mkAppRedns <$> fun_res <*> extra_res of
+                PuFail prob | prob `cterHasProblem` cteInsolubleOccurs
+                  -> PuFail (appSpineProblems (typeKind fun_app) (rhsProblems fun_res)
+                                              (zip extra_args extra_ress))
+                res -> res }
 
   | Just ty' <- rewriterView tc_app
        -- e.g. S a  where  type S a = F [a]
@@ -6317,8 +6372,26 @@ tyVarOccursCheck :: OccursCheck -> TcTyCoVar -> TyVarCheckResult m
 tyVarOccursCheck OC_None _
   = TyVarCheck_Success
 tyVarOccursCheck (OC_Check { occurs_tv_name = lhs_tv, occurs_problem = prob }) occ_tcv
-  | simpleOccursCheck lhs_tv occ_tcv = TyVarCheck_Error (cteProblem prob)
-  | otherwise                        = TyVarCheck_Success
+  | not (simpleOccursCheck lhs_tv occ_tcv) = TyVarCheck_Success
+  | prob == cteInsolubleOccurs
+  , lhs_tv /= tyVarName occ_tcv
+  , not (rigidKindOccurrence lhs_tv (varType occ_tcv))
+  = TyVarCheck_Error solubleOccursProblem
+  | otherwise = TyVarCheck_Error (cteProblem prob)
+
+-- | Check for a visible occurrence through rigid structure in a kind.
+-- See Note [Occurs checks under type applications].
+rigidKindOccurrence :: Name -> Kind -> Bool
+rigidKindOccurrence lhs = go
+  where
+    go (TyVarTy tv) = tyVarName tv == lhs
+    go (FunTy { ft_ma = ma, ft_mult = w, ft_arg = arg, ft_res = res })
+      = go ma || go w || go arg || go res
+    go (TyConApp tc args)
+      | isGenerativeTyCon tc Nominal
+      , not (args `lengthExceeds` tyConArity tc)
+      = any go args
+    go _ = False
 
 simpleOccursCheck :: Name -> TyCoVar -> Bool
 -- Check for an occurrence of lhs_tv in occ_tv /or/ its kind
