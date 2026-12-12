@@ -1117,7 +1117,8 @@ sourceTableFamilyUseAt table first
                     , Just _ <- stripPrefix "T:$depfun$" (occNameString (nameOccName (tyConName table))) -> do
                         mapM_ (`sourceTableFamilyUseAt` Nothing) callees
                         recordSourceTableUse env (tyConName table)
-                  _ | local_synth, isJust (closedFamilyTyConCoAxiom_maybe table) ->
+                  _ | local_synth, not (isMaybeResultCompanion table)
+                    , isJust (closedFamilyTyConCoAxiom_maybe table) ->
                         recordSourceTableUse env (tyConName table)
                   _ -> failWithTc (TcRnRetainedQuantificationError
                                    (RetainedUncheckedSourceCall (maybe (tyConName table) idName owner)))
@@ -9268,6 +9269,9 @@ owner. Use the local TyCon list to skip discovery when there is no
 continuation. Recover the staged group from the owners' equation edges.
 The final check still looks up every group member in the type environment.
 An absent entry or different equations reject the whole staged group.
+A reduction through the continuation also requires its exact source owner
+and the normal rule checks. The local synthetic-table fallback does not
+apply to the continuation.
 -}
 
 -- | Give one tail Maybe case its own source checker input.

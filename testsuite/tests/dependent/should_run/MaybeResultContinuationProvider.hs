@@ -24,3 +24,6 @@ leafLaw _ = Refl
 
 emptyLaw :: foreach (b :: Bool) -> walk Zero b :~: Just b
 emptyLaw _ = Refl
+
+localContinuationLaw :: foreach (b :: Bool) -> walk (More Zero) b :~: Just b
+localContinuationLaw _ = Refl
