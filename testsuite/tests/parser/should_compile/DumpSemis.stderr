@@ -296,7 +296,8 @@
              (EpTok
               (EpaSpan { <no location info> }))
              []
-             []))
+             []
+             (Nothing)))
            (L
             (EpAnn
              (EpaSpan { <no location info> })
@@ -594,7 +595,8 @@
              (EpTok
               (EpaSpan { <no location info> }))
              []
-             []))
+             []
+             (Nothing)))
            (L
             (EpAnn
              (EpaSpan { <no location info> })
@@ -852,7 +854,8 @@
              (EpTok
               (EpaSpan { <no location info> }))
              []
-             []))
+             []
+             (Nothing)))
            (L
             (EpAnn
              (EpaSpan { <no location info> })
@@ -1064,7 +1067,8 @@
              (EpTok
               (EpaSpan { <no location info> }))
              []
-             []))
+             []
+             (Nothing)))
            (L
             (EpAnn
              (EpaSpan { <no location info> })
@@ -1174,7 +1178,8 @@
              (EpTok
               (EpaSpan { <no location info> }))
              []
-             []))
+             []
+             (Nothing)))
            (L
             (EpAnn
              (EpaSpan { <no location info> })
@@ -1286,7 +1291,8 @@
              (EpTok
               (EpaSpan { <no location info> }))
              []
-             []))
+             []
+             (Nothing)))
            (L
             (EpAnn
              (EpaSpan { <no location info> })
@@ -1798,7 +1804,8 @@
              (EpTok
               (EpaSpan { <no location info> }))
              []
-             []))
+             []
+             (Nothing)))
            (L
             (EpAnn
              (EpaSpan { DumpSemis.hs:32:3 })
@@ -1929,7 +1936,8 @@
              (EpTok
               (EpaSpan { <no location info> }))
              []
-             []))
+             []
+             (Nothing)))
            (L
             (EpAnn
              (EpaSpan { <no location info> })
@@ -2055,7 +2063,8 @@
                                (EpTok
                                 (EpaSpan { <no location info> }))
                                []
-                               []))
+                               []
+                               (Nothing)))
                              (L
                               (EpAnn
                                (EpaSpan { <no location info> })
@@ -2173,7 +2182,8 @@
                                (EpTok
                                 (EpaSpan { <no location info> }))
                                []
-                               []))
+                               []
+                               (Nothing)))
                              (L
                               (EpAnn
                                (EpaSpan { <no location info> })
@@ -2309,7 +2319,8 @@
              (EpTok
               (EpaSpan { <no location info> }))
              []
-             []))
+             []
+             (Nothing)))
            (L
             (EpAnn
              (EpaSpan { DumpSemis.hs:36:5 })
@@ -2809,7 +2820,8 @@
              (EpTok
               (EpaSpan { <no location info> }))
              []
-             []))
+             []
+             (Nothing)))
            (L
             (EpAnn
              (EpaSpan { DumpSemis.hs:46:5 })

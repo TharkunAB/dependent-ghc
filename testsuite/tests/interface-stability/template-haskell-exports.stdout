@@ -280,6 +280,7 @@ module Language.Haskell.TH where
     | LogicalTypes
     | LogicalData
     | Logical
+    | GAcoDTs
   type FamilyResultSig :: *
   data FamilyResultSig = NoSig | KindSig Kind | TyVarSig (TyVarBndr ())
   type FamilyResultSigQ :: *
@@ -956,6 +957,7 @@ module Language.Haskell.TH.LanguageExtensions where
     | LogicalTypes
     | LogicalData
     | Logical
+    | GAcoDTs
 
 module Language.Haskell.TH.Lib where
   -- Safety: Safe
@@ -1732,6 +1734,7 @@ module Language.Haskell.TH.Syntax where
     | LogicalTypes
     | LogicalData
     | Logical
+    | GAcoDTs
   type FamilyResultSig :: *
   data FamilyResultSig = NoSig | KindSig Kind | TyVarSig (TyVarBndr ())
   type FieldExp :: *

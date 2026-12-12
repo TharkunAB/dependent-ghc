@@ -134,7 +134,8 @@
             []
             (EpUniTok
              (EpaSpan { T15323.hs:6:17-18 })
-             (NormalSyntax)))
+             (NormalSyntax))
+            (False))
            []
            (:|
             (L
