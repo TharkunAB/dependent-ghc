@@ -5783,6 +5783,8 @@ data RetainedQuantificationError
     -- ^ Lowering a clause would discard the bang on a linear argument.
   | RetainedCaseMissingOuter FastString [FastString]
     -- ^ Function name and omitted outer constructors in a split source match.
+  | RetainedConMatchabilityResult Type
+  | RetainedConQuantifierOrder [Name]
 
 -- | Declaration clauses or flags that are not supported on a Haskell98
 -- dependent record declaration.

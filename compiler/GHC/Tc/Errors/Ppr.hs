@@ -4362,6 +4362,17 @@ pprRetainedQuantificationError reason = case reason of
          , text "For an unsupported erased quantifier order, write the datatype parameters first, in datatype order."
          , text "A dependent record parameter kind must be Type, a lifted data kind, or Type -> Type."
          , text "A dependent record cannot refine its result." ]
+  RetainedConQuantifierOrder names ->
+    vcat [ text "This retained constructor requires a specific erased quantifier order."
+         , text "Write an explicit forall with the unchanged datatype parameters first,"
+         , text "in datatype order, followed by the constructor-local type variables."
+         , if null names then empty else text "Expected order:" <+>
+             quotes (hsep (map (ppr . nameOccName) names)) <> dot ]
+  RetainedConMatchabilityResult ma ->
+    vcat [ text "A retained constructor cannot use this result refinement."
+         , text "The result fixes matchability to" <+> quotes (ppr ma) <> dot
+         , text "For a matchability-polymorphic result, annotate the callback kind"
+           <+> text "in the constructor signature." ]
   RetainedConstructorResult ty ->
     vcat [ text "Retained fields that appear in a result argument must have closed structural index types,"
          , text "indexed GADT domains, or lifted type-variable domains."

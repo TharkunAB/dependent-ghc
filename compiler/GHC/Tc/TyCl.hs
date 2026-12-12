@@ -7424,6 +7424,26 @@ checkValidDataCon dflags existential_ok tc con
                    family_inst = isDataFamInstTyCon tc
                    valid_theta = if family_inst then validRetainedFamilyConTheta theta
                                                 else validRetainedConTheta theta
+                   -- See Note [Retained constructor field telescopes] in GHC.Core.DataCon.
+                   valid_user_order = (null theta && (null ex_tvs || (not family_inst && null eq_spec)))
+                                   || user_tvs == expected_user_tvs || not (null tele)
+                   valid_user_tvs = checkDataConTyVars con
+                                 && sizeVarSet (mkVarSet user_tvs) == length user_tvs
+                   names = map getName expected_user_tvs
+                   named_order
+                     | not (any isSystemName names)
+                     , length (nub (map nameOccName names)) == length names = names
+                     | otherwise = []
+                   reason
+                     | not valid_user_order, valid_eq_spec, valid_user_tvs
+                     , not family_inst, null theta, null (dataConFieldLabels con)
+                     = RetainedConQuantifierOrder named_order
+                     | valid_user_order, not valid_eq_spec
+                     , ma : _ <- [ ma | spec <- eq_spec, let ma = eqSpecType spec
+                                      , tyVarKind (eqSpecTyVar spec) `eqType` matchabilityTy
+                                      , any (eqType ma) [matchableDataConTy, unmatchableDataConTy] ]
+                     = RetainedConMatchabilityResult ma
+                     | otherwise = RetainedPackageDeclaration
              -- The late binder and its result proofs stay in the telescope.
              ; unless (disjointVarSet late_tvs (mkVarSet univ_tvs)
                        && (disjointVarSet late_tvs (tyCoVarsOfType orig_res_ty) || valid_eq_spec)) $
@@ -7435,13 +7455,10 @@ checkValidDataCon dflags existential_ok tc con
                            (family_inst && null (dataConFieldLabels con)))
                        && not (isTypeDataTyCon tc)
                        && all isTyVar ex_tvs
-                       && valid_theta
-                       -- See Note [Retained constructor field telescopes] in GHC.Core.DataCon.
-                       && ((null theta && (null ex_tvs || (not family_inst && null eq_spec)))
-                           || user_tvs == expected_user_tvs || not (null tele))
-                       && valid_eq_spec && checkDataConTyVars con
-                       && sizeVarSet (mkVarSet user_tvs) == length user_tvs) $
+                       && valid_theta) $
                  failWithTc $ TcRnRetainedQuantificationError RetainedPackageDeclaration
+             ; unless (valid_user_order && valid_eq_spec && valid_user_tvs) $
+                 failWithTc $ TcRnRetainedQuantificationError reason
              ; unless (null (dataConFieldLabels con) ||
                        validRetainedRecordFields (dataConRepArgBinders con) arg_tys) $
                  failWithTc $ TcRnRetainedQuantificationError RetainedRecordDeclaration }
