@@ -61,10 +61,11 @@ main = do
   let ~flag = Flag (error "flag-bottom")
       ~a = Pair flag A
       ~b = Pair flag B
-      boxA, boxB, single :: Shell (Succ Zero)
+      boxA, boxB, single, shellBottom :: Shell (Succ Zero)
       ~boxA = Box a
       ~boxB = Box b
       ~single = Single flag
+      ~shellBottom = error "shell-bottom"
   observe "ordinary A" (ordinary a)
   observe "ordinary B" (ordinary b)
   observe "outer Strict" (sourceStrict flag)
@@ -72,7 +73,7 @@ main = do
   observe "plain A" (plain Zero boxA)
   observe "plain B" (plain Zero boxB)
   observe "plain last column" (plain Zero single)
-  observe "plain outer bottom" (plain Zero (error "shell-bottom"))
+  observe "plain outer bottom" (plain Zero shellBottom)
   observe "banged A" (banged Zero boxA)
   observe "banged B" (banged Zero boxB)
   observe "banged last column" (banged Zero single)
