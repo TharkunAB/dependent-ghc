@@ -112,6 +112,7 @@ test('NativeCSEProjection',
      [omit_ways(ghci_ways), extra_files(['NativeCSEProjectionLib.hs'])],
      multimod_compile_and_run, ['NativeCSEProjection', '-O1'])
 test('NativeStrictNamedCase', normal, compile_and_run, [''])
+test('NativeStrictIndexedCaseMerge', normal, compile_and_run, ['-O2 -Werror=incomplete-patterns'])
 test('NativeReflectionShow', normal, compile_and_run, [''])
 test('NativePercentArrowQuote',
      [req_interp, req_rts_linker, only_ways(['normal']),
