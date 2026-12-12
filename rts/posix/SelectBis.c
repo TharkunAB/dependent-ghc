@@ -560,7 +560,7 @@ static void processBadFds(CapIOManager *iomgr)
             res = select(fd+1, NULL, &wfds, NULL, &tv);
             FD_CLR(fd, &wfds);
         }
-        if (res == 0) {
+        if (res >= 0) {
             continue;
 
         } else if (errno == EBADF) {

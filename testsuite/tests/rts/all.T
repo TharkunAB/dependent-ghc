@@ -434,6 +434,14 @@ test('T10590', [ ignore_stderr
                , all_available_io_managers
                ], compile_and_run, [''])
 
+test('selectBisBadFd',
+     [ when(opsys('mingw32'), skip)
+     , js_skip
+     , when(arch('wasm32'), skip)
+     , only_ways(['normal'])
+     , extra_run_opts('+RTS --io-manager=selectbis')
+     ], compile_and_run, [''])
+
 # Run with stdin and stdout closed -- that is what leaves those descriptors
 # free for the runtime to take, which is the whole of #24450.  What the test
 # has to say therefore goes to stderr and is checked against T24450.stderr.
