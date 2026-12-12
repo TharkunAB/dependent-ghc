@@ -133,7 +133,7 @@ import GHC.Types.Var ( binderFlag, EvVar, DepFunTyFlag(..), ExistsTyFlag(Implici
 import GHC.Types.Var.Env ( elemVarEnv, mkInScopeSetList, unitVarEnv )
 import GHC.Types.Var.Set ( mkVarSet )
 import GHC.Types.SrcLoc
-import GHC.Types.Basic( VisArity, RecFlag(NonRecursive), TypeOrKind(TypeLevel), Origin(Generated, FromSource), GenReason(OtherExpansion, DepClauseCoverage), DoPmc(DoPmc, SkipPmc) )
+import GHC.Types.Basic( VisArity, RecFlag(NonRecursive), TypeOrKind(TypeLevel), Origin(Generated, FromSource), GenReason(OtherExpansion, DepClauseCoverage, DepClauseForce), DoPmc(DoPmc, SkipPmc) )
 import GHC.Data.Bag ( Bag, emptyBag, isEmptyBag, listToBag, unionBags )
 import GHC.Data.FastString ( fsLit )
 import GHC.Data.Pair ( pSnd )
@@ -1376,6 +1376,8 @@ tcDependentCaseWithMotive
   :: DepCaseSpec -> MatchGroup GhcRn (LHsExpr GhcRn) -> ExpRhoType
   -> TcM (Maybe (HsExpr GhcTc))
 tcDependentCaseWithMotive _ (MG { mg_alts = L _ [] }) _ = pure Nothing
+tcDependentCaseWithMotive DepVarScrut{} (MG { mg_ext = (Generated DepClauseForce SkipPmc, _) }) _
+  = pure Nothing
 tcDependentCaseWithMotive DepVarScrut{} (MG { mg_ext = (Generated OtherExpansion SkipPmc, _)
                                           , mg_alts = L _ [L _ Match{m_pats = L _ [pat]}] }) _
   | isRetainedVarPat pat, hasClausePatBang pat = pure Nothing
@@ -4061,7 +4063,7 @@ mkDepJoinBinds dep_vars raw_preds res_ty fb_rhs = do
 forceDepClauseArg :: MatchGroupAnn -> Name -> LHsExpr GhcRn -> LHsExpr GhcRn
 forceDepClauseArg ann nm body =
   noLocA (HsCase CaseAlt (nlHsVar nm)
-    (MG (Generated OtherExpansion SkipPmc, ann)
+    (MG (Generated DepClauseForce SkipPmc, ann)
         (noLocA [mkSimpleMatch CaseAlt (noLocA [noLocA (BangPat noExtField nlWildPatName)]) body])))
 
 -- | Keep the constructor match intact when earlier rows already force its
@@ -4604,7 +4606,7 @@ desugarDepClauseTree mctxt arity gadt_cols ty group@(MG { mg_alts = L loc rows }
     mark_clause_case index origin (L l (HsCase CaseAlt scrut alts))
       | L _ (HsVar _ (L _ (WithUserRdr _ scrut_nm))) <- scrut
       , scrut_nm /= index
-      , (Generated OtherExpansion SkipPmc, _) <- mg_ext alts
+      , (Generated DepClauseForce SkipPmc, _) <- mg_ext alts
       , L al [L ml m@Match{m_pats = L _ [L _ (BangPat _ (L _ WildPat{}))],
                            m_grhss = rhs@GRHSs{grhssGRHSs = L grl (GRHS gre [] body) :| []}}] <- mg_alts alts
       = let rhs' = rhs { grhssGRHSs = L grl (GRHS gre [] (mark_clause_case index origin body)) :| [] }

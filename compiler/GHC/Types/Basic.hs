@@ -544,6 +544,8 @@ data GenReason = DoExpansion HsDoFlavour
                | DepClauseCoverage [Unique]
                  -- ^ Outer constructors of a split source match.
                  -- See Note [Coverage of lowered foreach equations] in "GHC.Tc.Gen.Match".
+               | DepClauseForce
+                 -- ^ Force the original field or argument of a lowered clause.
                deriving (Eq, Data)
 
 instance Outputable GenReason where
@@ -551,6 +553,7 @@ instance Outputable GenReason where
   ppr LargeElimEtaExpansion = text "LargeElimEtaExpansion"
   ppr OtherExpansion = text "OtherExpansion"
   ppr DepClauseCoverage{} = text "DepClauseCoverage"
+  ppr DepClauseForce = text "DepClauseForce"
 
 doExpansionFlavour :: Origin -> Maybe HsDoFlavour
 doExpansionFlavour (Generated (DoExpansion f) _) = Just f

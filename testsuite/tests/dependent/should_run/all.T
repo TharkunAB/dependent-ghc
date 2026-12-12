@@ -277,6 +277,7 @@ test('NativeAbsurdForEachCoverage', normal, compile_and_run, ['-Wall -Werror'])
 test('NativeDependentCaseRefutedBranch', normal, compile_and_run, [''])
 test('NativeNestedRetainedCoverage', normal, compile_and_run, [''])
 test('NativeRetainedFinalBang', normal, compile_and_run, ['-Werror=incomplete-patterns'])
+test('NativeRetainedRankNBang', normal, compile_and_run, ['-Werror=incomplete-patterns'])
 test('NativeRetainedLinearBang', extra_files(['NativeRetainedLinearBangProvider.hs']),
      multimod_compile_and_run, ['NativeRetainedLinearBang', '-v0 -Werror=incomplete-patterns'])
 test('NativeStrictImportedIndexed',
