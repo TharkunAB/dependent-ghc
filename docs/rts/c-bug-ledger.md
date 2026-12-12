@@ -2,6 +2,10 @@
 
 Keep the trigger and the old result for each correction. These notes support future upstream reports; they do not establish whether an upstream issue already exists. Check that before filing.
 
+## Selectbis error recovery rejects a ready descriptor
+
+After the aggregate `select` call returned `EBADF`, [`processBadFds`](../../rts/posix/SelectBis.c) tested each pending descriptor separately. It skipped a descriptor only when its `select` returned zero. A ready descriptor returned one, and the code then read the earlier `EBADF` from `errno`. To reproduce, register a reader on a good pipe before a reader on another pipe, write one byte to the good pipe, and close the second read descriptor without notifying the I/O manager. The old [`selectBisBadFd`](../../testsuite/tests/rts/selectBisBadFd.hs) program printed `good failed` and `bad failed` with `--io-manager=selectbis`. The C fix `6a18a87925` skips every nonnegative result. The corrected installed runtime printed `good ready` and `bad failed` in vanilla and debug static and shared ways. C-only, ThreadSanitizer, and profiling fallback syntax checks passed. Other targets remain untested.
+
 ## Statistics snapshot mixes two GC states
 
 In [`getRTSStats`](../../rts/Stats.c), C copied `stats` under `stats_mutex`, released the lock, and later read three GC-time fields from the global record. A concurrent GC between the copy and those reads could make the returned mutator times disagree with the returned GC times. To reproduce the interleaving, pause after the lock release, complete a GC on another capability, and resume before the three global reads. The [`rtsStatsSnapshot`](../../testsuite/tests/rts/rtsStatsSnapshot.hs) test checks the returned equations during concurrent GC, but it does not force the old interleaving. The C fix is `53e773f47e`; the Rust calculation is `8fb62be003`.
