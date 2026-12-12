@@ -18,7 +18,7 @@ module GHC.Tc.Gen.SourceTable
   , hasUnverifiedSourceMethodRule, hasUnverifiedSourceMethodRuleAt, coreRuleTrustedOrVerified
   , withholdSourceBodies, withheldBodyUses, coreFamilyReductions, sourceEquationOwnerOcc, isImportedTableWithoutEquations
   , sourceTableCallees, sourceTableDependencies, sourceTableTypeUses, sourceTableFamilyUse
-  , sourceTableCompanions, maybeResultSourceSccs
+  , sourceTableCompanions, isMaybeResultCompanion, maybeResultSourceSccs
   , sourceTableFamilyAppUse, sourceTableReferenceUse, sourceCaseKindUse, sourceCaseVisibleArity
   , isSourceConstructorCase, sourceTableOwner, monomorphicEnumCaseArity, groundFirstHead
   , sourceLocalBooleanCases, isFinalStructuralSource, isStructuralSourceTable
@@ -834,14 +834,21 @@ withholdSourceBodies withheld type_env
       | hasDeclaredLogicalResult (idInfo v) = v
       | logicalResultInfo (idInfo v) = setIdInfo v (setLogicalResultInfo (idInfo v) False)
       | otherwise                    = v
-    function_tables = [ (v, t) | AnId v <- typeEnvElts type_env
-                               , function_table v
-                               , Just t <- [sourceTableId_maybe v <|> uninterpTableId_maybe v] ]
-    requested = [t | (v, t) <- function_tables, idName v `elemNameSet` withheld]
+    (has_maybe_continuation, requested_rev) = foldl' collect (False, []) (typeEnvElts type_env)
+    collect (found, pending) (ATyCon tc) =
+      let !present = found || isMaybeResultCompanion tc in (present, pending)
+    collect (found, pending) (AnId v)
+      | idName v `elemNameSet` withheld, function_table v
+      , Just table <- sourceTableId_maybe v <|> uninterpTableId_maybe v = (found, table : pending)
+    collect acc _ = acc
+    requested = reverse requested_rev
     requested_names = mkNameSet (map tyConName requested)
-    tables = requested ++ concat
-      [ group | group <- maybeResultSourceSccs (map snd function_tables)
-              , any ((`elemNameSet` requested_names) . tyConName) group ]
+    -- A requested member reaches its whole SCC through its tied equations.
+    tables = requested ++
+      [ table | has_maybe_continuation, not (null requested)
+              , group <- maybeResultSourceSccs requested
+              , any ((`elemNameSet` requested_names) . tyConName) group
+              , table <- group, not (tyConName table `elemNameSet` requested_names) ]
     function_table v = case idDetails v of
       SourceTableId {}                      -> True
       CheckedClosureSourceTableId {}        -> True
@@ -4823,6 +4830,8 @@ isFilterGuardFor primary candidate =
 maybeResultOcc :: OccName -> OccName
 maybeResultOcc = mkVarOcc . ("#maybe-result:" ++) . occNameString
 
+-- | Check the reserved family name. Use 'isMaybeResultCompanionFor' to
+-- verify that a particular owner can use it.
 isMaybeResultCompanion :: TyCon -> Bool
 isMaybeResultCompanion tc = isJust (sourceTableTermOcc (nameOccName (tyConName tc)) >>=
                                   stripPrefix "#maybe-result:" . occNameString)
@@ -4844,23 +4853,27 @@ sourceTableCompanions :: TyCon -> [TyCon]
 sourceTableCompanions root = filter (\tc -> isSourceFilterGuard tc || isMaybeResultCompanionFor root tc)
     (fromMaybe [] (sourceTableCallees root))
 
--- | Recover the recursive groups that own a Maybe continuation.
+-- | Recover the recursive groups that own a Maybe continuation. Call this
+-- only when a local companion exists. Reuse each table's outgoing edges
+-- for the graph and for the ownership check.
 maybeResultSourceSccs :: [TyCon] -> [[TyCon]]
 maybeResultSourceSccs tables =
-    [ group | CyclicSCC group <- stronglyConnCompFromEdgedVerticesUniq nodes
-            , let names = mkNameSet (map tyConName group)
-            , any (hasCompanion names) group ]
+    [ map fst group | CyclicSCC group <- stronglyConnCompFromEdgedVerticesUniq nodes
+                    , let names = mkNameSet (map (tyConName . fst) group)
+                    , any (hasCompanion names) group ]
   where
-    hasCompanion names tc = any (\g -> tyConName g `elemNameSet` names && isMaybeResultCompanionFor tc g)
-      (fromMaybe [] (sourceTableCallees tc))
-    nodes = sourceSccNodes (collect emptyNameSet tables)
+    hasCompanion names (owner, callees) = any (\tc -> tyConName tc `elemNameSet` names &&
+                                                       isMaybeResultCompanionFor owner tc) callees
+    nodes = collect emptyNameSet tables
     local_modules = nubBy (==) (map (nameModule_maybe . tyConName) tables)
     collect _ [] = []
     collect seen (tc : rest)
       | name `elemNameSet` seen || nameModule_maybe name `notElem` local_modules = collect seen rest
-      | otherwise = tc : collect (extendNameSet seen name)
-                           (fromMaybe [] (sourceTableCallees tc) ++ rest)
-      where name = tyConName tc
+      | otherwise = DigraphNode (tc, callees) name (map tyConName callees) :
+          collect (extendNameSet seen name) (callees ++ rest)
+      where
+        name = tyConName tc
+        callees = fromMaybe [] (sourceTableCallees tc)
 
 finalCoreSourceFamilies :: Id -> [TyCon]
 finalCoreSourceFamilies owner = do
@@ -8912,7 +8925,9 @@ optimisations (such as worker/wrapper or inlining a mutually recursive
 helper) do not cause post-Simplifier shape matching to withdraw the table.
 -}
 
-sourceTableTyCons :: Bool -> Bool -> LHsBinds GhcTc -> TcM [(Id, TyCon)]
+-- | Return the certified owner tables, the Maybe SCC owners, and any staged
+-- Maybe SCC owners that did not pass the final check. The sets use family names.
+sourceTableTyCons :: Bool -> Bool -> LHsBinds GhcTc -> TcM ([(Id, TyCon)], NameSet, NameSet)
 sourceTableTyCons local final_exports raw_binds = do
     let binds = unpackSourceBinds raw_binds
     dep_types <- xoptM LangExt.DependentTypes
@@ -9020,9 +9035,16 @@ sourceTableTyCons local final_exports raw_binds = do
     let struct_names = mkNameSet (map (idName . fst) structural)
         remaining = [c | c@(f, _, _) <- prepared, not (idName f `elemNameSet` struct_names)]
         cand_names = extendNameSetList struct_names [idName f | (f, _, _) <- remaining]
-        installed_maybe_tables = mkNameSet . map tyConName . concat . maybeResultSourceSccs $
+        -- See Note [Maybe result continuations in nominal source SCCs].
+        installed_maybe_tables
+          | dep_types && final_exports && any isMaybeResultCompanion (tcg_tcs env) =
+              mkNameSet [ tyConName table
+                        | group <- maybeResultSourceSccs staged_owner_tables
+                        , table <- group, not (isMaybeResultCompanion table) ]
+          | otherwise = emptyNameSet
+        staged_owner_tables =
           mapMaybe (\owner -> sourceTableOccurrence env owner >>= sourceTableId_maybe) bind_owners
-        stagedMaybeOwner owner = dep_types && final_exports && fromMaybe False (do
+        stagedMaybeOwner owner = not (isEmptyNameSet installed_maybe_tables) && fromMaybe False (do
           table <- sourceTableOccurrence env owner >>= sourceTableId_maybe
           pure (tyConName table `elemNameSet` installed_maybe_tables))
         calleeClean c = not (idName c `elemNameSet` local_rules) &&
@@ -9092,12 +9114,12 @@ sourceTableTyCons local final_exports raw_binds = do
                              hdr 0 inst_res Nothing (ClosedTypeFamilyTyCon CTF_Abstract) Nothing NotInjective
             pure (Just ph_tc)
         certifyMutualScc checked group
-          | strict || not dep_types = pure []
+          | strict || not dep_types = pure ([], False)
           | otherwise = do
               let extract_mem (o, Right (raw_r, opt_r, cs), _) = Just (o, raw_r, opt_r, cs)
                   extract_mem _                                = Nothing
               case traverse extract_mem group of
-                Nothing -> pure []
+                Nothing -> pure ([], False)
                 Just members -> do
                   let group_set = mkNameSet [idName o | (o, _, _, _) <- members]
                       ext_callees = nubBy (\a b -> idName a == idName b)
@@ -9134,16 +9156,16 @@ sourceTableTyCons local final_exports raw_binds = do
                                   subst_tc tc = fromMaybe tc (lookupNameEnv subst_env (tyConName tc))
                                   tied_tcs  = map (rebuildSourceFamilyWith subst_tc) raw_tcs
                               if final_exports && not (all (publicTableTypes env) tied_tcs)
-                                then pure []
-                                else pure [ (case mb_build_name of
+                                then pure ([], False)
+                                else pure ([ (case mb_build_name of
                                                Just bn | rules && cct_used_build cct ->
                                                  setIdDetails o (CheckedClosureSourceTableId (idName o) tbl [bn])
                                                _ -> o, tbl)
-                                          | ((o, _, _, _), cct, tbl) <- zip3 members ccts tied_tcs ]
-                            _ -> pure []
-                        Nothing -> certifyMaybeScc ext_pairs [(o, rhs) | (o, _, rhs, _) <- members]
-                        _ -> pure []
-                    _ -> pure []
+                                          | ((o, _, _, _), cct, tbl) <- zip3 members ccts tied_tcs ], False)
+                            _ -> pure ([], False)
+                        Nothing -> (, True) <$> certifyMaybeScc ext_pairs [(o, rhs) | (o, _, rhs, _) <- members]
+                        _ -> pure ([], False)
+                    _ -> pure ([], False)
         certifyMaybeScc ext_pairs original = do
           let owners = map fst original
           lifted <- liftSccMaybeCase original
@@ -9190,7 +9212,7 @@ sourceTableTyCons local final_exports raw_binds = do
         sccs = stronglyConnCompFromEdgedVerticesUniq
           [ DigraphNode cand (idName owner) [idName c | c <- cs, idName c `elemNameSet` cand_names]
           | cand@(owner, _, cs) <- remaining ]
-        stepScc (available, checked) (AcyclicSCC (owner, payload, cs))
+        stepScc (available, checked, maybe_names) (AcyclicSCC (owner, payload, cs))
           | not (stagedMaybeOwner owner)
           , all (\f -> not (idName f `elemNameSet` cand_names) || idName f `elemNameSet` available) cs = do
               mb_tbl <- case payload of
@@ -9201,20 +9223,24 @@ sourceTableTyCons local final_exports raw_binds = do
                   resolved <- traverse (lookupCallee checked) callees
                   maybe (pure Nothing) (\pairs -> certifyNominal pairs owner raw_rhs opt_rhs) (sequence resolved)
               pure $ case mb_tbl of
-                Nothing        -> (available, checked)
-                Just e@(fn, _) -> (extendNameSet available (idName fn), checked ++ [e])
-          | otherwise = pure (available, checked)
-        stepScc (available, checked) (CyclicSCC group)
+                Nothing        -> (available, checked, maybe_names)
+                Just e@(fn, _) -> (extendNameSet available (idName fn), checked ++ [e], maybe_names)
+          | otherwise = pure (available, checked, maybe_names)
+        stepScc (available, checked, maybe_names) (CyclicSCC group)
           | all (\(_, _, cs) -> all (\f -> idName f `elemNameSet` grp_set || not (idName f `elemNameSet` cand_names) || idName f `elemNameSet` available) cs) group
           = do
-              new_entries <- certifyMutualScc checked group
+              (new_entries, has_continuation) <- certifyMutualScc checked group
+              let new_names | has_continuation = extendNameSetList maybe_names (map (tyConName . snd) new_entries)
+                            | otherwise = maybe_names
               if null new_entries
-                then pure (available, checked)
-                else pure (extendNameSetList available (map (idName . fst) new_entries), checked ++ new_entries)
-          | otherwise = pure (available, checked)
+                then pure (available, checked, maybe_names)
+                else pure (extendNameSetList available (map (idName . fst) new_entries),
+                           checked ++ new_entries, new_names)
+          | otherwise = pure (available, checked, maybe_names)
           where
             grp_set = mkNameSet [idName o | (o, _, _) <- group]
-    snd <$> foldM stepScc (struct_names, structural) sccs
+    (_, tables, maybe_names) <- foldM stepScc (struct_names, structural, emptyNameSet) sccs
+    pure (tables, maybe_names, installed_maybe_tables `minusNameSet` maybe_names)
 
 {- Note [Maybe result continuations in nominal source SCCs]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -9232,6 +9258,16 @@ visits operands and the continuation rows, and sees all recursive calls.
 The retry uses no guarded or build rules. All members must pass. If any
 table is already installed in the final pass, the complete group must match
 the recompiled tables before any member can be reused.
+
+The permanent installer adds each private continuation to 'tcg_tcs' with
+its owners. The ordered stage defers their installation together. The
+other early callers can register ordinary tables and continuations in a
+temporary environment. Discarding that environment discards both. Final
+zonking retains 'tcg_tcs'. It also restores the staged details of each
+owner. Use the local TyCon list to skip discovery when there is no
+continuation. Recover the staged group from the owners' equation edges.
+The final check still looks up every group member in the type environment.
+An absent entry or different equations reject the whole staged group.
 -}
 
 -- | Give one tail Maybe case its own source checker input.
