@@ -6840,9 +6840,13 @@ logicalSourceArgument ordinary_arrow allow_forcing dom arg = setSrcSpanA (getLoc
             TcRnLogicalArrowRestriction (LogicalArrowSoundness failure)
         pure (fun, res_ty)
 
-      witness locals expected args (L loc e) = case e of
+      witness locals expected args arg_expr@(L loc e) = case e of
         HsPar _ inner -> witness locals expected args inner
         HsApp _ fun operand -> witness locals expected (operand : args) fun
+        ExplicitList{}
+          | not ordinary_arrow, null args
+          , Just tree <- logicalListConstructorTree arg_expr ->
+              witness locals expected [] tree
         HsLit _ (HsIntPrim _ n)
           | ordinary_arrow, null args, expected `tcEqType` intPrimTy -> do
               platform <- liftMaybeT getPlatform
@@ -7073,12 +7077,16 @@ expression against the same type. The witness does not change evaluation.
 Checking it supplies no evidence about the result or the function body.
 
 For a plain list literal used as the operand, check the wired cons and nil
-tree and pass that same tree to ordinary type checking. Keep the written
-list for diagnostic context. A build application does not supply finite
-constructor evidence. This change only applies to ordinary logical value
-arguments. Overloaded lists rename to an application of fromListN and do
-not enter this expansion. Other lists keep their normal desugaring and
-fusion.
+tree. For an ordinary logical arrow, pass that same tree to ordinary type
+checking. For a retained operand, use the tree only for the finite-value
+witness, including when a literal appears in a constructor field. The
+retained argument resolver still checks the original operand and desugars
+its list constructors without fusion.
+See Note [Desugaring retained operands] in GHC.HsToCore.Expr.
+Keep the written list for diagnostic context. A build application does
+not supply finite constructor evidence.
+Overloaded lists rename to an application of fromListN and do not enter
+this expansion. Other lists keep their normal desugaring and fusion.
 
 For an ordinary if-expression, construct the same Boolean case as the
 desugarer. Check the guard and both branches. A rebindable conditional

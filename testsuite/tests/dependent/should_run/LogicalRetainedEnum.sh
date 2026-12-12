@@ -24,12 +24,13 @@ mkdir rejects
 cd rejects
 reject() {
     local code=$1 status=0
+    shift
     {
         printf '{-# LANGUAGE DependentTypes, LogicalTypes, GADTs, TypeOperators #-}\nmodule Reject where\n'
         printf 'import Data.Proxy (Proxy(..))\nimport LogicalRetainedEnumProvider\n'
         cat
     } > Reject.hs
-    "$ghc" "${flags[@]}" -i -i../O0/iface -fno-code -c Reject.hs >diagnostic 2>&1 || status=$?
+    "$ghc" "${flags[@]}" "$@" -i -i../O0/iface -fno-code -c Reject.hs >diagnostic 2>&1 || status=$?
     if [[ $status != 1 ]] || ! grep -Fq "[GHC-$code]" diagnostic; then
         cat diagnostic >&2
         return 1
@@ -66,6 +67,17 @@ bad n = tagNat (Succ n)
 HASKELL
 reject 89317 <<'HASKELL'
 bad = tagNat (Succ undefined)
+HASKELL
+reject 89317 <<'HASKELL'
+bad = tagList [[Succ undefined]]
+HASKELL
+reject 89317 -XOverloadedLists -XRebindableSyntax <<'HASKELL'
+import Prelude
+
+fromListN :: Int -> [a] -> [a]
+fromListN _ _ = error "rebound list"
+
+bad = tagList [[Zero]]
 HASKELL
 reject 83865 <<'HASKELL'
 bad :: Proxy 'Zero
