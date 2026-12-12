@@ -20,3 +20,9 @@ retained second Other flag
 fallback A returned
 fallback B flag
 fallback Other flag
+grouped first A flag
+grouped first B flag
+grouped later A returned
+grouped later B flag
+grouped case A flag
+grouped case B flag

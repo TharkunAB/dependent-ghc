@@ -50,6 +50,35 @@ wildcardFallback :: foreach (d :: Nat) (e :: Wrapped (Bounds (Succ d) Zero)) -> 
 wildcardFallback _ (Wrap A) _ = Refl
 wildcardFallback _ _ !_ = Refl
 
+data FieldPair = FieldPair Bool Choice
+
+type FieldShell :: Scope -> Type
+data FieldShell scope where
+  FieldBox :: FieldPair -> FieldShell (Bounds d n)
+  FieldAtZero :: FieldShell (Bounds Zero n)
+  FieldEnd :: FieldShell (Bounds d n)
+
+groupedFirst :: foreach (d :: Nat) (s :: FieldShell (Bounds (Succ d) Zero)) -> Bool -> s :~: s
+groupedFirst _ (FieldBox (FieldPair !_ A)) _ = Refl
+groupedFirst _ (FieldBox (FieldPair _ B)) _ = Refl
+groupedFirst _ FieldEnd _ = Refl
+
+groupedLater :: foreach (d :: Nat) (s :: FieldShell (Bounds (Succ d) Zero)) -> Bool -> s :~: s
+groupedLater _ (FieldBox (FieldPair _ A)) _ = Refl
+groupedLater _ (FieldBox (FieldPair !_ B)) _ = Refl
+groupedLater _ FieldEnd _ = Refl
+
+type FlatShell :: Scope -> Type
+data FlatShell scope where
+  FlatBox :: Bool -> Choice -> FlatShell (Bounds d n)
+  FlatEnd :: FlatShell (Bounds d n)
+
+groupedCase :: foreach (d :: Nat) (s :: FlatShell (Bounds (Succ d) Zero)) -> s :~: s
+groupedCase _ s = case s of
+  FlatBox !_ A -> Refl
+  FlatBox _ B -> Refl
+  FlatEnd -> Refl
+
 observe :: String -> a -> IO ()
 observe tag expression = do
   result <- try (evaluate (expression `seq` ())) :: IO (Either SomeException ())
@@ -85,3 +114,9 @@ main = do
   observe "fallback A" (wildcardFallback Zero (Wrap A) flag)
   observe "fallback B" (wildcardFallback Zero (Wrap B) flag)
   observe "fallback Other" (wildcardFallback Zero Other flag)
+  observe "grouped first A" (groupedFirst Zero (FieldBox (FieldPair flag A)) False)
+  observe "grouped first B" (groupedFirst Zero (FieldBox (FieldPair flag B)) False)
+  observe "grouped later A" (groupedLater Zero (FieldBox (FieldPair flag A)) False)
+  observe "grouped later B" (groupedLater Zero (FieldBox (FieldPair flag B)) False)
+  observe "grouped case A" (groupedCase Zero (FlatBox flag A))
+  observe "grouped case B" (groupedCase Zero (FlatBox flag B))
