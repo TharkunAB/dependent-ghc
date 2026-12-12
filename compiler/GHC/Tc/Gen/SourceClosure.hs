@@ -34,7 +34,7 @@ import qualified GHC.Core as Core
 import GHC.Core.Coercion (abstractNativeIndices, coercionLKind, coercionRKind, coercionRole, isReflCo, lookupCoVar, mkNomReflCo, mkSymCo, mkTransCo, mkTyConAppCo, setNominalRole_maybe)
 import GHC.Core.Coercion.Axiom
   ( CoAxBranch, ClosedTyFam(CTF), CoAxiomRule(UnbranchedAxiom), Role(Nominal, Representational)
-  , coAxiomBranches, coAxiomName, coAxBranchCoVars, coAxBranchLHS, coAxBranchRHS, coAxBranchTyVars, fromBranches )
+  , coAxiomBranches, coAxiomName, coAxiomRole, coAxBranchCoVars, coAxBranchLHS, coAxBranchRHS, coAxBranchTyVars, fromBranches, numBranches )
 import GHC.Core.ConLike (ConLike(PatSynCon, RealDataCon))
 import GHC.Core.PatSyn (patSynSig)
 import qualified GHC.Core.DataCon as DC
@@ -1032,10 +1032,23 @@ The builder treats the argument as follows:
      required binder. compileTableCall compiles that argument as an
      expression.
 
-buildRowLhs does not put the left-side type in a later parameter kind. So
-an owner such as foreach (s :: Sort) -> Tm s -> Nat gets no table. An
-owner with a visible foreach binder that no later type uses also gets no
-table.
+A variable-only row can forward to a checked, saturated call with
+variable value arguments. For this row, buildRowLhs substitutes each
+foreach operand into the kinds of the later operands. Check both the
+result of applying the owner kind to the row and the result of applying
+the callee kind to its arguments. appliedKind checks the nominal kind at
+each application step. The callee still enters the usual source closure
+and rule checks. An opaque callee does not qualify.
+
+An indexed owner can have no ordinary arrows when its later retained
+operand kind uses an earlier retained operand. For this telescope the
+builder checks only a direct forwarding body. It does not unwrap workers
+or split cases. An empty axiom is an SCC placeholder, so the direct row
+requires a callee axiom with an equation.
+
+Other rows do not put the left-side type in a later parameter kind. A
+visible foreach binder that no later type uses becomes an ordinary
+arrow.
 -}
 
 {- Note [Inlined helper case on a computed index]
@@ -1568,10 +1581,19 @@ ordinaryCallerSigHeader owner = do
 
 indexedSigHeader :: Id -> Maybe ([MixedPiSpec], Type)
 indexedSigHeader owner = do
-    (pis, sig_out_ty) <- ordinaryCallerSigHeader owner
-    let val_sig_doms = [d | Right d <- pis]
-    guard (hasIndexedShape pis sig_out_ty ||
-           any (\d -> isStrictConDomain d || isDataFamilyDomain d) val_sig_doms)
+    (pis, sig_out_ty) <- splitMixedPiTys (varType owner)
+    guard (isLiftedTypeKind (typeKind sig_out_ty))
+    case [d | Right d <- pis] of
+      [] -> do
+        -- See Note [Visible foreach owners of indexed tables].
+        let (_, visible) = span (\case { Left (flag, _) -> isInvisiblePiFlag flag; _ -> False }) pis
+        retained <- traverse (\case { Left (Required, tv) -> Just tv; _ -> Nothing }) visible
+        let retained_set = mkVarSet retained
+        guard (any (intersectsVarSet retained_set . tyCoVarsOfType . varType) retained)
+      val_sig_doms -> do
+        guard (all (isLiftedTypeKind . typeKind) val_sig_doms &&
+               (hasIndexedShape pis sig_out_ty ||
+                any (\d -> isStrictConDomain d || isDataFamilyDomain d) val_sig_doms))
     pure (pis, sig_out_ty)
 
 -- | Does the owner qualify for an indexed table without a strict constructor?
@@ -1672,7 +1694,11 @@ compileIndexedCore allow_ordinary bindings resolveTable mb_case_names mb_expecte
           -- The value parameters at visible foreach binders.
           -- See Note [Visible foreach owners of indexed tables].
           foreach_params = [v | (pi, Right v) <- zip pis bndrs, isForeachPi pi]
-      (mb_pack, mb_worker, pats0, tree0) <- unwrapPackWorker is_prenex prenex_tvs val_params body0
+          retained_only = length foreach_params == length val_params
+      (mb_pack, mb_worker, pats0, tree0) <-
+        if retained_only
+        then pure (Nothing, Nothing, [(v, IndexedVariable v) | v <- val_params], body0)
+        else unwrapPackWorker is_prenex prenex_tvs val_params body0
       let max_strict_splits = 256 :: Int
       strict_budget <- lift (newTcRef max_strict_splits)
       let -- See Note [Strict fields in indexed tables].
@@ -2272,7 +2298,7 @@ compileIndexedCore allow_ordinary bindings resolveTable mb_case_names mb_expecte
                         let cb_eqs = unifiedProofs cb_all_proofs
                         cb_sub <- MaybeT (pure (tcUnifyTys alwaysBindTv (map coercionLKind cb_eqs) (map coercionRKind cb_eqs)))
                         let cb_spec = substTyUnchecked cb_sub
-                        (cb_suffix, cb_inner_env, cb_co_env) <- buildRowLhs cb_spec cb_mixed cb_row_pats
+                        (cb_suffix, cb_inner_env, cb_co_env) <- buildRowLhs [] cb_spec cb_mixed cb_row_pats
                         let merged_env = cb_inner_env ++ [(u, cb_spec t) | (u, t) <- val_env]
                         (_, _, c_fn) <- compileExpr False cb_row_pats [] fl merged_env (cb_co_env ++ co_env) cb_spec (cb_all_proofs ++ map fst cb_co_env) Nothing False cb_leaf
                         let reduced = normaliseClosedTables (mkTyConApp map_tc (map cb_spec map_prefix ++ cb_suffix))
@@ -2472,7 +2498,25 @@ compileIndexedCore allow_ordinary bindings resolveTable mb_case_names mb_expecte
             let equalities = unifiedProofs proofs
             subst <- MaybeT (pure (tcUnifyTys alwaysBindTv (map coercionLKind equalities) (map coercionRKind equalities)))
             let base_spec = substTyUnchecked subst
-            (lhs_tys, val_env0, co_env) <- buildRowLhs base_spec bndrs row_pats
+                -- See Note [Visible foreach owners of indexed tables].
+                forward_call = do
+                  guard (is_prenex && null proofs && not (null foreach_params) &&
+                         all (\case { (_, IndexedVariable _) -> True; _ -> False }) row_pats &&
+                         any (intersectsVarSet (mkVarSet foreach_params) . tyCoVarsOfType . varType) val_params)
+                  Left leaf <- pure leaf_or_rc
+                  let (head_expr, args) = Core.collectArgs (stripNoise leaf)
+                  Core.Var callee <- pure head_expr
+                  guard (callee /= owner)
+                  table <- resolveTable callee
+                  ax <- closedFamilyTyConCoAxiom_maybe table
+                  guard (numBranches (coAxiomBranches ax) > 0 && coAxiomRole ax == Nominal &&
+                         sourceTableKind (varType callee) `eqType` tyConKind table &&
+                         length args == tyConArity table &&
+                         all (\case { Core.Var{} -> True; Core.Type{} -> True; _ -> False }) args)
+                  pure (callee, table, args)
+                row_foreach = if isJust forward_call then foreach_params else []
+            guard (not retained_only || isJust forward_call)
+            (lhs_tys, val_env0, co_env) <- buildRowLhs row_foreach base_spec bndrs row_pats
             let param_lhs_env = [(p, t) | (Right p, t) <- zip bndrs lhs_tys]
                 -- See Note [Visible foreach owners of indexed tables].
                 foreach_env = [(p, t) | (p, t) <- param_lhs_env, p `elem` foreach_params]
@@ -2569,7 +2613,20 @@ compileIndexedCore allow_ordinary bindings resolveTable mb_case_names mb_expecte
                               , [e | (_, _, _, _, e, _, _) <- xs]
                               , [f | (_, _, _, _, _, f, _) <- xs]
                               , [g | (_, _, _, _, _, _, g) <- xs] )
-              Left leaf_expr -> compileLeaf leaf_expr
+              Left leaf_expr
+                | Just (callee, table, args) <- forward_call -> do
+                    let operand (Bndr _ (NamedTCB flag)) (Core.Type t)
+                          | isInvisiblePiFlag flag = Just (specialize t)
+                        operand (Bndr _ (NamedTCB Required)) (Core.Var v) = lookup v val_env
+                        operand (Bndr _ AnonTCB) (Core.Var v) = lookup v val_env
+                        operand _ _ = Nothing
+                    operands <- MaybeT (pure (zipWithM operand (tyConBinders table) args))
+                    lhs_kind <- MaybeT (pure (appliedKind (tyConKind header) lhs_tys))
+                    rhs_kind <- MaybeT (pure (appliedKind (tyConKind table) operands))
+                    guard (lhs_kind `eqType` res_kind && rhs_kind `eqType` res_kind &&
+                           rhs_kind `eqType` specialize (exprType leaf_expr))
+                    pure (const (mkTyConApp table operands), Nothing, False, [callee])
+                | otherwise -> compileLeaf leaf_expr
             let vars = tyCoVarsOfTypesWellScoped lhs_tys
                 (tvs, cvs) = partition isTyVar vars
                 eq = IndexedEquation tvs cvs lhs_tys rhs_fn
@@ -2577,7 +2634,9 @@ compileIndexedCore allow_ordinary bindings resolveTable mb_case_names mb_expecte
                    typeKind (rhs_fn header) `eqType` res_kind && validBranch (applyRow eq header))
             pure ((eq, mb_helper), used_self, used_callees)
 
-      raw_rows <- descendTree True [] pats0 [] emptyAliasEnv tree0
+      raw_rows <- if retained_only
+                  then pure [(pats0, [], Left tree0)]
+                  else descendTree True [] pats0 [] emptyAliasEnv tree0
       unless (allow_ordinary || hasIndexedShape pis sig_out_ty) $ do
         remaining <- lift (readTcRef strict_budget)
         let family_pat (_, IndexedConstructor _ dc _ _ _ _) = isDataFamInstTyCon (DC.dataConTyCon dc)
@@ -2772,7 +2831,7 @@ compileIndexedCore allow_ordinary bindings resolveTable mb_case_names mb_expecte
     -- variable to a retained field of a pattern, so the other parameters
     -- use the field types of the patterns.
     -- See Note [Retained constructor fields in indexed tables].
-    buildRowLhs specialize mixed_bndrs row_pats = do
+    buildRowLhs foreach_args specialize mixed_bndrs row_pats = do
       let packPattern v = do
             pat <- MaybeT (pure (lookup v row_pats))
             case pat of
@@ -2788,7 +2847,11 @@ compileIndexedCore allow_ordinary bindings resolveTable mb_case_names mb_expecte
             Just (packed_ty, p_fields, _) -> go (packed_ty : lhs_acc) (p_fields ++ env_acc) rest
             Nothing -> do
               IndexedVariable u <- MaybeT (pure (lookup v row_pats))
-              fv <- lift (freshVar "arg" (spec (varType u)))
+              let kind = spec (varType u)
+                  kind' | null foreach_args = kind
+                        | otherwise = DC.instRetainedFieldType
+                                        [(p, t) | (p, t) <- env_acc, p `elem` foreach_args] kind
+              fv <- lift (freshVar "arg" kind')
               go (mkTyVarTy fv : lhs_acc) ((u, mkTyVarTy fv) : env_acc) rest
       go [] [] mixed_bndrs
 
