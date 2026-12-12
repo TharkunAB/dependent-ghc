@@ -707,7 +707,12 @@ decisions. Entry E3 there (syntactic unification) also has status Partial.
 
 ## L16. Retained arguments
 
-- **Limit:** The type of a GHCi result cannot carry a runtime index
+- **Limit:** A direct logical equality argument requires `Refl` or a variable
+  bound by a logical arrow. A checked named proof can supply the result of a
+  checked declaration. To pass it as an equality argument, match on `Refl`
+  and pass `Refl` in that branch. Without a logical equality parameter, a
+  checked equality result signature supports at most one retained index.
+  The type of a GHCi result cannot carry a runtime index
   from an earlier prompt binding out of the current command. Under
   `Strict`, an immediate lambda application needs an
   explicitly lazy variable or wildcard pattern to be a retained argument.
