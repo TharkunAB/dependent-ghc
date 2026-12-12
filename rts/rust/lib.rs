@@ -122,6 +122,8 @@ mod nonmoving_allocate;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 mod nonmoving_shortcut;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+mod nonmoving_scav;
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 mod nonmoving_prune_groups;
 #[cfg(ghc_use_large_address_space)]
 mod mblock_extents;
@@ -144,6 +146,8 @@ mod rts_messages;
 mod rts_utils;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 mod sanity;
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+mod scav_bitmap;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 mod sparks;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]

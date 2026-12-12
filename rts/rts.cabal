@@ -123,6 +123,7 @@ extra-source-files:
     rust/native_code_ranges.rs
     rust/nonmoving_allocate.rs
     rust/nonmoving_shortcut.rs
+    rust/nonmoving_scav.rs
     rust/osthreads.rs
     rust/posix_ticker.rs
     rust/posix_time.rs
@@ -132,6 +133,7 @@ extra-source-files:
     rust/rts_main.rs
     rust/rts_utils.rs
     rust/sanity.rs
+    rust/scav_bitmap.rs
     rust/sparks.rs
     rust/select_delay.rs
     rust/simd_minmax.rs

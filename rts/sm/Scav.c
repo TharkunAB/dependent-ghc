@@ -72,6 +72,16 @@
 
 #include <string.h> /* for memset */
 
+#if defined(USE_RUST_RTS) && !defined(TSAN_ENABLED) && \
+    defined(linux_HOST_OS) && defined(x86_64_HOST_ARCH)
+#define GHC_RUST_SCAVENGE_BITMAP 1
+RTS_PRIVATE uint32_t ghc_rust_scavenge_bitmap_slots(
+    StgPtr payload, StgWord size, StgWord bitmap, StgWord start,
+    StgPtr selected[64]);
+GHC_STATIC_ASSERT(sizeof(StgWord) == sizeof(size_t),
+                  "Rust scavenge bitmap word size");
+#endif
+
 static void scavenge_large_bitmap (StgPtr p,
                                    StgLargeBitmap *large_bitmap,
                                    StgWord size );
@@ -291,6 +301,19 @@ static StgPtr scavenge_mut_arr_ptrs_marked (StgMutArrPtrs *a)
 STATIC_INLINE StgPtr
 scavenge_small_bitmap (StgPtr p, StgWord size, StgWord bitmap)
 {
+#if defined(GHC_RUST_SCAVENGE_BITMAP)
+    if (size == 0) return p;
+    StgPtr selected[64];
+    for (StgWord start = 0; start < size;
+         start += stg_min(size - start, (StgWord)64)) {
+        uint32_t count = ghc_rust_scavenge_bitmap_slots(
+            p, size, bitmap, start, selected);
+        for (uint32_t i = 0; i < count; i++) {
+            evacuate((StgClosure **)selected[i]);
+        }
+    }
+    return p + size;
+#else
     while (size > 0) {
         if ((bitmap & 1) == 0) {
             evacuate((StgClosure **)p);
@@ -300,6 +323,7 @@ scavenge_small_bitmap (StgPtr p, StgWord size, StgWord bitmap)
         size--;
     }
     return p;
+#endif
 }
 
 /* -----------------------------------------------------------------------------
