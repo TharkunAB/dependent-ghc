@@ -1039,6 +1039,19 @@ later operands. appliedKind then checks the nominal kind at each step of
 applying the owner and each callee. The row records every callee for the
 usual source closure and rule checks.
 
+A structurally decreasing self call can return a value indexed by its
+actual foreach operand. For example, the result of `replicateVec n x` in
+the successor branch has kind `Vec a n`. Applying the declaration's
+family kind to the checked recursive operands gives the result kind for
+that call. The branch's result kind refers to the original operand.
+
+The case proof for a retained scrutinee can mention an ordinary
+constructor field. For example, the successor proof equates the
+scrutinee with `'Succ n`, where `n` is the predecessor field. Use the
+field's row variable where the kind mentions this exact Id. The row
+still checks the cast against the in-scope proof and requires its
+specialized endpoints to agree. The field keeps its original demand.
+
 The forwarding walk accepts only these variable and application forms.
 Keep it out of cases, local helper expansion, casts that change a kind,
 and callback recovery. An opaque callee does not qualify. Only the outer
@@ -2525,9 +2538,14 @@ compileIndexedCore allow_ordinary bindings resolveTable mb_case_names mb_expecte
                         | otherwise = MaybeT (pure Nothing)
                   checked_params <- traverse checkParam (zip val_params suffix)
                   let (decreased_flags, table_lists, arg_fns) = unzip3 checked_params
+                      recursive_args = map ($ header) arg_fns
                   guard ((asserted || or decreased_flags) &&
-                         eqTypes (map (typeKind . ($ header)) arg_fns) (map (substTyWith prenex_tvs tys . varType) val_params) &&
-                         specialize (exprType expr) `eqType` substTyWith prenex_tvs tys inst_out_ty)
+                         eqTypes (map typeKind recursive_args) (map (substTyWith prenex_tvs tys . varType) val_params))
+                  -- See Note [Visible foreach owners of indexed tables].
+                  expected <- if null foreach_params
+                    then pure (substTyWith prenex_tvs tys inst_out_ty)
+                    else MaybeT (pure (appliedKind (tyConKind header) (tys ++ recursive_args)))
+                  guard (specialize (exprType expr) `eqType` expected)
                   pure (True, concat table_lists, \fam -> mkTyConApp fam (tys ++ map ($ fam) arg_fns))
 
           -- See Note [Visible foreach owners of indexed tables].
@@ -2556,7 +2574,19 @@ compileIndexedCore allow_ordinary bindings resolveTable mb_case_names mb_expecte
             (lhs_tys, val_env0, co_env) <- buildRowLhs row_foreach base_spec bndrs row_pats
             let param_lhs_env = [(p, t) | (Right p, t) <- zip bndrs lhs_tys]
                 -- See Note [Visible foreach owners of indexed tables].
-                foreach_env = [(p, t) | (p, t) <- param_lhs_env, p `elem` foreach_params]
+                foreach_env = [(p, t) | (p, t) <- param_lhs_env, p `elem` foreach_params] ++ foreach_fields
+                foreach_fields =
+                  [ (v, t)
+                  | not (null foreach_params)
+                  , proof <- proofs
+                  , let co = CoVarCo proof
+                  , coercionRole co == Nominal
+                  , TermVarTy p <- [coercionLKind co], p `elem` foreach_params
+                  , Just (IndexedConstructor _ dc _ _ _ fields) <- [lookup p row_pats]
+                  , let mentioned = tyCoVarsOfType (coercionRKind co)
+                  , (Nothing, IndexedVariable v) <- zip (DC.dataConRepArgBinders dc ++ repeat Nothing) fields
+                  , v `elemVarSet` mentioned
+                  , Just t <- [lookup v val_env0] ]
                 instForeach | null foreach_env = id
                             | otherwise        = DC.instRetainedFieldType foreach_env
                 -- See Note [Retained constructor fields in indexed tables].
