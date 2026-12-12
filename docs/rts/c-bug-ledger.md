@@ -2,6 +2,12 @@
 
 Keep the trigger and the old result for each correction. These notes support future upstream reports; they do not establish whether an upstream issue already exists. Check that before filing.
 
+## Queued external putMVar loses its value
+
+In the threaded RTS, [`hs_try_putmvar_with_value`](../../rts/RtsAPI.c) queued only the MVar stable pointer when its capability was busy. [`scheduleProcessInbox`](../../rts/Schedule.c) then put `Unit_closure` into that MVar instead of the supplied value. Call `hs_try_putmvar_with_value(-1, sp, TAG_CLOSURE(2, True_closure))` from an unsafe foreign call while the Haskell caller owns its capability. The call must use the deferred queue. The old RTS returned `False` from an `MVar Bool`; the corrected RTS returns `True`. This was observed in threaded and threaded-debug shared RTS runs. The vanilla and nonthreaded-debug ways used the immediate path and returned `True` before the fix.
+
+The C fix `c109d986db` stores a stable pointer for the value in each queued request. The scheduler dereferences and releases both stable pointers. The second stable pointer keeps a heap value live and updates its address across moving GC. The existing [`hs_try_putmvar001`](../../testsuite/tests/concurrent/should_run/hs_try_putmvar001.hs) test now creates an `Int 37` in an unsafe C call, queues it, and checks the value received by Haskell. This test passes in the corrected threaded RTS. A full Hadrian build and whole testsuite remain pending.
+
 ## Selectbis error recovery rejects a ready descriptor
 
 After the aggregate `select` call returned `EBADF`, [`processBadFds`](../../rts/posix/SelectBis.c) tested each pending descriptor separately. It skipped a descriptor only when its `select` returned zero. A ready descriptor returned one, and the code then read the earlier `EBADF` from `errno`. To reproduce, register a reader on a good pipe before a reader on another pipe, write one byte to the good pipe, and close the second read descriptor without notifying the I/O manager. The old [`selectBisBadFd`](../../testsuite/tests/rts/selectBisBadFd.hs) program printed `good failed` and `bad failed` with `--io-manager=selectbis`. The C fix `6a18a87925` skips every nonnegative result. The corrected installed runtime printed `good ready` and `bad failed` in vanilla and debug static and shared ways. C-only, ThreadSanitizer, and profiling fallback syntax checks passed. Other targets remain untested.
