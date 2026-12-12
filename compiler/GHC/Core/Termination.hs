@@ -1244,22 +1244,28 @@ logicalProofEnumeration ty =
        Just (tc, []) -> isEnumerationTyCon tc
        _             -> False
 
--- | Recognize the finite proof spines for which we check declared premises.
+-- | Recognize the signed equality premises that need dependent match lowering.
 logicalProofSignature :: (Type -> Bool) -> Type -> Bool
-logicalProofSignature accept ty
-  | DepFunTy vis b body <- coreFullView ty
-  , checkedIndex vis b, accept (varType b) = go body
-  | otherwise = False
+logicalProofSignature = logicalProofSignatureWithResult False
+
+-- | Also admit a single equality result without a proof premise.
+logicalProofDeclarationSignature :: (Type -> Bool) -> Type -> Bool
+logicalProofDeclarationSignature = logicalProofSignatureWithResult True
+
+logicalProofSignatureWithResult :: Bool -> (Type -> Bool) -> Type -> Bool
+logicalProofSignatureWithResult allow_result accept = go False
   where
-    go ty
+    go has_index ty
       | DepFunTy vis b body <- coreFullView ty
-      , checkedIndex vis b, accept (varType b) = go body
-      | otherwise = case splitFunTy_maybe ty of
-          Just (FTF_Logical, ma, w, dom, res) ->
-               isLogicalProofArrow dom res w ma
-            && allProofResultKinds accept dom
-            && allProofResultKinds accept res
-          _ -> False
+      , checkedIndex vis b, accept (varType b) = go True body
+      | allow_result
+      , Just kind <- logicalProofEqualityKind_maybe ty = accept kind
+      | has_index
+      , Just (FTF_Logical, ma, w, dom, res) <- splitFunTy_maybe ty
+      = isLogicalProofArrow dom res w ma
+        && allProofResultKinds accept dom
+        && allProofResultKinds accept res
+      | otherwise = False
 
 checkedIndex :: DepFunTyFlag -> Id -> Bool
 checkedIndex (VisibleDepFun LogicalMode) b =
@@ -1284,6 +1290,8 @@ checkLogicalProofBody :: (Id -> Bool) -> Type -> CoreExpr -> Bool
 checkLogicalProofBody certified ty0 body0 = go emptyVarEnv ty0 body0
   where
     go values ty expr
+      | Just{} <- logicalProofEqualityKind_maybe ty
+      = exprType expr `eqType` ty && logicalProofValue False certified values expr
       | Lam b body <- stripProofTicks expr
       , isNonCoVarId b, not (isJoinId b), varTermMode b == LogicalMode
       , Just body_ty <- applyTypeToArgs_maybe ty [Var b]
@@ -1316,7 +1324,8 @@ logicalProofValue through_breakpoints certified values0 expr0 = prove values0 em
       = proof values covars ty expr
       | otherwise = False
 
-    proof values _ _ (Var v) = fromMaybe False (lookupVarEnv values v)
+    proof values _ _ (Var v)
+      | Just valid <- lookupVarEnv values v = valid
     proof values covars _ (Cast e co) = proofCast (knownGiven values covars) co && prove values covars e
     proof values covars _ (Case scrut b _ alts)
       | isNonCoVarId b, not (isJoinId b), value values covars scrut
@@ -1356,7 +1365,7 @@ logicalProofValue through_breakpoints certified values0 expr0 = prove values0 em
                                                    fields [left, right])
                      _ -> False
               else all (proofArg values covars) args
-        | certified fun, logicalProofSignature (const True) (varType fun) ->
+        | certified fun, logicalProofDeclarationSignature (const True) (varType fun) ->
             provesApplication values covars ty (varType fun) args
       _ -> False
 
@@ -1452,14 +1461,19 @@ proofCoercion known_given = go
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 A checked proof may take visible logical indices over closed enumerations,
 then a logical lifted equality. The result is a lifted equality or a pair
-of lifted equalities. Check both fields of the pair. Matching on a proven
-equality gives its nominal coercion. An empty case needs a logical scrutinee
-and a type with no matching constructor. The latter check alone still
-permits a bottoming expression. GHC.HsToCore.Match emits a strict empty
-case directly for this equality type. Dependent case elaboration may also
-apply a local lambda to indices and transported arguments. Check every
-actual operand and the instantiated result before checking the body under
-those premises.
+of lifted equalities. Check both fields of the pair. A declaration with a
+single lifted equality result may also omit the equality premise, including
+when the telescope is empty. Check the residual expression against the
+instantiated result type and prove it in the scope of the index premises.
+The match-lowering predicate still requires the equality premise.
+
+Matching on a proven equality gives its nominal coercion. An empty case
+needs a logical scrutinee and a type with no matching constructor. The
+latter check alone still permits a bottoming expression. GHC.HsToCore.Match
+emits a strict empty case directly for this equality type. Dependent case
+elaboration may also apply a local lambda to indices and transported
+arguments. Check every actual operand and the instantiated result before
+checking the body under those premises.
 
 Check the body under its original lambda modes. The interface uses the
 existing DeclaredPremisesResult status and the type gives its exact premises.
@@ -1517,7 +1531,7 @@ checkLogicalDefinitionBindsWithBreakpoints through_breakpoints selected unchecke
 
     check known (b, original_rhs)
       | has_rule b = False
-      | logicalProofSignature domain_ok (varType b)
+      | logicalProofDeclarationSignature domain_ok (varType b)
       = checkLogicalProofBody
           (\fun -> declared known fun && not (has_rule fun)
                    && not (totalityInfoAssumesPragmas (totalityInfo (idInfo fun))))
