@@ -70,6 +70,26 @@ The result type must name the codata type directly. For example, write
 producer name. Ordinary pattern syntax still applies to ``hd (ones)``.
 Nullary clauses for different observations may be separated.
 
+An imported codata type can have a producer that takes one or more
+arguments. Import its named constructor and use every observation in the
+producer equations. The observation names can be qualified and can come
+from a re-export of the original names. For example, with
+``import qualified Streams as S``:
+
+.. code-block:: haskell
+
+    repeatS :: a -> S.Stream a
+    S.hd (repeatS x) = x
+    S.tl (repeatS x) = repeatS x
+
+This works if ``Streams`` exports the named constructor for ``Stream`` as well
+as ``hd`` and ``tl``. An import that hides the constructor lets the client
+observe values but does not permit copattern construction. A declaration
+with private generated storage permits copatterns in its declaration group.
+A SOURCE import cannot grant construction access.
+With :extension:`ExplicitLevelImports`, the constructor and observations must
+be available at the producer's level.
+
 An observation block can include one named prefix constructor with implicit
 quantification. Give it one plain field for each observation, in observation
 order, and return the codata type at its declared parameters. Field types can
