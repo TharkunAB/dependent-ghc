@@ -56,6 +56,7 @@ rtsRules = priority 3 $ do
                 , "rts/rust/closure_table.rs"
                 , "rts/rust/closure_type_names.rs"
                 , "rts/rust/clone_stack.rs"
+                , "rts/rust/compact_move.rs"
                 , "rts/rust/continuation.rs"
                 , "rts/rust/disassembler.rs"
                 , "rts/rust/dirty_tso_stack.rs"

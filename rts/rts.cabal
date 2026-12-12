@@ -29,6 +29,7 @@ extra-source-files:
     rust/mutable_list.rs
     rust/closure_size.rs
     rust/compact.rs
+    rust/compact_move.rs
     rust/nonmoving.rs
     rust/closure_table.rs
     rust/closure_type_names.rs
