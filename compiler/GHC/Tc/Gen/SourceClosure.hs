@@ -7,6 +7,7 @@ module GHC.Tc.Gen.SourceClosure
   ( publishCheckedSourceClosures
   , hasCheckedSourceClosureCandidates
   , earlyClosureCandidateType
+  , retainedOnlyIndexedType
   , earlyIndexedLookups
   , pruneUnusedIndexedLookups
   , sourceEarlyClosureTables
@@ -1608,23 +1609,33 @@ indexedSigHeader owner = do
     (pis, sig_out_ty) <- splitMixedPiTys (varType owner)
     guard (isLiftedTypeKind (typeKind sig_out_ty))
     case [d | Right d <- pis] of
-      [] -> do
-        -- See Note [Visible foreach owners of indexed tables].
-        let (_, visible) = span (\case { Left (flag, _) -> isInvisiblePiFlag flag; _ -> False }) pis
-        retained <- traverse (\case { Left (Required, tv) -> Just tv; _ -> Nothing }) visible
-        case retained of
-          [tv] -> do
-            (tc, args) <- splitTyConApp_maybe sig_out_ty
-            guard (isRuntimeAlgTyCon tc && length args == tyConArity tc &&
-                   tv `elemVarSet` tyCoVarsOfTypes args)
-          _ -> do
-            let retained_set = mkVarSet retained
-            guard (any (intersectsVarSet retained_set . tyCoVarsOfType . varType) retained)
+      [] -> checkRetainedOnlyIndexedHeader pis sig_out_ty
       val_sig_doms -> do
         guard (all (isLiftedTypeKind . typeKind) val_sig_doms &&
                (hasIndexedShape pis sig_out_ty ||
                 any (\d -> isStrictConDomain d || isDataFamilyDomain d) val_sig_doms))
     pure (pis, sig_out_ty)
+
+-- | A signature for the retained-only part of the indexed checker.
+retainedOnlyIndexedType :: Type -> Bool
+retainedOnlyIndexedType ty = isJust $ do
+    (pis, result) <- splitMixedPiTys ty
+    guard (isLiftedTypeKind (typeKind result))
+    checkRetainedOnlyIndexedHeader pis result
+
+-- See Note [Visible foreach owners of indexed tables].
+checkRetainedOnlyIndexedHeader :: [MixedPiSpec] -> Type -> Maybe ()
+checkRetainedOnlyIndexedHeader pis result = do
+    let (_, visible) = span (\case { Left (flag, _) -> isInvisiblePiFlag flag; _ -> False }) pis
+    retained <- traverse (\case { Left (Required, tv) -> Just tv; _ -> Nothing }) visible
+    case retained of
+      [tv] -> do
+        (tc, args) <- splitTyConApp_maybe result
+        guard (isRuntimeAlgTyCon tc && length args == tyConArity tc &&
+               tv `elemVarSet` tyCoVarsOfTypes args)
+      _ -> do
+        let retained_set = mkVarSet retained
+        guard (any (intersectsVarSet retained_set . tyCoVarsOfType . varType) retained)
 
 -- | Does the owner qualify for an indexed table without a strict constructor?
 hasIndexedShape :: [MixedPiSpec] -> Type -> Bool

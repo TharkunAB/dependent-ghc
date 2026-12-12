@@ -39,6 +39,29 @@ for opt in 0 2; do (
     }
     reject RepeatWrongOrder 'wrongOrder _ _ _ = Refl' 'wrongPayload = Refl'
     reject RepeatLoop 'loop _ = Refl'
+    cp "$src/RepeatLocal.hs" .
+    compile RepeatLocal.hs
+    "${ghc[@]}" --show-iface RepeatLocal.hi > RepeatLocal.iface
+    for owner in seed first; do
+        grep -Eq "^[[:space:]]+axiom D:early:T:$owner$" RepeatLocal.iface
+        if grep -Fq "UninterpTable U:$owner" RepeatLocal.iface; then exit 1; fi
+    done
+    sed -e 's/module RepeatLocal where/module RepeatLocalWrong where/' \
+        -e 's/:~: specified n/:~: incorrect n/' RepeatLocal.hs >RepeatLocalWrong.hs
+    reject RepeatLocalWrong 'localEquation _ = Refl'
+    sed -e 's/module RepeatLocal where/module RepeatLocalRule where/' \
+        -e '/^seed ::/i\' \
+        -e '{-# NOINLINE seed #-}\' \
+        -e '{-# RULES "change-seed" forall n. seed n = repeatVec n Z #-}' \
+        RepeatLocal.hs >RepeatLocalRule.hs
+    if compile -fenable-rewrite-rules -fno-omit-interface-pragmas -fno-ignore-interface-pragmas \
+               RepeatLocalRule.hs >RepeatLocalRule.log 2>&1 ||
+       ! grep -Fq 'A rewrite rule can change the result of' RepeatLocalRule.log ||
+       ! grep -Fq 'seed' RepeatLocalRule.log ||
+       grep -Eqi 'panic!|internal error|Core Lint errors' RepeatLocalRule.log; then
+        cat RepeatLocalRule.log >&2
+        exit 1
+    fi
     compile RepeatRun.hs
     "${ghc[@]}" -no-user-package-db -package-env - -v0 -rtsopts RepeatRun.o ../provider/RepeatProvider.o -o probe
     timeout 30 ./probe +RTS -M512m -RTS >Run.stdout

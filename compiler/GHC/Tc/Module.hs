@@ -85,7 +85,7 @@ import GHC.Builtin.WiredIn.Types (unitDataConId)
 import GHC.Data.OrdList (fromOL)
 import GHC.Tc.Gen.SourceClosure
   ( checkLocalIndexedLookupExports, earlyClosureCandidateType, earlyIndexedLookups
-  , pruneUnusedIndexedLookups, sourceEarlyClosureTables )
+  , pruneUnusedIndexedLookups, retainedOnlyIndexedType, sourceEarlyClosureTables )
 import {-# SOURCE #-} GHC.Tc.Gen.ClosedEval (checkClosedCallLocalRules)
 import GHC.Tc.Gen.SourceTable (hasExprHole, hasPendingTypedSplice, sourceTableTyCons, sourceCaseTables, uninterpEquationTables, sourceMapperType, sourceMapperTable, sourceCharacterTables, sourceRetainedWitnessTables, sourceLocalBooleanCases, checkLocalRetainedWitnessExports, isMonomorphicRetainedWitness,
                                isStructuralSourceTable, isNominalStructuralSource, isSimpleNominalTable, isLargeElimTable, pruneDeadNonRecLets, rebuildSourceFamilyWith,
@@ -2642,7 +2642,8 @@ withLocalCaseTables demands definitions@(cores, _) check = do
     (boolean_cases, selectors) <- sourceLocalBooleanCases cases cores
     with_selectors <- if null selectors then getGblEnv else fst <$> addTyConsToGblEnv selectors
     checked0 <- setGblEnv with_selectors (installSourceTables (tables ++ witnesses ++ boolean_cases))
-    checked <- installUninterpEquationTables False checked0
+    retained <- setGblEnv checked0 (localRetainedTables demanded cores)
+    checked <- installUninterpEquationTables False retained
     setGblEnv checked (withLocalOpenDefinitions definitions check)
 
 {- Note [Checked local character cases]
@@ -2657,6 +2658,60 @@ Certify only demanded bindings and their exact alias targets. Give the
 type checker the installed family for the same owner. Checking stays
 inside the solved scope and uses the terms already in scope. Record family
 use through the usual rule checks so a later rule can invalidate the proof.
+-}
+
+-- | Check retained-only owners while their consumers are still deferred.
+-- See Note [Staging retained-only local source tables].
+localRetainedTables :: NameSet -> NameEnv (Id, CoreExpr) -> TcM TcGblEnv
+localRetainedTables demanded cores = do
+    env <- getGblEnv
+    let eligible owner =
+          nameModule_maybe (idName owner) == Just (tcg_semantic_mod env) &&
+          retainedOnlyIndexedType (idType owner)
+        roots = [ name | name <- nameSetElemsStable demanded
+                       , Just (owner, _) <- [lookupNameEnv cores name]
+                       , eligible owner ]
+    hsc_env <- getTopEnv
+    hpc <- goptM Opt_Hpc
+    if null roots || hpc || hasNonHoleFitPlugins hsc_env
+      then pure env
+      else do
+        let dependencies name = pure $ case lookupNameEnv cores name of
+              Just (_, rhs) -> mkNameSet
+                [ idName v | v <- exprSomeFreeVarsList isId rhs, idName v `elemNameEnv` cores ]
+              Nothing -> emptyNameSet
+        reachable <- closeLocalNames dependencies emptyNameSet roots
+        owners <- withoutLocalUninterpretedFamilies
+          [ owner | name <- nameSetElemsStable reachable
+                  , Just (owner, _) <- [lookupNameEnv cores name]
+                  , eligible owner
+                  , case lookupTypeEnv (tcg_type_env env) name of
+                      Just (AnId actual) -> isNothing (sourceTableId_maybe actual)
+                      -- The value group can still hold its Id only locally.
+                      -- The solved Core above identifies that exact owner.
+                      Nothing -> True
+                      Just _ -> False ]
+        if null owners
+          then pure env
+          else do
+            let definitions = filterNameEnv (\(v, _) -> idName v `elemNameSet` reachable) cores
+            tryTcDiscardingErrs (pure ([], [], [])) (sourceEarlyClosureTables owners definitions)
+              >>= installEarlyTables
+
+{- Note [Staging retained-only local source tables]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+A consumer signature can refer to a signed local function whose body
+forwards to a checked table. The renamer can resolve the regular term
+Name without reserving a table Name. The local demand scheduler solves
+the binding before checking the consumer. Use the existing indexed
+checker on the solved Core at this point, before the consumer could
+introduce an uninterpreted family for the call.
+
+Check only retained-only signatures in the Core closure of these demands.
+The indexed checker checks the body, including exact callee identity,
+nominal argument kinds, and rule dependencies. The post-simplification
+check also applies to these early tables. If a U: family already exists
+for the owner, keep its identity and leave it to the existing fallback.
 -}
 
 -- | Check only an independent producer fragment before family equations.
