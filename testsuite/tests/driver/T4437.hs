@@ -39,7 +39,7 @@ expectedGhcOnlyExtensions :: [String]
 expectedGhcOnlyExtensions = [ "QualifiedStrings", "Modifiers", "LazyFieldAnnotations",
                               "DependentTypes", "SizedTypes", "LogicalTypes", "UnsaturatedTypeFamilies",
                               "ClassMethodHeaders",
-                              "ExistentialTypes", "ExtendedLet", "LogicalData", "Logical" ]
+                              "ExistentialTypes", "ExtendedLet", "LogicalData", "Logical", "GAcoDTs" ]
 
 expectedCabalOnlyExtensions :: [String]
 expectedCabalOnlyExtensions = ["Generics",
