@@ -64,6 +64,23 @@ RTS_PRIVATE void ghc_rust_rts_eval_strict_io(Capability **cap, HaskellObj p,
                                              HaskellObj *ret, W_ stack_size);
 RTS_PRIVATE void ghc_rust_rts_eval_lazy_io(Capability **cap, HaskellObj p,
                                            HaskellObj *ret, W_ stack_size);
+RTS_PRIVATE void ghc_rust_rts_eval_incall(Capability **cap, HaskellObj p,
+                                          HaskellObj *ret, W_ stack_size,
+                                          bool lock_thread, size_t flags_offset,
+                                          StgWord32 locked_flag);
+RTS_PRIVATE void ghc_rust_rts_eval_stable_io(Capability **cap, HaskellObj p,
+                                             HaskellObj *ret, W_ stack_size,
+                                             HaskellObj run_main,
+                                             size_t flags_offset,
+                                             StgWord32 flags);
+RTS_PRIVATE void ghc_rust_rts_list_threads(StgTSO *head, StgTSO *end,
+                                           size_t link_offset,
+                                           ListThreadsCb cb, void *user);
+RTS_PRIVATE void ghc_rust_rts_queue_putmvar(PutMVar **queue,
+                                             PutMVar *entry,
+                                             HsStablePtr *mvar_slot,
+                                             PutMVar **link_slot,
+                                             HsStablePtr mvar);
 RTS_PRIVATE void ghc_rust_rts_push_gen(StgPtr *sp, StgClosure *closure,
                                        const StgInfoTable *enter);
 RTS_PRIVATE void ghc_rust_rts_push_io(StgPtr *sp, StgClosure *closure,
@@ -713,6 +730,14 @@ void rts_inCall (/* inout */ Capability **cap,
                  /* in    */ HaskellObj p,
                  /* out */   HaskellObj *ret)
 {
+#if defined(GHC_RUST_RTS_API_NATIVE)
+    bool lock_thread = (*cap)->running_task->preferred_capability != -1;
+    if (lock_thread) {
+        ASSERT((*cap)->no == ((*cap)->running_task->preferred_capability % enabled_capabilities));
+    }
+    ghc_rust_rts_eval_incall(cap, p, ret, RtsFlags.GcFlags.initialStkSize,
+                             lock_thread, offsetof(StgTSO, flags), TSO_LOCKED);
+#else
     StgTSO* tso;
 
     tso = createStrictIOThread(*cap, RtsFlags.GcFlags.initialStkSize, p);
@@ -723,6 +748,7 @@ void rts_inCall (/* inout */ Capability **cap,
         tso->flags |= TSO_LOCKED;
     }
     scheduleWaitThread(tso,ret,cap);
+#endif
 }
 
 /*
@@ -735,17 +761,24 @@ void rts_evalStableIOMain(/* inout */ Capability **cap,
                           /* in    */ HsStablePtr s,
                           /* out   */ HsStablePtr *ret)
 {
-    StgTSO* tso;
-    StgClosure *p, *r, *w;
+    StgClosure *p, *r;
     SchedulerStatus stat;
 
     p = (StgClosure *)deRefStablePtr(s);
+#if defined(GHC_RUST_RTS_API_NATIVE)
+    ghc_rust_rts_eval_stable_io(cap, p, &r, RtsFlags.GcFlags.initialStkSize,
+                                runMainIO_closure, offsetof(StgTSO, flags),
+                                TSO_BLOCKEX | TSO_INTERRUPTIBLE);
+#else
+    StgTSO* tso;
+    StgClosure *w;
     w = rts_apply(*cap, runMainIO_closure, p);
     tso = createStrictIOThread(*cap, RtsFlags.GcFlags.initialStkSize, w);
     // async exceptions are always blocked by default in the created
     // thread.  See #1048.
     tso->flags |= TSO_BLOCKEX | TSO_INTERRUPTIBLE;
     scheduleWaitThread(tso,&r,cap);
+#endif
     stat = rts_getSchedStatus(*cap);
 
     if (stat == Success && ret != NULL) {
@@ -764,16 +797,22 @@ void rts_evalStableIO (/* inout */ Capability **cap,
                        /* in    */ HsStablePtr s,
                        /* out */   HsStablePtr *ret)
 {
-    StgTSO* tso;
     StgClosure *p, *r;
     SchedulerStatus stat;
 
     p = (StgClosure *)deRefStablePtr(s);
+#if defined(GHC_RUST_RTS_API_NATIVE)
+    ghc_rust_rts_eval_stable_io(cap, p, &r, RtsFlags.GcFlags.initialStkSize,
+                                NULL, offsetof(StgTSO, flags),
+                                TSO_BLOCKEX | TSO_INTERRUPTIBLE);
+#else
+    StgTSO* tso;
     tso = createStrictIOThread(*cap, RtsFlags.GcFlags.initialStkSize, p);
     // async exceptions are always blocked by default in the created
     // thread.  See #1048.
     tso->flags |= TSO_BLOCKEX | TSO_INTERRUPTIBLE;
     scheduleWaitThread(tso,&r,cap);
+#endif
     stat = rts_getSchedStatus(*cap);
 
     if (stat == Success && ret != NULL) {
@@ -1107,10 +1146,15 @@ void rts_listThreads(ListThreadsCb cb, void *user)
 
     for (uint32_t g=0; g < RtsFlags.GcFlags.generations; g++) {
         StgTSO *tso = generations[g].threads;
+#if defined(GHC_RUST_RTS_API_NATIVE)
+        ghc_rust_rts_list_threads(tso, END_TSO_QUEUE,
+                                  offsetof(StgTSO, global_link), cb, user);
+#else
         while (tso != END_TSO_QUEUE) {
             cb(user, tso);
             tso = tso->global_link;
         }
+#endif
     }
 }
 
@@ -1264,9 +1308,14 @@ void hs_try_putmvar_with_value (/* in */ int capability,
         PutMVar *p = stgMallocBytes(sizeof(PutMVar),"hs_try_putmvar");
         // We cannot deref the StablePtr if we don't have a capability,
         // so we have to store it and deref it later.
+#if defined(GHC_RUST_RTS_API_NATIVE)
+        ghc_rust_rts_queue_putmvar(&cap->putMVars, p, &p->mvar, &p->link,
+                                   mvar);
+#else
         p->mvar = mvar;
         p->link = cap->putMVars;
         cap->putMVars = p;
+#endif
         RELEASE_LOCK(&cap->lock);
     }
 

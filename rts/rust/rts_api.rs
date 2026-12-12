@@ -10,6 +10,7 @@ unsafe extern "C" {
         closure: *mut c_void,
     ) -> *mut c_void;
     fn scheduleWaitThread(tso: *mut c_void, result: *mut *mut c_void, cap: *mut *mut c_void);
+    fn rts_apply(cap: *mut c_void, function: *mut c_void, argument: *mut c_void) -> *mut c_void;
     fn errorBelch(format: *const c_char, ...);
     fn stg_exit(code: c_int) -> !;
     fn rts_unlock(cap: *mut c_void);
@@ -37,6 +38,10 @@ core::arch::global_asm!(
     ".hidden ghc_rust_rts_eval_gen",
     ".hidden ghc_rust_rts_eval_strict_io",
     ".hidden ghc_rust_rts_eval_lazy_io",
+    ".hidden ghc_rust_rts_eval_incall",
+    ".hidden ghc_rust_rts_eval_stable_io",
+    ".hidden ghc_rust_rts_list_threads",
+    ".hidden ghc_rust_rts_queue_putmvar",
     ".hidden ghc_rust_rts_push_gen",
     ".hidden ghc_rust_rts_push_io",
     ".hidden ghc_rust_rts_push_strict_io",
@@ -186,6 +191,102 @@ unsafe extern "C" fn ghc_rust_rts_eval_lazy_io(
     stack_size: usize,
 ) {
     unsafe { eval(cap, closure, result, stack_size, createIOThread) };
+}
+
+/// Evaluate an incall and lock its thread when the task has explicit affinity.
+///
+/// # Safety
+///
+/// The capability and closure are live. `flags_offset` selects `StgTSO.flags`.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn ghc_rust_rts_eval_incall(
+    cap: *mut *mut c_void,
+    closure: *mut c_void,
+    result: *mut *mut c_void,
+    stack_size: usize,
+    lock_thread: bool,
+    flags_offset: usize,
+    locked_flag: u32,
+) {
+    unsafe {
+        let tso = createStrictIOThread(cap.read(), stack_size, closure);
+        if lock_thread {
+            let flags = tso.byte_add(flags_offset).cast::<u32>();
+            flags.write(flags.read() | locked_flag);
+        }
+        scheduleWaitThread(tso, result, cap);
+    }
+}
+
+/// Evaluate a stable-pointer action after C dereferences it.
+///
+/// # Safety
+///
+/// The capability, closure, and result are valid. `flags_offset` selects
+/// `StgTSO.flags`. A non-null `run_main` is a live Haskell function closure.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn ghc_rust_rts_eval_stable_io(
+    cap: *mut *mut c_void,
+    closure: *mut c_void,
+    result: *mut *mut c_void,
+    stack_size: usize,
+    run_main: *mut c_void,
+    flags_offset: usize,
+    flags_mask: u32,
+) {
+    unsafe {
+        let action = if run_main.is_null() {
+            closure
+        } else {
+            rts_apply(cap.read(), run_main, closure)
+        };
+        let tso = createStrictIOThread(cap.read(), stack_size, action);
+        let flags = tso.byte_add(flags_offset).cast::<u32>();
+        flags.write(flags.read() | flags_mask);
+        scheduleWaitThread(tso, result, cap);
+    }
+}
+
+/// Visit each thread in a paused generation list.
+///
+/// # Safety
+///
+/// The list stays valid while the RTS is paused. `link_offset` selects
+/// `StgTSO.global_link`. The callback must obey the paused RTS API rules.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn ghc_rust_rts_list_threads(
+    mut head: *mut c_void,
+    end: *mut c_void,
+    link_offset: usize,
+    callback: unsafe extern "C" fn(*mut c_void, *mut c_void),
+    user: *mut c_void,
+) {
+    unsafe {
+        while head != end {
+            callback(user, head);
+            head = head.byte_add(link_offset).cast::<*mut c_void>().read();
+        }
+    }
+}
+
+/// Link a deferred putMVar request while C holds the capability lock.
+///
+/// # Safety
+///
+/// `entry` owns the two supplied fields, and `queue` is the locked queue head.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn ghc_rust_rts_queue_putmvar(
+    queue: *mut *mut c_void,
+    entry: *mut c_void,
+    mvar_slot: *mut *mut c_void,
+    link_slot: *mut *mut c_void,
+    mvar: *mut c_void,
+) {
+    unsafe {
+        mvar_slot.write(mvar);
+        link_slot.write(queue.read());
+        queue.write(entry);
+    }
 }
 
 /*
