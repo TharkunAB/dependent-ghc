@@ -20,7 +20,7 @@ import GHC.Tc.Utils.Env (isBrackLevel, tcLookupGlobal)
 import GHC.Tc.Utils.Monad
   ( RnM, TcGblEnv(..), CoinductiveOrigin(..), failAt, getGlobalRdrEnv, getThLevel
   , newNameAt, setSrcSpanA, updTcRef, xoptM )
-import GHC.Types.Basic (Origin(FromSource))
+import GHC.Types.Basic (DoPmc(DoPmc), GenReason(CodataProducer), Origin(FromSource, Generated))
 import GHC.Types.Id (idType)
 import GHC.Types.Name (nameModule_maybe, nameOccName)
 import GHC.Types.Name.Env (alterNameEnv)
@@ -58,8 +58,13 @@ demands the receiver. The other fields remain lazy, including with StrictData.
 
 A complete set of copattern equations constructs this value. Each observation
 body is delayed in its own field and binds its own producer arguments.
-The producer accepts its arguments lazily. The selected equation applies
-the source patterns under the module's normal Strict settings.
+The producer accepts its arguments lazily. For ordinary value arguments,
+tcFunBindMatches replaces the generated lazy patterns with variables
+because a LazyPat requires a lifted argument. Keep the unrestricted
+multiplicity check and use CodataProducer to suppress implicit Strict
+bangs on the forwarding match. Keep the original lazy patterns for
+other binders and for Logical. Each field still applies the written
+patterns under the module's normal Strict settings.
 This gives the source forms an ordinary Haskell meaning for seq and bottom.
 It introduces no eta rule for codata and asserts no productivity verdict.
 Use the coinductive datatype mark when checking positivity, sized corecursion
@@ -524,7 +529,9 @@ expandProducer observations local_values (VbBind (L loc fun@FunBind
       slots <- mapM (slot alternatives args) (observationMembers first)
       let pats = L loc [noLocA (LazyPat noAnn (varPat arg)) | arg <- args]
           match = mkSimpleMatch (mkPrefixFunRhs producer noAnn) pats (mkHsApps (var storage) slots)
-          fun' = fun { fun_matches = mkMatchGroup FromSource noAnn (L loc [match]) }
+          origin | null args = FromSource
+                 | otherwise = Generated CodataProducer DoPmc
+          fun' = fun { fun_matches = mkMatchGroup origin noAnn (L loc [match]) }
       pure (VbBind (L loc fun'))
   where
     observer (L _ Match { m_ctxt = FunRhs { mc_an = ann } })

@@ -71,7 +71,7 @@ import GHC.Core.Coercion
 import GHC.Core.TyCo.Rep( Scaled(..) )
 import GHC.Core.ConLike
 
-import GHC.Types.Basic (Origin(Generated), GenReason(DepClauseNewtype))
+import GHC.Types.Basic (Origin(Generated), GenReason(CodataProducer, DepClauseNewtype))
 import GHC.Types.Id
 import GHC.Types.Id.Info( hasRulesOrInline )
 import GHC.Types.Literal
@@ -1162,6 +1162,8 @@ decideBangHood dflags lpat
 -- | Apply Strict to a match at its source pattern depth.
 decideMatchBangHood :: Origin -> DynFlags -> LPat GhcTc -> LPat GhcTc
 decideMatchBangHood (Generated DepClauseNewtype _) _ = id
+-- See Note [Lowering codata observations] in GHC.Rename.Codata.
+decideMatchBangHood (Generated CodataProducer _) _ = id
 decideMatchBangHood _ dflags = decideBangHood dflags
 
 isTrueLHsExpr :: LHsExpr GhcTc -> Maybe (CoreExpr -> DsM CoreExpr)

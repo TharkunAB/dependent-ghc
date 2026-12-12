@@ -551,6 +551,8 @@ data GenReason = DoExpansion HsDoFlavour
                  -- ^ Match a lifted newtype in a nested source pattern.
                | DepClauseMissingOuter SrcSpan FastString [FastString]
                  -- ^ Span, function name and omitted constructors of the source equations.
+               | CodataProducer
+                 -- ^ Forward arguments to the delayed observations of a codata producer.
                deriving (Eq, Data)
 
 instance Outputable GenReason where
@@ -561,6 +563,7 @@ instance Outputable GenReason where
   ppr DepClauseForce = text "DepClauseForce"
   ppr DepClauseNewtype = text "DepClauseNewtype"
   ppr DepClauseMissingOuter{} = text "DepClauseMissingOuter"
+  ppr CodataProducer = text "CodataProducer"
 
 doExpansionFlavour :: Origin -> Maybe HsDoFlavour
 doExpansionFlavour (Generated (DoExpansion f) _) = Just f
