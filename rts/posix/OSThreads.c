@@ -121,6 +121,7 @@ RTS_PRIVATE bool ghc_rust_os_thread_is_alive(void);
 RTS_PRIVATE int ghc_rust_mutex_init(void *mutex, const void *attr);
 RTS_PRIVATE void ghc_rust_mutex_close(void *mutex);
 RTS_PRIVATE int ghc_rust_interrupt_os_thread(OSThreadId id, int sig);
+RTS_PRIVATE KernelThreadId ghc_rust_kernel_thread_id(long syscall_number);
 #endif
 
 /*
@@ -517,12 +518,21 @@ uint32_t getNumberOfProcessors (void)
 #endif /* defined(THREADED_RTS) */
 
 #if defined(HAVE_SCHED_H) && defined(HAVE_SCHED_SETAFFINITY)
+#if defined(GHC_RUST_OSTHREAD_OPS)
+GHC_STATIC_ASSERT(CPU_SETSIZE == 1024 && sizeof(cpu_set_t) == 128 &&
+                  _Alignof(cpu_set_t) == _Alignof(uint64_t),
+                  "Rust thread affinity mask layout");
+RTS_PRIVATE void ghc_rust_set_thread_affinity(uint32_t n, uint32_t m);
+#endif
 // Schedules the thread to run on CPU n of m.  m may be less than the
 // number of physical CPUs, in which case, the thread will be allowed
 // to run on CPU n, n+m, n+2m etc.
 void
 setThreadAffinity (uint32_t n, uint32_t m)
 {
+#if defined(GHC_RUST_OSTHREAD_OPS)
+    ghc_rust_set_thread_affinity(n, m);
+#else
     uint32_t nproc;
     cpu_set_t cs;
     uint32_t i;
@@ -533,6 +543,7 @@ setThreadAffinity (uint32_t n, uint32_t m)
         CPU_SET(i, &cs);
     }
     sched_setaffinity(0, sizeof(cpu_set_t), &cs);
+#endif
 }
 
 #elif defined(darwin_HOST_OS) && defined(THREAD_AFFINITY_POLICY)
@@ -620,8 +631,13 @@ joinOSThread (OSThreadId id)
 KernelThreadId kernelThreadId (void)
 {
 #if defined(linux_HOST_OS)
+#if defined(GHC_RUST_OSTHREAD_OPS)
+    GHC_STATIC_ASSERT(sizeof(pid_t) == sizeof(int), "kernel thread ID size");
+    return ghc_rust_kernel_thread_id(SYS_gettid);
+#else
     pid_t tid = syscall(SYS_gettid); // no really, see man gettid
     return (KernelThreadId) tid;
+#endif
 
 /* FreeBSD 9.0+ */
 #elif defined(freebsd_HOST_OS) && (__FreeBSD_version >= 900031)

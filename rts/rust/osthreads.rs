@@ -1,4 +1,4 @@
-use core::ffi::{c_int, c_void};
+use core::ffi::{c_int, c_long, c_void};
 use core::mem::{offset_of, size_of};
 
 unsafe extern "C" {
@@ -14,6 +14,9 @@ unsafe extern "C" {
     fn pthread_kill(thread: usize, sig: c_int) -> c_int;
     fn pthread_self() -> usize;
     fn sched_yield() -> c_int;
+    fn sched_setaffinity(pid: c_int, size: usize, mask: *const u64) -> c_int;
+    fn getNumberOfProcessors() -> u32;
+    fn syscall(number: c_long, ...) -> c_long;
 }
 
 core::arch::global_asm!(".hidden ghc_rust_condition_init");
@@ -26,6 +29,8 @@ core::arch::global_asm!(".hidden ghc_rust_os_thread_is_alive");
 core::arch::global_asm!(".hidden ghc_rust_mutex_init");
 core::arch::global_asm!(".hidden ghc_rust_mutex_close");
 core::arch::global_asm!(".hidden ghc_rust_interrupt_os_thread");
+core::arch::global_asm!(".hidden ghc_rust_set_thread_affinity");
+core::arch::global_asm!(".hidden ghc_rust_kernel_thread_id");
 
 /// Initialize a condition variable with a monotonic clock when supported.
 /// C owns the attribute storage and the condition variable.
@@ -96,6 +101,31 @@ unsafe extern "C" fn ghc_rust_mutex_close(mutex: *mut c_void) {
 #[unsafe(no_mangle)]
 unsafe extern "C" fn ghc_rust_interrupt_os_thread(thread: usize, sig: c_int) -> c_int {
     unsafe { pthread_kill(thread, sig) }
+}
+
+/// Set the calling thread's affinity to the CPUs assigned to one capability.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn ghc_rust_set_thread_affinity(n: u32, m: u32) {
+    if m == 0 {
+        return;
+    }
+    let nproc = unsafe { getNumberOfProcessors() };
+    let mut mask = [0u64; 16];
+    let mut cpu = n;
+    while cpu < nproc && cpu < 1024 {
+        mask[(cpu / 64) as usize] |= 1u64 << (cpu % 64);
+        let Some(next) = cpu.checked_add(m) else {
+            break;
+        };
+        cpu = next;
+    }
+    unsafe { sched_setaffinity(0, size_of::<[u64; 16]>(), mask.as_ptr()) };
+}
+
+/// Read the native Linux thread ID for an eventlog record.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn ghc_rust_kernel_thread_id(syscall_number: c_long) -> u64 {
+    unsafe { syscall(syscall_number) as c_int as u64 }
 }
 
 const NANOSECONDS_PER_SECOND: i64 = 1_000_000_000;
