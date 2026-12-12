@@ -844,9 +844,32 @@ resetNurseries (void)
 #endif
 }
 
+/* Note [Rust storage totals]
+ * ~~~~~~~~~~~~~~~~~~~~~~~~~~
+ * C supplies each record stride, word-field offset, scale, and initial value.
+ * Rust sums with native word wraparound, as the C loops do.
+ */
+#if defined(USE_RUST_RTS) && defined(linux_HOST_OS) && \
+    defined(x86_64_HOST_ARCH) && !defined(PROFILING) && !defined(TSAN_ENABLED)
+#define GHC_RUST_STORAGE_TOTALS 1
+GHC_STATIC_ASSERT(sizeof(W_) == sizeof(size_t) &&
+                  sizeof(((nursery *)0)->n_blocks) == sizeof(W_) &&
+                  sizeof(((generation *)0)->n_large_words) == sizeof(W_) &&
+                  sizeof(((generation *)0)->n_compact_blocks) == sizeof(W_),
+                  "Rust storage total word fields");
+RTS_PRIVATE W_ ghc_rust_sum_storage_words(const void *records,
+                                           uint32_t count, size_t stride,
+                                           size_t field_offset, W_ scale,
+                                           W_ initial);
+#endif
 W_
 countNurseryBlocks (void)
 {
+#if defined(GHC_RUST_STORAGE_TOTALS)
+    return ghc_rust_sum_storage_words(nurseries, n_nurseries,
+                                       sizeof(nursery), offsetof(nursery, n_blocks),
+                                       1, 0);
+#else
     uint32_t i;
     W_ blocks = 0;
 
@@ -854,6 +877,7 @@ countNurseryBlocks (void)
         blocks += nurseries[i].n_blocks;
     }
     return blocks;
+#endif
 }
 
 //
@@ -1925,6 +1949,11 @@ calcNeeded (bool force_major, memcount *blocks_needed)
 
 StgWord calcTotalLargeObjectsW (void)
 {
+#if defined(GHC_RUST_STORAGE_TOTALS)
+    return ghc_rust_sum_storage_words(
+        generations, RtsFlags.GcFlags.generations, sizeof(generation),
+        offsetof(generation, n_large_words), 1, nonmoving_large_words);
+#else
     uint32_t g;
     StgWord totalW = 0;
 
@@ -1935,10 +1964,17 @@ StgWord calcTotalLargeObjectsW (void)
     totalW += nonmoving_large_words;
 
     return totalW;
+#endif
 }
 
 StgWord calcTotalCompactW (void)
 {
+#if defined(GHC_RUST_STORAGE_TOTALS)
+    return ghc_rust_sum_storage_words(
+        generations, RtsFlags.GcFlags.generations, sizeof(generation),
+        offsetof(generation, n_compact_blocks), BLOCK_SIZE_W,
+        nonmoving_compact_words);
+#else
     uint32_t g;
     StgWord totalW = 0;
 
@@ -1949,6 +1985,7 @@ StgWord calcTotalCompactW (void)
     totalW += nonmoving_compact_words;
 
     return totalW;
+#endif
 }
 
 /* ----------------------------------------------------------------------------
