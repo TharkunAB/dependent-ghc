@@ -26,6 +26,12 @@ unsafe fn closure_words(closure: *const u8) -> u32 {
     }
 }
 
+/// Return the size of one heap closure in words.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn heap_view_closureSize(closure: *const u8) -> usize {
+    unsafe { closure_words(closure) as usize }
+}
+
 #[inline]
 unsafe fn read_u32(base: *const u8, offset: usize) -> u32 {
     unsafe { base.add(offset).cast::<u32>().read() }
