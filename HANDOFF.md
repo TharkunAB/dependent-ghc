@@ -1,6 +1,12 @@
 # Rust RTS handoff · 13 December 2026
 
-The latest runtime change is `5b8bff6398` on `rust-rts` after a rebase onto upstream GHC `56abdcf4b1`. The port targets x86-64 GNU/Linux with Rust 1.100.0. Enable the mixed RTS with `./configure --enable-rust-rts`. The published `origin/rust-rts` milestone is `74080acad5`; later commits remain local. [Pull request #2](https://github.com/TharkunAB/dependent-ghc/pull/2) · [Port roadmap](docs/rts/rust-port-roadmap.md)
+The latest runtime batch is `5b8bff6398`. Commit `3ed1036432` merges `origin/master` at `f34b8b81b5` into `rust-rts`; the previous port tip is its first parent, `6bbea872cd`. The port targets x86-64 GNU/Linux with Rust 1.100.0. Enable the mixed RTS with `./configure --enable-rust-rts`. The published `origin/rust-rts` milestone is `74080acad5`; the merge and later port commits remain local until the merged build passes. [Pull request #2](https://github.com/TharkunAB/dependent-ghc/pull/2) · [Port roadmap](docs/rts/rust-port-roadmap.md)
+
+## Upstream merge validation
+
+`origin/master` adds 147 commits beyond the previous port base. The merge has no unresolved conflicts and no `.gitlab` file changes relative to `origin/master`. It updates all changed submodule checkouts. The six manual RTS conflicts preserve the current clock, condition-variable, I/O-manager, and timeout-queue APIs. `rtsSleep` and its Rust helper were removed because the merged tree has no caller or declaration. The page-fault Rust hook moved from `GetTime.c` to upstream's new `OSStats.c`.
+
+Hadrian rebuilt successfully in Pueue `20183`. An unfrozen `-O1` Stage 1 and Stage 2 compiler build, `test:all_deps`, and the Note, code, and whitespace linters are running in Pueue `20187` with `CAPPED_MEM=48G`. Read its result with `env -u XDG_RUNTIME_DIR pueue log 20187`. The previous whole-suite pass applies to the pre-merge tip only. Run merged RTS tests and a compiler smoke check after the build, then update this section with the results before publication.
 
 ## Verified work
 
@@ -9,7 +15,7 @@ The latest runtime change is `5b8bff6398` on `rust-rts` after a rebase onto upst
 - At `015c081f4e`, all four installed static RTS archives contained the corrected C and Rust objects. The four shared RTS libraries were relinked from existing objects and retained their prior dynamic symbols.
 - At `015c081f4e`, the original live interior-key check passed in normal, threaded copying, threaded nonmoving, and debug nonmoving static programs, and in all four shared RTS ways. A C-inspected witness at that revision confirmed that an unreachable interior key lost its weak pointer and ran its finalizer in copying and nonmoving threaded debug programs with static and shared RTS libraries.
 
-Rust covers at least one operation in 124 of the 181 C files at the rebased upstream revision. The original source baseline has 180; the rebase added `rts/IdleGC.c`. Complete C files by static build are 40 threaded release, 38 vanilla, 38 threaded debug, and 35 nonthreaded debug. Cmm has one partial file and no complete file out of 17. Assembly has no complete file out of five. The other 57 C files have no qualified Rust operation. All 13 POSIX C files have a Rust operation. The first-touch count does not measure complete C API coverage; the [roadmap](docs/rts/rust-port-roadmap.md) records that as the goal.
+Rust covers at least one operation in 125 of the 185 C files at the merged upstream revision. The merge adds four RTS C units; the new POSIX `OSStats.c` receives the Rust page-fault hook, while `rts/GetTime.c` and the Windows and Wasm `OSStats.c` files have no Rust operation. Complete C files by static build were 40 threaded release, 38 vanilla, 38 threaded debug, and 35 nonthreaded debug before this merge; recount and verify them after the merged build. Cmm has one partial file and no complete file out of 17. Assembly has no complete file out of five. The other 60 C files have no qualified Rust operation. All 14 POSIX C files have a Rust operation. The first-touch count does not measure complete C API coverage; the [roadmap](docs/rts/rust-port-roadmap.md) records that as the goal.
 
 ## Native RTS test slice
 
