@@ -24,7 +24,21 @@ FIELD(STACK_WORDS, StgStack, stack[0], StgWord);
 FIELD(NURSERY_START, bdescr, start, StgPtr);
 FIELD(NURSERY_FREE, bdescr, free, StgPtr);
 FIELD(NURSERY_BLOCKS, bdescr, blocks, StgWord32);
+FIELD(STOP_INFO, StgDeadThreadFrame, header.info, const StgInfoTable *);
+FIELD(STOP_RESULT, StgDeadThreadFrame, result, StgClosure *);
+FIELD(TSO_WHAT_NEXT, StgTSO, what_next, StgWord16);
+#if defined(PROFILING)
+FIELD(STOP_CCS, StgDeadThreadFrame, header.prof.ccs, CostCentreStack *);
+FIELD(STOP_LDV, StgDeadThreadFrame, header.prof.hp.ldvw, StgWord);
+OFFSET(STOP_BITMAP, (3 << BITMAP_BITS_SHIFT) | 2);
+#else
+OFFSET(STOP_BITMAP, 0);
+#endif
 OFFSET(CAP_REG_OFFSET, offsetof(Capability, r));
+OFFSET(STOP_TO_DEAD_BYTES, sizeof(StgDeadThreadFrame) - sizeof(StgStopFrame));
 OFFSET(STACK_RESERVED_BYTES, RESERVED_STACK_WORDS * sizeof(StgWord));
 OFFSET(BLOCK_SHIFT, BLOCK_SHIFT);
 OFFSET(THREAD_FINISHED, ThreadFinished);
+OFFSET(THREAD_COMPLETE, ThreadComplete);
+OFFSET(STOP_FRAME_TYPE, STOP_FRAME);
+OFFSET(RET_SMALL_TYPE, RET_SMALL);

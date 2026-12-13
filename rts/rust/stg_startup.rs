@@ -2,6 +2,7 @@
 
 use core::ffi::{c_char, c_int, c_void};
 use core::mem::size_of;
+use core::sync::atomic::{AtomicPtr, AtomicU16, Ordering};
 
 include!(env!("STARTUP_LAYOUT_RS"));
 
@@ -18,12 +19,20 @@ const _: () = assert!(size_of::<LoadedState>() == 4 * size_of::<usize>());
 unsafe extern "C" {
     fn threadPaused(capability: *mut c_void, tso: *mut c_void);
     fn sbarf(message: *const c_char, ...) -> !;
+    static stg_dead_thread_info: u8;
+    #[cfg(ghc_rts_profiling)]
+    static CCS_SYSTEM: u8;
+    #[cfg(ghc_rts_profiling)]
+    static mut era: u32;
+    #[cfg(ghc_rts_profiling)]
+    static mut user_era: usize;
 }
 
 core::arch::global_asm!(
     ".hidden ghc_rust_load_thread_state",
     ".hidden ghc_rust_save_thread_state",
     ".hidden ghc_rust_thread_finished",
+    ".hidden ghc_rust_stop_thread",
 );
 
 #[inline]
@@ -134,6 +143,43 @@ unsafe extern "C" fn ghc_rust_thread_finished(base: *mut u8) {
     unsafe { base.add(REG_RET).cast::<usize>().write(THREAD_FINISHED) }
 }
 
+/// Replace the stop frame with a completed-thread frame.
+///
+/// # Safety
+///
+/// `base` must point to the running TSO's register table. `sp` must point
+/// to the new dead-thread frame. `hp` and `result` are live STG registers.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn ghc_rust_stop_thread(
+    base: *mut u8,
+    sp: *mut u8,
+    hp: *mut u8,
+    result: *mut u8,
+) {
+    unsafe {
+        AtomicPtr::from_ptr(sp.add(STOP_INFO).cast::<*mut u8>()).store(
+            (&raw const stg_dead_thread_info).cast_mut(),
+            Ordering::Relaxed,
+        );
+        #[cfg(ghc_rts_profiling)]
+        {
+            write_ptr(sp, STOP_CCS, (&raw const CCS_SYSTEM).cast_mut());
+            let current_era = core::ptr::read_volatile(&raw const era) as usize;
+            let current_user_era = core::ptr::read_volatile(&raw const user_era);
+            sp.add(STOP_LDV)
+                .cast::<usize>()
+                .write((current_era << 30) | current_user_era);
+        }
+        write_ptr(sp, STOP_RESULT, result);
+
+        let tso = read_ptr(base, REG_CURRENT_TSO);
+        AtomicU16::from_ptr(tso.add(TSO_WHAT_NEXT).cast())
+            .store(THREAD_COMPLETE as u16, Ordering::Relaxed);
+        ghc_rust_save_thread_state(base, sp, hp, 0);
+        ghc_rust_thread_finished(base);
+    }
+}
+
 /// Stop after a failed STG alignment check.
 #[unsafe(export_name = "stg_badAlignment_entry")]
 pub extern "C" fn bad_alignment() -> ! {
@@ -210,5 +256,97 @@ stg_threadFinished:
     jmp StgReturn
     .size stg_threadFinished, .-stg_threadFinished
 "#,
+    options(att_syntax)
+);
+
+// Note [Naive forceIO entry]
+// ~~~~~~~~~~~~~~~~~~~~~~~~~~
+// The return-frame tables precede their entry code under tables-next-to-code.
+// Profiling adds two header words. The profiling Cmm path sends forceIO to
+// stg_ap_0_fast. Use that path for the normal way too. It handles ENTER
+// without a second copy of the optimized closure-type switch.
+#[cfg(not(ghc_rts_profiling))]
+core::arch::global_asm!(
+    r#"
+    .text
+    .balign 8
+    .quad {stop_bitmap}
+    .long {stop_type}
+    .long 0
+    .globl stg_stop_thread_info
+    .type stg_stop_thread_info, @object
+stg_stop_thread_info:
+    subq ${stop_delta}, %rbp
+    subq $8, %rsp
+    movq %r13, %rdi
+    movq %rbp, %rsi
+    movq %r12, %rdx
+    movq %rbx, %rcx
+    call ghc_rust_stop_thread
+    addq $8, %rsp
+    movq %r13, %rbx
+    jmp StgReturn
+    .size stg_stop_thread_info, .-stg_stop_thread_info
+
+    .balign 8
+    .quad 0
+    .long {ret_type}
+    .long 0
+    .globl stg_forceIO_info
+    .type stg_forceIO_info, @object
+stg_forceIO_info:
+    addq $8, %rbp
+    jmp stg_ap_0_fast
+    .size stg_forceIO_info, .-stg_forceIO_info
+"#,
+    stop_bitmap = const STOP_BITMAP,
+    stop_type = const STOP_FRAME_TYPE,
+    stop_delta = const STOP_TO_DEAD_BYTES,
+    ret_type = const RET_SMALL_TYPE,
+    options(att_syntax)
+);
+
+#[cfg(ghc_rts_profiling)]
+core::arch::global_asm!(
+    r#"
+    .text
+    .balign 8
+    .quad 0
+    .quad 0
+    .quad {stop_bitmap}
+    .long {stop_type}
+    .long 0
+    .globl stg_stop_thread_info
+    .type stg_stop_thread_info, @object
+stg_stop_thread_info:
+    subq ${stop_delta}, %rbp
+    subq $8, %rsp
+    movq %r13, %rdi
+    movq %rbp, %rsi
+    movq %r12, %rdx
+    movq %rbx, %rcx
+    call ghc_rust_stop_thread
+    addq $8, %rsp
+    movq %r13, %rbx
+    jmp StgReturn
+    .size stg_stop_thread_info, .-stg_stop_thread_info
+
+    .balign 8
+    .quad 0
+    .quad 0
+    .quad 0
+    .long {ret_type}
+    .long 0
+    .globl stg_forceIO_info
+    .type stg_forceIO_info, @object
+stg_forceIO_info:
+    addq $8, %rbp
+    jmp stg_ap_0_fast
+    .size stg_forceIO_info, .-stg_forceIO_info
+"#,
+    stop_bitmap = const STOP_BITMAP,
+    stop_type = const STOP_FRAME_TYPE,
+    stop_delta = const STOP_TO_DEAD_BYTES,
+    ret_type = const RET_SMALL_TYPE,
     options(att_syntax)
 );
