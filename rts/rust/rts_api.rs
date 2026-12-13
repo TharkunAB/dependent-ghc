@@ -11,6 +11,7 @@ unsafe extern "C" {
         closure: *mut c_void,
     ) -> *mut c_void;
     fn scheduleWaitThread(tso: *mut c_void, result: *mut *mut c_void, cap: *mut *mut c_void);
+    #[cfg(ghc_rts_profiling)]
     fn rts_apply(cap: *mut c_void, function: *mut c_void, argument: *mut c_void) -> *mut c_void;
     fn waitForCapability(cap: *mut *mut c_void, task: *mut c_void);
     fn newBoundTask() -> *mut c_void;
@@ -18,6 +19,7 @@ unsafe extern "C" {
     fn stgMallocBytes(size: usize, description: *const c_char) -> *mut c_void;
     fn stgFree(pointer: *mut c_void);
     fn allocate(cap: *mut c_void, words: usize) -> *mut u8;
+    #[cfg(ghc_rts_profiling)]
     fn rts_mkPtr(cap: *mut c_void, pointer: *mut c_void) -> *mut c_void;
     fn setThreadAffinity(capability: u32, count: u32);
     fn setThreadNode(node: u32);
@@ -35,6 +37,14 @@ unsafe extern "C" {
     fn stg_exit(code: c_int) -> !;
     fn rts_unlock(cap: *mut c_void);
     fn shutdownThread() -> !;
+}
+
+#[cfg(not(ghc_rts_profiling))]
+unsafe extern "C" {
+    static Izh_con_info: u8;
+    static Ptr_con_info: u8;
+    static stg_ap_2_upd_info: u8;
+    static stg_INTLIKE_closure: u8;
 }
 
 type ThreadCreator = unsafe extern "C" fn(*mut c_void, usize, *mut c_void) -> *mut c_void;
@@ -668,6 +678,64 @@ unsafe extern "C" fn ghc_rust_rts_make_string(
     unpack: *mut c_void,
 ) -> *mut c_void {
     unsafe { rts_apply(cap, unpack, rts_mkPtr(cap, text.cast())) }
+}
+
+// The first native compiler build uses the nonprofiling RTS. These entries
+// use its one-word constructor header and two-word thunk header.
+#[cfg(not(ghc_rts_profiling))]
+#[unsafe(no_mangle)]
+unsafe extern "C" fn rts_mkInt(cap: *mut c_void, value: isize) -> *mut c_void {
+    let cached = if (-16..=255).contains(&value) {
+        unsafe {
+            (&raw const stg_INTLIKE_closure)
+                .cast::<u8>()
+                .add((value + 16) as usize * 2 * core::mem::size_of::<usize>())
+                .cast_mut()
+                .cast()
+        }
+    } else {
+        core::ptr::null_mut()
+    };
+    unsafe {
+        ghc_rust_rts_make_boxed(
+            cap,
+            (&raw const Izh_con_info).cast(),
+            (&raw const value).cast(),
+            core::mem::size_of::<isize>(),
+            cached,
+        )
+    }
+}
+
+#[cfg(not(ghc_rts_profiling))]
+#[unsafe(no_mangle)]
+unsafe extern "C" fn rts_mkPtr(cap: *mut c_void, pointer: *mut c_void) -> *mut c_void {
+    unsafe {
+        ghc_rust_rts_make_boxed(
+            cap,
+            (&raw const Ptr_con_info).cast(),
+            (&raw const pointer).cast(),
+            core::mem::size_of::<*mut c_void>(),
+            core::ptr::null_mut(),
+        )
+    }
+}
+
+#[cfg(not(ghc_rts_profiling))]
+#[unsafe(no_mangle)]
+unsafe extern "C" fn rts_apply(
+    cap: *mut c_void,
+    function: *mut c_void,
+    argument: *mut c_void,
+) -> *mut c_void {
+    unsafe {
+        ghc_rust_rts_make_application(
+            cap,
+            function,
+            argument,
+            (&raw const stg_ap_2_upd_info).cast(),
+        )
+    }
 }
 
 /// Store a task's preferred capability and apply its requested affinity.

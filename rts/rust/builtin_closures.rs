@@ -9,8 +9,7 @@ const CHARLIKE_COUNT: usize = 256;
 // Note [Builtin closure layout]
 // ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 // Rust defines the arrays with the C symbol names in native mixed RTS builds.
-// C supplies the info pointers from ghc_hs_iface during RTS startup.
-// Profiling and ThreadSanitizer builds use the C arrays and initializer.
+// The runtime initializes both arrays before it allocates boxed values.
 #[repr(C)]
 struct IntCharlikeClosure {
     info: AtomicPtr<c_void>,
@@ -34,6 +33,23 @@ static mut INTLIKE: [IntCharlikeClosure; INTLIKE_COUNT] = [const { EMPTY }; INTL
 static mut CHARLIKE: [IntCharlikeClosure; CHARLIKE_COUNT] = [const { EMPTY }; CHARLIKE_COUNT];
 
 core::arch::global_asm!(".hidden ghc_rust_init_builtin_closures");
+
+#[cfg(not(ghc_rts_profiling))]
+unsafe extern "C" {
+    static Izh_con_info: u8;
+    static Czh_con_info: u8;
+}
+
+#[cfg(not(ghc_rts_profiling))]
+#[unsafe(no_mangle)]
+unsafe extern "C" fn initBuiltinClosures() {
+    unsafe {
+        ghc_rust_init_builtin_closures(
+            (&raw const Izh_con_info).cast(),
+            (&raw const Czh_con_info).cast(),
+        );
+    }
+}
 
 #[unsafe(no_mangle)]
 unsafe extern "C" fn ghc_rust_init_builtin_closures(

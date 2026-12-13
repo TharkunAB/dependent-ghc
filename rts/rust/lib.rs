@@ -90,6 +90,10 @@ mod posix_ticker;
 mod spin_lock;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 mod stg_run;
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+mod stg_misc_closures;
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+mod stg_apply_zero;
 mod incall;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 mod interpreter;

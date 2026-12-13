@@ -5,12 +5,10 @@ use core::{
 };
 
 unsafe extern "C" {
-    fn __rts_fopen(filename: *const c_char, mode: *const c_char) -> *mut c_void;
-    fn ghc_rust_eventlog_open_failed(filename: *const c_char) -> !;
-    fn ghc_rust_eventlog_init_mutex();
-    fn ghc_rust_eventlog_acquire();
-    fn ghc_rust_eventlog_release();
-    fn ghc_rust_eventlog_close_mutex();
+    static mut prog_name: *mut c_char;
+
+    fn sysErrorBelch(message: *const c_char, ...);
+    fn stg_exit(code: c_int) -> !;
 
     fn getpid() -> c_int;
     fn strlen(value: *const c_char) -> usize;
@@ -18,18 +16,78 @@ unsafe extern "C" {
     fn stgMallocBytes(size: usize, label: *const c_char) -> *mut c_void;
     fn stgFree(ptr: *mut c_void);
 
+    fn fopen(filename: *const c_char, mode: *const c_char) -> *mut c_void;
+    fn flockfile(file: *mut c_void);
+    fn funlockfile(file: *mut c_void);
     fn fwrite(data: *const u8, size: usize, count: usize, file: *mut c_void) -> usize;
     fn fflush(file: *mut c_void) -> c_int;
     fn fclose(file: *mut c_void) -> c_int;
 }
 
 // EventLog.c serializes init and stop with the writer callbacks. Rust owns the
-// stream from open to close. C owns the mutex. libc serializes flushes with writes.
+// stream from open to close. libc serializes writes and flushes on the stream.
 static EVENT_LOG_FILE: AtomicPtr<c_void> = AtomicPtr::new(ptr::null_mut());
+
+// The flag parser owns this string until the writer has opened the file.
+static EVENT_LOG_OUTPUT: AtomicPtr<c_char> = AtomicPtr::new(ptr::null_mut());
 
 // The child inherits this state from its parent. Reopening a default file in
 // the same process also adds a PID. Explicit paths leave this state alone.
 static EVENT_LOG_PID: AtomicI32 = AtomicI32::new(-1);
+
+#[repr(C)]
+struct EventLogWriter {
+    init: unsafe extern "C" fn(),
+    write: unsafe extern "C" fn(*mut c_void, usize) -> bool,
+    flush: unsafe extern "C" fn(),
+    stop: unsafe extern "C" fn(),
+}
+
+#[unsafe(no_mangle)]
+static FileEventLogWriter: EventLogWriter = EventLogWriter {
+    init: init_file_writer,
+    write: write_file_writer,
+    flush: ghc_rust_eventlog_flush,
+    stop: ghc_rust_eventlog_stop,
+};
+
+#[unsafe(no_mangle)]
+static NullEventLogWriter: EventLogWriter = EventLogWriter {
+    init: noop,
+    write: write_noop,
+    flush: noop,
+    stop: noop,
+};
+
+/// Set the file name used by the file writer callback.
+///
+/// # Safety
+/// The pointer must be null or refer to a C string that remains valid until
+/// the writer has initialized. Call this before event logging starts.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn ghc_rust_eventlog_set_output(output: *mut c_char) {
+    EVENT_LOG_OUTPUT.store(output, Relaxed);
+}
+
+unsafe extern "C" fn init_file_writer() {
+    let program = unsafe { prog_name };
+    let program = if program.is_null() {
+        c"".as_ptr()
+    } else {
+        program
+    };
+    unsafe { ghc_rust_eventlog_init(program, EVENT_LOG_OUTPUT.load(Relaxed)) };
+}
+
+unsafe extern "C" fn write_file_writer(data: *mut c_void, size: usize) -> bool {
+    unsafe { ghc_rust_eventlog_write(data.cast(), size) }
+}
+
+unsafe extern "C" fn noop() {}
+
+unsafe extern "C" fn write_noop(_data: *mut c_void, _size: usize) -> bool {
+    true
+}
 
 unsafe fn output_filename(program: *const c_char, output: *const c_char) -> *mut c_char {
     if !output.is_null() {
@@ -83,13 +141,15 @@ pub(super) unsafe extern "C" fn ghc_rust_eventlog_init(
     output: *const c_char,
 ) {
     let filename = unsafe { output_filename(program, output) };
-    let file = unsafe { __rts_fopen(filename, c"wb+".as_ptr()) };
+    let file = unsafe { fopen(filename, c"wb+".as_ptr()) };
     if file.is_null() {
-        unsafe { ghc_rust_eventlog_open_failed(filename) };
+        unsafe {
+            sysErrorBelch(c"initEventLogFileWriter: can't open %s".as_ptr(), filename);
+            stg_exit(1);
+        }
     }
     unsafe {
         stgFree(filename.cast());
-        ghc_rust_eventlog_init_mutex();
     }
     EVENT_LOG_FILE.store(file, Relaxed);
 }
@@ -105,18 +165,18 @@ pub(super) unsafe extern "C" fn ghc_rust_eventlog_write(
     mut data: *const u8,
     mut remaining: usize,
 ) -> bool {
-    unsafe { ghc_rust_eventlog_acquire() };
     let file = EVENT_LOG_FILE.load(Relaxed);
+    unsafe { flockfile(file) };
     while remaining > 0 {
         let written = unsafe { fwrite(data, 1, remaining, file) };
         if written == 0 {
-            unsafe { ghc_rust_eventlog_release() };
+            unsafe { funlockfile(file) };
             return false;
         }
         remaining -= written;
         data = unsafe { data.add(written) };
     }
-    unsafe { ghc_rust_eventlog_release() };
+    unsafe { funlockfile(file) };
 
     unsafe { ghc_rust_eventlog_flush() };
     true
@@ -148,5 +208,4 @@ pub(super) unsafe extern "C" fn ghc_rust_eventlog_stop() {
         unsafe { fclose(file) };
         EVENT_LOG_FILE.store(ptr::null_mut(), Relaxed);
     }
-    unsafe { ghc_rust_eventlog_close_mutex() };
 }

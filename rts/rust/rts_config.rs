@@ -33,6 +33,7 @@ const _: () = {
 unsafe impl Sync for RtsConfig {}
 
 unsafe extern "C" {
+    static FileEventLogWriter: u8;
     fn printf(format: *const c_char, ...) -> c_int;
     fn FlagDefaultsHook();
     fn OnExitHook();
@@ -121,8 +122,6 @@ const EMPTY_CONFIG: RtsConfig = RtsConfig {
     long_gc_sync_end: None,
 };
 
-// The first native Rust RTS does not enable the eventlog writer by default.
-// Add its Rust writer table before qualifying eventlog support.
 #[unsafe(no_mangle)]
 static defaultRtsConfig: RtsConfig = RtsConfig {
     rts_opts_enabled: 3,
@@ -130,7 +129,7 @@ static defaultRtsConfig: RtsConfig = RtsConfig {
     rts_opts: ptr::null(),
     rts_hs_main: 0,
     keep_cafs: 0,
-    eventlog_writer: ptr::null(),
+    eventlog_writer: (&raw const FileEventLogWriter).cast(),
     defaults_hook: Some(FlagDefaultsHook),
     on_exit_hook: Some(OnExitHook),
     stack_overflow_hook: Some(StackOverflowHook),

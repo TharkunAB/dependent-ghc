@@ -26,6 +26,7 @@ rtsRules = priority 3 $ do
             forM_ [ ("closure-size", "closure_size", "ClosureSizeConstants", "CLOSURE_SIZE_LAYOUT_RS")
                   , ("heap-pointers", "heap_pointers", "HeapPointerConstants", "HEAP_POINTER_LAYOUT_RS")
                   , ("startup", "stg_startup", "StartupConstants", "STARTUP_LAYOUT_RS")
+                  , ("flags-native", "rts_flags_native", "FlagsConstants", "RTS_FLAGS_LAYOUT_RS")
                   ] $ \(stem, crate, probeName, layoutEnv) -> do
                 let probe  = buildPath -/- ("c/rust/" ++ probeName ++ ".") ++ osuf rtsWay
                     layout = buildPath -/- (stem ++ "-layout-") ++ show rtsWay ++ ".rs"
@@ -46,7 +47,8 @@ rtsRules = priority 3 $ do
                             "closure-size" -> ["rts/rust/compact.rs", "rts/rust/nonmoving.rs"]
                             "heap-pointers" -> ["rts/rust/mutable_list.rs"]
                             _ -> []
-                        wayCfg = if stem == "startup" then rustRtsWayCfg rtsWay else []
+                        wayCfg = if stem == "startup" || stem == "flags-native"
+                            then rustRtsWayCfg rtsWay else []
                     buildRustRtsWithEnv [AddEnv layoutEnv layoutPath]
                         stage ("ghc_rts_" ++ crate) ("rts/rust/" ++ crate ++ ".rs") modules wayCfg output
         forM_ (map wayFromUnits (subsequences [minBound .. maxBound])) $ \rtsWay -> do
@@ -132,6 +134,8 @@ rtsRules = priority 3 $ do
                     , "rts/rust/physical_memory.rs"
                     , "rts/rust/spin_lock.rs"
                     , "rts/rust/stg_run.rs"
+                    , "rts/rust/stg_apply_zero.rs"
+                    , "rts/rust/stg_misc_closures.rs"
                     , "rts/rust/stats.rs"
                     , "rts/rust/stm_lookup.rs"
                     , "rts/rust/stable_name.rs"
@@ -222,6 +226,7 @@ rtsRustObjects stage way = do
             ++ [path -/- "rust-rts-closure-size-" ++ show way ++ ".o" | rustTsanSafe]
             ++ [path -/- "rust-rts-heap-pointers-" ++ show way ++ ".o" | rustTsanSafe]
             ++ [path -/- "rust-rts-startup-" ++ show way ++ ".o"]
+            ++ [path -/- "rust-rts-flags-native-" ++ show way ++ ".o"]
             ++ [path -/- "rust-rts-check-vector-support.o" | rustTsanSafe]
             ++ [path -/- "rust-rts-pathdir.o" | rustTsanSafe]
             ++ [path -/- "rust-rts-posix-getenv.o" | rustTsanSafe]
