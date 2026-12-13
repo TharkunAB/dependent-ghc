@@ -5238,9 +5238,9 @@ tcTermAppInType mode rn_ty exp_kind
               , not is_local || isJust (lookupNameEnv (tcg_local_open_defs env) name) || isJust (isClassOpId_maybe fun)
               , Just sig@(_, domains, res_k, _) <- openTypeFunctionSignature is_local fun
               , equalLength domains args
-              , let is_open_arg = is_local_open_operand env
-                    sig_has_retained = any tyHasRetainedCon (res_k : domains)
-              , is_local || any is_open_arg args || not (null exp_ty_args) || sig_has_retained
+              , let sig_has_retained = any tyHasRetainedCon (res_k : domains)
+              , is_local || any (is_local_open_operand env) args || not (null exp_ty_args)
+                  || sig_has_retained || or (zipWith is_open_callback domains args)
               -- See Note [Type operands of open calls] in GHC.Tc.Gen.OpenTypeEval.
               , sig_has_retained || all (is_type_operand env) args
               -> do outcome <- tcTryOpenTypeCall mode name fun sig exp_ty_args args
@@ -5532,6 +5532,13 @@ tcTermAppInType mode rn_ty exp_kind
     is_local_open_operand env arg =
       isTypeLambdaOperand arg || isOpenTypeOperand mode arg
       || is_type_constructor_app arg || is_local_open_const env arg
+
+    is_open_callback domain arg
+      | Just (FTF_T_T, ma, mult, _, _) <- splitFunTy_maybe domain
+      , ma `tcEqType` unmatchableDataConTy, isManyTy mult
+      , Just (_, _, _, operands) <- nestedClosedCall arg
+      = any (isOpenTypeOperand mode) operands
+      | otherwise = False
 
     is_local_open_const env arg = case unLoc (ignoreParens arg) of
       HsTyVar _ NotPromoted (L _ (WithUserRdr _ nm)) ->
@@ -6165,17 +6172,69 @@ tcTryOpenTypeCall mode name fun (tvs, domains, result_tpl, wrap) exp_ty_args arg
       let applied = wrap (foldl' Core.App (Core.Var fun) (map Core.Type ty_args))
           needs_indexed = (null args && isOpenIndexedConstantKind result_kind)
                           || any tyHasRetainedCon (result_kind : map typeKind operands)
-      checked <- zipWithM reflect_callback args operands
-      fmap (, result_kind) <$>
-        tcObserveOpenTypeCallWith local needs_indexed applied result_kind checked
+      (symbolic, substitutions) <- unzip <$> zipWithM prepare_callback args operands
+      observed <- tcObserveOpenTypeCallWith local needs_indexed applied result_kind symbolic
+      let (variables, callbacks) = unzip (catMaybes substitutions)
+          restore ty
+            | null variables = (ty, result_kind)
+            | otherwise = (Subst.substTyWith variables callbacks ty, result_kind)
+      pure (fmap restore observed)
   where
-    reflect_callback arg operand
+    prepare_callback arg operand
       | isTypeLambdaOperand arg = do
           mb_core <- setSrcSpanA (getLoc arg) $
             tryTcDiscardingErrs' (\_ _ -> isJust) (pure Nothing) (pure Nothing)
               (tcTypeLambdaValue name operand)
-          pure (maybe (Left operand) Right mb_core)
-      | otherwise = pure (Left operand)
+          case mb_core of
+            Just core -> pure (Right core, Nothing)
+            Nothing -> abstract_callback operand
+      | Just _ <- nestedClosedCall arg = abstract_callback operand
+      | otherwise = pure (Left operand, Nothing)
+
+    -- See Note [Scoped callbacks in open source calls].
+    abstract_callback callback
+      | let kind = typeKind callback
+      , Just (FTF_T_T, ma, mult, _, _) <- splitFunTy_maybe kind
+      , ma `tcEqType` unmatchableDataConTy, isManyTy mult, noFreeVarsOfType kind
+      , Just (tc, supplied@(_:_)) <- splitTyConApp_maybe (coreFullView callback)
+      , Just _ <- closedFamilyTyConCoAxiom_maybe tc
+      , not (supplied `lengthAtLeast` tyConArity tc)
+      , let captures = tyCoVarsOfTypeList callback
+      , not (null captures)
+      , all (\v -> isTyVar v && isTcTyVar v && isSkolemTyVar v) captures
+      , null (mode_source_givens mode), null (mode_dictionaries mode)
+      = do givens <- getLexicalGivens
+           lcl <- getLclTypeEnv
+           let scoped = mkVarSet [v | ATyVar _ v <- nonDetNameEnvElts lcl]
+           if null givens && all (`elemVarSet` scoped) captures
+             then do nm <- newSysName (mkTyVarOcc "$open_callback")
+                     info <- mkSkolemInfo (SigTypeSkol (ExprSigCtxt NoRRC))
+                     symbol <- newSkolemTyVar info nm kind
+                     pure (Left (mkTyVarTy symbol), Just (symbol, callback))
+             else pure (Left callback, Nothing)
+      | otherwise = pure (Left callback, Nothing)
+
+{- Note [Scoped callbacks in open source calls]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+A partial call such as kon y can elaborate to a checked family with y as
+its first argument. The open observer accepts a rigid function variable,
+but it cannot use the open partial family as a Core operand.
+
+Use a fresh skolem of the checked callback kind during observation. The
+observer can read back an application of this skolem. It cannot inspect
+the callback or choose a branch that demands its result. On success,
+substitute the original, kind-checked callback for the skolem. The usual
+family rewriter can then reduce the application with the same equations
+as a direct source call. The substitution preserves the exact identity
+and order of the caller's free variables.
+
+Require a checked partial closed family, a closed unrestricted
+unmatchable arrow kind, and free variables that are in-scope skolems.
+Reject lexical evidence and retained term variables on this path. An
+imported family with a withheld body has no axiom here. The term's Core,
+the readback checks, and the recording of source dependencies do not
+change.
+-}
 
 -- | Report whether a type mentions a boxed datatype with a promoted retained constructor.
 tyHasRetainedCon :: Type -> Bool
