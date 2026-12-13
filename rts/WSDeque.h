@@ -140,12 +140,10 @@ discardElements (WSDeque *q)
 }
 
 #if defined(USE_RUST_RTS) && defined(THREADED_RTS)
-#include "BeginPrivate.h"
-StgWord ghc_rust_retain_spark_slots(StgClosure **slots, StgWord top,
-                                    StgWord count, StgWord mask,
-                                    StgClosure *(*retain)(void *, StgClosure *),
-                                    void *user);
-#include "EndPrivate.h"
+RTS_PRIVATE StgWord ghc_rust_retain_spark_slots(StgClosure **slots, StgWord top,
+                                                StgWord count, StgWord mask,
+                                                StgClosure *(*retain)(void *, StgClosure *),
+                                                void *user);
 #endif
 
 // Rewrite retained closure entries in logical order. A null result removes

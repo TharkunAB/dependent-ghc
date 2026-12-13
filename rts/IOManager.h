@@ -32,9 +32,6 @@
  * the RTS external API, and hence are not part of the installed public
  * rts/include headers.
  *
- * These have to be defined before the #include "BeginPrivate.h", which makes
- * all the subsequent symbols local to the shared lib.
- *
  * The exported symbols here must also have entries in RtsSymbols.c
  */
 

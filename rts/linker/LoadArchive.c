@@ -122,9 +122,7 @@ enum ObjectFileFormat {
 };
 
 #if defined(USE_RUST_RTS)
-#include "BeginPrivate.h"
-int ghc_rust_identify_object_file(const char *buf, size_t sz);
-#include "EndPrivate.h"
+RTS_PRIVATE int ghc_rust_identify_object_file(const char *buf, size_t sz);
 #endif
 
 static enum ObjectFileFormat identifyObjectFile_(char* buf, size_t sz)

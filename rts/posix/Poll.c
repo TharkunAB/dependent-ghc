@@ -139,23 +139,21 @@ GHC_STATIC_ASSERT(offsetof(struct pollfd, fd) == 0 &&
                   offsetof(struct pollfd, events) == 4 &&
                   offsetof(struct pollfd, revents) == 6,
                   "Rust pollfd offsets");
-#include "BeginPrivate.h"
-int ghc_rust_poll_process_ready(CapIOManager *iomgr, struct pollfd *slots,
-                                int count, int ready);
-void ghc_rust_poll_complete_slot(CapIOManager *iomgr, int index, short revents);
+RTS_PRIVATE int ghc_rust_poll_process_ready(CapIOManager *iomgr, struct pollfd *slots,
+                                             int count, int ready);
+RTS_PRIVATE void ghc_rust_poll_complete_slot(CapIOManager *iomgr, int index, short revents);
 #if !defined(TSAN_ENABLED) && defined(linux_HOST_OS) && defined(x86_64_HOST_ARCH)
 #define GHC_RUST_POLL_TABLE 1
-struct pollfd *ghc_rust_poll_new(int fd, short events);
-void ghc_rust_poll_free(struct pollfd *full);
-struct pollfd *ghc_rust_poll_grow(Capability *cap, ClosureTable *table,
-                                  struct pollfd *full, int old);
-int ghc_rust_poll_insert(Capability *cap, ClosureTable *table, StgAsyncIOOp *op,
-                         struct pollfd *slots, int fd, short events);
-void ghc_rust_poll_remove(Capability *cap, ClosureTable *table, int index,
-                          size_t slots_offset, size_t index_offset,
-                          struct pollfd *slots);
+RTS_PRIVATE struct pollfd *ghc_rust_poll_new(int fd, short events);
+RTS_PRIVATE void ghc_rust_poll_free(struct pollfd *full);
+RTS_PRIVATE struct pollfd *ghc_rust_poll_grow(Capability *cap, ClosureTable *table,
+                                               struct pollfd *full, int old);
+RTS_PRIVATE int ghc_rust_poll_insert(Capability *cap, ClosureTable *table, StgAsyncIOOp *op,
+                                      struct pollfd *slots, int fd, short events);
+RTS_PRIVATE void ghc_rust_poll_remove(Capability *cap, ClosureTable *table, int index,
+                                       size_t slots_offset, size_t index_offset,
+                                       struct pollfd *slots);
 #endif
-#include "EndPrivate.h"
 #endif
 
 static bool enlargeTables(CapIOManager *iomgr);

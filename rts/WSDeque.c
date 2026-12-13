@@ -66,14 +66,12 @@ _Static_assert(offsetof(WSDeque, top) == 16 && offsetof(WSDeque, bottom) == 24,
                "WSDeque atomic index ABI");
 _Static_assert(offsetof(WSDeque, elements) == 32, "WSDeque array ABI");
 
-#include "BeginPrivate.h"
-WSDeque *ghc_rust_new_wsdeque(uint32_t size);
-void ghc_rust_free_wsdeque(WSDeque *q);
-bool ghc_rust_push_wsdeque(WSDeque *q, void *elem);
-void *ghc_rust_pop_wsdeque(WSDeque *q);
-void *ghc_rust_steal_wsdeque_once(WSDeque *q);
-void *ghc_rust_steal_wsdeque(WSDeque *q);
-#include "EndPrivate.h"
+RTS_PRIVATE WSDeque *ghc_rust_new_wsdeque(uint32_t size);
+RTS_PRIVATE void ghc_rust_free_wsdeque(WSDeque *q);
+RTS_PRIVATE bool ghc_rust_push_wsdeque(WSDeque *q, void *elem);
+RTS_PRIVATE void *ghc_rust_pop_wsdeque(WSDeque *q);
+RTS_PRIVATE void *ghc_rust_steal_wsdeque_once(WSDeque *q);
+RTS_PRIVATE void *ghc_rust_steal_wsdeque(WSDeque *q);
 #else
 // Returns true on success.
 static inline bool

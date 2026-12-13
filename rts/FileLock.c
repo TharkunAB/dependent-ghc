@@ -17,18 +17,14 @@ static Mutex file_lock_mutex;
 
 #if defined(USE_RUST_RTS)
 
-#include "BeginPrivate.h"
-
 typedef struct RtsRustFileLocks_ RtsRustFileLocks;
 
-RtsRustFileLocks *rts_rust_file_locks_new(void);
-void rts_rust_file_locks_free(RtsRustFileLocks *locks);
-int rts_rust_file_locks_lock(RtsRustFileLocks *locks,
-                            StgWord64 id, StgWord64 dev, StgWord64 ino,
-                            int for_writing);
-int rts_rust_file_locks_unlock(RtsRustFileLocks *locks, StgWord64 id);
-
-#include "EndPrivate.h"
+RTS_PRIVATE RtsRustFileLocks *rts_rust_file_locks_new(void);
+RTS_PRIVATE void rts_rust_file_locks_free(RtsRustFileLocks *locks);
+RTS_PRIVATE int rts_rust_file_locks_lock(RtsRustFileLocks *locks,
+                                         StgWord64 id, StgWord64 dev, StgWord64 ino,
+                                         int for_writing);
+RTS_PRIVATE int rts_rust_file_locks_unlock(RtsRustFileLocks *locks, StgWord64 id);
 
 static RtsRustFileLocks *file_locks;
 

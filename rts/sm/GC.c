@@ -1984,11 +1984,9 @@ mark_root(void *user USED_IF_THREADS, StgClosure **root)
 }
 
 #if defined(USE_RUST_RTS)
-#include "BeginPrivate.h"
-StgWord ghc_rust_limit_generation_size(StgWord size, StgWord max_heap,
-                                      StgWord min_alloc, StgWord generations,
-                                      bool in_place_oldest);
-#include "EndPrivate.h"
+RTS_PRIVATE StgWord ghc_rust_limit_generation_size(StgWord size, StgWord max_heap,
+                                                    StgWord min_alloc, StgWord generations,
+                                                    bool in_place_oldest);
 #endif
 
 /* ----------------------------------------------------------------------------
