@@ -51,6 +51,14 @@ rtsRules = priority 3 $ do
                             then rustRtsWayCfg rtsWay else []
                     buildRustRtsWithEnv [AddEnv layoutEnv layoutPath]
                         stage ("ghc_rts_" ++ crate) ("rts/rust/" ++ crate ++ ".rs") modules wayCfg output
+            let applyLayout = buildPath -/- ("startup-layout-" ++ show rtsWay ++ ".rs")
+                applyObject = buildPath -/- ("rust-rts-apply-native-" ++ show rtsWay ++ ".o")
+            applyObject %> \output -> do
+                need [applyLayout]
+                layoutPath <- liftIO $ makeAbsolute applyLayout
+                buildRustRtsWithEnv [AddEnv "STARTUP_LAYOUT_RS" layoutPath]
+                    stage "ghc_rts_apply_native" "rts/rust/stg_apply_native.rs" []
+                    (rustRtsWayCfg rtsWay) output
         forM_ (map wayFromUnits (subsequences [minBound .. maxBound])) $ \rtsWay -> do
             let rustMainObject = buildPath -/- ("rust-rts-" ++ show rtsWay ++ ".o")
             rustMainObject %> \output -> do
@@ -136,6 +144,7 @@ rtsRules = priority 3 $ do
                     , "rts/rust/stg_run.rs"
                     , "rts/rust/stg_apply_zero.rs"
                     , "rts/rust/stg_misc_closures.rs"
+                    , "rts/rust/stg_std_thunks_native.rs"
                     , "rts/rust/stats.rs"
                     , "rts/rust/stm_lookup.rs"
                     , "rts/rust/stable_name.rs"
@@ -227,6 +236,7 @@ rtsRustObjects stage way = do
             ++ [path -/- "rust-rts-closure-size-" ++ show way ++ ".o" | rustTsanSafe]
             ++ [path -/- "rust-rts-heap-pointers-" ++ show way ++ ".o" | rustTsanSafe]
             ++ [path -/- "rust-rts-startup-" ++ show way ++ ".o"]
+            ++ [path -/- "rust-rts-apply-native-" ++ show way ++ ".o" | not (Profiling `wayUnit` way)]
             ++ [path -/- "rust-rts-flags-native-" ++ show way ++ ".o"]
             ++ [path -/- "rust-rts-check-vector-support.o" | rustTsanSafe]
             ++ [path -/- "rust-rts-pathdir.o" | rustTsanSafe]

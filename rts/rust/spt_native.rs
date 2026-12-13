@@ -4,32 +4,15 @@ use core::mem::size_of;
 use core::ptr;
 use core::sync::atomic::{AtomicBool, AtomicPtr, Ordering};
 
-static TABLE: AtomicPtr<c_void> = AtomicPtr::new(ptr::null_mut());
+use crate::hash_api::{
+    HashTable, allocHashTable, freeHashTable, hashWord, insertHashTable_, keyCountHashTable,
+    keysHashTable, lookupHashTable_, removeHashTable_,
+};
+
+static TABLE: AtomicPtr<HashTable> = AtomicPtr::new(ptr::null_mut());
 static TABLE_LOCK: AtomicBool = AtomicBool::new(false);
 
-type Hash = unsafe extern "C" fn(*const c_void, usize) -> c_int;
-type Compare = unsafe extern "C" fn(usize, usize) -> c_int;
-
 unsafe extern "C" {
-    fn allocHashTable() -> *mut c_void;
-    fn freeHashTable(table: *mut c_void, free: Option<unsafe extern "C" fn(*mut c_void)>);
-    fn keyCountHashTable(table: *mut c_void) -> c_int;
-    fn keysHashTable(table: *mut c_void, keys: *mut usize, count: c_int) -> c_int;
-    fn hashWord(table: *const c_void, key: usize) -> c_int;
-    fn insertHashTable_(table: *mut c_void, key: usize, entry: *const c_void, hash: Hash);
-    fn lookupHashTable_(
-        table: *const c_void,
-        key: usize,
-        hash: Hash,
-        compare: Compare,
-    ) -> *mut c_void;
-    fn removeHashTable_(
-        table: *mut c_void,
-        key: usize,
-        entry: *const c_void,
-        hash: Hash,
-        compare: Compare,
-    ) -> *mut c_void;
     fn stgMallocBytes(bytes: usize, label: *const c_char) -> *mut c_void;
     fn stgFree(ptr: *mut c_void);
     fn getStablePtr(closure: *mut c_void) -> *mut c_void;
@@ -50,7 +33,7 @@ fn unlock_table() {
     TABLE_LOCK.store(false, Ordering::Release);
 }
 
-unsafe extern "C" fn hash_fingerprint(table: *const c_void, key: usize) -> c_int {
+unsafe extern "C" fn hash_fingerprint(table: *const HashTable, key: usize) -> c_int {
     unsafe { hashWord(table, (key as *const u64).add(1).read() as usize) }
 }
 

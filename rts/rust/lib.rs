@@ -93,6 +93,8 @@ mod stg_run;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 mod stg_misc_closures;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+mod stg_std_thunks_native;
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 mod stg_apply_zero;
 mod incall;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
@@ -217,6 +219,7 @@ mod hash_api {
         pub(super) fn allocHashTable() -> *mut HashTable;
         pub(super) fn freeHashTable(table: *mut HashTable, free: Option<Free>);
         pub(super) fn keyCountHashTable(table: *mut HashTable) -> c_int;
+        pub(super) fn keysHashTable(table: *mut HashTable, keys: *mut usize, capacity: c_int) -> c_int;
         pub(super) fn hashWord(table: *const HashTable, key: usize) -> c_int;
         pub(super) fn insertHashTable(table: *mut HashTable, key: usize, data: *const c_void);
         pub(super) fn removeHashTable(
