@@ -18,6 +18,10 @@ test('DepHoleFitsPackageDb',
       extra_files(['package_hole_fits'])],
      makefile_test, ['DepHoleFitsPackageDb'])
 
+test('DepInstalledProofRecomp',
+     [req_host_target_ghc, only_ways(['normal']), extra_files(['installed_proof'])],
+     makefile_test, ['DepInstalledProofRecomp'])
+
 test('DepPackageFacadeDb',
      [req_host_target_ghc, only_ways(['normal']),
       extra_files(['package_facade_db', '../should_run/PackedVecLibrary.hs',
