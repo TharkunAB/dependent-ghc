@@ -11,6 +11,8 @@ unsafe extern "C" {
     fn stg_exit(code: c_int) -> !;
     fn abort() -> !;
     static mut stderr: *mut c_void;
+    static mut prog_name: *mut c_char;
+    static mut prog_argv: *mut *mut c_char;
 }
 
 type Message = unsafe extern "C" fn(*const c_char, *mut c_void);
@@ -117,7 +119,11 @@ unsafe extern "C" fn vdebugBelch(format: *const c_char, args: *mut c_void) -> c_
 unsafe extern "C" fn rtsFatalInternalErrorFn(format: *const c_char, args: *mut c_void) {
     unsafe {
         let stream = stderr;
-        fprintf(stream, c"internal error: ".as_ptr());
+        if !prog_argv.is_null() && !prog_name.is_null() {
+            fprintf(stream, c"%s: internal error: ".as_ptr(), prog_name);
+        } else {
+            fprintf(stream, c"internal error: ".as_ptr());
+        }
         vfprintf(stream, format, args);
         fprintf(stream, c"\n".as_ptr());
         fflush(stream);
@@ -129,6 +135,9 @@ unsafe extern "C" fn rtsFatalInternalErrorFn(format: *const c_char, args: *mut c
 unsafe extern "C" fn rtsErrorMsgFn(format: *const c_char, args: *mut c_void) {
     unsafe {
         let stream = stderr;
+        if !prog_name.is_null() {
+            fprintf(stream, c"%s: ".as_ptr(), prog_name);
+        }
         vfprintf(stream, format, args);
         fprintf(stream, c"\n".as_ptr());
     }
@@ -139,6 +148,9 @@ unsafe extern "C" fn rtsSysErrorMsgFn(format: *const c_char, args: *mut c_void) 
     unsafe {
         let code = *__errno_location();
         let stream = stderr;
+        if !prog_argv.is_null() && !prog_name.is_null() {
+            fprintf(stream, c"%s: ".as_ptr(), prog_name);
+        }
         vfprintf(stream, format, args);
         let message = strerror(code);
         if message.is_null() {

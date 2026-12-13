@@ -73,6 +73,7 @@ mod pool;
 mod posix_memory;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 mod posix_resources;
+mod process_args;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 mod posix_signal_delivery;
 #[cfg(target_os = "linux")]
