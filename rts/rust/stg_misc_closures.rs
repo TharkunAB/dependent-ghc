@@ -248,6 +248,15 @@ non_enterable_info!(
     "CLOSURE_TABLE_NULL",
     "CLOSURE_TABLE_NULL"
 );
+non_enterable_info!(
+    "stg_TIMEOUT_QUEUE_EMPTY",
+    0,
+    1,
+    7,
+    "TIMEOUT_QUEUE_EMPTY object (%p) entered!",
+    "TIMEOUT_QUEUE_EMPTY",
+    "TIMEOUT_QUEUE_EMPTY"
+);
 
 non_enterable_info!(
     "stg_SRT_1",
@@ -542,6 +551,15 @@ stg_CLOSURE_TABLE_NULL_closure:
     .quad CCS_DONT_CARE
     .quad 0
     .size stg_CLOSURE_TABLE_NULL_closure, .-stg_CLOSURE_TABLE_NULL_closure
+
+    .balign 8
+    .globl stg_TIMEOUT_QUEUE_EMPTY_closure
+    .type stg_TIMEOUT_QUEUE_EMPTY_closure, @object
+stg_TIMEOUT_QUEUE_EMPTY_closure:
+    .quad stg_TIMEOUT_QUEUE_EMPTY_info
+    .quad CCS_DONT_CARE
+    .quad 0
+    .size stg_TIMEOUT_QUEUE_EMPTY_closure, .-stg_TIMEOUT_QUEUE_EMPTY_closure
 "#,
     options(att_syntax)
 );
@@ -589,6 +607,13 @@ stg_NO_FINALIZER_closure:
 stg_CLOSURE_TABLE_NULL_closure:
     .quad stg_CLOSURE_TABLE_NULL_info
     .size stg_CLOSURE_TABLE_NULL_closure, .-stg_CLOSURE_TABLE_NULL_closure
+
+    .balign 8
+    .globl stg_TIMEOUT_QUEUE_EMPTY_closure
+    .type stg_TIMEOUT_QUEUE_EMPTY_closure, @object
+stg_TIMEOUT_QUEUE_EMPTY_closure:
+    .quad stg_TIMEOUT_QUEUE_EMPTY_info
+    .size stg_TIMEOUT_QUEUE_EMPTY_closure, .-stg_TIMEOUT_QUEUE_EMPTY_closure
 "#,
     options(att_syntax)
 );

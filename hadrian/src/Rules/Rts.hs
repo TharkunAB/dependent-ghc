@@ -46,6 +46,10 @@ rtsRules = priority 3 $ do
                   , ("storage-alloc-native", "storage_alloc_native", "StorageNativeConstants", "STORAGE_NATIVE_LAYOUT_RS")
                   , ("blackhole-scheduler-native", "blackhole_scheduler_native", "BlackholeSchedulerConstants", "BLACKHOLE_SCHED_LAYOUT_RS")
                   , ("byte-array-primops-native", "primops_byte_array_native", "ByteArrayPrimopsConstants", "BYTE_ARRAY_PRIMOPS_LAYOUT_RS")
+                  , ("io-manager-native", "io_manager_native", "IOManagerNativeConstants", "IO_MANAGER_NATIVE_LAYOUT_RS")
+                  , ("exception-entries-native", "exception_entries_native", "ExceptionEntryConstants", "EXCEPTION_ENTRY_LAYOUT_RS")
+                  , ("capability-native", "capability_native", "CapabilityNativeConstants", "CAPABILITY_NATIVE_LAYOUT_RS")
+                  , ("message-dispatch-native", "message_dispatch_native", "MessageDispatchConstants", "MESSAGE_DISPATCH_LAYOUT_RS")
                   ] $ \(stem, crate, probeName, layoutEnv) -> do
                 let probe  = buildPath -/- ("c/rust/" ++ probeName ++ ".") ++ osuf rtsWay
                     layout = buildPath -/- (stem ++ "-layout-") ++ show rtsWay ++ ".rs"
@@ -66,7 +70,7 @@ rtsRules = priority 3 $ do
                             "closure-size" -> ["rts/rust/compact.rs", "rts/rust/nonmoving.rs"]
                             "heap-pointers" -> ["rts/rust/mutable_list.rs"]
                             _ -> []
-                        wayCfg = if stem `elem` ["startup", "flags-native", "storage-barriers-native", "primops-array-native", "alloc-array-native", "task-native", "update-frames-native", "io-manager-select-native", "schedule-queue-native", "blackhole-queues-native", "blackhole-entry-native", "closure-table-native", "storage-alloc-native", "blackhole-scheduler-native", "byte-array-primops-native"]
+                        wayCfg = if stem `elem` ["startup", "flags-native", "storage-barriers-native", "primops-array-native", "alloc-array-native", "task-native", "update-frames-native", "io-manager-select-native", "schedule-queue-native", "blackhole-queues-native", "blackhole-entry-native", "closure-table-native", "storage-alloc-native", "blackhole-scheduler-native", "byte-array-primops-native", "io-manager-native", "exception-entries-native", "capability-native", "message-dispatch-native"]
                             then rustRtsWayCfg rtsWay else []
                     buildRustRtsWithEnv [AddEnv layoutEnv layoutPath]
                         stage ("ghc_rts_" ++ crate) ("rts/rust/" ++ crate ++ ".rs") modules wayCfg output
@@ -339,6 +343,10 @@ rtsRustObjects stage way = do
             ++ [path -/- "rust-rts-storage-alloc-native-" ++ show way ++ ".o"]
             ++ [path -/- "rust-rts-blackhole-scheduler-native-" ++ show way ++ ".o" | not (Profiling `wayUnit` way)]
             ++ [path -/- "rust-rts-byte-array-primops-native-" ++ show way ++ ".o" | not (Profiling `wayUnit` way)]
+            ++ [path -/- "rust-rts-io-manager-native-" ++ show way ++ ".o"]
+            ++ [path -/- "rust-rts-exception-entries-native-" ++ show way ++ ".o" | not (Profiling `wayUnit` way)]
+            ++ [path -/- "rust-rts-capability-native-" ++ show way ++ ".o"]
+            ++ [path -/- "rust-rts-message-dispatch-native-" ++ show way ++ ".o" | Threaded `wayUnit` way && not (Profiling `wayUnit` way)]
             ++ [path -/- "rust-rts-primops-decode-native-" ++ show way ++ ".o" | not (Profiling `wayUnit` way)]
             ++ [path -/- "rust-rts-primops-array-native-" ++ show way ++ ".o" | not (Profiling `wayUnit` way)]
             ++ [path -/- "rust-rts-alloc-array-native-" ++ show way ++ ".o"]
