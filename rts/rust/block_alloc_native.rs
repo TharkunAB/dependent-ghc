@@ -94,8 +94,9 @@ unsafe fn free_next(descriptor: *const u8) -> *mut u8 {
 // A megablock stores its descriptors before FIRST_BLOCK_BYTES. Each block
 // descriptor maps to one 4096-byte data block through the C Bdescr formula.
 // The first descriptor of a group owns its size. Other descriptors point to
-// that head. Free groups use their head link to form one first-fit list.
-// The allocator coalesces adjacent free groups before returning a megablock.
+// that head. Free groups use their head link and back pointers for one
+// first-fit list. The allocator checks adjacent descriptors before it returns
+// a complete megablock.
 
 unsafe fn init_descriptors(mblock: *mut u8, node: u16) -> *mut u8 {
     let first = first_descriptor(mblock);
@@ -147,7 +148,26 @@ unsafe fn setup_group(head: *mut u8, count: usize, is_free: bool) {
 unsafe fn push_free(descriptor: *mut u8) {
     unsafe {
         write(descriptor, BD_LINK, FREE_GROUPS);
+        write(descriptor, BD_BACK, null_mut::<u8>());
+        if !FREE_GROUPS.is_null() {
+            write(FREE_GROUPS, BD_BACK, descriptor);
+        }
         FREE_GROUPS = descriptor;
+    }
+}
+
+unsafe fn unlink_free(descriptor: *mut u8) {
+    unsafe {
+        let previous: *mut u8 = read(descriptor, BD_BACK);
+        let next = free_next(descriptor);
+        if previous.is_null() {
+            FREE_GROUPS = next;
+        } else {
+            write(previous, BD_LINK, next);
+        }
+        if !next.is_null() {
+            write(next, BD_BACK, previous);
+        }
     }
 }
 
@@ -254,12 +274,10 @@ pub unsafe extern "C" fn allocGroupOnNode(node: u32, count: usize) -> *mut c_voi
             return descriptor.cast();
         }
 
-        let mut previous: *mut u8 = null_mut();
         let mut current = FREE_GROUPS;
         while !current.is_null()
             && (blocks(current) < count || read::<u16>(current, BD_NODE) != node as u16)
         {
-            previous = current;
             current = free_next(current);
         }
         let descriptor = if current.is_null() {
@@ -272,12 +290,7 @@ pub unsafe extern "C" fn allocGroupOnNode(node: u32, count: usize) -> *mut c_voi
             }
             head
         } else {
-            let next = free_next(current);
-            if previous.is_null() {
-                FREE_GROUPS = next;
-            } else {
-                write(previous, BD_LINK, next);
-            }
+            unlink_free(current);
             let old = blocks(current);
             if old > count {
                 let remainder = next_descriptor(current, count);
@@ -379,36 +392,27 @@ unsafe fn free_group_locked(descriptor: *mut u8) {
         }
 
         record_free(node, count);
-        loop {
-            let mut previous: *mut u8 = null_mut();
-            let mut current = FREE_GROUPS;
-            let mut adjacent = null_mut();
-            while !current.is_null() {
-                let other_count = blocks(current);
-                if mblock_base(current) == mblock_base(head)
-                    && (next_descriptor(current, other_count) == head
-                        || next_descriptor(head, count) == current)
-                {
-                    adjacent = current;
-                    break;
-                }
-                previous = current;
-                current = free_next(current);
-            }
-            if adjacent.is_null() {
-                break;
-            }
-            let next = free_next(adjacent);
-            if previous.is_null() {
-                FREE_GROUPS = next;
+
+        let first = first_descriptor(mblock_base(head) as *mut u8);
+        let end = next_descriptor(first, BLOCKS_PER_MBLOCK_VALUE);
+        let next = next_descriptor(head, count);
+        if next.addr() < end.addr() && read::<usize>(next, BD_FREE) == usize::MAX {
+            unlink_free(next);
+            count += blocks(next);
+        }
+
+        if head != first {
+            let tail = head.sub(BDESCR_BYTES);
+            let previous = if blocks(tail) == 0 {
+                free_next(tail)
             } else {
-                write(previous, BD_LINK, next);
+                tail
+            };
+            if !previous.is_null() && read::<usize>(previous, BD_FREE) == usize::MAX {
+                unlink_free(previous);
+                count += blocks(previous);
+                head = previous;
             }
-            let other_count = blocks(adjacent);
-            if adjacent.addr() < head.addr() {
-                head = adjacent;
-            }
-            count += other_count;
         }
         if count == BLOCKS_PER_MBLOCK_VALUE {
             setup_group(head, count, true);
