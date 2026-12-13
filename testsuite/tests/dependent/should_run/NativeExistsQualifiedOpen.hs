@@ -98,6 +98,12 @@ letExPair p = let (x, y) = p in show x ++ "=" ++ show y
 letBarePair :: (Show a /\ Tuple2 a a) -> String
 letBarePair p = let (x, y) = p in show x ++ "~" ++ show y
 
+letSingle :: (exists a. Show a /\ List a) -> String
+letSingle p = let [x] = p in show x
+
+letFirst :: (Show a /\ List (Maybe a)) -> String
+letFirst p = let Just x : _ = p in show x
+
 mkQualHead :: Show Int /\ (Int -> String)
 mkQualHead = show
 
@@ -153,6 +159,8 @@ main = do
   putStrLn (nestedBare (Just mkBarePair))
   putStrLn (letExPair (mkExPair True))
   putStrLn (letBarePair mkBarePair)
+  putStrLn (letSingle [True])
+  putStrLn (letFirst [Just False, error "unused element forced"])
   putStrLn (callQualHead mkQualHead 42)
   putStrLn (mkQualHead 42)
   putStrLn $ mkQualHead 42
