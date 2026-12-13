@@ -5,6 +5,11 @@
 FIELD(INFO_TYPE, StgInfoTable, type, uint32_t);
 FIELD(INFO_PTRS, StgInfoTable, layout.payload.ptrs, uint32_t);
 FIELD(CLOSURE_INFO, StgClosure, header.info, const StgInfoTable *);
+#if defined(TABLES_NEXT_TO_CODE)
+OFFSET(INFO_STRUCT_BIAS, sizeof(StgInfoTable));
+#else
+OFFSET(INFO_STRUCT_BIAS, 0);
+#endif
 FIELD(FUN_TYPE, StgFunInfoTable, f.fun_type, uint32_t);
 GHC_STATIC_ASSERT(sizeof(StgHalfWord) == sizeof(uint32_t),
                   "Rust reads a 32-bit function type");

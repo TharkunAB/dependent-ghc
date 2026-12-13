@@ -22,7 +22,6 @@ static stg_arg_bitmaps: [usize; ARG_BITMAP_TABLE_LEN] = [
 unsafe extern "C" {
     fn stgMallocBytes(bytes: usize, message: *const c_char) -> *mut c_void;
     fn stgFree(ptr: *mut c_void);
-    fn collect_pointers(c: Closure, out: *mut Closure) -> usize;
     fn allocateMutArrPtrs(cap: *mut u8, count: usize, init: Closure, ccs: *mut u8) -> *mut u8;
     static stg_MUT_ARR_PTRS_FROZEN_CLEAN_info: u8;
     static stg_BLOCKING_QUEUE_CLEAN_info: u8;
@@ -375,5 +374,19 @@ unsafe extern "C" fn ghc_rust_collect_pointers(
                 0
             }
         }
+    }
+}
+
+/// Copy the pointer fields of a closure to `out`.
+///
+/// # Safety
+///
+/// `c` must point to a live closure. `out` must have space for its pointer fields.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn collect_pointers(c: Closure, out: *mut Closure) -> usize {
+    unsafe {
+        let info = AtomicPtr::from_ptr(c.add(CLOSURE_INFO).cast::<*mut u8>())
+            .load(Ordering::Relaxed);
+        ghc_rust_collect_pointers(c, out, info.sub(INFO_STRUCT_BIAS))
     }
 }

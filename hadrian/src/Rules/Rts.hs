@@ -39,6 +39,11 @@ rtsRules = priority 3 $ do
                   , ("mblock-native", "mblock_native", "MBlockNativeConstants", "MBLOCK_NATIVE_LAYOUT_RS")
                   , ("block-alloc-native", "block_alloc_native", "BlockAllocNativeConstants", "BLOCK_ALLOC_LAYOUT_RS")
                   , ("primops-mutable-native", "primops_mutable_native", "MutablePrimopsConstants", "MUTABLE_PRIMOPS_LAYOUT_RS")
+                  , ("blackhole-queues-native", "blackhole_queues_native", "BlackholeQueueConstants", "BLACKHOLE_QUEUE_LAYOUT_RS")
+                  , ("blackhole-entry-native", "blackhole_entry_native", "BlackholeEntryConstants", "BLACKHOLE_ENTRY_LAYOUT_RS")
+                  , ("closure-table-native", "closure_table_native", "ClosureTableNativeConstants", "CLOSURE_TABLE_NATIVE_LAYOUT_RS")
+                  , ("clone-array-native", "primops_clone_array_native", "CloneArrayConstants", "CLONE_ARRAY_LAYOUT_RS")
+                  , ("storage-alloc-native", "storage_alloc_native", "StorageNativeConstants", "STORAGE_NATIVE_LAYOUT_RS")
                   ] $ \(stem, crate, probeName, layoutEnv) -> do
                 let probe  = buildPath -/- ("c/rust/" ++ probeName ++ ".") ++ osuf rtsWay
                     layout = buildPath -/- (stem ++ "-layout-") ++ show rtsWay ++ ".rs"
@@ -59,7 +64,7 @@ rtsRules = priority 3 $ do
                             "closure-size" -> ["rts/rust/compact.rs", "rts/rust/nonmoving.rs"]
                             "heap-pointers" -> ["rts/rust/mutable_list.rs"]
                             _ -> []
-                        wayCfg = if stem `elem` ["startup", "flags-native", "storage-barriers-native", "primops-array-native", "alloc-array-native", "task-native", "update-frames-native", "io-manager-select-native", "schedule-queue-native"]
+                        wayCfg = if stem `elem` ["startup", "flags-native", "storage-barriers-native", "primops-array-native", "alloc-array-native", "task-native", "update-frames-native", "io-manager-select-native", "schedule-queue-native", "blackhole-queues-native", "blackhole-entry-native", "closure-table-native", "storage-alloc-native"]
                             then rustRtsWayCfg rtsWay else []
                     buildRustRtsWithEnv [AddEnv layoutEnv layoutPath]
                         stage ("ghc_rts_" ++ crate) ("rts/rust/" ++ crate ++ ".rs") modules wayCfg output
@@ -325,6 +330,11 @@ rtsRustObjects stage way = do
             ++ [path -/- "rust-rts-stack-apply-native-" ++ show way ++ ".o" | not (Profiling `wayUnit` way)]
             ++ [path -/- "rust-rts-heapstack-native-" ++ show way ++ ".o" | not (Profiling `wayUnit` way)]
             ++ [path -/- "rust-rts-primops-mutable-native-" ++ show way ++ ".o" | not (Profiling `wayUnit` way)]
+            ++ [path -/- "rust-rts-blackhole-queues-native-" ++ show way ++ ".o"]
+            ++ [path -/- "rust-rts-blackhole-entry-native-" ++ show way ++ ".o" | not (Profiling `wayUnit` way)]
+            ++ [path -/- "rust-rts-closure-table-native-" ++ show way ++ ".o"]
+            ++ [path -/- "rust-rts-clone-array-native-" ++ show way ++ ".o" | not (Profiling `wayUnit` way)]
+            ++ [path -/- "rust-rts-storage-alloc-native-" ++ show way ++ ".o"]
             ++ [path -/- "rust-rts-primops-decode-native-" ++ show way ++ ".o" | not (Profiling `wayUnit` way)]
             ++ [path -/- "rust-rts-primops-array-native-" ++ show way ++ ".o" | not (Profiling `wayUnit` way)]
             ++ [path -/- "rust-rts-alloc-array-native-" ++ show way ++ ".o"]
