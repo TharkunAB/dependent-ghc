@@ -5,7 +5,7 @@
 -- See Note [Certifying source equations from Core].
 module GHC.Tc.Gen.SourceTable
   ( recordSourceUses, recordUnfoldedSourceUses, sourceTableTyCons, certifyLocalSourceTable, sourceCaseTables, uninterpEquationTables
-  , clearCheckedSourceUseCache
+  , clearCheckedSourceUseCache, lookupLocalSourceCaptures
   , CaseTableScope(..), caseTablesFromCore
   , sourceMapperType, sourceMapperTable, sourceCharacterTables, sourceRetainedWitnessTables
   , publishRetainedRecordWitness, publishPlainRecordFieldSelector, certifyImportedRecordSelector
@@ -136,16 +136,17 @@ import GHC.Tc.Gen.SizeChange (SctGraph, SizeArg (..), SizePat (..), basicSct, ca
 import GHC.Tc.Instance.Family (tcGetFamInstEnvs, tcLookupDataFamInst_maybe)
 import GHC.Tc.TyCl.Build (newImplicitBinder)
 import GHC.Tc.Types (SourceCheckState(..), SourceRuleUses(..), TcGblEnv(..), tcVisibleOrphanMods)
-import GHC.Tc.Types.BasicTypes (TcBinder(TcIdBndr, TcIdBndr_ExpType), TcTyThing(ATcId, ATcTyCon, tct_id))
+import GHC.Tc.Types.BasicTypes (IdBindingInfo(NotLetBound), TcBinder(TcIdBndr, TcIdBndr_ExpType), TcTyThing(ATcId, ATcTyCon, tct_id, tct_info))
 import GHC.Tc.Types.Constraint (ExpectedSourceDFun(..))
 import GHC.Tc.Types.ErrCtxt (FunAppCtxtFunArg(..), HsCtxt(..))
 import GHC.Tc.Types.Evidence ((<.>), EvBind(..), EvBindsState(..), EvTerm(..), HsWrapper(..), TcEvBinds(..), collectHsWrapBinders, evBindMapBinds, mkWpEvApps, mkWpEvLams, mkWpTyApps, mkWpTyLams)
 import GHC.Tc.Types.LclEnv (getLclEnvBinderStack, getLclEnvErrCtxt, getLclEnvTypeEnv)
-import GHC.Tc.Utils.Env (tcGetInstEnvs, tcLookupId, tcLookupIdMaybe)
+import GHC.Tc.Types.TH (ThLevel(Comp))
+import GHC.Tc.Utils.Env (tcGetInstEnvs, tcLookupId, tcLookupIdMaybe, tcLookupLcl_maybe)
 import GHC.Tc.Utils.Instantiate (freshenTyVarBndrs)
 import GHC.Tc.Utils.Monad
   ( TcM, addErr, attemptM, checkNoErrs, failM, failWithTc, getEps, getGblEnv, getGlobalRdrEnv, getLclEnv
-  , getTcEvBindsMap, getTcEvBindsState, getTopEnv, goptM, initIfaceLcl, initIfaceTcRn, keepAlive, liftZonkM, newSysName
+  , getTcEvBindsMap, getTcEvBindsState, getThLevel, getTopEnv, goptM, initIfaceLcl, initIfaceTcRn, keepAlive, liftZonkM, newSysName
   , newTcRef, newUnique, readTcRef, recordHomeRuleDependencies, setSrcSpan, setSrcSpanA, tryTcDiscardingErrs, updTcRef
   , updTopFlags, xoptM )
 import GHC.Tc.Utils.TcType (isMetaTyVar, isTyFamFree, tcEqType)
@@ -183,7 +184,7 @@ import GHC.Types.Unique (hasKey, minLocalUnique)
 import GHC.Types.Unique.FM (plusUFM_C)
 import GHC.Types.Unique.Set (addOneToUniqSet, elementOfUniqSet, emptyUniqSet, mkUniqSet, nonDetEltsUniqSet, sizeUniqSet)
 import GHC.Types.Unique.Supply (UniqSupply)
-import GHC.Types.Var (CoVar, ForAllTyFlag(Inferred,Invisible,Specified), Id, VarBndr(..), forAllTermMode, funTyShape, idDetails, isCoVar, isFUNArg, isGlobalId, isId, mkCoVar, mkTyVar, setIdDetails, setVarType, varName)
+import GHC.Types.Var (CoVar, ForAllTyFlag(Inferred,Invisible,Specified), Id, TerminationMode(LogicalMode), VarBndr(..), forAllTermMode, funTyShape, idDetails, isCoVar, isFUNArg, isGlobalId, isId, mkCoVar, mkTyVar, setIdDetails, setVarType, varName, varTermMode)
 import GHC.Types.Var.Env (InScopeSet, VarEnv, elemVarEnv, emptyVarEnv, extendInScopeSet, extendVarEnv, extendVarEnvList, lookupVarEnv, mkInScopeSet, uniqAway)
 import GHC.Types.Var.Set (TyCoVarSet, VarSet, delVarSet, elemVarSet, emptyVarSet, extendVarSet, extendVarSetList, intersectVarSet, isEmptyVarSet, mkVarSet, subVarSet, unionVarSet, unionVarSets)
 import GHC.Unit.External (eps_PIT, eps_PTE, eps_rule_base)
@@ -8010,20 +8011,38 @@ eliminations].
 readEmbSpec :: HsBind GhcTc -> Maybe EmbSpec
 readEmbSpec binding = sourceMatches Nothing binding >>= readEmbMatches
 
--- | Certify a lexical binding, with an explicit parameter for its capture.
+-- | Look up the logical indices of a lexical table in parameter order.
 -- See Note [Closed local functions in types] in GHC.Tc.Gen.Bind.
-certifyLocalSourceTable :: Maybe Id -> LHsBind GhcTc -> TcM (Maybe (Id, TyCon))
-certifyLocalSourceTable capture located@(L _ binding)
+lookupLocalSourceCaptures :: [Name] -> TcM (Maybe [Id])
+lookupLocalSourceCaptures names = do
+  level <- getThLevel
+  case level of
+    Comp -> sequence <$> mapM lookup_capture names
+    _    -> pure Nothing
+  where
+    lookup_capture name = do
+      found <- tcLookupLcl_maybe name
+      pure $ case found of
+        Just ATcId { tct_id = index, tct_info = NotLetBound }
+          | idName index == name, varTermMode index == LogicalMode
+          , isNativeIndexId index, isManyTy (idMult index)
+          , noFreeVarsOfType (varType index) -> Just index
+        _ -> Nothing
+
+-- | Certify a lexical binding with an explicit parameter for each capture.
+-- See Note [Closed local functions in types] in GHC.Tc.Gen.Bind.
+certifyLocalSourceTable :: [Id] -> LHsBind GhcTc -> TcM (Maybe (Id, TyCon))
+certifyLocalSourceTable captures located@(L _ binding)
   | Just matches@(fun, _, [], evs, _) <- checkedSourceMatches Nothing False binding
   , noFreeVarsOfType (varType fun)
   , not (hasPendingTypedSplice binding || hasExprHole binding)
   = do env <- getGblEnv
-       case (capture, readEmbMatches matches) of
-         (Nothing, Just emb) -> do
+       case (captures, readEmbMatches matches) of
+         ([], Just emb) -> do
            fam_envs <- tcGetFamInstEnvs
            certifyEmbSpec fam_envs False False env (const (pure Nothing)) [] emb
          _ | Just (tele, _, _) <- splitCoreSignature (varType fun)
-           , isNothing capture || null tele -> do
+           , null captures || null tele -> do
                clean <- allM emptyEvidence evs
                if not clean then pure Nothing else do
                  dflags <- getDynFlags
@@ -8039,16 +8058,18 @@ certifyLocalSourceTable capture located@(L _ binding)
                      compile (owner, rhs) = (owner,) <$> (
                        compileCoreEquations spec owner (safeSimpleOptExpr (initSimpleOpts dflags) rhs)
                        >>= checkNominalCoreShapeWithOpts False True False)
-                 worker <- case (capture, mb_rhs) of
-                   (Nothing, _) -> pure ((fun,) <$> mb_rhs)
-                   (Just index, Just rhs)
+                 worker <- case (captures, mb_rhs) of
+                   ([], _) -> pure ((fun,) <$> mb_rhs)
+                   (_, Just rhs)
                      | let free = exprsFreeVars [rhs]
-                     , index `elemVarSet` free, not (fun `elemVarSet` free) -> do
-                         argument_name <- newSysName (mkVarOcc "$local_index")
-                         let argument = mkLocalId argument_name ManyTy (varType index)
-                             scope = mkInScopeSet (extendVarSet free argument)
-                             subst = CoreSubst.mkOpenSubst scope [(index, Core.Var argument)]
-                             abstracted = Core.Lam argument (CoreSubst.substExpr subst rhs)
+                     , let indices = mkVarSet captures
+                     , free `subVarSet` indices, indices `subVarSet` free -> do
+                         args <- forM captures $ \index -> do
+                           name <- newSysName (mkVarOcc "$local_index")
+                           pure (mkLocalId name ManyTy (varType index))
+                         let scope = mkInScopeSet (extendVarSetList free args)
+                             subst = CoreSubst.mkOpenSubst scope (zip captures (map Core.Var args))
+                             abstracted = Core.mkLams args (CoreSubst.substExpr subst rhs)
                          pure (Just (setIdType fun (exprType abstracted), abstracted))
                    _ -> pure Nothing
                  case worker >>= compile of

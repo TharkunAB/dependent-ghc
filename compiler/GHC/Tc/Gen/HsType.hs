@@ -134,7 +134,7 @@ import GHC.Tc.Gen.SourceTable (recordUnfoldedSourceUses, sourceTableFamilyUse, s
                               lookupSourceUnaryMethod, lookupSourceBinaryMethod, sourceMapSelector, lookupSourceContainerMethod,
                               lookupSourceGroundDFun, lookupSourceCheckedMapMethod,
                               recordSourceUses, sourceTableDependencies, recordSourceDFunUses, recordSourceMethodUse, recordSourceProofAliasUse,
-                              takeSourceProofRulesFor, withSourceProofSignature)
+                              takeSourceProofRulesFor, withSourceProofSignature, lookupLocalSourceCaptures)
 import {-# SOURCE #-} GHC.Tc.Gen.ClosedEval (tcPrepareClosedApplication, tcPrepareClosedFunctionValue, tcPrepareClosedResult, tcCheckClosedCallContext, tcPreflightClosedCall, tcDecodeClosedCallOperand, tcHasClosedCallExecutable, tcHasClosedValueShape)
 import GHC.Tc.Utils.Unify
 import GHC.Tc.Instance.Family (tcGetFamInstEnvs)
@@ -4966,14 +4966,15 @@ tcTermAppInType mode rn_ty exp_kind
                , owner == idName head_id ->
                    checkLocalTable family (mkTyConTy family) opaque
                | isInternalName (idName head_id)
-               , CheckedClosureSourceTableId owner family [captured] <- idDetails fun
+               , CheckedClosureSourceTableId owner family names@(_:_) <- idDetails fun
                , owner == idName head_id -> do
-                   level <- getThLevel
-                   found <- tcLookupLcl_maybe captured
-                   case (level, found) of
-                     (Comp, Just ATcId { tct_id = index })
-                       | idName index == captured, varTermMode index == LogicalMode ->
-                           checkLocalTable family (mkTyConApp family [TermVarTy index]) opaque
+                   captures <- lookupLocalSourceCaptures names
+                   case captures of
+                     Just ids
+                       | let params = take (length ids) (tyConTyVars family)
+                       , equalLength params ids
+                       , and (zipWith tcEqType (map varType params) (map varType ids))
+                       -> checkLocalTable family (mkTyConApp family (map TermVarTy ids)) opaque
                      _ -> opaque
              _ -> opaque
       | L _ (HsTyVar _ NotPromoted (L loc (WithUserRdr rdr name))) <- hs_fun_ty

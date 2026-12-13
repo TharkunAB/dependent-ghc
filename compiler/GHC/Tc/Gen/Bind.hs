@@ -32,7 +32,7 @@ import GHC.Rename.Bind ( rejectBootDecls )
 
 import GHC.Tc.Errors.Types
 import GHC.Tc.Gen.Sig
-import GHC.Tc.Gen.SourceTable ( certifyLocalSourceTable )
+import GHC.Tc.Gen.SourceTable ( certifyLocalSourceTable, lookupLocalSourceCaptures )
 import GHC.Tc.Utils.Concrete ( hasFixedRuntimeRep_syntactic )
 import GHC.Tc.Utils.Monad
 import GHC.Tc.Types.LclEnv ( TcLclCtxt(tcl_funext_host), getLclEnvDotLetRhss )
@@ -59,7 +59,7 @@ import GHC.Core.Multiplicity
 import GHC.Core.FamInstEnv( normaliseTypeWithFuel )
 import GHC.Core.Class   ( Class )
 import GHC.Core.Coercion( hasCoercionHole, mkSymCo )
-import GHC.Core.Type (anyFreeVarsOfType, mkStrLitTy, mkCastTy, coreFullView, isFamFreeTy, isNativeIndexId, isManyTy)
+import GHC.Core.Type (anyFreeVarsOfType, mkStrLitTy, mkCastTy, coreFullView, isFamFreeTy)
 import GHC.Core.TyCon ( tyConName )
 import GHC.Core.TyCo.Rep (Type(DepFunTy, ExistsTy, TyConApp))
 import GHC.Core.TyCo.Ppr( pprTyVars )
@@ -274,8 +274,9 @@ binding groups. For singleton function groups with ordinary signatures,
 check each binding with its signature before checking the remaining groups
 and the body.
 
-Certify only a signed function with no free local names other than itself,
-no free type variables and no surrounding givens. The checked clauses use
+Require a complete signature, no free type variables and no surrounding
+givens. A recursive function may refer to itself but cannot capture any
+other local name. The checked clauses use
 the same source-table compiler as a top-level binding. It checks that a
 recursive call uses a field of the matched argument. The table is
 available only while checking the later bindings and the body. The local
@@ -284,12 +285,19 @@ or under promoted constructors. Follow only one field at each constructor,
 within the same reduction depth. Keep a reduced result only if it does not
 mention the local table. No local table or axiom enters the interface.
 
-A nonrecursive, monomorphic function can also capture one local logical
-index. Check the Core body with the capture abstracted as the first
-parameter. The ordinary equation checker must validate that body for all
-inputs. Use CheckedClosureSourceTableId with an internal owner to identify
-this lexical table and its captured Name. At the call, apply the table to
-the same in-scope index before checking the written operands. The term's
+A nonrecursive, monomorphic function can also capture local logical
+indices. For example, choose True = x and choose False = y can refer to
+two pattern binders from the enclosing equation. Abstract the indices as
+leading parameters of the checked Core body. Each has a closed type, so
+no parameter can depend on another. Check that the Core body has no
+other free local variables. In particular, desugaring must not add a
+dependency on local evidence. The ordinary equation checker must validate
+the body for all inputs.
+
+Store the Names in parameter order in CheckedClosureSourceTableId. Its
+internal owner identifies a lexical table. At each call, look up the same
+binders in that order before checking the written operands. Do not recover
+the order from the types. Both x and y can have the same type. The term's
 binding retains its original body and demand.
 -}
 
@@ -475,26 +483,19 @@ withLocalSourceTable NotTopLevel sig_fn (L _ FunBind{fun_id = L _ name, fun_ext 
       partial <- getPartialSigPredicates
       if enabled && not strict && null given && null partial
         then case filter (\fv -> fv /= name && not (isExternalName fv)) (nameSetElemsStable fvs) of
-          [] -> certify Nothing
-          [captured] | not (name `elemNameSet` fvs) -> do
-            scope <- getThLevel
-            found <- tcLookupLcl_maybe captured
-            case (scope, found) of
-              (Comp, Just ATcId { tct_id = index, tct_info = NotLetBound })
-                | idName index == captured, varTermMode index == LogicalMode
-                , isNativeIndexId index, isManyTy (idMult index)
-                , noFreeVarsOfType (varType index) -> certify (Just index)
-              _ -> inside
+          [] -> certify []
+          names | not (name `elemNameSet` fvs) ->
+            lookupLocalSourceCaptures names >>= maybe inside certify
           _ -> inside
         else inside
   where
-    certify capture = do
-      table <- certifyLocalSourceTable capture checked
+    certify captures = do
+      table <- certifyLocalSourceTable captures checked
       case table of
         Just (owner, fam) ->
-          let details = case capture of
-                Nothing -> SourceTableId name fam NominalSourceTable
-                Just index -> CheckedClosureSourceTableId name fam [idName index]
+          let details = case captures of
+                [] -> SourceTableId name fam NominalSourceTable
+                _  -> CheckedClosureSourceTableId name fam (map idName captures)
               v = setIdDetails owner details
           in updGblEnv (\env -> env { tcg_type_env = extendTypeEnvWithIds (tcg_type_env env) [v] }) inside
         Nothing -> inside
