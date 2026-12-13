@@ -50,3 +50,51 @@ unsafe extern "C" fn ghc_rust_heap_prof_tick(interval: c_int) -> bool {
 unsafe extern "C" fn ghc_rust_ticky_sample_tick(interval: c_int) -> bool {
     tick(&TICKY_SAMPLE_TICKS, interval)
 }
+
+// The nonprofiling RTS rejects heap-profile options. Its profile timers do
+// not start, and a requested census has no effect.
+#[cfg(not(ghc_rts_profiling))]
+#[unsafe(no_mangle)]
+static mut performHeapProfile: bool = false;
+
+#[cfg(not(ghc_rts_profiling))]
+#[unsafe(no_mangle)]
+static mut total_ticks: u32 = 0;
+
+#[cfg(not(ghc_rts_profiling))]
+#[unsafe(no_mangle)]
+extern "C" fn startProfTimer() {}
+
+#[cfg(not(ghc_rts_profiling))]
+#[unsafe(no_mangle)]
+extern "C" fn stopProfTimer() {}
+
+#[cfg(not(ghc_rts_profiling))]
+#[unsafe(no_mangle)]
+extern "C" fn startHeapProfTimer() {}
+
+#[cfg(not(ghc_rts_profiling))]
+#[unsafe(no_mangle)]
+extern "C" fn stopHeapProfTimer() {}
+
+#[cfg(not(ghc_rts_profiling))]
+#[unsafe(no_mangle)]
+extern "C" fn pauseHeapProfTimer() {}
+
+#[cfg(not(ghc_rts_profiling))]
+#[unsafe(no_mangle)]
+extern "C" fn resumeHeapProfTimer() {}
+
+#[cfg(not(ghc_rts_profiling))]
+#[unsafe(no_mangle)]
+extern "C" fn requestHeapCensus() {}
+
+#[cfg(not(ghc_rts_profiling))]
+#[unsafe(no_mangle)]
+unsafe extern "C" fn initProfTimer() {
+    unsafe { performHeapProfile = false };
+}
+
+#[cfg(not(ghc_rts_profiling))]
+#[unsafe(no_mangle)]
+extern "C" fn handleProfTick() {}
