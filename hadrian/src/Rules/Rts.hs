@@ -25,6 +25,7 @@ rtsRules = priority 3 $ do
         forM_ (map wayFromUnits (subsequences [minBound .. maxBound])) $ \rtsWay -> do
             forM_ [ ("closure-size", "closure_size", "ClosureSizeConstants", "CLOSURE_SIZE_LAYOUT_RS")
                   , ("heap-pointers", "heap_pointers", "HeapPointerConstants", "HEAP_POINTER_LAYOUT_RS")
+                  , ("startup", "stg_startup", "StartupConstants", "STARTUP_LAYOUT_RS")
                   ] $ \(stem, crate, probeName, layoutEnv) -> do
                 let probe  = buildPath -/- ("c/rust/" ++ probeName ++ ".") ++ osuf rtsWay
                     layout = buildPath -/- (stem ++ "-layout-") ++ show rtsWay ++ ".rs"
@@ -41,22 +42,19 @@ rtsRules = priority 3 $ do
                 rustObject %> \output -> do
                     need [layout]
                     layoutPath <- liftIO $ makeAbsolute layout
-                    let modules = if stem == "closure-size"
-                            then ["rts/rust/compact.rs", "rts/rust/nonmoving.rs"]
-                            else ["rts/rust/mutable_list.rs"]
+                    let modules = case stem of
+                            "closure-size" -> ["rts/rust/compact.rs", "rts/rust/nonmoving.rs"]
+                            "heap-pointers" -> ["rts/rust/mutable_list.rs"]
+                            _ -> []
+                        wayCfg = if stem == "startup" then rustRtsWayCfg rtsWay else []
                     buildRustRtsWithEnv [AddEnv layoutEnv layoutPath]
-                        stage ("ghc_rts_" ++ crate) ("rts/rust/" ++ crate ++ ".rs") modules [] output
+                        stage ("ghc_rts_" ++ crate) ("rts/rust/" ++ crate ++ ".rs") modules wayCfg output
         forM_ (map wayFromUnits (subsequences [minBound .. maxBound])) $ \rtsWay -> do
             let rustMainObject = buildPath -/- ("rust-rts-" ++ show rtsWay ++ ".o")
             rustMainObject %> \output -> do
                 largeAddressSpace <- rtsConfigDefines buildPath "USE_LARGE_ADDRESS_SPACE"
                 let rustCfg = if largeAddressSpace then ["--cfg", "ghc_use_large_address_space"] else []
-                    wayCfg = concat
-                        [ if Threaded `wayUnit` rtsWay then ["--cfg", "ghc_rts_threaded"] else []
-                        , if Debug `wayUnit` rtsWay then ["--cfg", "ghc_rts_debug"] else []
-                        , if Profiling `wayUnit` rtsWay then ["--cfg", "ghc_rts_profiling"] else []
-                        , if Dynamic `wayUnit` rtsWay then ["--cfg", "ghc_rts_dynamic"] else []
-                        ]
+                    wayCfg = rustRtsWayCfg rtsWay
                 buildRustRts stage "ghc_rts" "rts/rust/lib.rs"
                     [ "rts/rust/adjustor.rs"
                     , "rts/rust/adjustor_slots.rs"
@@ -212,6 +210,7 @@ rtsRustObjects stage way = do
         pure $ [path -/- ("rust-rts-" ++ show way ++ ".o"), path -/- "rust-rts-prim-bits.o"]
             ++ [path -/- "rust-rts-closure-size-" ++ show way ++ ".o" | rustTsanSafe]
             ++ [path -/- "rust-rts-heap-pointers-" ++ show way ++ ".o" | rustTsanSafe]
+            ++ [path -/- "rust-rts-startup-" ++ show way ++ ".o"]
             ++ [path -/- "rust-rts-check-vector-support.o" | rustTsanSafe]
             ++ [path -/- "rust-rts-pathdir.o" | rustTsanSafe]
             ++ [path -/- "rust-rts-posix-getenv.o" | rustTsanSafe]
@@ -220,6 +219,14 @@ rtsRustObjects stage way = do
             ++ [path -/- "rust-rts-selectbis.o" | selectbis && rustTsanSafe]
             ++ [path -/- "rust-rts-spark-retain.o" | Threaded `wayUnit` way]
             ++ [path -/- "rust-rts-wsdeque.o" | rustDeque]
+
+rustRtsWayCfg :: Way -> [String]
+rustRtsWayCfg way = concat
+    [ if Threaded `wayUnit` way then ["--cfg", "ghc_rts_threaded"] else []
+    , if Debug `wayUnit` way then ["--cfg", "ghc_rts_debug"] else []
+    , if Profiling `wayUnit` way then ["--cfg", "ghc_rts_profiling"] else []
+    , if Dynamic `wayUnit` way then ["--cfg", "ghc_rts_dynamic"] else []
+    ]
 
 -- | Check an RTS feature macro in the generated configuration.
 rtsConfigDefines :: FilePath -> String -> Action Bool
