@@ -441,3 +441,25 @@ stg_gc_bpp:
 "#,
     options(att_syntax)
 );
+
+#[cfg(not(ghc_rts_profiling))]
+core::arch::global_asm!(
+    r#"
+    .text
+    .globl stg_yield_to_interpreter
+    .type stg_yield_to_interpreter, @function
+stg_yield_to_interpreter:
+    movq {current_tso}(%r13), %rax
+    movw ${interpret}, {what_next}(%rax)
+    movq ${yielding}, {ret}(%r13)
+    movq %r13, %rbx
+    jmp stg_returnToSchedNotPaused@PLT
+    .size stg_yield_to_interpreter, .-stg_yield_to_interpreter
+"#,
+    current_tso = const REG_CURRENT_TSO,
+    what_next = const TSO_WHAT_NEXT,
+    interpret = const THREAD_INTERPRET,
+    yielding = const THREAD_YIELDING,
+    ret = const REG_RET,
+    options(att_syntax)
+);
