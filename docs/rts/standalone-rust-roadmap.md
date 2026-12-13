@@ -8,9 +8,19 @@ The Rust build must replace C, Cmm, and assembly runtime objects. Rust source ca
 
 ## Current status
 
+This branch and draft PR #16 target `TharkunAB/dependent-ghc:master` at `f34b8b81b5`. The repository default branch is `dependent-haskell`. The branch changes no compiler or testsuite files relative to `master`. The `testsuite/tests/dependent` directory is present on upstream GHC and contains no `DependentTypes` references.
+
 Hadrian built `_build/stage2/bin/ghc` with the Rust-linked Stage 1 compiler on this x86-64 Linux host (Pueue `21732`). The Stage 2 compiler compiled and linked a small program in vanilla and threaded ways (Pueue `21741`). Both programs ran and printed the expected output (Pueue `21743`). Each Stage 2 static RTS archive contains only Rust runtime objects: 158 in vanilla and debug ways, and 171 in threaded and threaded debug ways. The default C RTS implementation files remain unchanged.
 
-The self-build used a compiler-only `-H3G` heap setting and temporary threaded link settings. Automatic heap sizing was too slow for the compiler workloads measured here. Full GHCi, profiling, parallel GC, the whole GHC testsuite, and broader C API compatibility remain unqualified or incomplete. Windows, Wasm, cross-compilation, NUMA, and Anneal remain later work.
+The self-build used a compiler-only `-H3G` heap setting and temporary threaded link settings. A later build restored Hadrian's normal `-O` setting for Stage 2 libraries and added `-H3G` to the Stage 2 compiler. Three optimizer tests that failed with `-O0` libraries then passed (Pueue `21847`). Automatic heap sizing remains slow on compiler workloads. Full GHCi, profiling, parallel GC, broader C API compatibility, and the whole GHC testsuite remain unqualified or incomplete. Windows, Wasm, cross-compilation, NUMA, and Anneal remain later work.
+
+## Whole GHC testsuite gate
+
+Pueue `21856` completed the whole in-tree GHC testsuite in 47m38s with the Rust-linked Stage 2 compiler, optimized Stage 2 libraries, `-j8`, and a 28 GiB cap. The driver reported 11,580 tests and 54,627 cases: 42,389 skipped cases, 10 cases with missing libraries, 9,309 expected passes, 125 expected failures, 2,670 unexpected failures, 111 framework failures, and 23 fragile tests. The peak cgroup memory use was 18.5 GiB. The suite did not pass.
+
+A first pass matched each unexpected failure to one category in the log: 1,396 unsupported interpreter opcodes, 484 rejected RTS options, 79 stale `Cabal-syntax`/`base` references, 15 unknown ELF symbols, 164 other missing link symbols, 105 output differences, 4 timeouts, and 423 unclassified failures. This is a log classification, not a proof of root cause. The 111 framework failures are outside these counts. The most frequent bytecode errors were `PACK`, `ALLOC_AP`, and `ALLOC_PAP`. The most frequent rejected RTS options were `-G1`, `-kc128k`, and `-V0`. Debug and sanity ways also lack link symbols. The `ghc-compact` tests exposed `freeGroup: invalid block group`; `compact_largemap` reached its five-minute bound.
+
+After the full run, a clean rebuild of the generated Stage 2 `Cabal-syntax` and dependent `Cabal` artifacts removed the stale `base` symbol from the installed archive and shared library (Pueue `21930`). `T20242` and `bug1465` then passed (Pueue `21936`). The whole suite has not been rerun after that repair. The next implementation batch must cover the interpreter, RTS flags, and missing linker symbols before another whole-suite gate can pass.
 
 ## Native API and Rust safety inventory
 
@@ -20,7 +30,7 @@ At commit `e1e065c9bb`, `rts/rust/` contains 310 Rust files and about 59,000 lin
 
 ## Build history
 
-The source branch starts at upstream `f34b8b81b5`. The prior mixed RTS supplies 127 Rust modules and two C layout probes. Those modules implement operations from the old C RTS, but they still import C runtime functions. The old threaded build had 162 runtime C objects, 18 Cmm objects, and one assembly object in addition to the Rust objects. Its main Rust object had 163 unresolved imports. First-touch counts from that branch do not measure standalone readiness.
+The source branch starts at the fork's `master` commit `f34b8b81b5`. The prior mixed RTS supplies 127 Rust modules and two C layout probes. Those modules implement operations from the old C RTS, but they still import C runtime functions. The old threaded build had 162 runtime C objects, 18 Cmm objects, and one assembly object in addition to the Rust objects. Its main Rust object had 163 unresolved imports. First-touch counts from that branch do not measure standalone readiness.
 
 At the first checkpoint, the branch imported the Rust source and selected its object set in Hadrian. The default C object set remained unchanged. The shared Rust library still had unresolved runtime symbols, so no Rust-linked compiler could run.
 
