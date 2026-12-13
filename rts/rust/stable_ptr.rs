@@ -1,9 +1,9 @@
-use core::ffi::{c_char, c_void};
+use core::ffi::{c_char, c_int, c_void};
 use core::mem::{align_of, size_of};
 use core::ptr::{copy_nonoverlapping, null_mut};
 use core::sync::atomic::{
-    AtomicPtr,
-    Ordering::{Relaxed, Release},
+    AtomicBool, AtomicPtr,
+    Ordering::{Acquire, Relaxed, Release},
 };
 
 type Entry = *mut c_void;
@@ -26,6 +26,179 @@ core::arch::global_asm!(
 unsafe extern "C" {
     fn stgMallocBytes(size: usize, label: *const c_char) -> *mut c_void;
     fn stgFree(allocation: *mut c_void);
+    fn pthread_mutex_init(mutex: *mut c_void, attr: *const c_void) -> c_int;
+    fn pthread_mutex_lock(mutex: *mut c_void) -> c_int;
+    fn pthread_mutex_unlock(mutex: *mut c_void) -> c_int;
+    fn pthread_mutex_destroy(mutex: *mut c_void) -> c_int;
+    fn barf(format: *const c_char, ...) -> !;
+}
+
+// Note [Native stable pointer table]
+// ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+// A public handle is an entry index plus one. The table can grow without
+// changing handles. Keep old arrays until collection stops concurrent readers.
+// The mutex protects the free list, table size, and GC root traversal.
+#[unsafe(no_mangle)]
+static mut stable_ptr_table: *mut Entry = null_mut();
+static mut FREE_HEAD: *mut Entry = null_mut();
+static mut TABLE_SIZE: usize = 0;
+
+// On this GNU/Linux x86-64 host, pthread_mutex_t is 40 bytes at alignment 8.
+// Keep this symbol available to the native fork path.
+#[repr(C, align(8))]
+struct NativeMutex([u8; 40]);
+
+const _: () = {
+    assert!(size_of::<NativeMutex>() == 40);
+    assert!(align_of::<NativeMutex>() == 8);
+};
+
+#[unsafe(no_mangle)]
+static mut stable_ptr_mutex: NativeMutex = NativeMutex([0; 40]);
+
+static INITIALIZING: AtomicBool = AtomicBool::new(false);
+static INITIALIZED: AtomicBool = AtomicBool::new(false);
+
+fn init_lock() {
+    while INITIALIZING
+        .compare_exchange(false, true, Acquire, Relaxed)
+        .is_err()
+    {
+        core::hint::spin_loop();
+    }
+}
+
+fn init_unlock() {
+    INITIALIZING.store(false, Release);
+}
+
+/// Initialize the table once before the runtime starts using handles.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn initStablePtrTable() {
+    if INITIALIZED.load(Acquire) {
+        return;
+    }
+    init_lock();
+    if !INITIALIZED.load(Relaxed) {
+        unsafe {
+            ghc_rust_init_stable_ptr_table(&raw mut stable_ptr_table, &raw mut FREE_HEAD, 64);
+            TABLE_SIZE = 64;
+            if pthread_mutex_init((&raw mut stable_ptr_mutex).cast(), core::ptr::null()) != 0 {
+                barf(c"initStablePtrTable: mutex initialization failed".as_ptr());
+            }
+        }
+        INITIALIZED.store(true, Release);
+    }
+    init_unlock();
+}
+
+/// Release every table version after all handle users have stopped.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn exitStablePtrTable() {
+    init_lock();
+    if INITIALIZED.load(Relaxed) {
+        unsafe {
+            ghc_rust_exit_stable_ptr_table(&raw mut stable_ptr_table, &raw mut FREE_HEAD);
+            TABLE_SIZE = 0;
+            pthread_mutex_destroy((&raw mut stable_ptr_mutex).cast());
+        }
+        INITIALIZED.store(false, Release);
+    }
+    init_unlock();
+}
+
+/// Hold the table mutex during updates or root traversal.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn stablePtrLock() {
+    unsafe {
+        initStablePtrTable();
+        if pthread_mutex_lock((&raw mut stable_ptr_mutex).cast()) != 0 {
+            barf(c"stablePtrLock: mutex lock failed".as_ptr());
+        }
+    }
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn stablePtrUnlock() {
+    unsafe {
+        if pthread_mutex_unlock((&raw mut stable_ptr_mutex).cast()) != 0 {
+            barf(c"stablePtrUnlock: mutex unlock failed".as_ptr());
+        }
+    }
+}
+
+/// Release a handle while the caller holds the stable pointer mutex.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn freeStablePtrUnsafe(handle: *mut c_void) {
+    if handle.is_null() {
+        return;
+    }
+    let index = handle.addr() - 1;
+    unsafe {
+        if index >= TABLE_SIZE {
+            barf(c"freeStablePtrUnsafe: invalid stable pointer".as_ptr());
+        }
+        let table = AtomicPtr::from_ptr(&raw mut stable_ptr_table).load(Acquire);
+        ghc_rust_release_stable_ptr(&raw mut FREE_HEAD, table.add(index));
+    }
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn freeStablePtr(handle: *mut c_void) {
+    unsafe {
+        stablePtrLock();
+        freeStablePtrUnsafe(handle);
+        stablePtrUnlock();
+    }
+}
+
+/// Allocate a handle and publish its Haskell closure with release order.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn getStablePtr(closure: Entry) -> *mut c_void {
+    unsafe {
+        stablePtrLock();
+        if FREE_HEAD.is_null() {
+            let old = TABLE_SIZE;
+            if old > u32::MAX as usize / 2 || old > usize::MAX / (2 * size_of::<Entry>()) {
+                barf(c"getStablePtr: stable pointer table is too large".as_ptr());
+            }
+            ghc_rust_grow_stable_ptr_table(&raw mut stable_ptr_table, &raw mut FREE_HEAD, old);
+            TABLE_SIZE = 2 * old;
+        }
+        let table = AtomicPtr::from_ptr(&raw mut stable_ptr_table).load(Acquire);
+        let index = ghc_rust_take_stable_ptr(table, &raw mut FREE_HEAD, closure);
+        stablePtrUnlock();
+        (index + 1) as *mut c_void
+    }
+}
+
+/// Read a handle without taking the table mutex.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn deRefStablePtr(handle: *mut c_void) -> Entry {
+    if handle.is_null() {
+        return null_mut();
+    }
+    unsafe {
+        let table = AtomicPtr::from_ptr(&raw mut stable_ptr_table).load(Acquire);
+        AtomicPtr::from_ptr(table.add(handle.addr() - 1)).load(Acquire)
+    }
+}
+
+type RootVisitor = unsafe extern "C" fn(*mut c_void, *mut *mut c_void);
+
+/// Visit live roots while the collector holds the table mutex.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn markStablePtrTable(visit: RootVisitor, user: *mut c_void) {
+    unsafe {
+        ghc_rust_free_old_stable_ptr_tables();
+        ghc_rust_visit_stable_ptrs(stable_ptr_table, TABLE_SIZE, Some(visit), user);
+    }
+}
+
+/// Visit live roots without reclaiming old arrays during compaction.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn threadStablePtrTable(visit: RootVisitor, user: *mut c_void) {
+    unsafe { ghc_rust_visit_stable_ptrs(stable_ptr_table, TABLE_SIZE, Some(visit), user) };
 }
 
 // See Note [Enlarging the stable pointer table] in StablePtr.c.
