@@ -258,6 +258,26 @@ pub extern "C" fn setTimerManagerControlFd(fd: c_int) {
     TIMER_CONTROL_FD.store(fd, Ordering::Relaxed);
 }
 
+/// Read the timer manager's current control descriptor.
+#[cfg(ghc_rts_threaded)]
+#[unsafe(no_mangle)]
+pub extern "C" fn ghc_rust_timer_control_fd() -> c_int {
+    TIMER_CONTROL_FD.load(Ordering::SeqCst)
+}
+
+/// Clear and return the timer manager's control descriptor at shutdown.
+#[cfg(ghc_rts_threaded)]
+#[unsafe(no_mangle)]
+pub extern "C" fn ghc_rust_take_timer_control_fd() -> c_int {
+    TIMER_CONTROL_FD.swap(-1, Ordering::Relaxed)
+}
+
+#[cfg(ghc_rts_threaded)]
+core::arch::global_asm!(
+    ".hidden ghc_rust_timer_control_fd",
+    ".hidden ghc_rust_take_timer_control_fd"
+);
+
 /// Send one signal packet to the timer manager.
 ///
 /// # Safety

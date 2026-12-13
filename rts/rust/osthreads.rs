@@ -32,6 +32,24 @@ core::arch::global_asm!(".hidden ghc_rust_interrupt_os_thread");
 core::arch::global_asm!(".hidden ghc_rust_set_thread_affinity");
 core::arch::global_asm!(".hidden ghc_rust_kernel_thread_id");
 
+// Note [Thread exit boundary]
+// ~~~~~~~~~~~~~~~~~~~~~~~~~~~
+// pthread_exit can unwind the native thread stack. Tail-jump to it so the
+// unwinder does not cross a Rust frame compiled with panic=abort.
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+core::arch::global_asm!(
+    r#"
+    .text
+    .globl shutdownThread
+    .type shutdownThread, @function
+shutdownThread:
+    xorl %edi, %edi
+    jmp pthread_exit@PLT
+    .size shutdownThread, .-shutdownThread
+"#,
+    options(att_syntax)
+);
+
 /// Initialize a condition variable with a monotonic clock when supported.
 /// C owns the attribute storage and the condition variable.
 #[unsafe(no_mangle)]
