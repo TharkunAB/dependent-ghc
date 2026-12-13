@@ -128,7 +128,7 @@ DepInstalledProofRecomp:
 	if grep -Eq 'Compiling +Client([[:space:]]|$$)' home.log; then exit 1; fi; \
 	if hc -fforce-recomp -package-id proof-0.1 -outputdir clean -c installed_proof/Client.hs \
 	    > installed.log 2>&1; then exit 1; fi; \
-	grep -Fq '[GHC-94237]' installed.log; \
+	grep -Fo '[GHC-94237]' installed.log; \
 	sed 's/:~: True/:~: False/' installed_proof/Claim.hs > clean/Claim.hs; \
 	hc -package-id provider-0.1 -outputdir clean -c clean/Claim.hs
 
