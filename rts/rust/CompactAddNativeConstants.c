@@ -1,0 +1,58 @@
+#include "ClosureLayout.h"
+#include "Capability.h"
+#include "rts/RtsToHsIface.h"
+#include "sm/ShouldCompact.h"
+
+/* Measure compact-copy fields for the selected native RTS way. */
+FIELD(REG_CURRENT_NURSERY, StgRegTable, rCurrentNursery, bdescr *);
+FIELD(REG_HP_ALLOC, StgRegTable, rHpAlloc, StgWord);
+FIELD(NURSERY_LINK, bdescr, link, bdescr *);
+FIELD(GEN_NEW_LARGE_WORDS, generation, n_new_large_words, memcount);
+FIELD(COMPACT_HASH, StgCompactNFData, hash, struct hashtable *);
+FIELD(COMPACT_HP, StgCompactNFData, hp, StgPtr);
+FIELD(COMPACT_HP_LIM, StgCompactNFData, hpLim, StgPtr);
+FIELD(COMPACT_RESULT, StgCompactNFData, result, StgClosure *);
+FIELD(IND_INDIRECTEE, StgInd, indirectee, StgClosure *);
+FIELD(ARR_BYTES, StgArrBytes, bytes, StgWord);
+FIELD(MUT_ARRAY_PTRS, StgMutArrPtrs, ptrs, StgWord);
+FIELD(MUT_ARRAY_SIZE, StgMutArrPtrs, size, StgWord);
+FIELD(SMALL_ARRAY_PTRS, StgSmallMutArrPtrs, ptrs, StgWord);
+FIELD(IFACE_CANNOT_COMPACT_MUTABLE, HsIface, cannotCompactMutable_closure, StgClosure *);
+FIELD(IFACE_CANNOT_COMPACT_FUNCTION, HsIface, cannotCompactFunction_closure, StgClosure *);
+FIELD(IFACE_CANNOT_COMPACT_PINNED, HsIface, cannotCompactPinned_closure, StgClosure *);
+OFFSET(CAP_REG_OFFSET, offsetof(Capability, r));
+OFFSET(HEADER_BYTES, sizeof(StgHeader));
+OFFSET(ARR_HEADER_BYTES, sizeof(StgArrBytes));
+OFFSET(MUT_ARRAY_HEADER_BYTES, sizeof(StgMutArrPtrs));
+OFFSET(SMALL_ARRAY_HEADER_BYTES, sizeof(StgSmallMutArrPtrs));
+OFFSET(INFO_TYPE_BACK, sizeof(StgInfoTable) - offsetof(StgInfoTable, type));
+OFFSET(INFO_PTRS_BACK, sizeof(StgInfoTable) - offsetof(StgInfoTable, layout.payload.ptrs));
+OFFSET(INFO_NPTRS_BACK, sizeof(StgInfoTable) - offsetof(StgInfoTable, layout.payload.nptrs));
+OFFSET(TAG_MASK_VALUE, TAG_MASK);
+OFFSET(RET_SMALL_TYPE, RET_SMALL);
+OFFSET(SHOULD_STATIC, SHOULDCOMPACT_STATIC);
+OFFSET(SHOULD_IN_CNF, SHOULDCOMPACT_IN_CNF);
+OFFSET(SHOULD_PINNED, SHOULDCOMPACT_PINNED);
+OFFSET(CONSTR, CONSTR);
+OFFSET(CONSTR_0_1, CONSTR_0_1);
+OFFSET(CONSTR_0_2, CONSTR_0_2);
+OFFSET(CONSTR_NOCAF, CONSTR_NOCAF);
+OFFSET(FUN, FUN);
+OFFSET(FUN_STATIC, FUN_STATIC);
+OFFSET(THUNK, THUNK);
+OFFSET(THUNK_SELECTOR, THUNK_SELECTOR);
+OFFSET(BCO, BCO);
+OFFSET(AP, AP);
+OFFSET(PAP, PAP);
+OFFSET(AP_STACK, AP_STACK);
+OFFSET(IND, IND);
+OFFSET(IND_STATIC, IND_STATIC);
+OFFSET(BLACKHOLE, BLACKHOLE);
+OFFSET(MVAR_CLEAN, MVAR_CLEAN);
+OFFSET(ARR_WORDS, ARR_WORDS);
+OFFSET(MUT_ARR_PTRS_FROZEN_DIRTY, MUT_ARR_PTRS_FROZEN_DIRTY);
+OFFSET(MUT_ARR_PTRS_FROZEN_CLEAN, MUT_ARR_PTRS_FROZEN_CLEAN);
+OFFSET(SMALL_MUT_ARR_PTRS_FROZEN_DIRTY, SMALL_MUT_ARR_PTRS_FROZEN_DIRTY);
+OFFSET(SMALL_MUT_ARR_PTRS_FROZEN_CLEAN, SMALL_MUT_ARR_PTRS_FROZEN_CLEAN);
+OFFSET(COMPACT_NFDATA, COMPACT_NFDATA);
+OFFSET(CONTINUATION, CONTINUATION);

@@ -60,3 +60,15 @@ To reproduce, use the default C RTS and a small C harness that initializes its s
 This is a source-derived hypothesis. The default C RTS behavior has not been measured. In `rts/posix/Signals.c:450-470`, `sigtstp_handler` saves terminal attributes for each managed descriptor from 0 through 2, but the restore loop calls `tcsetattr(0, TCSANOW, &ts[fd])` for every descriptor. If stderr has a different terminal state from stdin, the loop can overwrite stdin with stderr's state and leave stderr unrestored. The Rust port calls `tcsetattr(fd, ...)` for the matching descriptor.
 
 To reproduce, connect stdin and stderr to different pseudoterminals. Change an attribute on each, have the default C RTS save both descriptors, send SIGTSTP, resume with SIGCONT, and read attributes from both descriptors. Compare with the pre-stop values and with a control process that restores each descriptor by its own number. Retain the descriptor setup and attribute values for an upstream report.
+
+## Candidate: compact fixup ignores a frozen array failure
+
+This is a source-derived hypothesis. The default C RTS behavior has not been measured. In `rts/sm/CNF.c:893-906`, `fixup_mut_arr_ptrs` returns false when a frozen pointer array contains a pointer that cannot be adjusted. The `MUT_ARR_PTRS_FROZEN_*` branch in `fixup_block` at `rts/sm/CNF.c:965-969` discards that result. `fixup_loop` can then adjust the root and return success even though the array still contains an invalid pointer. The Rust fixup provider propagates the failure.
+
+To reproduce, import a serialized compact with a frozen pointer array. Force relocation of its blocks and alter one serialized array element to point into the current heap but outside every old block range in the fixup table. Call `compactFixupPointers` with the default C RTS and check whether it returns a non-null root while leaving the bad element in place. A control with an ordinary constructor pointer outside the table should fail. Retain the serialized blocks, old and new ranges, and returned root for an upstream report.
+
+## Candidate: compact fixup skips an old address outside the current heap
+
+This is a source-derived hypothesis. The default C RTS behavior has not been measured. In `rts/sm/CNF.c:863-891`, `fixup_one_pointer` returns success for an address outside the importing process's current heap before it consults the old-block fixup table. An old serialized block address can lie outside that current range. The root or an object field can then remain stale even though its old block appears in the table. The Rust fixup searches the old ranges first and accepts an unmatched pointer as static only when it is outside the current heap.
+
+To reproduce, import a compact whose saved block addresses are outside the current process's heap reservation. Make the imported root and one payload pointer refer to those saved addresses, then call `compactFixupPointers` with the default C RTS. Check whether it returns a non-null root that still refers to the saved address. Compare with a compact whose saved addresses happen to fall inside the current heap, and retain both address maps for an upstream report.
