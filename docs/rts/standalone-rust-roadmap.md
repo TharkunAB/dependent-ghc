@@ -16,6 +16,8 @@ The first native batch supplies the eight time and process-statistics exports fr
 
 `./boot` and `./configure --enable-rust-rts` passed on this host (Pueue `20276`). The generated Hadrian configuration selects Rust 1.100.0. Rust now also exports the native page size, available processor count, and borrowed process environment. A capped probe compared these four exports with libc and the process environment (Pueue `20280`).
 
+Six of the eight `StgStartup.cmm` symbols now come from Rust: stack-top entry, the three scheduler return paths, thread-finished return, and bad-alignment exit. A build-time C probe supplies native layouts for each RTS way; only its constants are linked into Rust. Normal and profiling Rust objects compiled in Pueue `20294`; debug variants compiled in `20311`. A capped probe exercised the five returning paths through Rust `StgRun` in normal and profiling layouts (Pueue `20298` and `20302`). The return-frame info tables `stg_stop_thread_info` and `stg_forceIO_info` remain to port. Hadrian has not yet built the new startup object as part of an RTS library.
+
 ## Work order
 
 1. **Build contract.** Validate the native Rust toolchain, compile separate Rust objects for each RTS way, and record the selected objects. Keep C and Rust builds in separate build roots. Compare their package configuration, static archive members, shared symbols, and loader metadata.
