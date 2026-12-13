@@ -170,6 +170,8 @@ mod stable_name;
 mod stable_ptr;
 mod static_ptr_table;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+mod spt_native;
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 mod storage_need;
 mod simd_minmax;
 mod symbol_info;

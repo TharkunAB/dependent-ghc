@@ -142,6 +142,7 @@ rtsRules = priority 3 $ do
                     , "rts/rust/stable_ptr.rs"
                     , "rts/rust/storage_need.rs"
                     , "rts/rust/static_ptr_table.rs"
+                    , "rts/rust/spt_native.rs"
                     , "rts/rust/simd_minmax.rs"
                     , "rts/rust/symbol_info.rs"
                     , "rts/rust/suspended_calls.rs"
