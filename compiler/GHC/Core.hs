@@ -153,7 +153,7 @@ import GHC.Types.Name.Set
 import GHC.Types.Var.Env( InScopeSet, IdEnv, emptyVarEnv, lookupVarEnv, extendVarEnv, mapVarEnv, mkInScopeSet )
 import GHC.Types.Var.Set ( unionVarSet )
 import GHC.Types.Var
-import {-# SOURCE #-} GHC.Types.Id ( isDataConWorkId_maybe, isDataConWrapId_maybe, idName, sourceTableId_maybe, uninterpTableId_maybe )
+import {-# SOURCE #-} GHC.Types.Id ( isDataConWorkId_maybe, isDataConWrapId_maybe, idName, recordSelectorTypeAtMany, sourceTableId_maybe, uninterpTableId_maybe )
 import GHC.Types.Literal
 import GHC.Types.Literal.Floating
   ( doubleToLitFloating, floatToLitFloating
@@ -175,6 +175,7 @@ import GHC.Data.OrdList
 import Control.Applicative ( (<|>) )
 import Data.Data hiding (TyCon)
 import Data.Int
+import Data.List (unsnoc)
 import Data.List.NonEmpty (nonEmpty)
 import qualified Data.List.NonEmpty as NE
 import Data.Maybe (fromMaybe, isJust, isNothing)
@@ -2972,8 +2973,16 @@ computedIndexExpr = nativeIndexExprWith False extra
 -- See Note [Source calls in retained arguments].
 sourceIndexHead :: Id -> TyCon -> [CoreExpr]
                 -> Maybe ([Type], Type, TyCoSubst.Subst, [TyVar])
-sourceIndexHead fun family args = do
-  let (erased, body) = splitForAllInvisTyBinders (varType fun)
+sourceIndexHead fun family term_args = do
+  -- See Note [Record selector multiplicity in source types] in GHC.Types.Id.
+  let (fun_ty, mb_mult) = recordSelectorTypeAtMany fun
+  args <- case mb_mult of
+    Nothing -> pure term_args
+    Just _ -> do
+      (params, Type mult) <- unsnoc term_args
+      guard (isManyTy mult)
+      pure params
+  let (erased, body) = splitForAllInvisTyBinders fun_ty
       tvs = map (binderVar . snd) erased
       (family_tvs, binders) = splitAt (length tvs) (tyConTyVars family)
   guard (args `equalLength` tvs && family_tvs `equalLength` tvs)

@@ -114,7 +114,7 @@ import GHC.Types.Basic ( LeftOrRight(..), pickLR, RecFlag(NonRecursive), TypeOrK
                        , Origin(Generated), GenReason(OtherExpansion), DoPmc(SkipPmc) )
 import GHC.Types.TypeEnv ( lookupTypeEnv )
 import GHC.Types.Var
-import GHC.Types.Id ( idDetails, idInfo, idInlinePragma, idName, idType, isDataConWorkId, isDataConWorkId_maybe, isDataConWrapId, isDataConWrapId_maybe, isFCallId, isPrimOpId, isRecordSelector, isWithheldBodyId, mkLocalId, isClassOpId_maybe, isDFunId, realIdUnfolding, recordSelectorTyCon_maybe, setInlinePragma, sourceTableId_maybe, sourceMethodTarget_maybe, sourceLiteralCons_maybe )
+import GHC.Types.Id ( idDetails, idInfo, idInlinePragma, idName, idType, isDataConWorkId, isDataConWorkId_maybe, isDataConWrapId, isDataConWrapId_maybe, isFCallId, isPrimOpId, isRecordSelector, isWithheldBodyId, mkLocalId, isClassOpId_maybe, isDFunId, realIdUnfolding, recordSelectorTypeAtMany, recordSelectorTyCon_maybe, setInlinePragma, sourceTableId_maybe, sourceMethodTarget_maybe, sourceLiteralCons_maybe )
 import GHC.Types.InlinePragma ( isNeverActive, isOpaquePragma, neverInlinePragma )
 import GHC.Types.Id.Info ( IdDetails(UninterpTableId, VanillaId, WithheldBodyId)
                          , LogicalResultStatus(FiniteArgumentsResult), RecSelParent(RecSelData)
@@ -3425,7 +3425,7 @@ tcRetainedConstructorArgTypeWith view mb_exp = collect []
       case mb_target of
         Just (owner, family)
           | isEmptyNameEnv (idConcreteTvs owner) -> do
-              owner_ty <- liftZonkM (zonkTcType (varType owner))
+              owner_ty <- liftZonkM (zonkTcType (fst (recordSelectorTypeAtMany owner)))
               mb_sigma <- apply_written owner written owner_ty
               case mb_sigma of
                 Nothing -> return Nothing
@@ -7950,8 +7950,10 @@ tcCheckRetainedFunctionArgM domain arg = setSrcSpanA (getLoc arg) $
     instantiate_named loc orig_fun owner0 written = do
       expected0 <- liftZonkM (zonkTcType domain)
       owner <- liftZonkM (zonkId owner0)
+      -- See Note [Record selector multiplicity in source types] in GHC.Types.Id.
+      let (owner_ty, mb_mult) = recordSelectorTypeAtMany owner
       (written_tys, sigma) <- foldM (applyRetainedSourceType unsupported owner)
-                                    ([], varType owner) written
+                                    ([], owner_ty) written
       let (binders, body) = tcSplitForAllInvisTyVars sigma
           has_metas t = any (\v -> isTcTyVar v && isMetaTyVar v) (tyCoVarsOfTypeList t)
           non_meta t = pure $ if has_metas t then Nothing else Just t
@@ -7984,7 +7986,7 @@ tcCheckRetainedFunctionArgM domain arg = setSrcSpanA (getLoc arg) $
               cs <- chooseRetainedSourceTypes unsupported owner sigma tvs body_clues
               expected' <- liftZonkM (zonkTcType expected0)
               return (cs, expected')
-      let all_tys  = written_tys ++ choices
+      let all_tys  = written_tys ++ choices ++ maybeToList (ManyTy <$ mb_mult)
           head_tc  = mkSourceHeadTc loc orig_fun owner all_tys
           arg_core = Core.mkTyApps (Core.Var owner) all_tys
       case Core.nativeIndexFunctionArgIndex arg_core of
@@ -8983,15 +8985,17 @@ tcCheckRetainedScalarArgM expected_mult0 reify domain0 arg0
                        -> TcM (Core.CoreExpr, LHsExpr GhcTc)
     instantiate_source expected orig_fun owner0 written args = do
       owner <- liftZonkM (zonkId owner0)
+      -- See Note [Record selector multiplicity in source types] in GHC.Types.Id.
+      let (owner_ty, mb_mult) = recordSelectorTypeAtMany owner
       (written_tys, sigma) <- foldM (applyRetainedSourceType unsupported owner)
-                                    ([], varType owner) written
+                                    ([], owner_ty) written
       let (binders, body) = tcSplitForAllInvisTyVars sigma
       inferred_tys <- if null binders
         then return []
         else do
           (dep_tvs, ops) <- declared_operands expected body args
           chooseRetainedSourceTypesWithDep unsupported owner sigma (map snd binders) dep_tvs ops
-      let all_tys = written_tys ++ inferred_tys
+      let all_tys = written_tys ++ inferred_tys ++ maybeToList (ManyTy <$ mb_mult)
           head_tc = mkSourceHeadTc (getLoc orig_fun) orig_fun owner all_tys
       return (Core.mkTyApps (Core.Var owner) all_tys, head_tc)
 
@@ -9101,7 +9105,8 @@ tcCheckRetainedScalarArgM expected_mult0 reify domain0 arg0
           Core.Cast (Core.Var actual) co
             | (Core.Var owner, args) <- Core.collectArgs app_core
             , Just family <- sourceTableId_maybe owner
-            , length args == tyConArity family
+            , let extra = maybe 0 (const 1) (snd (recordSelectorTypeAtMany owner))
+            , length args == tyConArity family + extra
             , Nothing <- Core.nativeSourceCallIndex app_core
             , not (varType actual `tcEqType` coercionRKind co)
             -> setSrcSpanA (getLoc arg) $
