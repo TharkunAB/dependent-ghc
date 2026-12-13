@@ -1,12 +1,10 @@
 #![no_std]
 
-#[cfg(ghc_rts_threaded)]
-use core::ffi::c_char;
-use core::ffi::{c_int, c_void};
+use core::ffi::{c_char, c_int, c_void};
 #[cfg(ghc_rts_threaded)]
 use core::ptr::copy_nonoverlapping;
 use core::ptr::null_mut;
-use core::sync::atomic::{AtomicBool, AtomicI32, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicI32, AtomicUsize, Ordering};
 
 const SIGSET_WORDS: usize = 16;
 const SIGSET_SIZE: usize = SIGSET_WORDS * core::mem::size_of::<usize>();
@@ -16,6 +14,11 @@ const SIG_BLOCK: c_int = 0;
 const SIG_UNBLOCK: c_int = 1;
 const SIG_SETMASK: c_int = 2;
 const SIGALRM: c_int = 14;
+const SIGINT: c_int = 2;
+const SIGQUIT: c_int = 3;
+const SIGPIPE: c_int = 13;
+const SIGSTOP: c_int = 19;
+const SIGTSTP: c_int = 20;
 #[cfg(ghc_rts_threaded)]
 const SIGCHLD: c_int = 17;
 #[cfg(ghc_rts_threaded)]
@@ -61,8 +64,17 @@ unsafe extern "C" {
     fn getpid() -> c_int;
     fn kill(pid: c_int, sig: c_int) -> c_int;
     fn exit(status: c_int) -> !;
-    #[cfg(ghc_rts_threaded)]
+    fn _exit(status: c_int) -> !;
     fn write(fd: c_int, buffer: *const c_void, len: usize) -> isize;
+    fn tcgetattr(fd: c_int, termios: *mut c_void) -> c_int;
+    fn tcsetattr(fd: c_int, action: c_int, termios: *const c_void) -> c_int;
+    fn __hscore_get_saved_termios(fd: c_int) -> *mut c_void;
+    fn interruptAllCapabilities();
+    #[cfg(ghc_rts_threaded)]
+    fn wakeUpRtsViaTicker();
+    #[cfg(ghc_rts_threaded)]
+    static sched_state: AtomicUsize;
+    fn sysErrorBelch(format: *const c_char, ...);
     #[cfg(ghc_rts_threaded)]
     fn __errno_location() -> *mut c_int;
     #[cfg(ghc_rts_threaded)]
@@ -76,6 +88,122 @@ static HANDLERS: [AtomicI32; 128] = [const { AtomicI32::new(STG_SIG_DFL) }; 128]
 static TIMER_CONTROL_FD: AtomicI32 = AtomicI32::new(-1);
 static mut USER_SIGNALS: [usize; SIGSET_WORDS] = [0; SIGSET_WORDS];
 static mut SAVED_SIGNALS: [usize; SIGSET_WORDS] = [0; SIGSET_WORDS];
+
+#[cfg(not(ghc_rts_threaded))]
+#[unsafe(no_mangle)]
+pub static sched_state: AtomicUsize = AtomicUsize::new(0);
+
+#[repr(C, align(8))]
+struct TermiosBuf([u8; 64]);
+
+unsafe extern "C" fn shutdown_handler(_sig: c_int) {
+    if unsafe { sched_state.load(Ordering::SeqCst) } >= 1 {
+        unsafe { _exit(252) }; // EXIT_INTERRUPTED
+    }
+    unsafe { interruptStgRts() };
+}
+
+unsafe extern "C" fn empty_handler(_sig: c_int) {}
+
+unsafe extern "C" fn backtrace_handler(_sig: c_int) {
+    const MESSAGE: &[u8] = b"This build does not support backtraces.\n";
+    unsafe { write(2, MESSAGE.as_ptr().cast(), MESSAGE.len()) };
+}
+
+unsafe extern "C" fn sigtstp_handler(_sig: c_int) {
+    let mut termios = [
+        TermiosBuf([0; 64]),
+        TermiosBuf([0; 64]),
+        TermiosBuf([0; 64]),
+    ];
+    for fd in 0..3 {
+        if !unsafe { __hscore_get_saved_termios(fd) }.is_null() {
+            unsafe { tcgetattr(fd, termios[fd as usize].0.as_mut_ptr().cast()) };
+        }
+    }
+    unsafe { kill(getpid(), SIGSTOP) };
+    for fd in 0..3 {
+        if !unsafe { __hscore_get_saved_termios(fd) }.is_null() {
+            unsafe { tcsetattr(fd, 0, termios[fd as usize].0.as_ptr().cast()) };
+        }
+    }
+}
+
+unsafe fn install_default_handler(sig: c_int, handler: usize, warning: *const c_char) {
+    let mut action = SigAction {
+        handler,
+        mask: [0; SIGSET_WORDS],
+        flags: 0,
+        restorer: null_mut(),
+    };
+    unsafe { sigemptyset(action.mask.as_mut_ptr().cast()) };
+    if unsafe { sigaction(sig, &action, null_mut()) } != 0 {
+        unsafe { sysErrorBelch(warning) };
+    }
+}
+
+unsafe fn set_sigtstp_action(handle: bool) {
+    let handler = if handle { sigtstp_handler as usize } else { 0 };
+    unsafe {
+        install_default_handler(
+            SIGTSTP,
+            handler,
+            c"warning: failed to install SIGTSTP handler".as_ptr(),
+        )
+    };
+}
+
+/// Interrupt execution after a SIGINT request.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn interruptStgRts() {
+    unsafe {
+        sched_state.store(1, Ordering::SeqCst);
+        interruptAllCapabilities();
+        #[cfg(ghc_rts_threaded)]
+        wakeUpRtsViaTicker();
+    }
+}
+
+/// Install the default Linux RTS signal actions.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn initDefaultHandlers() {
+    unsafe {
+        install_default_handler(
+            SIGINT,
+            shutdown_handler as usize,
+            c"warning: failed to install SIGINT handler".as_ptr(),
+        );
+        install_default_handler(
+            SIGPIPE,
+            empty_handler as usize,
+            c"warning: failed to install SIGPIPE handler".as_ptr(),
+        );
+        install_default_handler(
+            SIGQUIT,
+            backtrace_handler as usize,
+            c"warning: failed to install SIGQUIT handler".as_ptr(),
+        );
+        set_sigtstp_action(true);
+    }
+}
+
+/// Restore the default SIGINT, SIGPIPE and SIGTSTP actions.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn resetDefaultHandlers() {
+    unsafe {
+        install_default_handler(
+            SIGINT,
+            0,
+            c"warning: failed to uninstall SIGINT handler".as_ptr(),
+        );
+        install_default_handler(
+            SIGPIPE,
+            0,
+            c"warning: failed to uninstall SIGPIPE handler".as_ptr(),
+        );
+        set_sigtstp_action(false);
+    }
+}
 
 #[unsafe(no_mangle)]
 pub static mut nocldstop: isize = 0;

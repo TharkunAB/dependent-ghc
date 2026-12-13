@@ -1,4 +1,4 @@
-use core::ffi::{c_int, c_long, c_void};
+use core::ffi::{c_char, c_int, c_long, c_void};
 use core::mem::{offset_of, size_of};
 
 unsafe extern "C" {
@@ -12,7 +12,26 @@ unsafe extern "C" {
     fn pthread_mutex_init(mutex: *mut c_void, attr: *const c_void) -> c_int;
     fn pthread_mutex_destroy(mutex: *mut c_void) -> c_int;
     fn pthread_kill(thread: usize, sig: c_int) -> c_int;
+    fn pthread_join(thread: usize, result: *mut *mut c_void) -> c_int;
+    #[cfg(ghc_rts_threaded)]
+    fn pthread_create(
+        thread: *mut usize,
+        attr: *const c_void,
+        start: unsafe extern "C" fn(*mut c_void) -> *mut c_void,
+        argument: *mut c_void,
+    ) -> c_int;
+    #[cfg(ghc_rts_threaded)]
+    fn pthread_detach(thread: usize) -> c_int;
     fn pthread_self() -> usize;
+    fn sysErrorBelch(format: *const c_char, ...);
+    #[cfg(ghc_rts_threaded)]
+    fn rts_lock() -> *mut c_void;
+    #[cfg(ghc_rts_threaded)]
+    fn rts_evalStableIO(cap: *mut *mut c_void, entry: *mut c_void, result: *mut *mut c_void);
+    #[cfg(ghc_rts_threaded)]
+    fn rts_unlock(cap: *mut c_void);
+    #[cfg(ghc_rts_threaded)]
+    fn rts_done();
     fn sched_yield() -> c_int;
     fn sched_setaffinity(pid: c_int, size: usize, mask: *const u64) -> c_int;
     fn getNumberOfProcessors() -> u32;
@@ -118,6 +137,65 @@ unsafe extern "C" fn ghc_rust_mutex_close(mutex: *mut c_void) {
 #[unsafe(no_mangle)]
 unsafe extern "C" fn ghc_rust_interrupt_os_thread(thread: usize, sig: c_int) -> c_int {
     unsafe { pthread_kill(thread, sig) }
+}
+
+/// Interrupt a foreign call on the specified OS thread.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn interruptOSThread(thread: usize) {
+    unsafe { pthread_kill(thread, 13) }; // SIGPIPE
+}
+
+/// Wait for a joinable OS thread.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn joinOSThread(thread: usize) {
+    let result = unsafe { pthread_join(thread, core::ptr::null_mut()) };
+    if result != 0 {
+        unsafe { sysErrorBelch(c"joinOSThread: error %d".as_ptr(), result) };
+    }
+}
+
+/// Release host-thread state after RTS shutdown.
+#[unsafe(no_mangle)]
+pub extern "C" fn freeThreadingResources() {}
+
+/// Bind this OS thread to a NUMA node when NUMA support is configured.
+/// This host configures the RTS without libnuma.
+#[unsafe(no_mangle)]
+pub extern "C" fn setThreadNode(_node: u32) {}
+
+/// Remove a NUMA-node binding.
+#[unsafe(no_mangle)]
+pub extern "C" fn releaseThreadNode() {}
+
+#[cfg(ghc_rts_threaded)]
+unsafe extern "C" fn fork_os_start(entry: *mut c_void) -> *mut c_void {
+    unsafe {
+        let mut cap = rts_lock();
+        rts_evalStableIO(&raw mut cap, entry, core::ptr::null_mut());
+        rts_unlock(cap);
+        rts_done();
+    }
+    core::ptr::null_mut()
+}
+
+/// Start a bound Haskell action on a detached OS thread.
+#[cfg(ghc_rts_threaded)]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn forkOS_createThread(entry: *mut c_void) -> c_int {
+    let mut thread = 0usize;
+    let result =
+        unsafe { pthread_create(&raw mut thread, core::ptr::null(), fork_os_start, entry) };
+    if result == 0 {
+        unsafe { pthread_detach(thread) };
+    }
+    result
+}
+
+/// Report that this RTS way cannot start bound OS threads.
+#[cfg(not(ghc_rts_threaded))]
+#[unsafe(no_mangle)]
+pub extern "C" fn forkOS_createThread(_entry: *mut c_void) -> c_int {
+    -1
 }
 
 /// Set the calling thread's affinity to the CPUs assigned to one capability.

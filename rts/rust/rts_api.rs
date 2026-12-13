@@ -859,6 +859,12 @@ unsafe extern "C" fn ghc_rust_rts_done() {
     unsafe { freeMyTask() };
 }
 
+/// Release the current bound Task after a foreign RTS call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rts_done() {
+    unsafe { freeMyTask() };
+}
+
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn ghc_rust_rts_write_u8(payload: *mut c_void, value: u8) {
     unsafe { write_scalar(payload, value) }

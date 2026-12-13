@@ -25,6 +25,18 @@ unsafe extern "C" {
     static n_capabilities: u32;
     static program_invocation_short_name: *const c_char;
     fn createIOThread(cap: *mut c_void, stack_words: usize, action: *mut c_void) -> *mut u8;
+    fn deRefStablePtr(stable: *mut c_void) -> *mut c_void;
+    fn getStablePtr(closure: *mut c_void) -> *mut c_void;
+    fn rts_getSchedStatus(cap: *mut c_void) -> c_int;
+    fn ghc_rust_rts_eval_stable_io(
+        cap_slot: *mut *mut c_void,
+        closure: *mut c_void,
+        result: *mut *mut c_void,
+        stack_words: usize,
+        run_main: *mut c_void,
+        flags_offset: usize,
+        flags_mask: u32,
+    );
     fn appendToRunQueue(cap: *mut c_void, tso: *mut c_void);
     fn ghc_rust_schedule(cap: *mut c_void, task: *mut c_void) -> *mut u8;
     fn releaseCapability_(cap: *mut c_void, always_wakeup: bool);
@@ -153,6 +165,40 @@ pub unsafe extern "C" fn rts_evalLazyIO_(
     unsafe {
         let tso = createIOThread(cap_slot.read().cast(), stack_words as usize, action);
         scheduleWaitThread(tso, result, cap_slot);
+    }
+}
+
+/// Evaluate an action held by a stable pointer on the current bound Task.
+///
+/// # Safety
+///
+/// `cap_slot` must point to a capability owned by the current Task. `stable`
+/// must be valid. A non-null `result` must remain writable until evaluation
+/// completes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rts_evalStableIO(
+    cap_slot: *mut *mut c_void,
+    stable: *mut c_void,
+    result: *mut *mut c_void,
+) {
+    unsafe {
+        let closure = deRefStablePtr(stable);
+        let mut value = ptr::null_mut();
+        ghc_rust_rts_eval_stable_io(
+            cap_slot,
+            closure,
+            &raw mut value,
+            flags::<u32>(FLAGS_INITIAL_STACK) as usize,
+            ptr::null_mut(),
+            TSO_FLAGS,
+            (TSO_BLOCKEX_VALUE | TSO_INTERRUPTIBLE_VALUE) as u32,
+        );
+        if rts_getSchedStatus(cap_slot.read()) == STATUS_SUCCESS as c_int && !result.is_null() {
+            if value.is_null() {
+                barf(c"rts_evalStableIO: missing successful result".as_ptr());
+            }
+            result.write(getStablePtr(value));
+        }
     }
 }
 

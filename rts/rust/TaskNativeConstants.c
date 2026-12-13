@@ -13,6 +13,7 @@ FIELD(TASK_PREFERRED, Task, preferred_capability, int);
 FIELD(TASK_ALL_NEXT, Task, all_next, Task *);
 FIELD(TASK_ALL_PREV, Task, all_prev, Task *);
 FIELD(INCALL_TSO, InCall, tso, StgTSO *);
+FIELD(INCALL_SUSPENDED_TSO, InCall, suspended_tso, StgTSO *);
 FIELD(INCALL_TASK, InCall, task, Task *);
 FIELD(INCALL_PREV_STACK, InCall, prev_stack, InCall *);
 FIELD(INCALL_NEXT, InCall, next, InCall *);

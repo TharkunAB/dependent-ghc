@@ -22,6 +22,7 @@ unsafe extern "C" {
     fn pthread_getspecific(key: u32) -> *mut c_void;
     fn pthread_setspecific(key: u32, value: *const c_void) -> c_int;
     fn pthread_self() -> usize;
+    fn interruptOSThread(thread: usize);
     fn pthread_cond_init(cond: *mut c_void, attr: *const c_void) -> c_int;
     fn pthread_cond_destroy(cond: *mut c_void) -> c_int;
     fn pthread_mutex_init(mutex: *mut c_void, attr: *const c_void) -> c_int;
@@ -257,6 +258,25 @@ pub unsafe extern "C" fn getMyTask() -> *mut c_void {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn ghc_rust_current_task() -> *mut c_void {
     unsafe { my_task_ptr() }
+}
+
+/// Interrupt a worker while its Haskell thread is in a foreign call.
+///
+/// # Safety
+///
+/// `task` must be a live worker Task. Its InCall must hold a suspended TSO.
+#[cfg(ghc_rts_threaded)]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn interruptWorkerTask(task: *mut c_void) {
+    unsafe {
+        let incall = read::<*mut c_void>(task, TASK_INCALL);
+        let suspended = read::<*mut c_void>(incall, INCALL_SUSPENDED_TSO);
+        let thread = read::<usize>(task, TASK_ID);
+        if suspended.is_null() || thread == pthread_self() {
+            barf(c"interruptWorkerTask: invalid worker Task".as_ptr());
+        }
+        interruptOSThread(thread);
+    }
 }
 
 /// Create a worker Task before its OS thread starts.
