@@ -789,11 +789,20 @@ shared-type binder groups, and dot or bar delimiters:
   ``if`` conditions, ``case`` scrutinees and patterns, singleton non-recursive
   ``let`` right-hand sides, function equations, and lambdas without forcing
   unused parameters. For example, ``let Render (x, render) = packaged in render x``
-  opens a package using a single ordinary constructor and a nested boxed tuple.
-  An ordinary product constructor supports prefix, infix, and record patterns.
-  Its fields can be variables, wildcards, or smaller ordinary product patterns.
-  The witness stays within the ``let`` and the source pattern determines demand. Use ``withEvidence``, ``discardEvidence``,
-  or a match on ``MkCPair`` when explicit unpacking is needed.
+  opens a package using a constructor and a nested boxed tuple.
+  Lazy bindings support ordinary list patterns and prefix, infix and
+  record constructor patterns. A pattern can fail. For example::
+
+      render :: (exists a. Show a /\ Maybe a) -> String
+      render p = let Just x = p in show x
+
+  The package supplies the ``Show a`` dictionary. The lazy binding checks
+  for ``Just`` when the body demands ``x``. If the payload is ``Nothing``, this
+  demand raises a pattern-match exception. Extracting equality evidence
+  can force the package without forcing the payload. The witness stays
+  within the ``let``. A lazy pattern cannot bind a constructor's own
+  existential variables or constraints. Use ``withEvidence``,
+  ``discardEvidence``, or a match on ``MkCPair`` for explicit unpacking.
 - A binding without a signature can infer a function type whose result is an
   implicit existential. For example, ``f xs = fromList xs`` infers
   ``f :: forall a. List a -> exists n. Vec n a`` when

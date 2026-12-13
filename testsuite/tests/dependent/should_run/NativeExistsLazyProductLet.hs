@@ -1,7 +1,7 @@
 {-# LANGUAGE BangPatterns, DependentTypes #-}
 module Main where
 
-import Control.Exception (ErrorCall, evaluate, try)
+import Control.Exception (ErrorCall, PatternMatchFail, evaluate, try)
 import GHC.Exists
 
 data Render a = Render a (a -> String)
@@ -49,6 +49,26 @@ newtypeRendered = let ShowEntry paired = entry in show paired
 newtypeUnused :: String
 newtypeUnused = let ShowEntry paired = badEntry in const "unused" (show paired)
 
+type Optional = exists a. Show a /\ Maybe a
+
+absent, badOptional :: Optional
+absent = Nothing :: Maybe Int
+badOptional = error "unused optional package forced"
+
+renderOptional :: Optional -> String
+renderOptional p = let Just x = p in show x
+
+ignoreOptional :: Optional -> String
+ignoreOptional p = let ~(Just x) = p in const "unused" (show x)
+
+type Flag = exists a. (a ~ Bool) /\ Maybe a
+
+readFlag :: Flag -> Bool
+readFlag p = let Just x = p in x
+
+ignoreFlag :: Flag -> Bool
+ignoreFlag p = let Just x = p in const True (x :: Bool)
+
 main :: IO ()
 main = do
   putStrLn (rendered ++ ":" ++ unused ++ ":" ++ nested ++ ":" ++ infixRendered)
@@ -57,3 +77,8 @@ main = do
   case forced of
     Left _ -> putStrLn "forced"
     Right _ -> putStrLn "unexpectedly lazy"
+  putStrLn (renderOptional (Just True))
+  putStrLn (ignoreOptional absent ++ ":" ++ ignoreOptional badOptional)
+  failed <- try (evaluate (renderOptional absent)) :: IO (Either PatternMatchFail String)
+  putStrLn (either (const "match failed") id failed)
+  print (readFlag (Just False), ignoreFlag (Nothing :: Maybe Bool))

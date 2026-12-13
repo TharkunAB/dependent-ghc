@@ -1805,12 +1805,12 @@ tcLexicalExistsLet original (L bind_loc (HsValBinds ann (XValBindsLR (HsVBG grou
           , grhssLocalBinds = L _ EmptyLocalBinds{} } <- grhss
   = runMaybeT $ do
       dflags <- liftMaybeT getDynFlags
-      check_product <- if is_strict_let_pat dflags pat
+      check_pattern <- if is_strict_let_pat dflags pat
                        then return (return True)
-                       else MaybeT (return (lazy_product_pattern pat))
+                       else MaybeT (return (lazy_pattern pat))
       (schema, check_schema) <- MaybeT (tcLexicalPackageOperand rhs)
       open_qual <- MaybeT (matchImplicitPayloadPatM schema pat)
-      guard =<< liftMaybeT check_product
+      guard =<< liftMaybeT check_pattern
       liftMaybeT $ do
         mult <- newMultiplicityVar
         (checked, actual) <- tcScalingUsage mult $
@@ -1837,32 +1837,32 @@ tcLexicalExistsLet original (L bind_loc (HsValBinds ann (XValBindsLR (HsVBG grou
           return (HsLet noExtField (L bind_loc decls) body')
         return (mkExpandedExprTc original opened)
   where
-    lazy_product_pattern :: LPat GhcRn -> Maybe (TcM Bool)
-    lazy_product_pattern (L _ (ParPat _ nested)) = lazy_product_pattern nested
-    lazy_product_pattern (L _ (AsPat _ _ nested)) = lazy_product_pattern nested
-    lazy_product_pattern (L _ (LazyPat _ nested)) = plain_product nested
-    lazy_product_pattern p = plain_product p
+    lazy_pattern :: LPat GhcRn -> Maybe (TcM Bool)
+    lazy_pattern (L _ (ParPat _ nested)) = lazy_pattern nested
+    lazy_pattern (L _ (AsPat _ _ nested)) = lazy_pattern nested
+    lazy_pattern (L _ (LazyPat _ nested)) = plain_pattern nested
+    lazy_pattern p = plain_pattern p
 
-    plain_product (L _ (ParPat _ nested)) = plain_product nested
-    plain_product (L _ (AsPat _ _ nested)) = plain_product nested
-    plain_product (L _ (TuplePat _ fields Boxed)) = product_fields fields
-    plain_product (L _ ConPat { pat_con = L _ name, pat_args = args }) = do
-      fields_ok <- product_fields (hsConPatArgs args)
+    plain_pattern (L _ (ParPat _ nested)) = plain_pattern nested
+    plain_pattern (L _ (AsPat _ _ nested)) = plain_pattern nested
+    plain_pattern (L _ (TuplePat _ fields Boxed)) = plain_fields fields
+    plain_pattern (L _ (ListPat _ fields)) = plain_fields fields
+    plain_pattern (L _ ConPat { pat_con = L _ name, pat_args = args }) = do
+      fields_ok <- plain_fields (hsConPatArgs args)
       return $ do
         con_like <- tcLookupConLike name
         case con_like of
           RealDataCon con
             | let tc = dataConTyCon con
             , isBoxedDataTyCon tc || (isNewTyCon tc && isLiftedTypeKind (tyConResKind tc))
-            , isJust (tyConSingleDataCon_maybe tc)
             , isVanillaDataCon con
             , null (dataConStupidTheta con)
             , null (dataConRepArgBinders con)
             -> fields_ok
           _ -> return False
-    plain_product _ = Nothing
+    plain_pattern _ = Nothing
 
-    product_fields fields = do
+    plain_fields fields = do
       checks <- traverse plain_field fields
       return (and <$> sequence checks)
 
@@ -1871,7 +1871,7 @@ tcLexicalExistsLet original (L bind_loc (HsValBinds ann (XValBindsLR (HsVBG grou
     plain_field (L _ (LazyPat _ nested)) = plain_field nested
     plain_field (L _ VarPat{}) = Just (return True)
     plain_field (L _ WildPat{}) = Just (return True)
-    plain_field pat = plain_product pat
+    plain_field pat = plain_pattern pat
 
     is_strict_let_pat dflags lpat
       | xopt LangExt.Strict dflags = not (is_lazy_strict lpat)
@@ -1918,16 +1918,19 @@ Id as its Core case binder
 the usage environment before leaving the opening.
 
 Restrict this entry to an unsigned singleton nonrecursive binding with
-an unguarded RHS. A lazy pattern is a boxed tuple, a single vanilla
-boxed data constructor, or a vanilla lifted newtype constructor. A lifted
-newtype adds no match of its own. Preserve the source pattern so the ordinary
-desugarer handles its representation and demand.
-Check the fields of prefix, infix, and record patterns in the same way.
-Each field can be a variable, wildcard, or smaller product pattern.
-Check each constructor for the absence of local evidence.
-Open a qualified pair
-only when the pattern selects its payload. The Given scopes over this
-binding and its body. Draft proposal #473's IGiven rule has a wider scope.
+an unguarded RHS. A lazy pattern can match a boxed tuple, an ordinary
+list, a vanilla boxed data constructor or a vanilla lifted newtype.
+Check each nested pattern in the same way. No constructor in the pattern
+can bring its own local evidence into scope.
+
+The payload pattern can fail. In let Just x = p in show x, the package
+provides the witness and the dictionary even if the payload is Nothing.
+The ordinary pattern binding checks for Just when the body demands x.
+Keep that binding intact so an unused x does not force the match.
+
+Open a qualified pair only when the pattern selects its payload.
+The Given scopes over this binding and its body. Draft proposal #473's
+IGiven rule has a wider scope.
 See also Note [Typechecking pattern bindings] in GHC.Tc.Gen.Bind.
 -}
 
