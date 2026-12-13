@@ -96,6 +96,7 @@ import GHC.Types.PkgQual
 
 import GHC.Unit
 import GHC.Unit.Env
+import GHC.Unit.External (discardHomeSourceTables)
 import GHC.Unit.Finder
 import GHC.Unit.Module.ModSummary
 import GHC.Unit.Module.ModIface
@@ -752,6 +753,8 @@ load' mhmi_cache how_much diag_wrapper mHscMessage mod_graph0 = do
           pure $! hme{ homeUnitEnv_hpt = emptyHPT }
     hug' <- traverse pruneHomeUnitEnv (ue_home_unit_graph $ hsc_unit_env hsc_env)
     let ue' = (hsc_unit_env hsc_env){ ue_home_unit_graph = hug' }
+    -- See Note [Reloading home source tables] in GHC.Unit.External.
+    liftIO $ discardHomeSourceTables (ue_eps ue')
     setSession $ discardIC hsc_env{hsc_unit_env = ue' }
     hsc_env <- getSession
 

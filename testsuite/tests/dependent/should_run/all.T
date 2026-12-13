@@ -1106,3 +1106,7 @@ test('LogicalIndexedDecision',
       extra_files(['LogicalIndexedDecision.sh', 'LogicalIndexedDecisionData.hs',
                    'LogicalIndexedDecisionProvider.hs', 'LogicalIndexedDecisionClient.hs'])],
      run_command, ['bash LogicalIndexedDecision.sh "{compiler}" "{libdir}"'])
+test('NativeImportedTableReload',
+     [req_process, req_host_target_ghc, req_interp, req_rts_linker, only_ways(['normal']),
+      extra_run_opts(f'"{config.libdir}"')],
+     compile_and_run, ['-package ghc'])
