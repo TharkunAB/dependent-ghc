@@ -136,9 +136,15 @@ unsafe fn follow_srt(queue: *mut u8, info: *mut u8) {
 
 unsafe fn trace_stack(queue: *mut u8, stack: *mut u8) {
     unsafe {
-        let mut current = read_pointer(stack, STACK_SP).cast::<usize>();
+        let current = read_pointer(stack, STACK_SP).cast::<usize>();
         let size = read::<u32>(stack, STACK_SIZE) as usize;
         let end = advance(stack.add(STACK_PAYLOAD).cast(), size);
+        trace_stack_range(queue, current, end);
+    }
+}
+
+unsafe fn trace_stack_range(queue: *mut u8, mut current: *mut usize, end: *mut usize) {
+    unsafe {
         if current > end {
             barf(c"native remembered set: stack pointer exceeds payload".as_ptr());
         }
@@ -203,6 +209,28 @@ unsafe fn trace_stack(queue: *mut u8, stack: *mut u8) {
             current = next;
         }
     }
+}
+
+/// Push roots from a TSO into a nonmoving mark queue.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ghc_rust_nonmoving_trace_tso(queue: *mut u8, tso: *mut u8) {
+    unsafe { trace_tso(queue, tso) }
+}
+
+/// Push roots from a stack into a nonmoving mark queue.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ghc_rust_nonmoving_trace_stack(queue: *mut u8, stack: *mut u8) {
+    unsafe { trace_stack(queue, stack) }
+}
+
+/// Push roots from a stack payload into a nonmoving mark queue.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ghc_rust_nonmoving_trace_stack_range(
+    queue: *mut u8,
+    start: *mut usize,
+    end: *mut usize,
+) {
+    unsafe { trace_stack_range(queue, start, end) }
 }
 
 // Note [Nonmoving stack mark handshake]

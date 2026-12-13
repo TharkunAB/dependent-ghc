@@ -131,8 +131,21 @@ pub unsafe extern "C" fn updateRemembSetPushThunkEager(
     info: *const u8,
     thunk: *mut u8,
 ) {
+    unsafe { trace_thunk(queue_for(cap), info, thunk) }
+}
+
+/// Push a thunk's pointer fields into a nonmoving mark queue.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ghc_rust_nonmoving_trace_thunk(
+    queue: *mut u8,
+    info: *const u8,
+    thunk: *mut u8,
+) {
+    unsafe { trace_thunk(queue, info, thunk) }
+}
+
+unsafe fn trace_thunk(queue: *mut u8, info: *const u8, thunk: *mut u8) {
     unsafe {
-        let queue = queue_for(cap);
         let kind = read::<u32>(info, THUNK_INFO_TYPE) as usize;
         match kind {
             TYPE_THUNK | TYPE_THUNK_1_0 | TYPE_THUNK_0_1 | TYPE_THUNK_2_0 | TYPE_THUNK_1_1

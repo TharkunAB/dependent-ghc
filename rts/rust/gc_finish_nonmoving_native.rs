@@ -63,6 +63,7 @@ unsafe extern "C" {
 
     // These phases still need native providers. Each must preserve its roots.
     fn ghc_rust_nonmoving_prepare_segments();
+    fn ghc_rust_nonmoving_prepare_lists(queue: *mut u8, resurrected: *mut u8);
     fn ghc_rust_nonmoving_mark_fixpoint(
         queue: *mut u8,
         dead: *mut *mut u8,
@@ -260,6 +261,7 @@ pub unsafe extern "C" fn ghc_rust_gc_finish_nonmoving(
             markCapability(mark_root, queue.cast(), cap, true);
         }
         markStablePtrTable(mark_root, queue.cast());
+        ghc_rust_nonmoving_prepare_lists(queue, resurrected.read());
         ghc_rust_nonmoving_mark_fixpoint(queue, dead, resurrected);
         ghc_rust_nonmoving_sweep_mut_lists();
         current_mark_queue = ptr::null_mut();
