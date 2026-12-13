@@ -12,6 +12,12 @@ Hadrian built `_build/stage2/bin/ghc` with the Rust-linked Stage 1 compiler on t
 
 The self-build used a compiler-only `-H3G` heap setting and temporary threaded link settings. Automatic heap sizing was too slow for the compiler workloads measured here. Full GHCi, profiling, parallel GC, the whole GHC testsuite, and broader C API compatibility remain unqualified or incomplete. Windows, Wasm, cross-compilation, NUMA, and Anneal remain later work.
 
+## Native API and Rust safety inventory
+
+A provisional symbol comparison used the local C RTS from a different compiler build. Of the public functions declared in `RtsAPI.h`, that library exports 73 and the threaded Rust RTS exports 32. The 41 absent Rust exports include boxed value constructors and getters, `rts_eval`, `rts_pause`, and `rts_resume`. Of the 18 exported `HsFFI.h` functions, the Rust RTS exports 16; `hs_try_putmvar` and `hs_try_putmvar_with_value` are absent. An exported name does not prove that its behavior matches C. The full public API and the other RTS ways still need separate qualification.
+
+At commit `e1e065c9bb`, `rts/rust/` contains 310 Rust files and about 59,000 lines. A syntax count finds `unsafe` in 289 files, including 2,727 `unsafe` blocks, 2,121 `unsafe fn` declarations, 435 `static mut` declarations, and 277 `global_asm!` invocations. These counts do not measure defects. The main crate uses `no_std`; its source has no `std::`, `alloc::`, or external crate imports. The build calls `rustc` directly without Cargo dependencies. A safety review must check raw pointer ownership, aliasing, generated C layouts, shared mutable state, and STG register transitions. The Rust code has not had the planned idiomatic refactor.
+
 ## Build history
 
 The source branch starts at upstream `f34b8b81b5`. The prior mixed RTS supplies 127 Rust modules and two C layout probes. Those modules implement operations from the old C RTS, but they still import C runtime functions. The old threaded build had 162 runtime C objects, 18 Cmm objects, and one assembly object in addition to the Rust objects. Its main Rust object had 163 unresolved imports. First-touch counts from that branch do not measure standalone readiness.
