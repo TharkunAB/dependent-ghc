@@ -1684,13 +1684,22 @@ checkHiBootIface tcg_env boot_info
         -- to (a) the type envt, and (b) the top-level bindings
         ; let boot_impedance_bds = map fst imp_prs
               !type_env'         = extendTypeEnvWithIds local_type_env boot_impedance_bds
-              impedance_binds    =  [ mkVarBind boot_id (nlHsVar id)
-                                    | (boot_id, id) <- imp_prs ]
+              impedance_binds    =  [ mkVarBind boot_id (boot_rhs boot_id impl)
+                                    | (boot_id, impl) <- imp_prs ]
               tcg_env_w_binds
                 = tcg_env { tcg_type_env = type_env'
                           , tcg_binds = binds ++ impedance_binds }
 
         ; return tcg_env_w_binds }
+  where
+    -- See Note [Record field impedance matching].
+    boot_rhs boot_id impl
+      | (ty, Just _) <- recordSelectorTypeAtMany impl
+      , idType boot_id `eqType` ty
+      = let tvs = map snd (fst (splitForAllTyVars ty))
+            wrap = mkWpTyLams tvs <.> mkWpTyApps (mkTyVarTys tvs ++ [ManyTy])
+        in mkLHsWrap wrap (nlHsVar impl)
+      | otherwise = nlHsVar impl
 
 {- Note [DFun impedance matching]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -1738,6 +1747,14 @@ To remedy this, we add an impedance-matching binding in M.hs:
 Note that we imperatively need to add a binding for fld{variable} in M.hs, as we
 might have an exact Name reference to it (e.g. in a module that imports M.hs-boot).
 Not doing so would cause Core Lint errors, at the very least.
+
+A selector can now have an inferred multiplicity parameter. For example,
+the implementation of fld can have type forall {m}. A %m -> (), even
+when the boot file declares fld :: A -> (). In that case check the
+unrestricted instance and bind the variable to fld @Many. Abstract over
+any preceding type parameters and pass them to fld before Many. If the
+boot file declares the full selector type, keep the direct binding.
+See Note [Record selector multiplicity in source types] in GHC.Types.Id.
 
 These bindings are returned by the check_export in checkHiBootIface', and
 added to the DFun impedance-matching bindings.
@@ -1877,9 +1894,15 @@ checkHiBootIface'
           [(_,mb_fld_id)] ->
             -- See Note [Record field impedance matching].
             for mb_fld_id $ \ fld_id -> do
-              let local_boot_var =
-                    Id.mkExportedVanillaId missing_name (idType fld_id)
-              for_ (lookupTypeEnv boot_type_env missing_name) $ \ boot_val ->
+              let mb_boot = lookupTypeEnv boot_type_env missing_name
+                  fld_ty
+                    | Just (AnId boot_id) <- mb_boot
+                    , (ty, Just _) <- recordSelectorTypeAtMany fld_id
+                    , idType boot_id `eqType` ty
+                    = ty
+                    | otherwise = idType fld_id
+                  local_boot_var = Id.mkExportedVanillaId missing_name fld_ty
+              for_ mb_boot $ \ boot_val ->
                 checkBootDeclM HsBoot boot_val (AnId local_boot_var)
               return (local_boot_var, fld_id)
 
