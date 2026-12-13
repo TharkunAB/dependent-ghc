@@ -15,6 +15,10 @@ FIELD(BH_INFO, StgInd, header.info, const StgInfoTable *);
 FIELD(BH_INDIRECTEE, StgInd, indirectee, StgClosure *);
 FIELD(GEN_NO, generation, no, uint32_t);
 FIELD(FLAGS_USE_NONMOVING, RTS_FLAGS, GcFlags.useNonmoving, bool);
+#if defined(THREADED_RTS) && !defined(PROFILING)
+FIELD(THUNK_INFO_SRT, StgThunkInfoTable, i.srt, StgSRTField);
+OFFSET(THUNK_INFO_BYTES, sizeof(StgThunkInfoTable));
+#endif
 OFFSET(BH_WORDS, sizeofW(StgInd));
 OFFSET(STATIC_LIST_TAG, STATIC_FLAG_LIST);
 OFFSET(HIGH_MEM_CAF_CUTOFF, 0x80000000ULL);

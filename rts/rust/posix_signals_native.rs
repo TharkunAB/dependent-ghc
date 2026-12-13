@@ -1,14 +1,12 @@
 #![no_std]
 
 use core::ffi::{c_char, c_int, c_void};
-#[cfg(ghc_rts_threaded)]
 use core::ptr::copy_nonoverlapping;
 use core::ptr::null_mut;
 use core::sync::atomic::{AtomicBool, AtomicI32, AtomicUsize, Ordering};
 
 const SIGSET_WORDS: usize = 16;
 const SIGSET_SIZE: usize = SIGSET_WORDS * core::mem::size_of::<usize>();
-#[cfg(ghc_rts_threaded)]
 const SIGINFO_SIZE: usize = 128;
 const SIG_BLOCK: c_int = 0;
 const SIG_UNBLOCK: c_int = 1;
@@ -19,24 +17,15 @@ const SIGQUIT: c_int = 3;
 const SIGPIPE: c_int = 13;
 const SIGSTOP: c_int = 19;
 const SIGTSTP: c_int = 20;
-#[cfg(ghc_rts_threaded)]
 const SIGCHLD: c_int = 17;
-#[cfg(ghc_rts_threaded)]
 const SIG_IGN: usize = 1;
-#[cfg(ghc_rts_threaded)]
 const SA_NOCLDSTOP: c_int = 1;
-#[cfg(ghc_rts_threaded)]
 const SA_SIGINFO: c_int = 4;
-#[cfg(ghc_rts_threaded)]
 const SA_RESETHAND: c_int = 0x8000_0000u32 as c_int;
 const STG_SIG_DFL: c_int = -1;
-#[cfg(ghc_rts_threaded)]
 const STG_SIG_IGN: c_int = -2;
-#[cfg(ghc_rts_threaded)]
 const STG_SIG_ERR: c_int = -3;
-#[cfg(ghc_rts_threaded)]
 const STG_SIG_HAN: c_int = -4;
-#[cfg(ghc_rts_threaded)]
 const STG_SIG_RST: c_int = -5;
 #[cfg(ghc_rts_threaded)]
 const EAGAIN: c_int = 11;
@@ -56,7 +45,6 @@ const _: () = assert!(SIGSET_SIZE == 128);
 unsafe extern "C" {
     fn sigemptyset(set: *mut c_void) -> c_int;
     fn sigaddset(set: *mut c_void, sig: c_int) -> c_int;
-    #[cfg(ghc_rts_threaded)]
     fn sigdelset(set: *mut c_void, sig: c_int) -> c_int;
     fn sigprocmask(how: c_int, set: *const c_void, old: *mut c_void) -> c_int;
     fn sigaction(sig: c_int, action: *const SigAction, old: *mut SigAction) -> c_int;
@@ -75,12 +63,27 @@ unsafe extern "C" {
     #[cfg(ghc_rts_threaded)]
     static sched_state: AtomicUsize;
     fn sysErrorBelch(format: *const c_char, ...);
-    #[cfg(ghc_rts_threaded)]
     fn __errno_location() -> *mut c_int;
-    #[cfg(ghc_rts_threaded)]
     fn errorBelch(format: *const c_char, ...);
-    #[cfg(ghc_rts_threaded)]
     fn barf(format: *const c_char, ...) -> !;
+    #[cfg(not(ghc_rts_threaded))]
+    static ghc_hs_iface: *const u8;
+    #[cfg(not(ghc_rts_threaded))]
+    static RtsFlags: u8;
+    #[cfg(not(ghc_rts_threaded))]
+    fn stgMallocBytes(bytes: usize, label: *const c_char) -> *mut c_void;
+    #[cfg(not(ghc_rts_threaded))]
+    fn rts_apply(cap: *mut c_void, function: *mut c_void, argument: *mut c_void) -> *mut c_void;
+    #[cfg(not(ghc_rts_threaded))]
+    fn rts_mkPtr(cap: *mut c_void, pointer: *mut c_void) -> *mut c_void;
+    #[cfg(not(ghc_rts_threaded))]
+    fn rts_mkInt(cap: *mut c_void, value: isize) -> *mut c_void;
+    #[cfg(not(ghc_rts_threaded))]
+    fn createIOThread(cap: *mut c_void, words: usize, action: *mut c_void) -> *mut c_void;
+    #[cfg(not(ghc_rts_threaded))]
+    fn scheduleThread(cap: *mut c_void, tso: *mut c_void);
+    #[cfg(not(ghc_rts_threaded))]
+    fn setThreadLabel(cap: *mut c_void, tso: *mut c_void, label: *const c_char);
 }
 
 static LOCK: AtomicBool = AtomicBool::new(false);
@@ -88,6 +91,26 @@ static HANDLERS: [AtomicI32; 128] = [const { AtomicI32::new(STG_SIG_DFL) }; 128]
 static TIMER_CONTROL_FD: AtomicI32 = AtomicI32::new(-1);
 static mut USER_SIGNALS: [usize; SIGSET_WORDS] = [0; SIGSET_WORDS];
 static mut SAVED_SIGNALS: [usize; SIGSET_WORDS] = [0; SIGSET_WORDS];
+
+#[cfg(not(ghc_rts_threaded))]
+include!(env!("POSIX_SIGNAL_VANILLA_LAYOUT_RS"));
+
+#[cfg(not(ghc_rts_threaded))]
+const _: () = assert!(SIGINFO_BYTES == SIGINFO_SIZE);
+
+#[cfg(not(ghc_rts_threaded))]
+const PENDING_LIMIT: usize = 16;
+
+#[cfg(not(ghc_rts_threaded))]
+#[derive(Clone, Copy)]
+#[repr(C, align(8))]
+struct PendingSignal([u8; SIGINFO_SIZE]);
+
+#[cfg(not(ghc_rts_threaded))]
+static mut PENDING: [PendingSignal; PENDING_LIMIT] =
+    [PendingSignal([0; SIGINFO_SIZE]); PENDING_LIMIT];
+#[cfg(not(ghc_rts_threaded))]
+static PENDING_COUNT: AtomicUsize = AtomicUsize::new(0);
 
 #[cfg(not(ghc_rts_threaded))]
 #[unsafe(no_mangle)]
@@ -303,13 +326,28 @@ unsafe extern "C" fn signal_handler(sig: c_int, info: *const c_void, _context: *
     unsafe { timerManagerNotifySignal(sig, info) };
 }
 
+#[cfg(not(ghc_rts_threaded))]
+unsafe extern "C" fn signal_handler(_sig: c_int, info: *const c_void, _context: *mut c_void) {
+    let count = PENDING_COUNT.load(Ordering::Relaxed);
+    if count >= PENDING_LIMIT {
+        unsafe { _exit(1) };
+    }
+    unsafe {
+        copy_nonoverlapping(
+            info.cast::<u8>(),
+            (&raw mut PENDING[count].0).cast::<u8>(),
+            SIGINFO_SIZE,
+        );
+    }
+    PENDING_COUNT.store(count + 1, Ordering::Release);
+    unsafe { interruptAllCapabilities() };
+}
+
 /// Install one Haskell signal action and return its previous action.
 ///
 /// # Safety
 ///
-/// `mask`, when non-null, must point to a native `sigset_t`. The caller must
-/// use this entry only in a threaded RTS build.
-#[cfg(ghc_rts_threaded)]
+/// `mask`, when non-null, must point to a native `sigset_t`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn stg_sig_install(sig: c_int, spi: c_int, mask: *const c_void) -> c_int {
     let _guard = SignalLock::acquire();
@@ -372,6 +410,51 @@ pub unsafe extern "C" fn stg_sig_install(sig: c_int, spi: c_int, mask: *const c_
         return STG_SIG_ERR;
     }
     previous
+}
+
+/// Schedule pending user signal handlers on the current capability.
+///
+/// # Safety
+///
+/// `cap` must be the live vanilla RTS capability.
+#[cfg(not(ghc_rts_threaded))]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn startPendingSignalHandlers(cap: *mut u8) {
+    if PENDING_COUNT.load(Ordering::Acquire) == 0 {
+        return;
+    }
+    unsafe { blockUserSignals() };
+    while PENDING_COUNT.load(Ordering::Relaxed) != 0 {
+        let index = PENDING_COUNT.fetch_sub(1, Ordering::Relaxed) - 1;
+        let info = unsafe { (&raw const PENDING[index].0).cast::<u8>() };
+        let signal = unsafe { info.add(SIGINFO_SIGNO).cast::<c_int>().read() };
+        if signal < 0
+            || signal as usize >= HANDLERS.len()
+            || HANDLERS[signal as usize].load(Ordering::Relaxed) == STG_SIG_DFL
+        {
+            continue;
+        }
+        unsafe {
+            let copy = stgMallocBytes(SIGINFO_SIZE, c"startPendingSignalHandlers".as_ptr());
+            copy_nonoverlapping(info, copy.cast::<u8>(), SIGINFO_SIZE);
+            let iface = ghc_hs_iface;
+            let runner = iface.add(IFACE_RUN_HANDLERS).cast::<*mut c_void>().read();
+            let action = rts_apply(
+                cap.cast(),
+                rts_apply(cap.cast(), runner, rts_mkPtr(cap.cast(), copy)),
+                rts_mkInt(cap.cast(), signal as isize),
+            );
+            let words = (&raw const RtsFlags)
+                .cast::<u8>()
+                .add(FLAGS_INITIAL_STACK)
+                .cast::<u32>()
+                .read() as usize;
+            let tso = createIOThread(cap.cast(), words, action);
+            scheduleThread(cap.cast(), tso);
+            setThreadLabel(cap.cast(), tso, c"signal handler thread".as_ptr());
+        }
+    }
+    unsafe { unblockUserSignals() };
 }
 
 /// Return the legacy RTS timer signal number.

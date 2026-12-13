@@ -81,6 +81,8 @@ unsafe extern "C" {
     fn initScheduler();
     fn initBuiltinClosures();
     fn initStorage();
+    #[cfg(all(ghc_rts_threaded, not(ghc_rts_profiling)))]
+    fn nonmovingExit();
     fn initStablePtrTable();
     fn initStableNameTable();
     fn getStablePtr(closure: *mut u8) -> *mut c_void;
@@ -369,7 +371,10 @@ pub unsafe extern "C" fn updateNurseriesStats() {
 pub unsafe extern "C" fn exitStorage() {
     unsafe {
         if flag::<bool>(FLAGS_USE_NONMOVING) {
-            barf(c"native storage shutdown: non-moving GC is unsupported".as_ptr());
+            #[cfg(all(ghc_rts_threaded, not(ghc_rts_profiling)))]
+            nonmovingExit();
+            #[cfg(not(all(ghc_rts_threaded, not(ghc_rts_profiling))))]
+            barf(c"native storage shutdown: this RTS way does not support non-moving GC".as_ptr());
         }
         updateNurseriesStats();
         stat_exitReport();

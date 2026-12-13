@@ -2,7 +2,7 @@
 
 use core::ffi::{c_char, c_int, c_void};
 use core::ptr;
-use core::sync::atomic::{AtomicPtr, Ordering};
+use core::sync::atomic::{AtomicPtr, AtomicUsize, Ordering};
 
 include!(env!("CAF_NATIVE_LAYOUT_RS"));
 
@@ -25,11 +25,17 @@ unsafe extern "C" {
     static stg_WHITEHOLE_info: u8;
     static stg_CAF_BLACKHOLE_info: u8;
     static stg_IND_STATIC_info: u8;
+    #[cfg(all(ghc_rts_threaded, not(ghc_rts_profiling)))]
+    static mut nonmoving_write_barrier_enabled: usize;
     #[cfg(ghc_rts_profiling)]
     static era: u32;
     #[cfg(ghc_rts_profiling)]
     static user_era: usize;
     fn allocate(cap: *mut u8, words: usize) -> *mut u8;
+    #[cfg(all(ghc_rts_threaded, not(ghc_rts_profiling)))]
+    fn nonmovingAllocate(cap: *mut u8, words: usize) -> *mut u8;
+    #[cfg(all(ghc_rts_threaded, not(ghc_rts_profiling)))]
+    fn updateRemembSetPushClosure(cap: *mut u8, closure: *mut u8);
     fn recordMutableCap(closure: *const u8, cap: *mut u8, generation: u32);
     fn pthread_mutex_lock(mutex: *mut c_void) -> c_int;
     fn pthread_mutex_unlock(mutex: *mut c_void) -> c_int;
@@ -68,10 +74,8 @@ unsafe fn sm_unlock() {
     }
 }
 
-unsafe fn reject_nonmoving() {
-    if unsafe { read::<u8>(&raw const RtsFlags, FLAGS_USE_NONMOVING) } != 0 {
-        unsafe { barf(c"Rust RTS nonmoving CAF allocation is not implemented".as_ptr()) };
-    }
+unsafe fn nonmoving_enabled() -> bool {
+    unsafe { read::<u8>(&raw const RtsFlags, FLAGS_USE_NONMOVING) != 0 }
 }
 
 unsafe fn make_blackhole(reg: *mut u8, caf: *mut u8) -> *mut u8 {
@@ -92,9 +96,35 @@ unsafe fn make_blackhole(reg: *mut u8, caf: *mut u8) -> *mut u8 {
             }
         }
         let cap = cap_from_reg(reg);
-        reject_nonmoving();
+        #[cfg(all(ghc_rts_threaded, not(ghc_rts_profiling)))]
+        if nonmoving_enabled()
+            && AtomicUsize::from_ptr(&raw mut nonmoving_write_barrier_enabled)
+                .load(Ordering::Relaxed)
+                != 0
+        {
+            let table = original.sub(THUNK_INFO_BYTES);
+            let displacement = read::<i32>(table, THUNK_INFO_SRT) as isize;
+            if displacement != 0 {
+                updateRemembSetPushClosure(cap, original.wrapping_offset(displacement));
+            }
+        }
         write(caf, CAF_SAVED_INFO, original);
-        let blackhole = allocate(cap, BH_WORDS);
+        let blackhole = if nonmoving_enabled() {
+            #[cfg(all(ghc_rts_threaded, not(ghc_rts_profiling)))]
+            {
+                let blackhole = nonmovingAllocate(cap, BH_WORDS);
+                let generation = oldest_gen;
+                if generation.is_null() {
+                    barf(c"CAF storage is not initialized".as_ptr());
+                }
+                recordMutableCap(blackhole, cap, read::<u32>(generation, GEN_NO));
+                blackhole
+            }
+            #[cfg(not(all(ghc_rts_threaded, not(ghc_rts_profiling))))]
+            barf(c"This RTS way does not support nonmoving CAF allocation".as_ptr())
+        } else {
+            allocate(cap, BH_WORDS)
+        };
         let tso = read::<*mut u8>(cap, CAP_CURRENT_TSO);
         write(blackhole, BH_INDIRECTEE, tso);
         #[cfg(ghc_rts_profiling)]
@@ -143,7 +173,7 @@ unsafe fn record_old_generation(reg: *mut u8, caf: *mut u8) {
             barf(c"CAF storage is not initialized".as_ptr());
         }
         let number = read::<u32>(generation, GEN_NO);
-        if number != 0 {
+        if number != 0 && !nonmoving_enabled() {
             recordMutableCap(caf, cap_from_reg(reg), number);
         }
     }

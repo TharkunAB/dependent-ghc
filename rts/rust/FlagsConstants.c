@@ -28,6 +28,7 @@ FIELD(GC_COMPACT_THRESHOLD, RTS_FLAGS, GcFlags.compactThreshold, double);
 FIELD(GC_IDLE_DELAY, RTS_FLAGS, GcFlags.idleGCDelayTime, Time);
 FIELD(GC_INTER_IDLE_WAIT, RTS_FLAGS, GcFlags.interIdleGCWait, Time);
 FIELD(GC_DO_IDLE, RTS_FLAGS, GcFlags.doIdleGC, bool);
+FIELD(GC_USE_NONMOVING, RTS_FLAGS, GcFlags.useNonmoving, bool);
 FIELD(GC_ALLOC_LIMIT_GRACE, RTS_FLAGS, GcFlags.allocLimitGrace, StgWord);
 FIELD(GC_NUMA_MASK, RTS_FLAGS, GcFlags.numaMask, StgWord);
 FIELD(GC_ADDRESS_SPACE, RTS_FLAGS, GcFlags.addressSpaceSize, StgWord64);

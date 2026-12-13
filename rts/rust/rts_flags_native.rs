@@ -190,10 +190,14 @@ unsafe fn parse_option(option: *const c_char, enabled: c_int) {
             fail(c"unsupported Rust RTS option: %s".as_ptr(), option);
         }
         let kind = option.add(1).read() as u8;
-        if kind != b'T' && enabled != 4 {
+        let safe = kind == b'T'
+            || (kind == b'x'
+                && option.add(2).read() == b'n' as c_char
+                && option.add(3).read() == 0);
+        if !safe && enabled != 4 {
             fail(c"RTS option is disabled: %s".as_ptr(), option);
         }
-        if kind == b'T' && enabled != 3 && enabled != 4 {
+        if safe && enabled != 3 && enabled != 4 {
             fail(c"RTS option is disabled: %s".as_ptr(), option);
         }
         match kind {
@@ -243,6 +247,7 @@ unsafe fn parse_option(option: *const c_char, enabled: c_int) {
                 }
             }
             b'T' if option.add(2).read() == 0 => field(GC_GIVE_STATS, 1_u32),
+            b'x' if safe => field(GC_USE_NONMOVING, true),
             _ => fail(c"unsupported Rust RTS option: %s".as_ptr(), option),
         }
     }

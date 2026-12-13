@@ -51,6 +51,10 @@ unsafe extern "C" {
     fn initMBlocks();
     fn initBlockAllocator();
     fn initGcThreads(from: u32, to: u32);
+    #[cfg(all(ghc_rts_threaded, not(ghc_rts_profiling)))]
+    fn nonmovingInit();
+    #[cfg(all(ghc_rts_threaded, not(ghc_rts_profiling)))]
+    fn nonmovingInitCapability(cap: *mut u8);
     fn stgMallocBytes(bytes: usize, label: *const c_char) -> *mut c_void;
     fn stgReallocBytes(pointer: *mut c_void, bytes: usize, label: *const c_char) -> *mut c_void;
     fn pthread_mutex_lock(mutex: *mut c_void) -> c_int;
@@ -289,6 +293,12 @@ pub unsafe extern "C" fn storageAddCapabilities(from: u32, to: u32) {
                 mut_list.add(generation as usize).write(allocBlockOnNode(0));
             }
         }
+        #[cfg(all(ghc_rts_threaded, not(ghc_rts_profiling)))]
+        if flag::<bool>(FLAGS_USE_NONMOVING) {
+            for index in from..to {
+                nonmovingInitCapability(capability(index));
+            }
+        }
         initGcThreads(from, to);
     }
 }
@@ -300,8 +310,9 @@ pub unsafe extern "C" fn initStorage() {
         if !generations.is_null() {
             return;
         }
+        #[cfg(not(all(ghc_rts_threaded, not(ghc_rts_profiling))))]
         if flag::<bool>(FLAGS_USE_NONMOVING) {
-            barf(c"native storage: non-moving GC is not implemented".as_ptr());
+            barf(c"native storage: this RTS way does not support non-moving GC".as_ptr());
         }
         if n_numa_nodes != 1 {
             barf(c"native storage: NUMA is not implemented".as_ptr());
@@ -335,6 +346,8 @@ pub unsafe extern "C" fn initStorage() {
             };
             write(generation, GEN_TO, destination);
         }
+        #[cfg(all(ghc_rts_threaded, not(ghc_rts_profiling)))]
+        nonmovingInit();
         let compact = flag::<bool>(FLAGS_COMPACT);
         let sweep = flag::<bool>(FLAGS_SWEEP);
         if compact || sweep {

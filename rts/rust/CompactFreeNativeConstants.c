@@ -2,8 +2,8 @@
 #include "sm/Storage.h"
 #include "sm/GC.h"
 
-#if !defined(THREADED_RTS) || !defined(TABLES_NEXT_TO_CODE)
-#error Native compact freeing requires threaded tables-next-to-code RTS.
+#if !defined(TABLES_NEXT_TO_CODE)
+#error Native compact freeing requires tables-next-to-code RTS.
 #endif
 
 OFFSET(COMPACT_BLOCK_BYTES, sizeof(StgCompactNFDataBlock));
