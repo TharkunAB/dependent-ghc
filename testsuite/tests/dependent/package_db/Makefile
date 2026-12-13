@@ -5,7 +5,7 @@ SHELL = /bin/bash
 
 HC_BASE = '$(TEST_HC)' $(TEST_HC_OPTS) -package-env -
 
-.PHONY: DepInstalledBootIfaceDb DepHoleFitsPackageDb DepPackageFacadeDb
+.PHONY: DepInstalledBootIfaceDb DepHoleFitsPackageDb DepPackageFacadeDb DepInstalledProofRecomp
 
 # Cloned ghc-internal interface-only boot DB (built once for Upper, Not, and Pair).
 DepInstalledBootIfaceDb:
@@ -78,6 +78,59 @@ DepHoleFitsPackageDb:
 	  grep -Fq 'GHC-88464' make.log && ! grep -Fq 'panic' make.log && \
 	  printf ':load Client.hs\n:quit\n' | '$(TEST_HC)' $(TEST_HC_OPTS_INTERACTIVE) -package-env - $$flags > ghci.log 2>&1; \
 	  grep -Fq 'GHC-88464' ghci.log && ! grep -Fq 'panic' ghci.log )
+
+# Replace only the stored Core of an installed module. Claim uses its
+# equations, but Plain uses only the ordinary interface. A stale Claim
+# would let Client prove False :~: True.
+# See Note [Installed proof dependencies] in GHC.Iface.Make.
+DepInstalledProofRecomp:
+	@set -euo pipefail; \
+	libdir="$$('$(TEST_HC)' --print-libdir)"; \
+	pkg() { '$(GHC_PKG)' --global-package-db "$$libdir/package.conf.d" --no-user-package-db "$$@"; }; \
+	base="$$(pkg field base id --simple-output)"; \
+	pkg init db; \
+	register_unit() { \
+	  printf 'name: %s\nversion: 0.1\nid: %s-0.1\nkey: %s-0.1\nexposed: True\nexposed-modules: %s\nimport-dirs: "%s/%s"\ndepends: %s\n' \
+	    "$$1" "$$1" "$$1" "$$2" "$$PWD" "$$1" "$$3" | pkg --package-db db register - >/dev/null; \
+	}; \
+	hc() { $(HC_BASE) -v0 -O0 -i -hide-all-packages -package-id "$$base" -package-db db "$$@"; }; \
+	home_build() { hc --make -no-link -v2 -fno-force-recomp -package-id provider-0.1 -ihome -outputdir home "$$@"; }; \
+	mkdir provider proof home original changed clean; \
+	cp installed_proof/Provider.hs original/; \
+	sed 's/True _ = True/True _ = False/' original/Provider.hs > changed/Provider.hs; \
+	for dir in original changed; do \
+	  hc -this-unit-id provider-0.1 -fno-write-if-self-recomp -fomit-interface-pragmas \
+	    -fwrite-if-simplified-core -fno-write-source-equations -outputdir "$$dir" -c "$$dir/Provider.hs"; \
+	  '$(TEST_HC)' --show-iface "$$dir/Provider.hi" | grep 'ABI hash:' > "$$dir/abi"; \
+	done; \
+	cmp original/abi changed/abi; \
+	cp original/Provider.hi provider/; \
+	register_unit provider Provider "$$base"; \
+	cp installed_proof/Claim.hs installed_proof/Client.hs home/; \
+	home_build home/Claim.hs installed_proof/Plain.hs > initial.log 2>&1; \
+	home_build home/Claim.hs > unchanged.log 2>&1; \
+	grep -Eq 'Skipping +Claim([[:space:]]|$$)' unchanged.log; \
+	hc -package-id provider-0.1 -this-unit-id proof-0.1 -fno-write-if-self-recomp \
+	  -outputdir proof -c installed_proof/Claim.hs; \
+	'$(TEST_HC)' --show-iface proof/Claim.hi > proof.iface; \
+	grep -Fq 'Provider.T:observe' proof.iface; \
+	if grep -Fq '[self-recomp]' proof.iface; then exit 1; fi; \
+	register_unit proof Claim "$$base provider-0.1"; \
+	sed 's/False :~: True/True :~: True/' installed_proof/Client.hs > clean/Client.hs; \
+	hc -package-id proof-0.1 -outputdir clean -c clean/Client.hs; \
+	cp changed/Provider.hi provider/; \
+	home_build installed_proof/Plain.hs > plain.log 2>&1; \
+	grep -Eq 'Skipping +Plain([[:space:]]|$$)' plain.log; \
+	if home_build home/Client.hs > home.log 2>&1; then exit 1; fi; \
+	grep -Eq 'Compiling +Claim([[:space:]]|$$)' home.log; \
+	grep -Eq 'Claim.hs:.*error: \[GHC-83865\]' home.log; \
+	grep -Fq 'Refl' home.log; \
+	if grep -Eq 'Compiling +Client([[:space:]]|$$)' home.log; then exit 1; fi; \
+	if hc -fforce-recomp -package-id proof-0.1 -outputdir clean -c installed_proof/Client.hs \
+	    > installed.log 2>&1; then exit 1; fi; \
+	grep -Fq '[GHC-94237]' installed.log; \
+	sed 's/:~: True/:~: False/' installed_proof/Claim.hs > clean/Claim.hs; \
+	hc -package-id provider-0.1 -outputdir clean -c clean/Claim.hs
 
 # Installed package facade DB hiding internal retained vector representations.
 DepPackageFacadeDb:
