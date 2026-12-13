@@ -311,11 +311,15 @@ returns its outer value. Desugar the simple RHS once and keep the original
 lazy Core binding. A committed proof can make desugaring select a
 canonical RHS. Require it to be the same constructor application when
 present. Leave the existing proof and dependency checks in place.
+
+GHCi can put a breakpoint around the RHS. Look through that breakpoint
+only for coverage. Keep the original tick on the lazy Core binding.
 -}
 
 -- | Find the constructor at the head of a simple checked RHS.
 -- See Note [Coverage of lazy constructor aliases].
 directAliasCon :: HsExpr GhcTc -> Maybe DataCon
+directAliasCon (XExpr (HsTick Breakpoint{} (L _ e))) = directAliasCon e
 directAliasCon (HsPar _ (L _ e)) = directAliasCon e
 directAliasCon (HsApp _ (L _ f) (L _ arg))
   | HsVar{} <- stripParensHsExpr arg = directAliasCon f
@@ -451,18 +455,21 @@ qualified pairs only at demand sites instead of using ambient IGiven scoping.
                   _ -> return Nothing
               ; body' <- case (mb_rhs, canonical_rhs) of
                   (Just (dc, rhs'), CheckedSourceLetRhs saved)
-                    | (Var worker, args) <- collectArgs rhs'
+                    | let plain = stripTicksTopE isBreakpoint rhs'
+                          isBreakpoint Breakpoint{} = True
+                          isBreakpoint _            = False
+                    , (Var worker, args) <- collectArgs plain
                     , worker == dataConWorkId dc
                     , let plainArg (Var v) = isNativeOpaqueValueId v
                           plainArg e       = isTypeArg e
                     , all plainArg args
-                    , all (cheapEqExpr rhs') saved
-                    , Just index <- exprToNativeIndex rhs'
+                    , all (cheapEqExpr plain) saved
+                    , Just index <- exprToNativeIndex plain
                     , coVarRole proof == Nominal
                     , coVarLType proof `eqType` TermVarTy value
                     , coVarRType proof `eqType` index
                     -- See Note [Coverage of lazy constructor aliases].
-                    -> addCoreScrutTmCs [rhs'] [value] (dsLExpr body)
+                    -> addCoreScrutTmCs [plain] [value] (dsLExpr body)
                   _ -> dsLExpr body
               ; if proof `elemVarSet` exprFreeVars body'
                 then do
