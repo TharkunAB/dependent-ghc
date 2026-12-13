@@ -5,7 +5,8 @@
 // A PAP stores its function at byte 16 and its arguments at byte 24 in the
 // nonprofiling RTS. The apply entry copies those arguments to the STG stack.
 // It then uses the function's argument type to select a stack apply entry.
-// The BCO entry leaves an interpreter frame on the STG stack.
+// The BCO fun_type field is 24 bytes before its entry. The BCO entry leaves
+// an interpreter frame on the STG stack.
 
 #[cfg(not(ghc_rts_profiling))]
 core::arch::global_asm!(
@@ -80,6 +81,7 @@ stg_apply_interp_info:
     .size stg_apply_interp_info, .-stg_apply_interp_info
 
     .balign 8
+    .quad 2
     .quad 3
     .long 23
     .long 0
