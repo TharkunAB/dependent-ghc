@@ -1,6 +1,22 @@
 use core::ffi::c_void;
 use core::ptr;
 
+#[unsafe(no_mangle)]
+static mut keepCAFs: bool = false;
+
+#[unsafe(no_mangle)]
+static mut highMemDynamic: bool = false;
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn setKeepCAFs() {
+    unsafe { keepCAFs = true };
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn setHighMemDynamic() {
+    unsafe { highMemDynamic = true };
+}
+
 core::arch::global_asm!(".hidden ghc_rust_mark_cafs", ".hidden ghc_rust_revert_cafs");
 
 // GCAux.c checks these fields and the two static-link tag bits.

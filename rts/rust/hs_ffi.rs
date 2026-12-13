@@ -68,3 +68,8 @@ unsafe extern "C" fn hs_free_fun_ptr(ptr: *mut c_void) {
 unsafe extern "C" fn hs_thread_done() {
     unsafe { freeMyTask() };
 }
+
+#[unsafe(no_mangle)]
+extern "C" fn rtsSupportsBoundThreads() -> isize {
+    if cfg!(ghc_rts_threaded) { 1 } else { 0 }
+}
