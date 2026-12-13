@@ -268,3 +268,9 @@ unsafe extern "C" fn setupRtsFlags(argc: *mut c_int, argv: *mut *mut c_char, con
         }
     }
 }
+
+/// Report whether the selected RTS flags request GC statistics.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn getRTSStatsEnabled() -> c_int {
+    (unsafe { read::<u32>(GC_GIVE_STATS) } != 0) as c_int
+}

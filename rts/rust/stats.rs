@@ -1,5 +1,8 @@
 use core::mem::{offset_of, size_of};
 use core::ptr;
+use core::sync::atomic::{AtomicBool, AtomicI64, Ordering};
+
+use crate::posix_time::{get_high_resolution_time, get_process_cpu_time};
 
 core::arch::global_asm!(".hidden ghc_rust_stats_times");
 core::arch::global_asm!(".hidden ghc_rust_stats_accumulate_gc");
@@ -30,8 +33,9 @@ struct GcDetails {
 }
 
 #[repr(C)]
+#[derive(Clone, Copy)]
 #[allow(dead_code)]
-struct RtsStats {
+pub(crate) struct RtsStats {
     gcs: u32,
     major_gcs: u32,
     allocated_bytes: u64,
@@ -74,6 +78,112 @@ const _: () = {
     assert!(offset_of!(RtsStats, any_work) == 312);
     assert!(offset_of!(RtsStats, nonmoving_gc_sync_cpu_ns) == 336);
 };
+
+static STATS_LOCK: AtomicBool = AtomicBool::new(false);
+static START_INIT_CPU: AtomicI64 = AtomicI64::new(0);
+static START_INIT_ELAPSED: AtomicI64 = AtomicI64::new(0);
+static END_INIT_CPU: AtomicI64 = AtomicI64::new(0);
+static END_INIT_ELAPSED: AtomicI64 = AtomicI64::new(0);
+static mut STATS: RtsStats = unsafe { core::mem::zeroed() };
+
+struct StatsLock;
+
+impl StatsLock {
+    fn acquire() -> Self {
+        while STATS_LOCK
+            .compare_exchange_weak(false, true, Ordering::Acquire, Ordering::Relaxed)
+            .is_err()
+        {
+            core::hint::spin_loop();
+        }
+        Self
+    }
+}
+
+impl Drop for StatsLock {
+    fn drop(&mut self) {
+        STATS_LOCK.store(false, Ordering::Release);
+    }
+}
+
+// Note [Native statistics state]
+// ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+// The RTS initializes the statistics before it starts a Haskell thread.
+// A caller copies the record while the lock is held. It adds current CPU
+// and elapsed time after the copy. GC accounting must update the same record.
+
+/// Reset statistics before RTS initialization.
+///
+/// # Safety
+///
+/// The caller must stop other RTS statistics users.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn initStats0() {
+    let _guard = StatsLock::acquire();
+    unsafe { STATS = core::mem::zeroed() };
+    START_INIT_CPU.store(0, Ordering::Relaxed);
+    START_INIT_ELAPSED.store(0, Ordering::Relaxed);
+    END_INIT_CPU.store(0, Ordering::Relaxed);
+    END_INIT_ELAPSED.store(0, Ordering::Relaxed);
+}
+
+/// Save the start time of RTS initialization.
+#[unsafe(no_mangle)]
+pub extern "C" fn stat_startInit() {
+    START_INIT_CPU.store(get_process_cpu_time(), Ordering::Relaxed);
+    START_INIT_ELAPSED.store(get_high_resolution_time(), Ordering::Relaxed);
+}
+
+/// Save the end time of RTS initialization.
+#[unsafe(no_mangle)]
+pub extern "C" fn stat_endInit() {
+    let cpu = get_process_cpu_time();
+    let elapsed = get_high_resolution_time();
+    END_INIT_CPU.store(cpu, Ordering::Relaxed);
+    END_INIT_ELAPSED.store(elapsed, Ordering::Relaxed);
+    let _guard = StatsLock::acquire();
+    unsafe {
+        STATS.init_cpu_ns = cpu.wrapping_sub(START_INIT_CPU.load(Ordering::Relaxed));
+        STATS.init_elapsed_ns = elapsed.wrapping_sub(START_INIT_ELAPSED.load(Ordering::Relaxed));
+    }
+}
+
+/// Return nanoseconds since the start of RTS initialization.
+#[unsafe(no_mangle)]
+pub extern "C" fn stat_getElapsedTime() -> i64 {
+    get_high_resolution_time().wrapping_sub(START_INIT_ELAPSED.load(Ordering::Relaxed))
+}
+
+/// Copy the current RTS statistics and add current process times.
+///
+/// # Safety
+///
+/// `out` must point to a writable RTSStats record.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn getRTSStats(out: *mut RtsStats) {
+    let mut snapshot = {
+        let _guard = StatsLock::acquire();
+        unsafe { STATS }
+    };
+    let mut times = [0_i64; 4];
+    unsafe {
+        ghc_rust_stats_times(
+            get_process_cpu_time(),
+            get_high_resolution_time(),
+            END_INIT_CPU.load(Ordering::Relaxed),
+            END_INIT_ELAPSED.load(Ordering::Relaxed),
+            snapshot.gc_cpu_ns,
+            snapshot.gc_elapsed_ns,
+            snapshot.nonmoving_gc_cpu_ns,
+            times.as_mut_ptr(),
+        );
+    }
+    snapshot.cpu_ns = times[0];
+    snapshot.elapsed_ns = times[1];
+    snapshot.mutator_cpu_ns = times[2];
+    snapshot.mutator_elapsed_ns = times[3];
+    unsafe { out.write(snapshot) };
+}
 
 /// Add one completed collection to the RTS statistics.
 ///

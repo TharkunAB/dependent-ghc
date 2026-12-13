@@ -33,6 +33,9 @@ rtsRules = priority 3 $ do
                   , ("alloc-array-native", "alloc_array_native", "AllocArrayNativeConstants", "ALLOC_ARRAY_LAYOUT_RS")
                   , ("task-native", "task_native", "TaskNativeConstants", "TASK_NATIVE_LAYOUT_RS")
                   , ("top-handler-native", "top_handler_native", "TopHandlerConstants", "TOP_HANDLER_LAYOUT_RS")
+                  , ("update-frames-native", "stg_update_frames_native", "UpdateFrameConstants", "UPDATE_FRAME_LAYOUT_RS")
+                  , ("io-manager-select-native", "io_manager_select_native", "IOManagerSelectConstants", "IO_MANAGER_SELECT_LAYOUT_RS")
+                  , ("schedule-queue-native", "schedule_queue_native", "ScheduleQueueConstants", "SCHEDULE_QUEUE_LAYOUT_RS")
                   ] $ \(stem, crate, probeName, layoutEnv) -> do
                 let probe  = buildPath -/- ("c/rust/" ++ probeName ++ ".") ++ osuf rtsWay
                     layout = buildPath -/- (stem ++ "-layout-") ++ show rtsWay ++ ".rs"
@@ -53,7 +56,7 @@ rtsRules = priority 3 $ do
                             "closure-size" -> ["rts/rust/compact.rs", "rts/rust/nonmoving.rs"]
                             "heap-pointers" -> ["rts/rust/mutable_list.rs"]
                             _ -> []
-                        wayCfg = if stem `elem` ["startup", "flags-native", "storage-barriers-native", "primops-array-native", "alloc-array-native", "task-native"]
+                        wayCfg = if stem `elem` ["startup", "flags-native", "storage-barriers-native", "primops-array-native", "alloc-array-native", "task-native", "update-frames-native", "io-manager-select-native", "schedule-queue-native"]
                             then rustRtsWayCfg rtsWay else []
                     buildRustRtsWithEnv [AddEnv layoutEnv layoutPath]
                         stage ("ghc_rts_" ++ crate) ("rts/rust/" ++ crate ++ ".rs") modules wayCfg output
@@ -120,6 +123,10 @@ rtsRules = priority 3 $ do
             linkerVmObject %> \output ->
                 buildRustRts stage "ghc_rts_linker_posix_vm_native"
                     "rts/rust/linker_posix_vm_native.rs" [] (rustRtsWayCfg rtsWay) output
+            let affinityObject = buildPath -/- ("rust-rts-osthread-affinity-native-" ++ show rtsWay ++ ".o")
+            affinityObject %> \output ->
+                buildRustRts stage "ghc_rts_osthread_affinity_native"
+                    "rts/rust/osthread_affinity_native.rs" [] (rustRtsWayCfg rtsWay) output
         forM_ (map wayFromUnits (subsequences [minBound .. maxBound])) $ \rtsWay -> do
             let rustMainObject = buildPath -/- ("rust-rts-" ++ show rtsWay ++ ".o")
             rustMainObject %> \output -> do
@@ -309,6 +316,10 @@ rtsRustObjects stage way = do
             ++ [path -/- "rust-rts-alloc-array-native-" ++ show way ++ ".o"]
             ++ [path -/- "rust-rts-task-native-" ++ show way ++ ".o"]
             ++ [path -/- "rust-rts-top-handler-native-" ++ show way ++ ".o"]
+            ++ [path -/- "rust-rts-update-frames-native-" ++ show way ++ ".o" | not (Profiling `wayUnit` way)]
+            ++ [path -/- "rust-rts-io-manager-select-native-" ++ show way ++ ".o"]
+            ++ [path -/- "rust-rts-schedule-queue-native-" ++ show way ++ ".o" | not (Profiling `wayUnit` way)]
+            ++ [path -/- "rust-rts-osthread-affinity-native-" ++ show way ++ ".o"]
             ++ [path -/- "rust-rts-posix-signals-native-" ++ show way ++ ".o"]
             ++ [path -/- "rust-rts-linker-posix-vm-native-" ++ show way ++ ".o"]
             ++ [path -/- "rust-rts-flags-native-" ++ show way ++ ".o"]

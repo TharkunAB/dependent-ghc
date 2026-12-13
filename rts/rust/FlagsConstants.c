@@ -12,6 +12,7 @@ FIELD(GC_INITIAL_STACK, RTS_FLAGS, GcFlags.initialStkSize, uint32_t);
 FIELD(GC_STACK_CHUNK, RTS_FLAGS, GcFlags.stkChunkSize, uint32_t);
 FIELD(GC_STACK_BUFFER, RTS_FLAGS, GcFlags.stkChunkBufferSize, uint32_t);
 FIELD(GC_MIN_ALLOC, RTS_FLAGS, GcFlags.minAllocAreaSize, uint32_t);
+FIELD(GC_GIVE_STATS, RTS_FLAGS, GcFlags.giveStats, uint32_t);
 FIELD(GC_NURSERY_CHUNK, RTS_FLAGS, GcFlags.nurseryChunkSize, int32_t);
 FIELD(GC_MIN_OLD, RTS_FLAGS, GcFlags.minOldGenSize, uint32_t);
 FIELD(GC_HEAP_LIMIT_GRACE, RTS_FLAGS, GcFlags.heapLimitGrace, StgWord);
