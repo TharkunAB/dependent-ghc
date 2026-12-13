@@ -222,6 +222,15 @@ non_enterable_info!(
     "TREC_HEADER"
 );
 non_enterable_info!(
+    "stg_STABLE_NAME",
+    0,
+    1,
+    50,
+    "STABLE_NAME object (%p) entered!",
+    "STABLE_NAME",
+    "STABLE_NAME"
+);
+non_enterable_info!(
     "stg_ARR_WORDS",
     0,
     0,
