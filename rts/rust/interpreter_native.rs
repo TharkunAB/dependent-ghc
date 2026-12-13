@@ -1,7 +1,7 @@
 #![no_std]
 #![cfg(not(ghc_rts_profiling))]
 
-use core::ffi::{c_char, c_void};
+use core::ffi::{c_char, c_int, c_void};
 use core::ptr;
 use core::sync::atomic::{AtomicPtr, AtomicUsize, Ordering};
 
@@ -19,6 +19,8 @@ unsafe extern "C" {
     fn getNewNursery(cap: *mut u8) -> bool;
     fn threadPaused(cap: *mut c_void, tso: *mut c_void);
     fn barf(format: *const c_char, ...) -> !;
+    fn errorBelch(format: *const c_char, ...);
+    fn stg_exit(code: c_int) -> !;
 }
 
 #[inline]
@@ -108,9 +110,10 @@ impl Code {
 // Note [Bounded native bytecode entry]
 // ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 // The compiler build needs a real interpreter entry. This entry executes
-// stack and scalar-return bytecodes. It rejects every other opcode before
-// it can change an unknown stack frame. Add an opcode with its full stack
-// and scheduler transitions; do not treat an unknown instruction as success.
+// stack and scalar-return bytecodes. It reports unsupported operations and
+// exits before it can change an unknown stack frame. Add an opcode with its
+// full stack and scheduler transitions; do not treat an unknown instruction
+// as success.
 /// Execute a BCO application that uses the supported scalar bytecodes.
 ///
 /// # Safety
@@ -131,7 +134,8 @@ pub unsafe extern "C" fn interpretBCO(cap: *mut u8) -> *mut u8 {
             .store(1usize as *mut u8, Ordering::Relaxed);
 
         if word(sp, 0) != (&raw const stg_apply_interp_info).addr() {
-            barf(c"interpretBCO: unsupported entry frame".as_ptr());
+            errorBelch(c"interpretBCO: unsupported entry frame".as_ptr());
+            stg_exit(1);
         }
         let bco = word(sp, 1) as *mut u8;
         sp = sp.add(2 * WORD_BYTES);
@@ -207,7 +211,10 @@ pub unsafe extern "C" fn interpretBCO(cap: *mut u8) -> *mut u8 {
                         let offset = code.arg(opcode);
                         let source = sp.wrapping_add(offset * WORD_BYTES);
                         if source.addr() >= stack_end.addr() {
-                            barf(c"interpretBCO: cross-chunk PUSH_L not yet supported".as_ptr());
+                            errorBelch(
+                                c"interpretBCO: cross-chunk PUSH_L not yet supported".as_ptr(),
+                            );
+                            stg_exit(1);
                         }
                         *value = source.cast::<usize>().read_unaligned();
                     }
@@ -228,7 +235,8 @@ pub unsafe extern "C" fn interpretBCO(cap: *mut u8) -> *mut u8 {
                     let count = code.arg(opcode);
                     let by = code.arg(opcode);
                     if sp.wrapping_add((count + by) * WORD_BYTES).addr() >= stack_end.addr() {
-                        barf(c"interpretBCO: cross-chunk SLIDE not yet supported".as_ptr());
+                        errorBelch(c"interpretBCO: cross-chunk SLIDE not yet supported".as_ptr());
+                        stg_exit(1);
                     }
                     ptr::copy(sp, sp.add(by * WORD_BYTES), count * WORD_BYTES);
                     sp = sp.add(by * WORD_BYTES);
@@ -273,7 +281,10 @@ pub unsafe extern "C" fn interpretBCO(cap: *mut u8) -> *mut u8 {
                     );
                 }
                 BCI_CASEFAIL => barf(c"interpretBCO: hit a CASEFAIL".as_ptr()),
-                other => barf(c"interpretBCO: unsupported opcode %zu".as_ptr(), other),
+                other => {
+                    errorBelch(c"interpretBCO: unsupported opcode %zu".as_ptr(), other);
+                    stg_exit(1);
+                }
             }
         }
     }
