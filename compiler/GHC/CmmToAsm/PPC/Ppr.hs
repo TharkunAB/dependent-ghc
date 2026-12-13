@@ -17,7 +17,7 @@ import GHC.Prelude
 import GHC.CmmToAsm.PPC.Regs
 import GHC.CmmToAsm.PPC.Instr
 import GHC.CmmToAsm.PPC.Cond
-import GHC.CmmToAsm.Ppr
+import GHC.CmmToAsm.Ppr hiding (pprSizeDecl)
 import GHC.CmmToAsm.Format
 import GHC.Platform.Reg
 import GHC.Platform.Reg.Class.Unified
@@ -87,7 +87,9 @@ pprNatCmmDecl config proc@(CmmProc top_info lbl _ (ListGraph blocks)) =
 {-# SPECIALIZE pprNatCmmDecl :: NCGConfig -> NatCmmDecl RawCmmStatics Instr -> SDoc #-}
 {-# SPECIALIZE pprNatCmmDecl :: NCGConfig -> NatCmmDecl RawCmmStatics Instr -> HDoc #-} -- see Note [SPECIALIZE to HDoc] in GHC.Utils.Outputable
 
--- | Output the ELF .size directive.
+-- | Output the ELF .size directive. Unlike pprSizeDecl in GHC.CmmToAsm.Ppr,
+-- on ELFv1 the size of a procedure starts at its code label ".foo", not at
+-- its function descriptor "foo".
 pprSizeDecl :: IsDoc doc => Platform -> CLabel -> doc
 pprSizeDecl platform lbl
  = if osElfTarget (platformOS platform)
@@ -170,24 +172,6 @@ pprData platform d = case d of
    CmmFileEmbed path _    -> line (pprFileEmbed path)
    CmmUninitialised bytes -> line (text ".space " <> int bytes)
    CmmStaticLit lit       -> pprDataItem platform lit
-
-pprGloblDecl :: IsDoc doc => Platform -> CLabel -> doc
-pprGloblDecl platform lbl
-  | not (externallyVisibleCLabel lbl) = empty
-  | otherwise = line (text ".globl " <> pprAsmLabel platform lbl)
-
-pprTypeAndSizeDecl :: IsLine doc => Platform -> CLabel -> doc
-pprTypeAndSizeDecl platform lbl
-  = if platformOS platform == OSLinux && externallyVisibleCLabel lbl
-    then text ".type " <>
-         pprAsmLabel platform lbl <> text ", @object"
-    else empty
-
-pprLabel :: IsDoc doc => Platform -> CLabel -> doc
-pprLabel platform lbl =
-   pprGloblDecl platform lbl
-   $$ line (pprTypeAndSizeDecl platform lbl)
-   $$ line (pprAsmLabel platform lbl <> char ':')
 
 -- -----------------------------------------------------------------------------
 -- pprInstr: print an 'Instr'

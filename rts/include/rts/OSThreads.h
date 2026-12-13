@@ -73,23 +73,29 @@
 #include <pthread.h>
 #include <errno.h>
 
-typedef struct {
-    pthread_cond_t cond;
-
-    // Which clock are pthread_cond_timedwait calls referenced against?
-    // N.B. Some older Darwin releases don't support clock_gettime. However, we
-    // do want to reference to CLOCK_MONOTONIC whenever possible as it is more
-    // robust against system time changes and is likely cheaper to query.
-#if defined(HAVE_CLOCK_GETTIME) && defined(HAVE_PTHREAD_CONDATTR_SETCLOCK)
-    clockid_t timeout_clk;
-#endif
-} Condition;
+typedef pthread_cond_t  Condition;
 typedef pthread_mutex_t Mutex;
 typedef pthread_t       OSThreadId;
 
 #define OSThreadProcAttr /* nothing */
 
-#define INIT_COND_VAR       PTHREAD_COND_INITIALIZER
+/* Static initialiser for Mutex, i.e. we can use:
+ * Mutex mutex = MUTEX_STATIC_INIT;
+ * This can sometimes avoid boring init functions.
+ */
+#if defined(ASSERTS_ENABLED) && defined(PTHREAD_ERRORCHECK_MUTEX_INITIALIZER_NP)
+#define MUTEX_STATIC_INIT PTHREAD_ERRORCHECK_MUTEX_INITIALIZER_NP
+#elif defined(ASSERTS_ENABLED) && defined(PTHREAD_ERRORCHECK_MUTEX_INITIALIZER)
+#define MUTEX_STATIC_INIT PTHREAD_ERRORCHECK_MUTEX_INITIALIZER
+#else
+/* With ASSERTS_ENABLED on musl this is not an error-checking mutex, so
+ * OS_ASSERT_LOCK_HELD would hang on it. */
+#define MUTEX_STATIC_INIT PTHREAD_MUTEX_INITIALIZER
+#endif
+
+/* Note that we do not have a corresponding CONDITION_STATIC_INIT because
+ * on posix we sometimes need to set an attribute during cond init.
+ */
 
 #if defined(LOCK_DEBUG)
 #define LOCK_DEBUG_BELCH(what, mutex) \
@@ -107,7 +113,7 @@ typedef pthread_t       OSThreadId;
   } }
 
 // Returns zero if the lock was acquired.
-EXTERN_INLINE int OS_TRY_ACQUIRE_LOCK(pthread_mutex_t *mutex);
+RTS_PUBLIC_EXTERN_INLINE int OS_TRY_ACQUIRE_LOCK(pthread_mutex_t *mutex);
 EXTERN_INLINE int OS_TRY_ACQUIRE_LOCK(pthread_mutex_t *mutex)
 {
     LOCK_DEBUG_BELCH("TRY_ACQUIRE_LOCK", mutex);
@@ -155,7 +161,7 @@ typedef DWORD OSThreadId;
 
 #define OSThreadProcAttr
 
-#define INIT_COND_VAR  0
+#define MUTEX_STATIC_INIT SRWLOCK_INIT
 
 /* Note [SRW locks]
    ~~~~~~~~~~~~~~~~
@@ -226,32 +232,36 @@ typedef void* OSThreadId;
 //
 // General thread operations
 //
-extern OSThreadId osThreadId      ( void );
-extern void shutdownThread        ( void )   STG_NORETURN;
-extern void yieldThread           ( void );
+extern RTS_PUBLIC OSThreadId osThreadId      ( void );
+extern RTS_PUBLIC void shutdownThread        ( void )   STG_NORETURN;
+extern RTS_PUBLIC void yieldThread           ( void );
 
 typedef void* OSThreadProcAttr OSThreadProc(void *);
 
-extern int  createOSThread        ( OSThreadId* tid, const char *name,
+extern RTS_PUBLIC int  createOSThread        ( OSThreadId* tid, const char *name,
                                     OSThreadProc *startProc, void *param);
 #if !defined(mingw32_HOST_OS)
-extern int  createAttachedOSThread( OSThreadId *tid, const char *name,
+extern RTS_PUBLIC int  createAttachedOSThread( OSThreadId *tid, const char *name,
                                     OSThreadProc *startProc, void *param);
 #endif
-extern bool osThreadIsAlive       ( OSThreadId id );
-extern void interruptOSThread     ( OSThreadId id );
-extern void joinOSThread          ( OSThreadId id );
+extern RTS_PUBLIC bool osThreadIsAlive       ( OSThreadId id );
+extern RTS_PUBLIC void interruptOSThread     ( OSThreadId id );
+extern RTS_PUBLIC void joinOSThread          ( OSThreadId id );
 
 //
 // Condition Variables
 //
-extern void initCondition         ( Condition* pCond );
-extern void closeCondition        ( Condition* pCond );
-extern void broadcastCondition    ( Condition* pCond );
-extern void signalCondition       ( Condition* pCond );
-extern void waitCondition         ( Condition* pCond, Mutex* pMut );
+extern RTS_PUBLIC void initCondition         ( Condition* pCond );
+extern RTS_PUBLIC void closeCondition        ( Condition* pCond );
+extern RTS_PUBLIC void broadcastCondition    ( Condition* pCond );
+extern RTS_PUBLIC void signalCondition       ( Condition* pCond );
+extern RTS_PUBLIC void waitCondition         ( Condition* pCond, Mutex* pMut );
+
+// Like waitCondition but with a maximum timeout duration. As the name
+// suggests, this is a relative time duration, not an absolute expiry time.
 // Returns false on timeout, true otherwise.
-extern bool timedWaitCondition    ( Condition* pCond, Mutex* pMut, Time timeout);
+extern RTS_PUBLIC bool waitConditionTimedRelative ( Condition* pCond, Mutex* pMut,
+                                                    Time timeout );
 
 //
 // Mutexes
@@ -261,8 +271,8 @@ extern bool timedWaitCondition    ( Condition* pCond, Mutex* pMut, Time timeout)
 // In particular we need locks for the data shared between the timer/ticker
 // thread and the thread running the main capability.
 #if defined(HAVE_PREEMPTION)
-extern void initMutex             ( Mutex* pMut );
-extern void closeMutex            ( Mutex* pMut );
+extern RTS_PUBLIC void initMutex             ( Mutex* pMut );
+extern RTS_PUBLIC void closeMutex            ( Mutex* pMut );
 
 // The "always" variants do locking in the threaded and non-threaded RTS.
 // The normal variants below are no-ops in the non-threaded RTS.
@@ -280,9 +290,9 @@ extern void closeMutex            ( Mutex* pMut );
 #endif
 
 // Processors and affinity
-void setThreadAffinity (uint32_t n, uint32_t m);
-void setThreadNode (uint32_t node);
-void releaseThreadNode (void);
+RTS_PUBLIC void setThreadAffinity (uint32_t n, uint32_t m);
+RTS_PUBLIC void setThreadNode (uint32_t node);
+RTS_PUBLIC void releaseThreadNode (void);
 #endif // !CMINUSMINUS
 
 #if defined(THREADED_RTS)
@@ -307,17 +317,17 @@ void releaseThreadNode (void);
 // Support for forkOS (defined regardless of THREADED_RTS, but does
 // nothing when !THREADED_RTS).
 //
-int forkOS_createThread ( HsStablePtr entry );
+RTS_PUBLIC int forkOS_createThread ( HsStablePtr entry );
 
 //
 // Free any global resources created in OSThreads.
 //
-void freeThreadingResources(void);
+RTS_PUBLIC void freeThreadingResources(void);
 
 //
 // Returns the number of processor cores in the machine
 //
-uint32_t getNumberOfProcessors (void);
+RTS_PUBLIC uint32_t getNumberOfProcessors (void);
 
 //
 // Support for getting at the kernel thread Id for tracing/profiling.
@@ -339,6 +349,6 @@ uint32_t getNumberOfProcessors (void);
 typedef StgWord64 KernelThreadId;
 
 // Get the current kernel thread id
-KernelThreadId kernelThreadId (void);
+RTS_PUBLIC KernelThreadId kernelThreadId (void);
 
 #endif /* CMINUSMINUS */

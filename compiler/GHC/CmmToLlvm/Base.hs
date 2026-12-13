@@ -18,7 +18,7 @@ module GHC.CmmToLlvm.Base (
         runLlvm, withClearVars, varLookup, varInsert,
         markStackReg, checkStackReg,
         funLookup, funInsert, getLlvmVer,
-        dumpIfSetLlvm, renderLlvm, markUsedVar, getUsedVars,
+        dumpIfSetLlvm, renderLlvm,
         ghcInternalFunctions, getPlatform, getConfig,
 
         getMetaUniqueId,
@@ -286,7 +286,6 @@ data LlvmEnv = LlvmEnv
   , envUniqMeta  :: UniqFM Unique MetaId   -- ^ Global metadata nodes
   , envFunMap    :: LlvmEnvMap       -- ^ Global functions so far, with type
   , envAliases   :: UniqSet LMString -- ^ Globals that we had to alias, see [Llvm Forward References]
-  , envUsedVars  :: [LlvmVar]        -- ^ Pointers to be added to llvm.compiler.used (see @cmmUsedLlvmGens@)
 
     -- the following get cleared for every function (see @withClearVars@)
   , envVarMap    :: LlvmEnvMap       -- ^ Local variables so far, with type
@@ -338,7 +337,6 @@ runLlvm logger cfg ver out us m = do
   where env = LlvmEnv { envFunMap    = emptyUFM
                       , envVarMap    = emptyUFM
                       , envStackRegs = []
-                      , envUsedVars  = []
                       , envAliases   = emptyUniqSet
                       , envVersion   = ver
                       , envConfig    = cfg
@@ -410,14 +408,6 @@ renderLlvm hdoc sdoc = do
     -- Dump, if requested
     dumpIfSetLlvm Opt_D_dump_llvm "LLVM Code" FormatLLVM sdoc
     return ()
-
--- | Marks a variable as "used"
-markUsedVar :: LlvmVar -> LlvmM ()
-markUsedVar v = modifyEnv $ \env -> env { envUsedVars = v : envUsedVars env }
-
--- | Return all variables marked as "used" so far
-getUsedVars :: LlvmM [LlvmVar]
-getUsedVars = getEnv envUsedVars
 
 -- | Saves that at some point we didn't know the type of the label and
 -- generated a reference to a type variable instead
@@ -551,7 +541,7 @@ aliasify (LMGlobal var@(LMGlobalVar lbl ty@LMAlias{} link sect align Alias)
                                            (pLift $ fromJust origType) oLnk
                                            Nothing Nothing Alias))
                          (pLift ty)
-    pure [ LMGlobal (LMGlobalVar defLbl ty link sect align Alias) (Just defOrig)
+    pure [ LMGlobal (LMGlobalVar defLbl ty Internal sect align Alias) (Just defOrig)
          , LMGlobal (LMGlobalVar lbl i8Ptr link sect align Alias) (Just orig')
          ]
 aliasify (LMGlobal var val)
@@ -564,11 +554,6 @@ aliasify (LMGlobal var val)
         defPtrVar = LMGlobalVar defLbl (LMPointer ty) link Nothing Nothing const
         aliasVar = LMGlobalVar lbl i8Ptr link Nothing Nothing Alias
         aliasVal = LMBitc (LMStaticPointer defPtrVar) i8Ptr
-
-    -- we need to mark the $def symbols as used so LLVM doesn't forget which
-    -- section they need to go in. This will vanish once we switch away from
-    -- mangling sections for TNTC.
-    markUsedVar defVar
 
     return [ LMGlobal defVar val
            , LMGlobal aliasVar (Just aliasVal)
@@ -613,6 +598,15 @@ aliasify global = pure [global]
 -- is of type @i8*@. We then emit @fooBar@ itself as an alias
 -- of @fooBar$def@ with appropriate casts. This all happens in
 -- @aliasify@.
+--
+-- Only the alias @fooBar@ gets the linkage of the label. The definition
+-- symbol @fooBar$def@ always has internal linkage: other modules refer
+-- to @fooBar@ only. Otherwise each exported data, procedure, info table
+-- and static indirection gives a second global symbol, for example in the
+-- dynamic symbol table of a shared library (#28165):
+--
+--   @fooBar$def = internal global ...      ; or: define internal ...
+--   @fooBar     = alias i8, ptr @fooBar$def
 --
 -- Case (3) is quite similar to (2): References are emitted assuming
 -- the referenced symbol is of type @i8*@. When we arrive at the end of

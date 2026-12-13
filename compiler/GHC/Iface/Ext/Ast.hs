@@ -21,9 +21,8 @@ import GHC.Core.Class             ( className, classSCSelIds )
 import GHC.Core.ConLike           ( conLikeName )
 import GHC.Core.DataCon           ( dataConWrapperType )
 import GHC.Core.Type              ( Type, ForAllTyFlag(..) )
-import GHC.Core.TyCon             ( TyCon, tyConClass_maybe )
+import GHC.Core.TyCon             ( TyCon, tyConClass_maybe, tyConName )
 import GHC.Core.InstEnv
-import GHC.Core.Predicate         ( isEvId )
 
 import GHC.Hs
 import GHC.Hs.Syn.Type
@@ -33,12 +32,12 @@ import GHC.Types.Basic
 import GHC.Types.UnresolvedImport ( isGeneratedImport )
 import GHC.Types.FieldLabel
 import GHC.Types.Avail            ( Avails )
-import GHC.Types.Id               ( isDataConId_maybe )
+import GHC.Types.Id               ( isDataConId_maybe, isId )
 import GHC.Types.Name             ( Name, nameSrcSpan, nameUnique, wiredInNameTyThing_maybe, getName )
 import GHC.Types.Name.Env         ( NameEnv, emptyNameEnv, extendNameEnv, lookupNameEnv )
 import GHC.Types.Name.Reader      ( RecFieldInfo(..), WithUserRdr(..) )
 import GHC.Types.SrcLoc
-import GHC.Types.Var              ( Id, Var, EvId, varName, varType, varUnique )
+import GHC.Types.Var              ( Id, Var, varName, varType, varUnique )
 import GHC.Types.Var.Env
 import GHC.Types.Var.FV
 
@@ -681,21 +680,32 @@ instance ToHie (Context (Located Name)) where
 instance ToHie (Context (Located (WithUserRdr Name))) where
   toHie (C c (L l (WithUserRdr _ n))) = toHie $ C c (L l n)
 
-hieEvIdsOfTerm :: EvTerm -> [EvId]
--- Returns only EvIds satisfying relevantEvId
-hieEvIdsOfTerm = runFVSelectiveList isEvId . evTermFVs
+-- | Find the free variables of the evidence term.
+--
+-- These need to be processed by 'mkEvBindDep_maybe' to filter
+-- evidence variables irrelevant to the user and add better
+-- evidence locations.
+hieIdsOfTerm :: EvTerm -> [Id]
+hieIdsOfTerm = runFVSelectiveList isId . evTermFVs
+
+-- | 'EvTerm' have a special case @Typeable@ evidence.
+--
+-- Use it to provide better source locations.
+builtinEvBindDeps :: EvTerm -> [EvBindDep]
+builtinEvBindDeps (EvTypeable _ (EvTypeableTyCon tc _)) = [EvidenceTypeable (tyConName tc)]
+builtinEvBindDeps _                                     = []
 
 instance ToHie (EvBindContext (LocatedA TcEvBinds)) where
   toHie (EvBindContext sc sp (L span (EvBinds bs)))
     = concatMapM go $ bagToList bs
     where
       go evbind = do
-          let evDeps = hieEvIdsOfTerm $ eb_rhs evbind
-              depNames = EvBindDeps $ map varName evDeps
+          let evDeps = mapMaybe (\v -> (v,) <$> mkEvBindDep_maybe v) $ hieIdsOfTerm (eb_rhs evbind)
+              depNames = EvBindDeps (map snd evDeps ++ builtinEvBindDeps (eb_rhs evbind))
           concatM $
             [ toHie (C (EvidenceVarBind (EvLetBind depNames) (combineScopes sc (mkScope span)) sp)
                                         (L span $ eb_lhs evbind))
-            , toHie $ map (C EvidenceVarUse . L span) $ evDeps
+            , toHie $ map (C EvidenceVarUse . L span . fst) evDeps
             ]
   toHie _ = pure []
 
@@ -711,7 +721,7 @@ instance ToHie (LocatedA HsWrapper) where
           toHie $ C (EvidenceVarBind EvWrapperBind (mkScope osp) (getRealSpanA osp))
                 $ L osp a
         (WpEvApp a) ->
-          concatMapM (toHie . C EvidenceVarUse . L osp) $ hieEvIdsOfTerm a
+          concatMapM (toHie . C EvidenceVarUse . L osp) $ filter (isJust . mkEvBindDep_maybe) $ hieIdsOfTerm a
         _               -> pure []
 
 instance HiePass p => HasType (LocatedA (HsBind (GhcPass p))) where
@@ -1817,11 +1827,24 @@ instance ToHie (LocatedA [LocatedA (HsConDeclRecField GhcRn)]) where
     ]
 
 instance ToHie (HsConDeclField GhcRn) where
-  toHie (CDF { cdf_multiplicity, cdf_type, cdf_doc }) = concatM
-    [ toHie cdf_multiplicity
+  toHie (CDF { cdf_ext = ((prag_open, _, bang), _)
+             , cdf_unpack, cdf_bang, cdf_multiplicity, cdf_type, cdf_doc }) = concatM
+    [ annotation cdf_unpack prag_open
+    , annotation cdf_bang bang
+    , toHie cdf_multiplicity
     , toHie cdf_type
     , toHie cdf_doc
     ]
+    where
+      -- Ends with the type so that the type nests inside it (as in a bang
+      -- pattern) and a point query at the start of the type selects the type.
+      annotation :: Data a => a -> EpaLocation -> HieM [HieAST Type]
+      annotation x loc
+        | isGoodSrcSpan span = makeNode x (span `combineSrcSpans` tySpan)
+        | otherwise = pure []
+        where span = getHasLoc loc
+
+      tySpan = getLocA cdf_type
 
 instance ToHie (TScoped (HsWildCardBndrs GhcRn (LocatedA (HsSigType GhcRn)))) where
   toHie (TS sc (HsWC names a)) = concatM $

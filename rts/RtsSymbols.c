@@ -6,6 +6,7 @@
  *
  * ---------------------------------------------------------------------------*/
 
+#include "RtsPublic.h"
 #include "ghcplatform.h"
 #include "Rts.h"
 #include "RtsUtils.h"
@@ -21,6 +22,7 @@
 #include "sm/Storage.h"
 #include "sm/NonMovingMark.h"
 #include "Arena.h"
+#include "IOManager.h"
 #include <stdbool.h>
 
 #if defined(USE_RUST_RTS) && !defined(TSAN_ENABLED) && \
@@ -34,7 +36,6 @@ RTS_PRIVATE void *ghc_rust_copy_rts_symbols(const void *source, size_t bytes);
 #include <io.h>
 #include <windows.h>
 #include <shfolder.h> /* SHGetFolderPathW */
-#include "IOManager.h"
 #include "win32/AsyncWinIO.h"
 #include "win32/AsyncMIO.h"
 #endif
@@ -181,7 +182,6 @@ extern char **environ;
       SymI_HasProto(stg_asyncWritezh)                    \
       SymI_HasProto(stg_asyncDoProczh)                   \
       SymI_HasProto(rts_InstallConsoleEvent)             \
-      SymI_HasDataProto(rts_IOManagerIsWin32Native)          \
       SymI_HasProto(rts_ConsoleHandlerDone)              \
       SymI_NeedsProto(__mingw_module_is_dll)             \
       RTS_WIN64_ONLY(SymI_NeedsProto(___chkstk_ms))      \
@@ -789,6 +789,7 @@ extern char **environ;
       SymI_HasProto(rts_enableThreadAllocationLimit)                    \
       SymI_HasProto(rts_disableThreadAllocationLimit)                   \
       SymI_HasProto(rts_setMainThread)                                  \
+      SymI_HasDataProto(rts_IOManagerFeatures)                          \
       SymI_HasProto(setAllocLimitKill)                                  \
       SymI_HasProto(setProgArgv)                                        \
       SymI_HasProto(startupHaskell)                                     \

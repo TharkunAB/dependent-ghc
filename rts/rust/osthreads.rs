@@ -38,17 +38,16 @@ core::arch::global_asm!(".hidden ghc_rust_kernel_thread_id");
 unsafe extern "C" fn ghc_rust_condition_init(
     cond: *mut c_void,
     attr: *mut c_void,
-    clock: *mut c_int,
-    realtime: c_int,
     monotonic: c_int,
 ) -> c_int {
     let result = unsafe { pthread_condattr_init(attr) };
     if result != 0 {
         return result;
     }
-    unsafe { clock.write(realtime) };
-    if unsafe { pthread_condattr_setclock(attr, monotonic) } == 0 {
-        unsafe { clock.write(monotonic) };
+    let result = unsafe { pthread_condattr_setclock(attr, monotonic) };
+    if result != 0 {
+        unsafe { pthread_condattr_destroy(attr) };
+        return result;
     }
     let result = unsafe { pthread_cond_init(cond, attr) };
     if result != 0 {

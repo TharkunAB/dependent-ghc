@@ -1042,7 +1042,7 @@ rts_getSchedStatus (Capability *cap)
 // It's possible to remove this and instead define the pausing task as whichever
 // task owns all capabilities, but using `rts_pausing_task` leads to marginally
 // cleaner code/API and better error messages.
-Task * rts_pausing_task = NULL;
+RTS_PUBLIC Task * rts_pausing_task = NULL;
 #if defined(GHC_RUST_RTS_API_NATIVE)
 #define RTS_PAUSING_TASK_READ() RELAXED_LOAD(&rts_pausing_task)
 #else

@@ -281,9 +281,9 @@ struct m32_allocator_t {
  *
  * We keep a small pool of free pages around to avoid fragmentation.
  */
-struct m32_page_t *m32_free_page_pool = NULL;
+RTS_PUBLIC struct m32_page_t *m32_free_page_pool = NULL;
 /** Number of pages in free page pool */
-unsigned int m32_free_page_pool_size = 0;
+RTS_PUBLIC unsigned int m32_free_page_pool_size = 0;
 
 #if defined(USE_RUST_RTS) && defined(linux_HOST_OS) && \
     defined(x86_64_HOST_ARCH) && !defined(ASSERTS_ENABLED) && \

@@ -31,10 +31,6 @@ extern char *ctime_r(const time_t *, char *);
 #include <fcntl.h>
 #endif
 
-#if defined(HAVE_GETTIMEOFDAY)
-#include <sys/time.h>
-#endif
-
 #include <stdlib.h>
 #include <string.h>
 #include <stdarg.h>
@@ -44,12 +40,6 @@ extern char *ctime_r(const time_t *, char *);
     defined(linux_HOST_OS) && defined(x86_64_HOST_ARCH)
 #define GHC_RUST_RTS_UTILS 1
 RTS_PRIVATE void ghc_rust_drop_extension(char *path, const char *extension);
-GHC_STATIC_ASSERT(sizeof(Time) == sizeof(int64_t) && TIME_RESOLUTION == 1000000000,
-                  "RTS time representation");
-GHC_STATIC_ASSERT(sizeof(struct timespec) == 2 * sizeof(int64_t) &&
-                  offsetof(struct timespec, tv_nsec) == sizeof(int64_t),
-                  "native timespec layout");
-RTS_PRIVATE int ghc_rust_rts_sleep(Time delay, int interrupted);
 #endif
 
 #if defined(HAVE_SIGNAL_H)
@@ -219,33 +209,6 @@ exitHeapOverflow(void)
 {
     reportHeapOverflow();  // reportHeapOverflow() doesn't exit (see #2592)
     stg_exit(EXIT_HEAPOVERFLOW);
-}
-
-/* -----------------------------------------------------------------------------
-   Sleep for the given period of time.
-   -------------------------------------------------------------------------- */
-
-/* Returns -1 on failure but handles EINTR internally. On Windows this will
- * only have millisecond precision. */
-int rtsSleep(Time t)
-{
-#if defined(GHC_RUST_RTS_UTILS)
-    return ghc_rust_rts_sleep(t, EINTR);
-#elif defined(_WIN32)
-    // N.B. we can't use nanosleep on Windows as it would incur a pthreads
-    // dependency. See #18272.
-    Sleep(TimeToMS(t));
-    return 0;
-#else
-    struct timespec req;
-    req.tv_sec = TimeToSeconds(t);
-    req.tv_nsec = TimeToNS(t - req.tv_sec * TIME_RESOLUTION);
-    int ret;
-    do {
-        ret = nanosleep(&req, &req);
-    } while (ret == -1 && errno == EINTR);
-    return ret;
-#endif /* _WIN32 */
 }
 
 /* -----------------------------------------------------------------------------

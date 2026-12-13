@@ -422,7 +422,7 @@ void pollCompletedTimeoutsOrIOPoll(CapIOManager *iomgr)
     ASSERT(iomgr->aiop_poll_table == iomgr->full_poll_table+1);
 
     if (!isEmptyTimeoutQueue(iomgr->timeout_queue)) {
-        Time now = getProcessElapsedTime();
+        Time now = getMonotonicTime();
         processTimeoutCompletions(iomgr, now);
     }
 
@@ -498,7 +498,7 @@ bool awaitCompletedTimeoutsOrIOPoll(CapIOManager *iomgr)
          * on signals only.
          */
 
-        Time now = getProcessElapsedTime();
+        Time now = getMonotonicTime();
         processTimeoutCompletions(iomgr, now);
 
 #if defined(RTS_USER_SIGNALS)

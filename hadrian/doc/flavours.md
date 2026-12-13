@@ -185,11 +185,11 @@ The supported transformers are listed below:
     </tr>
     <tr>
         <td><code>werror</code></td>
-        <td>Use the `-Werror` flag for all stage1+ compilation.</td>
+        <td>Use the <code>-Werror</code> flag for all stage1+ compilation.</td>
     </tr>
     <tr>
         <td><code>debug_info</code></td>
-        <td>Enable production of native debugging information (via GHC/GCC's `-g3`)
+        <td>Enable production of native debugging information (via GHC/GCC's <code>-g3</code>)
             during stage1+ compilations.</td>
     </tr>
     <tr>
@@ -215,12 +215,12 @@ The supported transformers are listed below:
     </tr>
     <tr>
         <td><code>llvm</code></td>
-        <td>Use GHC's LLVM backend (`-fllvm`) for all stage1+ compilation.</td>
+        <td>Use GHC's LLVM backend (<code>-fllvm</code>) for all stage1+ compilation.</td>
     </tr>
     <tr>
         <td><code>profiled_ghc</code></td>
         <td>Build the GHC executable with cost-centre profiling support.
-            This flag adds cost centres with the -fprof-late flag.</td>
+            This flag adds cost centres with the <code>-fprof-late</code> flag.</td>
     </tr>
     <tr>
         <td><code>no_dynamic_ghc</code></td>
@@ -230,7 +230,7 @@ The supported transformers are listed below:
     </tr>
     <tr>
         <td><code>no_dynamic_libs</code></td>
-        <td>Just like `no_dynamic_ghc`, this transformer ensures statically-linked libraries
+        <td>Just like <code>no_dynamic_ghc</code>, this transformer ensures statically-linked libraries
         </td>
     </tr>
     <tr>
@@ -251,12 +251,12 @@ The supported transformers are listed below:
     </tr>
     <tr>
         <td><code>omit_pragmas</code></td>
-        <td>Build the stage2 compiler with -fomit-interface-pragmas to reduce
+        <td>Build the stage2 compiler with <code>-fomit-interface-pragmas</code> to reduce
         recompilation.</td>
     </tr>
     <tr>
         <td><code>ipe</code></td>
-        <td>Build the stage2 libraries with IPE debugging information for use with -hi profiling.</td>
+        <td>Build the stage2 libraries with IPE debugging information for use with <code>-hi</code> profiling.</td>
     </tr>
     <tr>
         <td><code>debug_ghc</code></td>
@@ -305,14 +305,25 @@ The supported transformers are listed below:
         <td>Enable <code>-fprof-late</code> in profiled libraries. Enabled in <code>perf</code> and <code>release</code> flavours.</td>
     </tr>
     <tr>
+        <td><code>hi_compression_max</code></td>
+        <td>Write interface files with maximum compression (<code>-fwrite-if-compression=3</code>)
+            for the libraries built by the stage1 compiler and later stages.
+            This makes the interface files smaller and reduces the memory usage of a GHC
+            that loads them, at the cost of a longer compilation time.</td>
+    </tr>
+    <tr>
         <td><code>dump_stg</code></td>
         <td>Dump STG of all modules compiled by a stage1 compiler to a file</td>
     </tr>
     <tr>
         <td><code>no_self_recomp</code></td>
         <td>Disable including self-recompilation information in interface files via <code>-fno-write-if-self-recomp</code>. If you are building a distribution you can enable this flag to produce more deterministic interface files.</td>
+    </tr>
+    <tr>
         <td><code>hash_unit_ids</code></td>
         <td>Include a package hash in the unit id of built packages</td>
+    </tr>
+    <tr>
         <td><code>hie_files</code></td>
         <td>Produce hie files for stage1 libraries</td>
     </tr>

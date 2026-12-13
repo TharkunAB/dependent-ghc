@@ -35,8 +35,6 @@
 #include <errno.h>
 #include <string.h>
 
-#include "Clock.h"
-
 #if defined(IOMGR_ENABLED_SELECT)
 
 #if defined(USE_RUST_RTS) && !defined(TSAN_ENABLED) && \
@@ -107,7 +105,7 @@ void interruptIOManagerSelect(CapIOManager *iomgr USED_IF_PREEMPTION)
  */
 static LowResTime getLowResTimeOfDay(void)
 {
-    return TimeToLowResTimeRoundDown(getProcessElapsedTime());
+    return TimeToLowResTimeRoundDown(getMonotonicTime());
 }
 
 /*
@@ -116,7 +114,7 @@ static LowResTime getLowResTimeOfDay(void)
 LowResTime getDelayTarget (HsInt us)
 {
     Time elapsed;
-    elapsed = getProcessElapsedTime();
+    elapsed = getMonotonicTime();
 
 #if defined(GHC_RUST_SELECT_DELAY)
     return ghc_rust_select_delay_target(us, elapsed);

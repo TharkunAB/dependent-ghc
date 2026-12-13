@@ -161,6 +161,17 @@ test('testwsdeque', [extra_files(['../../../rts/WSDeque.h']),
                     c_src, only_ways(['threaded1', 'threaded2'])],
                     compile_and_run, [''])
 
+# waitConditionTimedAbsolute with an expiry in the past times out at once.
+test('testcondtimedwait',
+     [c_src, windows_skip, when(arch('wasm32'), skip),
+      only_ways(['normal', 'threaded1'])],
+     compile_and_run, [''])
+
+# MUTEX_STATIC_INIT with ASSERTS_ENABLED gives an error-checking mutex.
+test('testmutexstaticinit',
+     [c_src, when(arch('wasm32'), skip), only_ways(['normal'])],
+     compile_and_run, ['-optc-DDEBUG'])
+
 test('T3236', [c_src, only_ways(['normal','threaded1']), exit_code(1)], compile_and_run, [''])
 
 test('stack001', extra_run_opts('+RTS -K32m -RTS'), compile_and_run, [''])
@@ -723,6 +734,11 @@ test('IOManager', [js_skip, when(arch('wasm32'), skip), when(opsys('mingw32'), s
                    all_available_io_managers_except(['winio'])],
                    compile_and_run, [''])
 
+test('IOMgrThreadWaitWin32',
+     [ unless(opsys('mingw32'), skip), omit_ghci,
+       extra_ways(['threaded1']), all_available_io_managers ],
+     compile_and_run, [''])
+
 test('T24142', [req_target_smp], compile_and_run, ['-threaded -with-rtsopts "-N2"'])
 
 test('T25232', [unless(have_profiling(), skip), only_ways(['normal','nonmoving','nonmoving_prof','nonmoving_thr_prof']), extra_ways(['nonmoving', 'nonmoving_prof'] + (['nonmoving_thr_prof'] if have_threaded() else []))], compile_and_run, [''])
@@ -737,7 +753,11 @@ test('T25280',
 # program doesn't crash.
 test('T25560', [req_c_rts, ignore_stderr], compile_and_run, [''])
 
-test('TestProddableBlockSet', [req_c_rts], multimod_compile_and_run, ['TestProddableBlockSet.c', '-no-hs-main'])
+test('TestProddableBlockSet',
+     [ req_c_rts
+     , when(arch('wasm32'), skip) # the wasm RTS has no linker/ProddableBlocks.c
+     ],
+     multimod_compile_and_run, ['TestProddableBlockSet.c', '-no-hs-main'])
 test('CheckVectorSupportClassifier',
      [c_src, only_ways(['normal']),
       extra_files(['../../../rts/CheckVectorSupportInternal.h'])],
@@ -909,3 +929,9 @@ test('T27376',
        only_ways(['nonmoving_thr', 'nonmoving_thr_sanity']),
        extra_run_opts('+RTS -A2m -RTS') ],
      compile_and_run, ['-O2'])
+
+test('T28040',
+     [only_ways(['threaded1', 'threaded2']),
+      req_target_smp,
+      extra_run_opts('+RTS -T -N4 -qn1 -RTS')],
+     compile_and_run, [''])

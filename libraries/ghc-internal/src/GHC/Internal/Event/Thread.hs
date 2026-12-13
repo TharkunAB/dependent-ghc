@@ -15,6 +15,7 @@ import GHC.Internal.Types ()
     ( getSystemEventManager
     , getSystemTimerManager
     , ensureIOManagerIsRunning
+    , interruptIOManager
     , ioManagerCapabilitiesChanged
     , threadWaitRead
     , threadWaitWrite
@@ -51,6 +52,7 @@ import GHC.Internal.IO (mask_, uninterruptibleMask_, onException)
 import GHC.Internal.IO.Exception (ioError)
 import GHC.Internal.IOArray (IOArray, newIOArray, readIOArray, writeIOArray,
                     boundsIOArray)
+import GHC.Internal.IO.SubSystem (iomgrInRTS)
 import GHC.Internal.MVar (MVar, newEmptyMVar, newMVar, putMVar, takeMVar)
 import GHC.Internal.Event.Control (controlWriteFd)
 import GHC.Internal.Event.Internal (eventIs, evtClose)
@@ -403,7 +405,7 @@ timerManagerThreadVar = unsafePerformIO $ do
 
 ensureIOManagerIsRunning :: IO ()
 ensureIOManagerIsRunning
-  | not threaded = return ()
+  | iomgrInRTS = return ()
   | otherwise = do
       startIOManagerThreads
       startTimerManagerThread
@@ -487,8 +489,6 @@ startTimerManagerThread = modifyMVar_ timerManagerThreadVar $ \old -> do
           create
         _other         -> return st
 
-foreign import ccall unsafe "rtsSupportsBoundThreads" threaded :: Bool
-
 ioManagerCapabilitiesChanged :: IO ()
 ioManagerCapabilitiesChanged =
   withMVar ioManagerLock $ \_ -> do
@@ -537,5 +537,9 @@ foreign import ccall unsafe "setIOManagerControlFd"
 foreign import ccall unsafe "setTimerManagerControlFd"
    c_setTimerManagerControlFd :: CInt -> IO ()
 #endif
+
+-- No-op. Here to provide a uniform API to call in GHC.Internal.Conc.IO
+interruptIOManager :: IO ()
+interruptIOManager = return ()
 
 #endif

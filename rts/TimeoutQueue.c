@@ -130,10 +130,10 @@ RTS_PRIVATE void ghc_rust_timeout_queue_delete(
 
 /* Algorithmic performance counters count worker loop iterations. */
 #if defined(DEBUG)
-int insert_down_count;
-int merge_down_count;
-int leftify_up_to_count;
-int leftify_up_shortcut_count;
+RTS_PUBLIC int insert_down_count;
+RTS_PUBLIC int merge_down_count;
+RTS_PUBLIC int leftify_up_to_count;
+RTS_PUBLIC int leftify_up_shortcut_count;
 #endif
 
 /******************************************************************************

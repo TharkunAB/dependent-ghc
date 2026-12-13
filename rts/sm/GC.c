@@ -320,8 +320,8 @@ GarbageCollect (struct GcConfig config,
   }
 #endif
 
-  ASSERT(sizeof(gen_workspace) == 16 * sizeof(StgWord));
-  // otherwise adjust the padding in gen_workspace.
+  // gen_workspace must be aligned to the cacheline for performance reasons.
+  ASSERT((sizeof(gen_workspace) % GEN_WORKSPACE_ALIGNMENT) == 0);
 
   // this is the main thread
   SET_GCT(gc_threads[cap->no]);
@@ -1147,10 +1147,12 @@ GarbageCollect (struct GcConfig config,
 #endif
 
   // ok, GC over: tell the stats department what happened.
+  uint32_t n_gc_active_threads =
+      is_par_gc() ? n_gc_threads - n_gc_idle_threads : 1;
   stat_endGCWorker(cap, gct);
   stat_endGC(cap, gct, live_words, copied,
              live_blocks * BLOCK_SIZE_W - live_words /* slop */,
-             N, n_gc_threads,
+             N, n_gc_active_threads,
              par_max_copied, par_balanced_copied,
              any_work, scav_find_work, max_n_todo_overflow);
 
@@ -1524,7 +1526,7 @@ waitForGcThreads (Capability *cap, bool idle_cap[])
     uint32_t i, cur_n_gc_entered;
     Time t0, t1, t2;
 
-    t0 = t1 = t2 = getProcessElapsedTime();
+    t0 = t1 = t2 = getHighResolutionTime();
 
     for(i = 0; i < getNumCapabilities(); ++i) {
         if (i == me || idle_cap[i]) {
@@ -1547,8 +1549,8 @@ waitForGcThreads (Capability *cap, bool idle_cap[])
         }
         // this 1ms timeout is not well justified. It's the shortest timeout we
         // can use on windows. It seems to work well for me.
-        timedWaitCondition(&gc_entry_arrived_cv, &gc_entry_mutex, USToTime(1000));
-        t2 = getProcessElapsedTime();
+        waitConditionTimedRelative(&gc_entry_arrived_cv, &gc_entry_mutex, USToTime(1000));
+        t2 = getHighResolutionTime();
         if (RtsFlags.GcFlags.longGCSync != 0 &&
             t2 - t1 > RtsFlags.GcFlags.longGCSync) {
             // best not to hold the mutex while we call a hook function

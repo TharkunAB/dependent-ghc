@@ -2413,7 +2413,7 @@ commonly used commands.
     command ``:def ⟨name⟩ ⟨expr⟩`` defines a new GHCi command ``:name``,
     implemented by the Haskell expression ⟨expr⟩, which must have type
     ``String -> IO String``. When ``:name args`` is typed at the prompt,
-    GHCi will run the expression ``(name args)``, take the resulting
+    GHCi will run the expression ``((expr) args)``, take the resulting
     ``String``, and feed it back into GHCi as a new sequence of
     commands. Separate commands in the result must be separated by
     "``\n``".
@@ -3553,6 +3553,32 @@ There are disadvantages to compiling to object-code: you can't set
 breakpoints in object-code modules, for example. Only the exports of an
 object-code module will be visible in GHCi, rather than all top-level
 bindings as in interpreted modules.
+
+.. ghc-flag:: -funload-strategy=⟨strategy⟩
+    :shortdesc: Whether to ``purge`` or ``unload`` object code that the
+        interpreter drops.
+    :type: dynamic
+    :category: linking
+
+    :since: 10.2.1
+
+    When the interpreter drops object code it has loaded, it can either
+    *purge* it or *unload* it.
+
+    Purging clears the symbol table entries the object contributed, so
+    that nothing linked afterwards can refer to it, but the object stays
+    in memory. Unloading does the same, and additionally marks the object
+    as no longer needed, so that a later garbage collection may notice
+    that nothing refers to it and reclaim its memory.
+
+    Unloading is the better choice where it works, but its implementation
+    is fragile on a number of platforms, so GHC purges on those instead.
+    By default GHC unloads on Linux other than ARM, and purges everywhere
+    else. This flag opts into the other choice.
+
+    The distinction is moot when the interpreter is dynamically linked,
+    as neither purging nor unloading happens then. GHC warns that the
+    flag is ignored in that case.
 
 .. _external-interpreter:
 

@@ -54,7 +54,7 @@ RTS_PRIVATE Time ghc_rust_timeout_wait_time(bool wait, bool has_timer,
 
 bool syncDelayTimeout(CapIOManager *iomgr, StgTSO *tso, HsInt us_delay)
 {
-    Time now = getProcessElapsedTime();
+    Time now = getMonotonicTime();
     Time target;
 
     /* If the desired target would be larger than the maximum Time,

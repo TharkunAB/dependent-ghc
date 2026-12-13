@@ -83,12 +83,6 @@ pprBlockEndLabel :: IsLine doc => Platform -> CLabel -- ^ Block name
 pprBlockEndLabel platform lbl =
     pprAsmLabel platform (mkAsmTempEndLabel lbl) <> colon
 
-pprLabel :: IsDoc doc => Platform -> CLabel -> doc
-pprLabel platform lbl =
-   pprGloblDecl platform lbl
-   $$ pprTypeDecl platform lbl
-   $$ line (pprAsmLabel platform lbl <> char ':')
-
 pprAlign :: (IsDoc doc) => Alignment -> doc
 pprAlign alignment =
   -- .balign is stable, whereas .align is platform dependent.
@@ -112,13 +106,6 @@ pprSectionAlign :: IsDoc doc => NCGConfig -> Section -> doc
 pprSectionAlign config sec@(Section seg _) =
     line (pprSectionHeader config sec)
     $$ pprAlignForSection seg
-
--- | Output the ELF .size directive
-pprSizeDecl :: (IsDoc doc) => Platform -> CLabel -> doc
-pprSizeDecl platform lbl
-  | osElfTarget (platformOS platform) =
-      line $ text "\t.size" <+> pprAsmLabel platform lbl <> text ", .-" <> pprAsmLabel platform lbl
-pprSizeDecl _ _ = empty
 
 pprBasicBlock ::
   (IsDoc doc) =>
@@ -189,37 +176,6 @@ pprData config (CmmUninitialised bytes)
                 else text ".skip "  <> int bytes
 
 pprData config (CmmStaticLit lit) = pprDataItem config lit
-
-pprGloblDecl :: IsDoc doc => Platform -> CLabel -> doc
-pprGloblDecl platform lbl
-  | not (externallyVisibleCLabel lbl) = empty
-  | otherwise = line (text "\t.globl " <> pprAsmLabel platform lbl)
-
--- Always use objects for info tables
---
--- See discussion in X86.Ppr for why this is necessary.  Essentially we need to
--- ensure that we never pass function symbols when we might want to lookup the
--- info table.  If we did, we could end up with procedure linking tables
--- (PLT)s, and thus the lookup wouldn't point to the function, but into the
--- jump table.
---
--- Fun fact: The LLVMMangler exists to patch this issue su on the LLVM side as
--- well.
-pprLabelType' :: IsLine doc => Platform -> CLabel -> doc
-pprLabelType' platform lbl =
-  if isCFunctionLabel lbl || functionOkInfoTable
-    then text "@function"
-    else text "@object"
-  where
-    functionOkInfoTable = platformTablesNextToCode platform &&
-      isInfoTableLabel lbl && not (isCmmInfoTableLabel lbl) && not (isConInfoTableLabel lbl)
-
--- this is called pprTypeAndSizeDecl in PPC.Ppr
-pprTypeDecl :: IsDoc doc => Platform -> CLabel -> doc
-pprTypeDecl platform lbl
-    = if osElfTarget (platformOS platform) && externallyVisibleCLabel lbl
-      then line (text ".type " <> pprAsmLabel platform lbl <> text ", " <> pprLabelType' platform lbl)
-      else empty
 
 pprDataItem :: IsDoc doc => NCGConfig -> CmmLit -> doc
 pprDataItem config lit
