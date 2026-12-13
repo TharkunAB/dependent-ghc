@@ -187,6 +187,18 @@ ImportedSourceTablesIface:
 	'$(TEST_HC)' $(TEST_HC_OPTS) -v0 -O0 -c imported_tables/ImportedLemmaClient.hs -iimported_tables
 	'$(TEST_HC)' $(TEST_HC_OPTS) --show-iface imported_tables/ImportedLemma.hi | grep -q 'GHC.Internal.Classes.T:&&'
 
+# On-demand certification must keep the selector available as an ordinary value.
+ImportedRecordSelector:
+	mkdir -p provider client
+	'$(TEST_HC)' $(TEST_HC_OPTS) -v0 -O2 -fno-write-source-equations -fno-write-if-simplified-core -fno-omit-interface-pragmas -dcore-lint -dstg-lint -outputdir provider -c imported_record_selector/Provider.hs
+	'$(TEST_HC)' $(TEST_HC_OPTS) --show-iface provider/Provider.hi > provider.iface
+	grep -Fq 'RecSel Left Plain' provider.iface
+	sed -n '/^  field ::/,/^  spare ::/p' provider.iface | grep -Fq 'Unfolding: Core:'
+	! grep -Fq 'T:field' provider.iface
+	cp imported_record_selector/Client.hs client/
+	cd client && '$(TEST_HC)' $(TEST_HC_OPTS) -v0 -O0 -i -i../provider -dcore-lint -dstg-lint -c Client.hs
+	'$(TEST_HC)' $(TEST_HC_OPTS) --show-iface client/Client.hi | grep -Fq 'Provider.T:field'
+
 well_founded_hc = '$(TEST_HC)' $(TEST_HC_OPTS) $(ghcThWayFlags) -v0 -fforce-recomp -fwrite-totality -ferase-total-proofs -Werror=non-total
 
 TotalityWellFoundedClosed:
