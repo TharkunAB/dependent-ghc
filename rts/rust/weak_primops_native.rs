@@ -265,6 +265,7 @@ stg_mkWeakzh:
     movq %rax, %rbx
     jmp *(%rbp)
 .Lmk_weak_gc:
+    movq %rax, %r12
     movq ${weak_bytes}, {hp_alloc}(%r13)
     subq $40, %rbp
     leaq .Lmk_weak_gc_info(%rip), %rax
@@ -311,6 +312,7 @@ stg_addCFinalizzerToWeakzh:
     movzbl %al, %ebx
     jmp *(%rbp)
 .Ladd_c_finalizer_gc:
+    movq %rax, %r12
     movq ${cfinalizer_bytes}, {hp_alloc}(%r13)
     subq $56, %rbp
     leaq .Ladd_c_finalizer_gc_info(%rip), %rax
