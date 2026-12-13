@@ -33,6 +33,7 @@ const _: () = {
 unsafe impl Sync for RtsConfig {}
 
 unsafe extern "C" {
+    fn printf(format: *const c_char, ...) -> c_int;
     fn FlagDefaultsHook();
     fn OnExitHook();
     fn StackOverflowHook(stack_size: usize);
@@ -40,6 +41,67 @@ unsafe extern "C" {
     fn MallocFailHook(request_size: usize, message: *const c_char);
     fn LongGCSync(capability: u32, time: i64);
     fn LongGCSyncEnd(time: i64);
+}
+
+const VERSION: &str = match option_env!("GHC_RTS_VERSION") {
+    Some(value) => value,
+    None => "unknown",
+};
+const RTS_WAY: &str = match option_env!("GHC_RTS_WAY") {
+    Some(value) => value,
+    None => "rts",
+};
+
+unsafe fn info_pair(key: *const c_char, value: *const c_char) {
+    unsafe { printf(c" ,(\"%s\", \"%s\")\n".as_ptr(), key, value) };
+}
+
+unsafe fn info_pair_str(key: *const c_char, value: &str) {
+    unsafe {
+        printf(
+            c" ,(\"%s\", \"%.*s\")\n".as_ptr(),
+            key,
+            value.len() as c_int,
+            value.as_ptr(),
+        )
+    };
+}
+
+// Note [Native RTS info during bootstrap]
+// ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+// Hadrian supplies the compiler version and RTS way for this object.
+// Report this host's default I/O manager until the Rust flag parser can
+// select and report a runtime override.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn printRtsInfo(config: RtsConfig) {
+    unsafe {
+        printf(c" [(\"GHC RTS\", \"YES\")\n".as_ptr());
+        info_pair_str(c"GHC version".as_ptr(), VERSION);
+        info_pair_str(c"RTS way".as_ptr(), RTS_WAY);
+        info_pair(c"Host platform".as_ptr(), c"x86_64-unknown-linux".as_ptr());
+        info_pair(c"Host architecture".as_ptr(), c"x86_64".as_ptr());
+        info_pair(c"Host OS".as_ptr(), c"linux".as_ptr());
+        info_pair(c"Host vendor".as_ptr(), c"unknown".as_ptr());
+        info_pair(c"Word size".as_ptr(), c"64".as_ptr());
+        info_pair(c"Compiler unregisterised".as_ptr(), c"NO".as_ptr());
+        info_pair(c"Tables next to code".as_ptr(), c"YES".as_ptr());
+        info_pair(
+            c"Flag -with-rtsopts".as_ptr(),
+            if config.rts_opts.is_null() {
+                c"".as_ptr()
+            } else {
+                config.rts_opts
+            },
+        );
+        if cfg!(ghc_rts_threaded) {
+            info_pair(c"I/O manager default".as_ptr(), c"mio".as_ptr());
+            info_pair(c"I/O managers".as_ptr(), c"mio".as_ptr());
+        } else {
+            info_pair(c"I/O manager default".as_ptr(), c"poll".as_ptr());
+            info_pair(c"I/O managers".as_ptr(), c"select selectbis poll".as_ptr());
+        }
+        printf(c" ]\n".as_ptr());
+    }
 }
 
 const EMPTY_CONFIG: RtsConfig = RtsConfig {

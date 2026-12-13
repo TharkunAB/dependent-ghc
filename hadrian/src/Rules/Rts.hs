@@ -53,9 +53,13 @@ rtsRules = priority 3 $ do
             let rustMainObject = buildPath -/- ("rust-rts-" ++ show rtsWay ++ ".o")
             rustMainObject %> \output -> do
                 largeAddressSpace <- rtsConfigDefines buildPath "USE_LARGE_ADDRESS_SPACE"
+                version <- setting ProjectVersion
                 let rustCfg = if largeAddressSpace then ["--cfg", "ghc_use_large_address_space"] else []
                     wayCfg = rustRtsWayCfg rtsWay
-                buildRustRts stage "ghc_rts" "rts/rust/lib.rs"
+                buildRustRtsWithEnv
+                    [ AddEnv "GHC_RTS_VERSION" version
+                    , AddEnv "GHC_RTS_WAY" ("rts_" ++ show rtsWay)
+                    ] stage "ghc_rts" "rts/rust/lib.rs"
                     [ "rts/rust/adjustor.rs"
                     , "rts/rust/adjustor_slots.rs"
                     , "rts/rust/allocator.rs"
