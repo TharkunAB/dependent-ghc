@@ -79,3 +79,23 @@ pub(super) extern "C" fn ghc_rust_int_encode_float(value: isize, exponent: isize
     let result = encode_float(magnitude, exponent, magnitude <= isize::MAX as usize);
     if value < 0 { -result } else { result }
 }
+
+#[unsafe(no_mangle)]
+extern "C" fn __word_encodeDouble(value: usize, exponent: isize) -> f64 {
+    ghc_rust_word_encode_double(value, exponent)
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn __int_encodeDouble(value: isize, exponent: isize) -> f64 {
+    ghc_rust_int_encode_double(value, exponent)
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn __word_encodeFloat(value: usize, exponent: isize) -> f32 {
+    ghc_rust_word_encode_float(value, exponent)
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn __int_encodeFloat(value: isize, exponent: isize) -> f32 {
+    ghc_rust_int_encode_float(value, exponent)
+}
