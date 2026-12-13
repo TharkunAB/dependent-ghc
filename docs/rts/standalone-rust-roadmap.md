@@ -18,6 +18,8 @@ The first native batch supplies the eight time and process-statistics exports fr
 
 All eight native `StgStartup.cmm` symbols now come from Rust, including the stop and forceIO return-frame tables. A build-time C probe supplies native layouts for each RTS way; only its constants are linked into Rust. Normal and profiling Rust objects compiled in Pueue `20317`; debug variants compiled before the return-table addition in `20311`. The two table prefixes matched the unchanged Cmm object byte for byte in both ways. A capped probe exercised the seven returning paths through Rust `StgRun` in normal and profiling layouts (Pueue `20319`). The fatal alignment path compiled but was not invoked. Hadrian has not yet built the new startup object as part of an RTS library.
 
+Rust now exports all 19 functions from the opaque `Hash.c` API and six host-allocation functions from `RtsUtils.c`. The Rust hash uses a simple byte hash for new string tables. The allocator calls the host C library and exits on a nonzero allocation failure; it does not yet call the configurable failure hook. The threaded Rust object compiled in Pueue `20326` and no longer imports the C allocation functions or the old C hash-buffer helper. A capped C harness exercised duplicate keys, strings, growth, callbacks, removal, zeroed and aligned allocation through the Rust object (Pueue `20327`). That harness supplies `barf` for failure paths; it is not a Rust RTS link.
+
 ## Work order
 
 1. **Build contract.** Validate the native Rust toolchain, compile separate Rust objects for each RTS way, and record the selected objects. Keep C and Rust builds in separate build roots. Compare their package configuration, static archive members, shared symbols, and loader metadata.
