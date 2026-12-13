@@ -9,6 +9,7 @@ module GHC.Tc.Gen.SourceTable
   , CaseTableScope(..), caseTablesFromCore
   , sourceMapperType, sourceMapperTable, sourceCharacterTables, sourceRetainedWitnessTables
   , publishRetainedRecordWitness, publishPlainRecordFieldSelector, certifyImportedRecordSelector
+  , ordinaryRecordSelectorMultiplicity
   , checkLocalRetainedWitnessExports, isMonomorphicRetainedWitness
   , finalCoreMapperOwner, finalCoreMappers, finalCoreRuleConflict, finalCoreRuleConflictM, verifyFinalCoreMapper, failedFinalListTables, finalCoreSourceFamilies
   , isFinalCoreIdentity, indexedProjectionSource, isFinalCoreReverseWrapper
@@ -336,7 +337,7 @@ canHaveImportedSourceTable v
   || v `hasKey` patErrorIdKey = False
   | DFunId{} <- idDetails v = isEligibleSourceDFun v
   | otherwise =
-      let ty = varType v
+      let (ty, _) = recordSelectorTypeAtMany v
       in isJust (constructorCaseType ty)
       || isJust (monomorphicEnumCaseKinds ty)
       || isJust (monomorphicGuardedListCaseType ty)
@@ -5441,7 +5442,7 @@ compileCoreEquations spec owner original_rhs = do
             matchPred = do
               (Core.Var callee, arguments) <- pure (Core.collectArgs (stripTicksE isSourceBreakpoint test))
               table <- ccs_predicate spec callee
-              let (type_args, fields) = splitAt (helperInvisibleArity table) arguments
+              let (type_args, fields) = splitHelperArgs callee table arguments
                   -- Preserve bs_known so a scrutinee already split by an outer
                   -- pattern match reconstructs its constructor argument.
                   st_pred = st { bs_susps = [], bs_projs = [] }
@@ -5569,7 +5570,7 @@ compileCoreEquations spec owner original_rhs = do
                   pure (RhsCon dc args children, or b_flags)
 
                 (Core.Var callee, arguments) | Just table <- ccs_helper spec callee -> do
-                  let (type_args, fields) = splitAt (helperInvisibleArity table) arguments
+                  let (type_args, fields) = splitHelperArgs callee table arguments
                   args <- coreTypeArgs type_args
                   guard (all public_kind args)
                   (input_kinds, result_kind) <- helperKinds table args
@@ -5816,6 +5817,15 @@ compileCoreEquations spec owner original_rhs = do
           | (Core.Var hd_fn, [item, rest]) <- Core.collectArgs e, hd_fn == c_id =
               (\r -> Core.mkConApp consDataCon [Core.Type el, item, r]) <$> expandAlg c_id n_id (stripTicksE isSourceBreakpoint rest)
         expandAlg _ _ _ = Nothing
+
+    -- See Note [Certifying imported record selectors].
+    splitHelperArgs callee table arguments =
+      case splitAt (helperInvisibleArity table) arguments of
+        (type_args, [Core.Type mult, operand])
+          | isManyTy mult, not (Core.isTyCoArg operand)
+          , (ty, Just _) <- recordSelectorTypeAtMany callee
+          , matchesSourceFamilyKind ty table -> (type_args, [operand])
+        other -> other
 
     helperKinds table args = do
       let (invisible, visible) = span isInvisibleTyConBinder (tyConBinders table)
@@ -7023,16 +7033,9 @@ publishPlainRecordFieldSelector con idx owner = do
     plain_selector_spec = do
       let tc = dataConTyCon con
           (binders0, rho) = splitForAllForAllTyBinders (varType owner)
-          -- A selector can take an inferred multiplicity after the datatype
-          -- parameters. Its equation describes the unrestricted use only.
-          -- Keep the actual selector polymorphic.
           (telescope, body)
-            | Just (params, (ma, Bndr m Inferred)) <- unsnoc binders0
-            , ma `eqType` unmatchableDataConTy, isTyVar m
-            , tyVarKind m `eqType` multiplicityTy
-            , Just (_, _, mult, _, _) <- splitFunTy_maybe rho
-            , mult `eqType` mkTyVarTy m
-            = (params, substTyWith [m] [manyDataConTy] rho)
+            | Just (params, _, arrow) <- splitRecordSelectorMultiplicity (varType owner)
+            = (params, arrow)
             | otherwise = (binders0, rho)
       guard (isVanillaAlgTyCon tc && isLiftedDataOrNewTyCon tc && [con] == tyConDataCons tc
              && isVanillaDataCon con && null (dataConRepArgBinders con))
@@ -7048,21 +7051,61 @@ publishPlainRecordFieldSelector con idx owner = do
              && result `eqType` (field_tys !! idx))
       pure (binders, args, domain, result, field_tys)
 
+-- | Find an ordinary selector arrow with its inferred multiplicity fixed to Many.
+-- See Note [Certifying imported record selectors].
+splitRecordSelectorMultiplicity :: Type -> Maybe ([(Matchability, ForAllTyBinder)], TyVar, Type)
+splitRecordSelectorMultiplicity ty = do
+    let (telescope, rho) = splitForAllForAllTyBinders ty
+    (params, (ma, Bndr mult Inferred)) <- unsnoc telescope
+    (FTF_T_T, arrow_ma, arrow_mult, domain, result) <- splitFunTy_maybe rho
+    guard (ma `eqType` unmatchableDataConTy && arrow_ma `eqType` unmatchableDataConTy
+           && isTyVar mult && tyVarKind mult `eqType` multiplicityTy
+           && arrow_mult `eqType` mkTyVarTy mult
+           && not (any (anyFreeVarsOfType (== mult)) [domain, result]))
+    pure (params, mult, substTyWith [mult] [manyDataConTy] rho)
+
+-- | Find the selected field in every constructor of a total ordinary selector.
+ordinaryRecordSelectorFields :: Id -> Maybe (TyCon, [(DataCon, Int)])
+ordinaryRecordSelectorFields owner = do
+    RecSelId { sel_tycon = RecSelData tc, sel_naughty = False, sel_fieldLabel = field
+             , sel_cons = RSI constructors [] } <- pure (idDetails owner)
+    guard (flSelector field == idName owner && flHasFieldSelector field == FieldSelectors
+           && nameModule_maybe (tyConName tc) == nameModule_maybe (idName owner))
+    let field_slot (RealDataCon con)
+          | null (dataConRepArgBinders con) = (con,) <$> elemIndex field (dataConFieldLabels con)
+        field_slot _ = Nothing
+    slots <- traverse field_slot constructors
+    guard (not (null slots) && map fst slots == tyConDataCons tc)
+    pure (tc, slots)
+
+-- | Find the multiplicity to instantiate in an ordinary selector observation.
+ordinaryRecordSelectorMultiplicity :: Id -> Maybe TyVar
+ordinaryRecordSelectorMultiplicity owner = snd (recordSelectorTypeAtMany owner)
+
+-- | View a generated selector at its unrestricted type without changing its Id.
+recordSelectorTypeAtMany :: Id -> (Type, Maybe TyVar)
+recordSelectorTypeAtMany owner
+  | RecSelId{} <- idDetails owner
+  , Just (params, mult, rho) <- splitRecordSelectorMultiplicity ty
+  , Just _ <- ordinaryRecordSelectorFields owner
+  = (mkForAllTys params rho, Just mult)
+  | otherwise = (ty, Nothing)
+  where ty = varType owner
+
 -- | Certify the nominal projection in an imported selector's own Core.
 -- The caller excludes rule owners and supplies the body before alias resolution.
 -- See Note [Certifying imported record selectors].
 certifyImportedRecordSelector :: Id -> Core.CoreExpr -> TcM (Maybe (Id, TyCon))
 certifyImportedRecordSelector owner rhs
-  | details@RecSelId { sel_tycon = RecSelData tc, sel_naughty = False, sel_fieldLabel = field
-                     , sel_cons = RSI constructors [], sel_sourceTable = Nothing } <- idDetails owner
-  , flSelector field == idName owner, flHasFieldSelector field == FieldSelectors
-  , nameModule_maybe (tyConName tc) == nameModule_maybe (idName owner)
+  | details@RecSelId { sel_sourceTable = Nothing } <- idDetails owner
+  , Just (tc, slots) <- ordinaryRecordSelectorFields owner
   , not (isNewTyCon tc || isOpaquePragma (idInlinePragma owner))
-  , Just slots <- traverse (field_slot field) constructors
-  , not (null slots), map fst slots == tyConDataCons tc
-  , Just sig@(ConstructorCaseType _ root _ [_] 0 _) <- constructorCaseType (varType owner)
-  , root == tc, isNothing (monomorphicEnumCaseArity (varType owner))
-  , Just cct <- compileOrdinaryCase (const True) (const Nothing) sig owner rhs
+  , all (isVanillaDataCon . fst) slots
+  , let (case_ty, mb_mult) = recordSelectorTypeAtMany owner
+  , Just sig@(ConstructorCaseType binders root _ [_] 0 _) <- constructorCaseType case_ty
+  , root == tc, isNothing (monomorphicEnumCaseArity case_ty)
+  , Just case_rhs <- case mb_mult of { Nothing -> Just rhs; Just _ -> at_many binders }
+  , Just cct <- compileOrdinaryCase (const True) (const Nothing) sig (setIdType owner case_ty) case_rhs
   , Just used <- traverse (projection_slot slots) (cct_rows cct)
   , lengthIs used (length slots), mkUniqSet used == mkUniqSet (map fst slots)
   , not (cct_used_build cct)
@@ -7073,10 +7116,13 @@ certifyImportedRecordSelector owner rhs
       _ -> pure Nothing
   | otherwise = pure Nothing
   where
-    field_slot field (RealDataCon con)
-      | isVanillaDataCon con && null (dataConRepArgBinders con) =
-          (con,) <$> elemIndex field (dataConFieldLabels con)
-    field_slot _ _ = Nothing
+    at_many binders = do
+      guard (exprType rhs `eqType` varType owner)
+      let (tvs, inner) = Core.collectTyBinders (stripTicksE isSourceBreakpoint rhs)
+      (params, mult) <- unsnoc tvs
+      guard (params `equalLength` binders && tyVarKind mult `eqType` multiplicityTy)
+      let subst = CoreSubst.mkOpenSubst (mkInScopeSet (exprsFreeVars [inner])) [(mult, Core.Type manyDataConTy)]
+      pure (Core.mkLams params (CoreSubst.substExpr subst inner))
 
     projection_slot slots (CompiledCoreRow [PatCon con _ fields] (RhsVar result)) = do
       idx <- lookup con slots
@@ -7094,6 +7140,22 @@ SourceTableId can break both users in the same client that checks a table.
 Use the ordinary nominal case checker on the raw body and check the labeled
 field of each constructor. The table cannot depend on an alias or on the
 executable or final-Core path, whose provenance RecSelId does not represent.
+
+An ordinary selector can have an inferred multiplicity after the datatype
+parameters. The nominal table describes the unrestricted use. Check the full
+type of the imported body before substituting Many for its actual Core type
+lambda. That lambda can have a different unique from the binder in the Id's
+type. Keep the actual Id polymorphic.
+
+When a caller uses the selector as a helper, compare the unrestricted
+selector type with the kind of its table. For example, the Core call
+pick @a @Many r uses the equation T:pick @a r. Only omit the extra argument
+for an ordinary selector applied at Many to one value. Check the original
+Id for rules as usual.
+
+The open and closed observers can instantiate the same inferred parameter
+at Many. Both paths still use the real Id and the existing observation and
+visibility checks. They do not create source equations.
 -}
 
 checkLocalRetainedWitnessExports :: TcGblEnv -> [Id] -> TcM ()
@@ -9319,7 +9381,8 @@ sourceTableTyCons local final_exports raw_binds = do
                 else do
                   cur <- currentImportedId env actual
                   pure (cur, sourceTableId_maybe cur)
-          ty <- liftZonkM (zonkTcType (varType actual'))
+          -- See Note [Certifying imported record selectors].
+          ty <- liftZonkM (zonkTcType (fst (recordSelectorTypeAtMany actual')))
           pure (table >>= \fam -> (actual', fam) <$ guard (matchesSourceFamilyKind ty fam && tyConArity fam > 0))
         certifyNominal callee_pairs owner raw_rhs opt_rhs = do
           let owner_clean = isDefaultInlinePragma (idInlinePragma owner) && calleeClean owner && all (calleeClean . fst) callee_pairs

@@ -129,7 +129,7 @@ import GHC.Tc.Gen.OpenTypeEval (OpenTypeFailure(CannotReduce, HiddenConstructor,
 import GHC.Tc.Gen.SourceTable (recordUnfoldedSourceUses, sourceTableFamilyUse, sourceTableTypeUses, isImportedTableWithoutEquations,
                               sourceCaseKindUse, sourceTableOccurrence, sourceTableReferenceUse, indexedProjectionSource, isSourceConstructorCase, monomorphicEnumCaseArity, sourceCaseVisibleArity, sourceTableOwner, sourcePairBuilderField,
                               isFinalCoreIdentity, isFinalCoreReverseWrapper, isFinalStructuralSource,
-                              isLargeElimResultKind, toKindMatchableArrows,
+                              isLargeElimResultKind, toKindMatchableArrows, ordinaryRecordSelectorMultiplicity,
                               SourceMethodPlan(..), recordSourceMethodPlan, lookupSourceClassMethod, lookupSourceDFunTree, dictionarySlotsMulti,
                               lookupSourceUnaryMethod, lookupSourceBinaryMethod, sourceMapSelector, lookupSourceContainerMethod,
                               lookupSourceGroundDFun, lookupSourceCheckedMapMethod,
@@ -6509,6 +6509,12 @@ nestedClosedResultHint ordinary kind =
 {- Note [Expected result kinds for closed calls]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 Take a result-kind hint only from a ground, family-free 'Check' context.
+
+An ordinary record selector can quantify its arrow multiplicity. Fix the
+inferred multiplicity to Many for the checked ordinary selector shape.
+The planner still requires unrestricted arrows. Preparation still checks
+the actual selector at the instantiated runtime type.
+
 'tcPlanClosedTree' instantiates each application in the closed call tree once,
 solves operand and result kinds together, defaults unconstrained empty lists to
 @[Natural]@, normalizes ground family applications in the inferred result kind,
@@ -6691,6 +6697,13 @@ tcPlanClosedTree mode ordinary hint root arguments = do
     tree_result (ClosedFamilyApplication _ _ _ _ _ r _) = Just r
     tree_result _                                       = Nothing
 
+    -- A bare callback needs the same unrestricted selector type as a direct call.
+    -- See Note [Expected result kinds for closed calls].
+    selector_at_many fun tvs rho = case ordinaryRecordSelectorMultiplicity fun of
+      Just mult | mult `elem` tvs ->
+        (substTyWith [mult] [manyDataConTy] rho, filter (/= mult) tvs, [(mult, manyDataConTy)])
+      _ -> (rho, tvs, [])
+
     collect deferred_ref outer_call fun expected args = do
       loc <- getSrcSpanM
       let name = getName fun
@@ -6707,20 +6720,21 @@ tcPlanClosedTree mode ordinary hint root arguments = do
         _ -> pure ()
       unless (equalLength domains args) (closedCallArityError name domains args)
       unless (ordinary || lengthIs domains 1) (failWithTc (TcRnNoSourceTable name))
-      unless (all isTyVar tvs && rho `tcEqType` foldr mkVisFunTyManyU codomain domains) $
+      let (call_rho, inferred, fixed) = selector_at_many fun tvs rho
+      unless (all isTyVar tvs && call_rho `tcEqType` foldr mkVisFunTyManyU codomain domains) $
         unsupported name
-      (subst, variables) <- newMetaTyVars tvs
+      (subst, variables) <- newMetaTyVars inferred
       let inputs = map (Subst.substTy subst) domains
           result = Subst.substTy subst codomain
           constraints = map (Subst.substTy subst) predicates
+          type_args = zip inferred (mkTyVarTys variables) ++ fixed
       forM_ expected $ \kind ->
         when (isJust (tcUnifyTys meta_bind [result] [kind])) $
           discardResult (unifyKind Nothing result kind)
       children <- sequence
         [ collect_arg deferred_ref outer_call (lengthIs args 1) name raw_dom arg inp
         | (raw_dom, arg, inp) <- zip3 domains args inputs ]
-      return (ClosedApplication loc fun (zip tvs (mkTyVarTys variables))
-                constraints inputs result children)
+      return (ClosedApplication loc fun type_args constraints inputs result children)
 
     collect_family deferred_ref allow_unary_table table expected args = do
       loc <- getSrcSpanM
@@ -6779,15 +6793,16 @@ tcPlanClosedTree mode ordinary hint root arguments = do
       | ordinary, Just (loc, rdr, child) <- bareClosedCallback arg
       = setSrcSpan loc $ do
           callback <- tcClosedCallback rdr child
-          let (_, binders, rho) = splitInvisPiTys (varType callback)
+          let (_, binders, callback_rho) = splitInvisPiTys (varType callback)
               tvs = mapMaybe namedPiTyBinder_maybe binders
+              (rho, inferred, _) = selector_at_many callback tvs callback_rho
               (_, arrows, result) = splitFunTys rho
               domains = map scaledThing arrows
           unless (all isTyVar tvs && equalLength tvs binders &&
                   (null domains || rho `tcEqType` foldr mkVisFunTyManyU result domains)) $
             failWithTc (TcRnClosedTypeEval (getName callback)
               "A closed callback must have an ordinary function type without constraints.")
-          (subst, _) <- newMetaTyVars tvs
+          (subst, _) <- newMetaTyVars inferred
           let actual = Subst.substTy subst rho
           discardResult (unifyKind (Just (HsTypeRnThing (unLoc arg))) actual expected)
           return (ClosedCallback loc callback actual)
