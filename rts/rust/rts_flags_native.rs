@@ -35,6 +35,7 @@ unsafe extern "C" {
     fn strtod(text: *const c_char, end: *mut *mut c_char) -> f64;
     fn stgMallocBytes(bytes: usize, label: *const c_char) -> *mut c_void;
     fn setProgArgv(argc: c_int, argv: *const *mut c_char);
+    fn printRtsInfo(config: Config);
     fn errorBelch(format: *const c_char, ...);
     fn stg_exit(code: c_int) -> !;
 }
@@ -190,7 +191,9 @@ unsafe fn parse_option(option: *const c_char, enabled: c_int) {
             fail(c"unsupported Rust RTS option: %s".as_ptr(), option);
         }
         let kind = option.add(1).read() as u8;
-        let safe = kind == b'T'
+        let info = strcmp(option, c"--info".as_ptr()) == 0;
+        let safe = info
+            || kind == b'T'
             || (kind == b'x'
                 && option.add(2).read() == b'n' as c_char
                 && option.add(3).read() == 0);
@@ -199,6 +202,10 @@ unsafe fn parse_option(option: *const c_char, enabled: c_int) {
         }
         if safe && enabled != 3 && enabled != 4 {
             fail(c"RTS option is disabled: %s".as_ptr(), option);
+        }
+        if info {
+            printRtsInfo((&raw const rtsConfig).cast::<Config>().read());
+            stg_exit(0);
         }
         match kind {
             b'O' => field(
