@@ -249,6 +249,15 @@ non_enterable_info!(
     "ARR_WORDS"
 );
 non_enterable_info!(
+    "stg_MUT_ARR_PTRS_CLEAN",
+    0,
+    0,
+    43,
+    "MUT_ARR_PTRS_CLEAN object (%p) entered!",
+    "MUT_ARR_PTRS_CLEAN",
+    "MUT_ARR_PTRS_CLEAN"
+);
+non_enterable_info!(
     "stg_MUT_ARR_PTRS_DIRTY",
     0,
     0,
@@ -267,6 +276,15 @@ non_enterable_info!(
     "MUT_ARR_PTRS_FROZEN_CLEAN"
 );
 non_enterable_info!(
+    "stg_SMALL_MUT_ARR_PTRS_CLEAN",
+    0,
+    0,
+    59,
+    "SMALL_MUT_ARR_PTRS_CLEAN object (%p) entered!",
+    "SMALL_MUT_ARR_PTRS_CLEAN",
+    "SMALL_MUT_ARR_PTRS_CLEAN"
+);
+non_enterable_info!(
     "stg_SMALL_MUT_ARR_PTRS_DIRTY",
     0,
     0,
@@ -274,6 +292,24 @@ non_enterable_info!(
     "SMALL_MUT_ARR_PTRS_DIRTY object (%p) entered!",
     "SMALL_MUT_ARR_PTRS_DIRTY",
     "SMALL_MUT_ARR_PTRS_DIRTY"
+);
+non_enterable_info!(
+    "stg_COMPACT_NFDATA_CLEAN",
+    0,
+    9,
+    63,
+    "COMPACT_NFDATA_CLEAN object (%p) entered!",
+    "COMPACT_NFDATA",
+    "COMPACT_NFDATA"
+);
+non_enterable_info!(
+    "stg_COMPACT_NFDATA_DIRTY",
+    0,
+    9,
+    63,
+    "COMPACT_NFDATA_DIRTY object (%p) entered!",
+    "COMPACT_NFDATA",
+    "COMPACT_NFDATA"
 );
 non_enterable_info!(
     "stg_MUT_VAR_CLEAN",

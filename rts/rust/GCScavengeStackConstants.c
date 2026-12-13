@@ -1,0 +1,31 @@
+#include "ClosureLayout.h"
+#include "sm/Storage.h"
+#include "sm/GC.h"
+#include "sm/GCThread.h"
+
+#if !defined(THREADED_RTS) || !defined(TABLES_NEXT_TO_CODE) || !defined(USE_INLINE_SRT_FIELD)
+#error Native stack scanning requires threaded 64-bit inline-SRT tables-next-to-code RTS.
+#endif
+
+OFFSET(INFO_TYPE_BACK, sizeof(StgInfoTable) - offsetof(StgInfoTable, type));
+OFFSET(INFO_LAYOUT_BACK, sizeof(StgInfoTable) - offsetof(StgInfoTable, layout));
+OFFSET(UPDATE_WORDS, sizeofW(StgUpdateFrame));
+OFFSET(UPDATE_UPDATEE, offsetof(StgUpdateFrame, updatee));
+OFFSET(RET_FUN_FUN, offsetof(StgRetFun, fun));
+OFFSET(RET_FUN_SIZE, offsetof(StgRetFun, size));
+OFFSET(RET_FUN_PAYLOAD, offsetof(StgRetFun, payload));
+OFFSET(BCO_BITMAP, offsetof(StgBCO, bitmap));
+OFFSET(BITMAP_SIZE_MASK_VALUE, BITMAP_SIZE_MASK);
+OFFSET(BITMAP_BITS_SHIFT_VALUE, BITMAP_BITS_SHIFT);
+OFFSET(TYPE_UPDATE_FRAME, UPDATE_FRAME);
+OFFSET(TYPE_CATCH_STM_FRAME, CATCH_STM_FRAME);
+OFFSET(TYPE_CATCH_RETRY_FRAME, CATCH_RETRY_FRAME);
+OFFSET(TYPE_ATOMICALLY_FRAME, ATOMICALLY_FRAME);
+OFFSET(TYPE_UNDERFLOW_FRAME, UNDERFLOW_FRAME);
+OFFSET(TYPE_STOP_FRAME, STOP_FRAME);
+OFFSET(TYPE_CATCH_FRAME, CATCH_FRAME);
+OFFSET(TYPE_RET_SMALL, RET_SMALL);
+OFFSET(TYPE_ANN_FRAME, ANN_FRAME);
+OFFSET(TYPE_RET_BCO, RET_BCO);
+OFFSET(TYPE_RET_BIG, RET_BIG);
+OFFSET(TYPE_RET_FUN, RET_FUN);
