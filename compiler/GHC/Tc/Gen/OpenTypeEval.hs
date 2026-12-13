@@ -18,7 +18,7 @@ import GHC.Prelude
 import qualified Data.Map.Strict as Map
 import qualified Data.Set as Set
 import Control.Monad (foldM, guard, when)
-import Data.List (elemIndex, sortBy)
+import Data.List (elemIndex, sortBy, unsnoc)
 import Control.Monad.Trans.Class (lift)
 import Control.Monad.Trans.Except (runExceptT, throwE)
 import GHC.Builtin.WiredIn.Types
@@ -59,7 +59,7 @@ import GHC.Iface.Syntax (IfaceBindingX(..), IfaceDecl(..), IfaceExpr(..), IfaceI
                          IfaceTypeEvalBodies(..), IfaceUnfolding(..))
 import GHC.IfaceToCore (tcIfaceExpr, tcIfaceGlobal)
 import GHC.Rename.Env (DeprecationWarnings(NoDeprecationWarnings), addUsedGREs)
-import GHC.Tc.Gen.SourceTable (groundFirstHead, isImportedTableWithoutEquations,
+import GHC.Tc.Gen.SourceTable (groundFirstHead, isImportedTableWithoutEquations, ordinaryRecordSelectorMultiplicity,
                                readCachedTypeEvalBodies, sameTemplateType, sourceTableCoreTemplate)
 import GHC.Tc.Types (IfL, SourceCheckState(..), TypeEvalResult(..), TypeEvalStep)
 import GHC.Tc.Types.Constraint (ExpectedSourceDFun(..))
@@ -535,10 +535,17 @@ openTypeSignature allow_nullary local_families function
            pure (wrap, kinds)
          _ -> Nothing
        guard (allow_nullary || not (null domains))
-       pure (tvs, domains, result, wrap)
+       pure (tvs, domains, result, wrap . apply_mult)
   | otherwise = Nothing
   where
-    (binders, body) = splitForAllForAllTyBinders (idType function)
+    (binders0, body0) = splitForAllForAllTyBinders (idType function)
+    -- Apply Many after the ordinary type arguments. Keep the actual selector Id.
+    -- See Note [Certifying imported record selectors] in GHC.Tc.Gen.SourceTable.
+    (binders, body, apply_mult)
+      | Just (params, (_, Bndr mult _)) <- unsnoc binders0
+      , ordinaryRecordSelectorMultiplicity function == Just mult =
+          (params, substTyWith [mult] [manyDataConTy] body0, \e -> App e (Type manyDataConTy))
+      | otherwise = (binders0, body0, id)
     tvs = [v | (_, Bndr v _) <- binders]
     binder_tys = map mkTyVarTy tvs
     bound ty = any (tcEqType ty) binder_tys

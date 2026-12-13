@@ -1,3 +1,6 @@
+{-# LANGUAGE LinearTypes #-}
 module Provider (Plain(..)) where
 
-data Plain a = Plain { field :: a, spare :: Bool }
+import GHC.Exts (Multiplicity(Many))
+
+data Plain a = Plain { field :: a, spare %Many :: Bool }
