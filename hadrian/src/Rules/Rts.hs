@@ -36,6 +36,9 @@ rtsRules = priority 3 $ do
                   , ("update-frames-native", "stg_update_frames_native", "UpdateFrameConstants", "UPDATE_FRAME_LAYOUT_RS")
                   , ("io-manager-select-native", "io_manager_select_native", "IOManagerSelectConstants", "IO_MANAGER_SELECT_LAYOUT_RS")
                   , ("schedule-queue-native", "schedule_queue_native", "ScheduleQueueConstants", "SCHEDULE_QUEUE_LAYOUT_RS")
+                  , ("mblock-native", "mblock_native", "MBlockNativeConstants", "MBLOCK_NATIVE_LAYOUT_RS")
+                  , ("block-alloc-native", "block_alloc_native", "BlockAllocNativeConstants", "BLOCK_ALLOC_LAYOUT_RS")
+                  , ("primops-mutable-native", "primops_mutable_native", "MutablePrimopsConstants", "MUTABLE_PRIMOPS_LAYOUT_RS")
                   ] $ \(stem, crate, probeName, layoutEnv) -> do
                 let probe  = buildPath -/- ("c/rust/" ++ probeName ++ ".") ++ osuf rtsWay
                     layout = buildPath -/- (stem ++ "-layout-") ++ show rtsWay ++ ".rs"
@@ -49,7 +52,7 @@ rtsRules = priority 3 $ do
                         [line | line <- lines symbols, "ghc_rust_" `isPrefixOf` line]
                     when (null constants) $ fail $ "No Rust layout constants in " ++ probe
                     writeFileAtomic output (unlines constants)
-                rustObject %> \output -> do
+                when (stem /= "primops-mutable-native") $ rustObject %> \output -> do
                     need [layout]
                     layoutPath <- liftIO $ makeAbsolute layout
                     let modules = case stem of
@@ -80,6 +83,16 @@ rtsRules = priority 3 $ do
                 buildRustRtsWithEnv
                     [AddEnv "HEAPSTACK_LAYOUT_RS" heapLayoutPath, AddEnv "STARTUP_LAYOUT_RS" startupLayoutPath]
                     stage "ghc_rts_heapstack_native" "rts/rust/stg_heapstack_native.rs" []
+                    (rustRtsWayCfg rtsWay) output
+            let mutableLayout = buildPath -/- ("primops-mutable-native-layout-" ++ show rtsWay ++ ".rs")
+                mutableObject = buildPath -/- ("rust-rts-primops-mutable-native-" ++ show rtsWay ++ ".o")
+            mutableObject %> \output -> do
+                need [mutableLayout, startupLayout]
+                mutableLayoutPath <- liftIO $ makeAbsolute mutableLayout
+                startupLayoutPath <- liftIO $ makeAbsolute startupLayout
+                buildRustRtsWithEnv
+                    [AddEnv "MUTABLE_PRIMOPS_LAYOUT_RS" mutableLayoutPath, AddEnv "STARTUP_LAYOUT_RS" startupLayoutPath]
+                    stage "ghc_rts_primops_mutable_native" "rts/rust/primops_mutable_native.rs" []
                     (rustRtsWayCfg rtsWay) output
             let applyLayout = buildPath -/- ("startup-layout-" ++ show rtsWay ++ ".rs")
                 applyObject = buildPath -/- ("rust-rts-apply-native-" ++ show rtsWay ++ ".o")
@@ -311,6 +324,7 @@ rtsRustObjects stage way = do
             ++ [path -/- "rust-rts-pap-bco-native-" ++ show way ++ ".o" | not (Profiling `wayUnit` way)]
             ++ [path -/- "rust-rts-stack-apply-native-" ++ show way ++ ".o" | not (Profiling `wayUnit` way)]
             ++ [path -/- "rust-rts-heapstack-native-" ++ show way ++ ".o" | not (Profiling `wayUnit` way)]
+            ++ [path -/- "rust-rts-primops-mutable-native-" ++ show way ++ ".o" | not (Profiling `wayUnit` way)]
             ++ [path -/- "rust-rts-primops-decode-native-" ++ show way ++ ".o" | not (Profiling `wayUnit` way)]
             ++ [path -/- "rust-rts-primops-array-native-" ++ show way ++ ".o" | not (Profiling `wayUnit` way)]
             ++ [path -/- "rust-rts-alloc-array-native-" ++ show way ++ ".o"]
@@ -320,6 +334,8 @@ rtsRustObjects stage way = do
             ++ [path -/- "rust-rts-io-manager-select-native-" ++ show way ++ ".o"]
             ++ [path -/- "rust-rts-schedule-queue-native-" ++ show way ++ ".o" | not (Profiling `wayUnit` way)]
             ++ [path -/- "rust-rts-osthread-affinity-native-" ++ show way ++ ".o"]
+            ++ [path -/- "rust-rts-mblock-native-" ++ show way ++ ".o"]
+            ++ [path -/- "rust-rts-block-alloc-native-" ++ show way ++ ".o"]
             ++ [path -/- "rust-rts-posix-signals-native-" ++ show way ++ ".o"]
             ++ [path -/- "rust-rts-linker-posix-vm-native-" ++ show way ++ ".o"]
             ++ [path -/- "rust-rts-flags-native-" ++ show way ++ ".o"]

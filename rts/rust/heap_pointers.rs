@@ -1,5 +1,5 @@
 #![no_std]
-use core::ffi::{c_char, c_void};
+use core::ffi::{c_char, c_int, c_void};
 use core::mem::size_of;
 use core::ptr;
 use core::sync::atomic::{AtomicPtr, Ordering};
@@ -28,7 +28,9 @@ unsafe extern "C" {
     static stg_BLOCKING_QUEUE_CLEAN_info: u8;
     static stg_BLOCKING_QUEUE_DIRTY_info: u8;
     fn _assertFail(filename: *const c_char, linenum: u32) -> !;
-    fn ghc_heap_unknown_type(kind: u32);
+    fn fprintf(stream: *mut c_void, format: *const c_char, ...) -> c_int;
+    static mut stderr: *mut c_void;
+    static closure_type_names: [*const c_char; 66];
     fn barf(format: *const c_char, ...) -> !;
     #[link_name = "heap_view_closure_ptrs_in_pap_payload"]
     fn pap_public_call(
@@ -360,7 +362,16 @@ unsafe extern "C" fn ghc_rust_collect_pointers(
             }
             TAG_BLOCKING_QUEUE => take_fields(c, out, [BQ_LINK, BQ_BH, BQ_OWNER, BQ_QUEUE]),
             _ => {
-                ghc_heap_unknown_type(kind);
+                let name = if (kind as usize) < 66 {
+                    closure_type_names[kind as usize]
+                } else {
+                    c"INVALID_OBJECT".as_ptr()
+                };
+                fprintf(
+                    stderr,
+                    c"closurePtrs: Cannot handle type %s yet\n".as_ptr(),
+                    name,
+                );
                 0
             }
         }
