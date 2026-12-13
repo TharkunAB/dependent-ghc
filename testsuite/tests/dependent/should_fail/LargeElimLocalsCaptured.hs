@@ -1,4 +1,4 @@
-{-# LANGUAGE DataKinds, DependentTypes, GADTs, ScopedTypeVariables #-}
+{-# LANGUAGE DataKinds, DependentTypes, GADTs, LogicalTypes, ScopedTypeVariables #-}
 module LargeElimLocalsCaptured where
 
 import Data.Kind (Type)
@@ -28,3 +28,19 @@ rigid _ = case (Refl :: result b :~: Int) of
     result :: Bool -> Type
     result True = Int
     result False = Bool
+
+swapped :: foreach (z %L :: Bool) (a %L :: Bool) -> (z :~: z, a :~: a)
+swapped z a = case (Refl :: pick False :~: z) of
+  Refl -> (Refl, Refl)
+  where
+    pick :: Bool -> Bool
+    pick False = a
+    pick True = z
+
+mixed :: foreach (z %L :: Bool) (a %P :: Bool) -> (z :~: z, a :~: a)
+mixed z a = case (Refl :: select True :~: z) of
+  Refl -> (Refl, Refl)
+  where
+    select :: Bool -> Bool
+    select False = a
+    select True = z
