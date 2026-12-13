@@ -65,6 +65,13 @@ unsafe extern "C" {
         trace_dead_name: *const c_void,
         trace_dead_pointee: *const c_void,
     );
+    fn ghc_rust_sweep_stable_names(
+        table: *mut u8,
+        count: usize,
+        free: *mut *mut u8,
+        hash: *mut c_void,
+        is_alive: unsafe extern "C" fn(*mut c_void) -> bool,
+    );
     fn ghc_rust_update_stable_names(
         table: *mut u8,
         count: usize,
@@ -220,6 +227,29 @@ pub unsafe extern "C" fn gcStableNameTable() {
             isAlive,
             core::ptr::null(),
             core::ptr::null(),
+        );
+        stableNameUnlock();
+    }
+}
+
+/// Sweep names against a nonmoving heap snapshot while holding the table lock.
+///
+/// # Safety
+///
+/// `is_alive` must accept every closure in the stable-name table and remain
+/// valid until the sweep finishes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ghc_rust_sweep_stable_name_table_with(
+    is_alive: unsafe extern "C" fn(*mut c_void) -> bool,
+) {
+    unsafe {
+        stableNameLock();
+        ghc_rust_sweep_stable_names(
+            stable_name_table,
+            SNT_size as usize,
+            &raw mut FREE,
+            ADDRESS_HASH,
+            is_alive,
         );
         stableNameUnlock();
     }

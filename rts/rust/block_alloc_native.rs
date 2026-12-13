@@ -18,6 +18,8 @@ pub static mut n_alloc_blocks_by_node: [usize; MAX_NUMA_NODES_VALUE] = [0; MAX_N
 
 static LOCK: AtomicBool = AtomicBool::new(false);
 static mut FREE_GROUPS: *mut u8 = null_mut();
+static mut DEFER_MBLOCK_FREES: bool = false;
+static mut DEFERRED_GROUPS: *mut u8 = null_mut();
 
 unsafe extern "C" {
     fn getMBlocks(count: u32) -> *mut c_void;
@@ -166,12 +168,64 @@ unsafe fn record_free(node: usize, count: usize) {
     }
 }
 
+// Note [Deferred megablock release]
+// ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+// A collection can still inspect a free block descriptor after freeGroup.
+// Keep complete megablocks mapped until commitMBlockFreeing ends the cycle.
+// Use the group head as the pending-list node. Read its link before release.
+unsafe fn release_or_defer_group(head: *mut u8, megablocks: usize) {
+    unsafe {
+        if DEFER_MBLOCK_FREES {
+            write(head, BD_LINK, DEFERRED_GROUPS);
+            DEFERRED_GROUPS = head;
+        } else {
+            freeMBlocks(mblock_base(head) as *mut c_void, megablocks as u32);
+        }
+    }
+}
+
+/// Keep complete megablocks mapped until the current collection ends.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn deferMBlockFreeing() {
+    let _guard = BlockLock::acquire();
+    unsafe {
+        if DEFER_MBLOCK_FREES {
+            barf(c"MBlock freeing is already deferred".as_ptr());
+        }
+        DEFER_MBLOCK_FREES = true;
+    }
+}
+
+/// Release complete megablocks freed during the current collection.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn commitMBlockFreeing() {
+    let _guard = BlockLock::acquire();
+    unsafe {
+        if !DEFER_MBLOCK_FREES {
+            barf(c"MBlock freeing was never deferred".as_ptr());
+        }
+        DEFER_MBLOCK_FREES = false;
+        let mut group = DEFERRED_GROUPS;
+        DEFERRED_GROUPS = null_mut();
+        while !group.is_null() {
+            let next = free_next(group);
+            let count = blocks(group);
+            let megablocks =
+                1 + count.saturating_sub(BLOCKS_PER_MBLOCK_VALUE) / (MBLOCK_BYTES / BLOCK_BYTES);
+            freeMBlocks(mblock_base(group) as *mut c_void, megablocks as u32);
+            group = next;
+        }
+    }
+}
+
 /// Reset block group lists and counters before the first allocation.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn initBlockAllocator() {
     let _guard = BlockLock::acquire();
     unsafe {
         FREE_GROUPS = null_mut();
+        DEFER_MBLOCK_FREES = false;
+        DEFERRED_GROUPS = null_mut();
         n_alloc_blocks = 0;
         hw_alloc_blocks = 0;
         (&raw mut n_alloc_blocks_by_node).write([0; MAX_NUMA_NODES_VALUE]);
@@ -320,7 +374,7 @@ unsafe fn free_group_locked(descriptor: *mut u8) {
         if count >= BLOCKS_PER_MBLOCK_VALUE {
             let mega = 1 + (count - BLOCKS_PER_MBLOCK_VALUE) / (MBLOCK_BYTES / BLOCK_BYTES);
             record_free(node, mega * BLOCKS_PER_MBLOCK_VALUE);
-            freeMBlocks(mblock_base(head) as *mut c_void, mega as u32);
+            release_or_defer_group(head, mega);
             return;
         }
 
@@ -357,7 +411,8 @@ unsafe fn free_group_locked(descriptor: *mut u8) {
             count += other_count;
         }
         if count == BLOCKS_PER_MBLOCK_VALUE {
-            freeMBlocks(mblock_base(head) as *mut c_void, 1);
+            setup_group(head, count, true);
+            release_or_defer_group(head, 1);
         } else {
             setup_group(head, count, true);
             push_free(head);
@@ -436,9 +491,9 @@ pub unsafe extern "C" fn countAllocdBlocks(mut descriptor: *mut u8) -> usize {
 
 // Note [Eager megablock release]
 // ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-// freeGroup releases a complete free megablock through freeMBlocks.
-// The allocator retains only partial free groups. It has no complete
-// megablock left for returnMemoryToOS to release.
+// freeGroup releases a complete free megablock through freeMBlocks, or queues
+// it until the current collection commits. The allocator retains only partial
+// free groups after commit. It has no complete megablock for this call.
 #[unsafe(no_mangle)]
 pub extern "C" fn returnMemoryToOS(_megablocks: u32) -> u32 {
     0

@@ -11,6 +11,7 @@ unsafe extern "C" {
     static mblock_address_space: u8;
     static RtsFlags: u8;
     static major_gc: bool;
+    static deadlock_detect_gc: bool;
     fn barf(format: *const c_char, ...) -> !;
     fn todo_block_full(size_words: u32, workspace: *mut u8) -> *mut usize;
     fn ghc_rust_gc_alloc_nonmoving_copy(
@@ -81,10 +82,21 @@ unsafe fn closure_size(info: *mut u8, thunk: bool) -> usize {
     }
 }
 
+// Note [Deadlock copy allocation]
+// ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+// A deadlock-detection collection puts every copy in nonmoving storage.
+// Check this path before promotion. It must not set failed_to_evac.
 unsafe fn allocate_copy(gct: *mut u8, words: usize, mut generation: u32) -> *mut usize {
     unsafe {
         if words > u32::MAX as usize {
             barf(c"native GC: closure too large to copy".as_ptr());
+        }
+        let nonmoving = flag::<bool>(FLAGS_NONMOVING);
+        if nonmoving
+            && AtomicBool::from_ptr(ptr::addr_of!(deadlock_detect_gc).cast_mut())
+                .load(Ordering::Relaxed)
+        {
+            return ghc_rust_gc_alloc_nonmoving_copy(gct, words as u32, generation);
         }
         let target = read::<u32>(gct, GCT_EVAC_GEN);
         if generation < target {
@@ -94,7 +106,7 @@ unsafe fn allocate_copy(gct: *mut u8, words: usize, mut generation: u32) -> *mut
                 write(gct, GCT_FAILED_TO_EVAC, true);
             }
         }
-        if flag::<bool>(FLAGS_NONMOVING) {
+        if nonmoving {
             return ghc_rust_gc_alloc_nonmoving_copy(gct, words as u32, generation);
         }
         let workspace = gct.add(GCT_GENS + generation as usize * WORKSPACE_BYTES);
