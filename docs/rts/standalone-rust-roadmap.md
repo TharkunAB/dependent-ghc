@@ -1,0 +1,29 @@
+# Selectable Rust RTS roadmap
+
+## Goal
+
+Build the native x86-64 GNU/Linux RTS in Rust. Select it with `./configure --enable-rust-rts` before the compiler build. Keep the wired-in package name and unit ID `rts`. Keep the C RTS as the default build. Do not change its implementation files. Windows, Wasm, cross-compilation, and NUMA support are later targets.
+
+The Rust build must replace C, Cmm, and assembly runtime objects. Rust source can use `asm!` and `global_asm!` where the STG calling convention requires machine instructions. The C headers define the public ABI. The two C files under `rts/rust/` measure layouts at build time; they are not runtime implementations.
+
+## Current boundary
+
+The source branch starts at upstream `f34b8b81b5`. The prior mixed RTS supplies 127 Rust modules and two C layout probes. Those modules implement operations from the old C RTS, but they still import C runtime functions. The old threaded build had 162 runtime C objects, 18 Cmm objects, and one assembly object in addition to the Rust objects. Its main Rust object had 163 unresolved imports. First-touch counts from that branch do not measure standalone readiness.
+
+The current branch imports the Rust source and selects the object set in Hadrian. The default C object set remains unchanged. The Rust selection is not complete until it supplies the full symbol and ABI contract. A failed Rust link is a missing-implementation result, not a passing compiler build.
+
+## Work order
+
+1. **Build contract.** Validate the native Rust toolchain, compile separate Rust objects for each RTS way, and record the selected objects. Keep C and Rust builds in separate build roots. Compare their package configuration, static archive members, shared symbols, and loader metadata.
+2. **ABI and entry path.** Define the native `repr(C)` layouts and public exports. Move `StgRun`, `StgReturn`, adjustors, and Cmm entry code into Rust source and its assembly macros. Preserve the x86-64 STG register assignments and info-table layout. Use explicit GC context at Rust call boundaries; do not let an evacuation callback overwrite `r13`.
+3. **Runtime foundation.** Move memory mapping, block allocation, heap allocation, closure construction, stable pointers, thread state, and startup/shutdown. Remove each C import from the Rust object after its Rust provider works through the public entry.
+4. **Scheduler and I/O.** Move capabilities, tasks, scheduling, exceptions, timers, POSIX signals, condition waits, and the I/O managers used on this host. Resolve pthread cancellation and thread exit without unwinding through an incompatible Rust ABI.
+5. **GC and object loading.** Move copying, compacting, nonmoving, weak pointers, static pointers, the ELF linker, GHCi loading, foreign exports, and adjustors. Exercise object unload and both static and shared RTS links.
+6. **Remaining runtime paths.** Move profiling, debug checks, tracing, eventlog, HPC, statistics, primops, and the remaining Cmm behavior. Remove all native C, Cmm, and separate assembly runtime objects from the Rust library. Keep their source files for the default C build.
+7. **Qualification.** Build GHC with the Rust RTS and use it to build GHC again on this host. Run the native RTS ways, GHCi, the whole GHC testsuite, and focused ABI checks against the C build. Record unsupported configurations and performance measurements. Then optimize and simplify the Rust code without new runtime dependencies.
+
+## Proof and bug records
+
+Use [Anneal](https://github.com/google/anneal) on bounded Rust functions with explicit specifications. The imported [selectbis pilot](anneal/README.md) passed as a selected-unit check with no taint reasons in Pueue `20236`. Its receipt is in the ignored `_build/anneal/` directory. It checks one scalar Rust function and leaves the foreign caller obligations open. It does not prove equivalence with C, the linked RTS, FFI code, or inline assembly. State each proof's source digest, assumptions, and exact scope. Use differential checks and compiler tests at the boundaries that Anneal does not model.
+
+Record each C bug in the [bug ledger](c-bug-ledger.md) with the trigger, observed C result, expected result, affected RTS way, and a runnable reproduction. Keep the C fix and the Rust implementation separate when a correction is needed. The C implementation on this branch stays at upstream until a separately reviewed upstream fix lands.
