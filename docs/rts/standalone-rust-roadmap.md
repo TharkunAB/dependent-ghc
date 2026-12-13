@@ -42,8 +42,6 @@ Rust now supplies `printRtsInfo` with the configured compiler version and RTS wa
 6. **Remaining runtime paths.** Move profiling, debug checks, tracing, eventlog, HPC, statistics, primops, and the remaining Cmm behavior. Remove all native C, Cmm, and separate assembly runtime objects from the Rust library. Keep their source files for the default C build.
 7. **Qualification.** Build GHC with the Rust RTS and use it to build GHC again on this host. Run the native RTS ways, GHCi, the whole GHC testsuite, and focused ABI checks against the C build. Record unsupported configurations and performance measurements. Then optimize and simplify the Rust code without new runtime dependencies.
 
-## Proof and bug records
-
-Use [Anneal](https://github.com/google/anneal) on bounded Rust functions with explicit specifications. The imported [selectbis pilot](anneal/README.md) passed as a selected-unit check with no taint reasons in Pueue `20236`. Its receipt is in the ignored `_build/anneal/` directory. It checks one scalar Rust function and leaves the foreign caller obligations open. It does not prove equivalence with C, the linked RTS, FFI code, or inline assembly. State each proof's source digest, assumptions, and exact scope. Use differential checks and compiler tests at the boundaries that Anneal does not model.
+## Bug records
 
 Record each C bug in the [bug ledger](c-bug-ledger.md) with the trigger, observed C result, expected result, affected RTS way, and a runnable reproduction. Keep the C fix and the Rust implementation separate when a correction is needed. The C implementation on this branch stays at upstream until a separately reviewed upstream fix lands.
