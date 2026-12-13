@@ -22,6 +22,9 @@ FIELD(CAP_FREE_TREC_HEADERS, Capability, free_trec_headers, StgTRecHeader *);
 FIELD(CAP_IN_HASKELL, Capability, in_haskell, bool);
 FIELD(CAP_DISABLED, Capability, disabled, bool);
 FIELD(CAP_TOTAL_ALLOCATED, Capability, total_allocated, uint64_t);
+FIELD(CAP_HP_LIM, Capability, r.rHpLim, StgPtr);
+FIELD(CAP_CONTEXT_SWITCH, Capability, context_switch, int);
+FIELD(CAP_INTERRUPT, Capability, interrupt, int);
 FIELD(CAP_F_EAGER_BLACKHOLE, Capability, f.stgEagerBlackholeInfo, StgWord);
 FIELD(CAP_F_GC_ENTER, Capability, f.stgGCEnter1, StgFunPtr);
 FIELD(CAP_F_GC_FUN, Capability, f.stgGCFun, StgFunPtr);
@@ -30,6 +33,7 @@ FIELD(CAP_REG_CURRENT_TSO, Capability, r.rCurrentTSO, StgTSO *);
 FIELD(TASK_CAP, Task, cap, Capability *);
 #if defined(THREADED_RTS)
 OFFSET(CAP_LOCK, offsetof(Capability, lock));
+FIELD(CAP_RUNNING_TASK, Capability, running_task, Task *);
 FIELD(CAP_INBOX, Capability, inbox, Message *);
 FIELD(CAP_SPARKS, Capability, sparks, SparkPool *);
 #endif

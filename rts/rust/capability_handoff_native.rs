@@ -27,6 +27,9 @@ unsafe extern "C" {
     fn stg_exit(status: c_int) -> !;
     fn barf(format: *const c_char, ...) -> !;
     fn sched_yield() -> c_int;
+    fn gcWorkerThread(cap: *mut u8);
+    fn workerTaskStop(task: *mut u8);
+    fn shutdownThread() -> !;
     fn pthread_mutex_lock(mutex: *mut c_void) -> c_int;
     fn pthread_mutex_unlock(mutex: *mut c_void) -> c_int;
     fn pthread_cond_signal(cond: *mut c_void) -> c_int;
@@ -303,6 +306,113 @@ unsafe fn wait_for_return_capability(task: *mut u8) -> *mut u8 {
             }
             unlock(cap, CAP_LOCK);
         }
+    }
+}
+
+unsafe fn wait_for_worker_capability(task: *mut u8) -> *mut u8 {
+    unsafe {
+        loop {
+            lock(task, TASK_LOCK);
+            if !read::<bool>(task, TASK_WAKEUP)
+                && pthread_cond_wait(task.add(TASK_COND).cast(), task.add(TASK_LOCK).cast()) != 0
+            {
+                barf(c"native capability: worker condition wait failed".as_ptr());
+            }
+            let cap = read::<*mut u8>(task, TASK_CAP);
+            write(task, TASK_WAKEUP, false);
+            unlock(task, TASK_LOCK);
+
+            lock(cap, CAP_LOCK);
+            if !load_ptr(cap, CAP_RUNNING_TASK, Ordering::Relaxed).is_null()
+                || read::<*mut u8>(task, TASK_CAP) != cap
+            {
+                unlock(cap, CAP_LOCK);
+                continue;
+            }
+            let incall = read::<*mut u8>(task, TASK_INCALL);
+            if read::<*mut u8>(incall, INCALL_TSO).is_null() {
+                let head = read::<*mut u8>(cap, CAP_SPARE_WORKERS);
+                if head != task {
+                    give_capability_to_task(head);
+                    unlock(cap, CAP_LOCK);
+                    continue;
+                }
+                write(cap, CAP_SPARE_WORKERS, read::<*mut u8>(task, TASK_NEXT));
+                write(task, TASK_NEXT, ptr::null_mut::<u8>());
+                write(
+                    cap,
+                    CAP_N_SPARE_WORKERS,
+                    read::<u32>(cap, CAP_N_SPARE_WORKERS) - 1,
+                );
+            }
+            store_ptr(cap, CAP_RUNNING_TASK, task, Ordering::Relaxed);
+            unlock(cap, CAP_LOCK);
+            return cap;
+        }
+    }
+}
+
+#[inline]
+unsafe fn is_worker(task: *mut u8) -> bool {
+    unsafe {
+        read::<bool>(task, TASK_WORKER)
+            && read::<*mut u8>(read(task, TASK_INCALL), INCALL_PREV_STACK).is_null()
+    }
+}
+
+/// Release a capability until this Task can run again.
+///
+/// The caller owns `*cap_slot`. A parallel GC may run before the release.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn yieldCapability(
+    cap_slot: *mut *mut u8,
+    task: *mut u8,
+    gc_allowed: bool,
+) -> bool {
+    unsafe {
+        let mut cap = cap_slot.read();
+        if gc_allowed {
+            let sync = AtomicPtr::from_ptr(&raw mut pending_sync).load(Ordering::SeqCst);
+            if !sync.is_null() && read::<u32>(sync, SYNC_TYPE) == SYNC_GC_PAR_VALUE as u32 {
+                let idle = read::<*mut u8>(sync, SYNC_IDLE);
+                if idle.add(read::<u32>(cap, CAP_NO) as usize).read() == 0 {
+                    gcWorkerThread(cap);
+                    if read::<*mut u8>(task, TASK_CAP) == cap {
+                        return true;
+                    }
+                }
+            }
+        }
+
+        write(task, TASK_WAKEUP, false);
+        lock(cap, CAP_LOCK);
+        let worker = is_worker(task);
+        if worker {
+            if read::<u32>(cap, CAP_N_SPARE_WORKERS) >= MAX_SPARE_WORKERS_VALUE as u32 {
+                releaseCapability_(cap, false);
+                workerTaskStop(task);
+                unlock(cap, CAP_LOCK);
+                shutdownThread();
+            }
+            write(task, TASK_NEXT, read::<*mut u8>(cap, CAP_SPARE_WORKERS));
+            write(cap, CAP_SPARE_WORKERS, task);
+            write(
+                cap,
+                CAP_N_SPARE_WORKERS,
+                read::<u32>(cap, CAP_N_SPARE_WORKERS) + 1,
+            );
+        }
+        releaseCapability_(cap, false);
+        if worker || !read::<*mut u8>(read(task, TASK_INCALL), INCALL_TSO).is_null() {
+            unlock(cap, CAP_LOCK);
+            cap = wait_for_worker_capability(task);
+        } else {
+            new_returning_task(cap, task);
+            unlock(cap, CAP_LOCK);
+            cap = wait_for_return_capability(task);
+        }
+        cap_slot.write(cap);
+        false
     }
 }
 

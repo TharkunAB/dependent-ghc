@@ -1,7 +1,10 @@
 #![no_std]
 
-use core::ffi::{c_char, c_int, c_void};
+#[cfg(ghc_rts_threaded)]
+use core::ffi::c_int;
+use core::ffi::{c_char, c_void};
 use core::ptr::{null_mut, write_bytes};
+use core::sync::atomic::{AtomicI32, AtomicPtr, AtomicU32, Ordering};
 
 include!(env!("CAPABILITY_NATIVE_LAYOUT_RS"));
 
@@ -49,6 +52,14 @@ unsafe extern "C" {
     fn allocSparkPool() -> *mut c_void;
     #[cfg(ghc_rts_threaded)]
     fn pthread_mutex_init(mutex: *mut c_void, attributes: *const c_void) -> c_int;
+    #[cfg(ghc_rts_threaded)]
+    fn pthread_mutex_lock(mutex: *mut c_void) -> c_int;
+    #[cfg(ghc_rts_threaded)]
+    fn pthread_mutex_trylock(mutex: *mut c_void) -> c_int;
+    #[cfg(ghc_rts_threaded)]
+    fn pthread_mutex_unlock(mutex: *mut c_void) -> c_int;
+    #[cfg(ghc_rts_threaded)]
+    fn releaseCapability_(cap: *mut u8, always_wakeup: bool);
     #[cfg(ghc_rts_threaded)]
     fn getMyTask() -> *mut c_void;
 }
@@ -240,5 +251,88 @@ pub unsafe extern "C" fn rts_unsafeGetMyCapability() -> *mut u8 {
     #[cfg(not(ghc_rts_threaded))]
     {
         (&raw mut MainCapability).cast()
+    }
+}
+
+/// Request a context switch on every active capability.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn contextSwitchAllCapabilities() {
+    unsafe {
+        let count = AtomicU32::from_ptr(&raw mut n_capabilities).load(Ordering::Relaxed);
+        for index in 0..count {
+            let cap = capabilities.add(index as usize).read();
+            AtomicPtr::<u8>::from_ptr(cap.add(CAP_HP_LIM).cast())
+                .store(null_mut(), Ordering::Relaxed);
+            AtomicI32::from_ptr(cap.add(CAP_CONTEXT_SWITCH).cast()).store(1, Ordering::Relaxed);
+        }
+    }
+}
+
+/// Interrupt every active capability.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn interruptAllCapabilities() {
+    unsafe {
+        let count = AtomicU32::from_ptr(&raw mut n_capabilities).load(Ordering::Relaxed);
+        for index in 0..count {
+            let cap = capabilities.add(index as usize).read();
+            AtomicPtr::<u8>::from_ptr(cap.add(CAP_HP_LIM).cast())
+                .store(null_mut(), Ordering::Relaxed);
+            AtomicI32::from_ptr(cap.add(CAP_INTERRUPT).cast()).store(1, Ordering::Relaxed);
+        }
+    }
+}
+
+/// Wake an idle capability so the RTS can handle pending work.
+#[cfg(ghc_rts_threaded)]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn prodCapability(cap: *mut u8) {
+    unsafe {
+        let mutex = cap.add(CAP_LOCK).cast();
+        if pthread_mutex_lock(mutex) != 0 {
+            barf(c"prodCapability: mutex lock failed".as_ptr());
+        }
+        if AtomicPtr::<u8>::from_ptr(cap.add(CAP_RUNNING_TASK).cast())
+            .load(Ordering::Relaxed)
+            .is_null()
+        {
+            releaseCapability_(cap, true);
+        }
+        if pthread_mutex_unlock(mutex) != 0 {
+            barf(c"prodCapability: mutex unlock failed".as_ptr());
+        }
+    }
+}
+
+/// Wake capability zero when every capability might be idle.
+#[cfg(ghc_rts_threaded)]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn prodOneCapability() {
+    unsafe {
+        prodCapability(capabilities.read());
+    }
+}
+
+/// Acquire a free capability without waiting.
+#[cfg(ghc_rts_threaded)]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tryGrabCapability(cap: *mut u8, task: *mut u8) -> bool {
+    unsafe {
+        let running = AtomicPtr::<u8>::from_ptr(cap.add(CAP_RUNNING_TASK).cast());
+        if !running.load(Ordering::Relaxed).is_null() {
+            return false;
+        }
+        let mutex = cap.add(CAP_LOCK).cast();
+        if pthread_mutex_trylock(mutex) != 0 {
+            return false;
+        }
+        let free = running.load(Ordering::Relaxed).is_null();
+        if free {
+            write(task, TASK_CAP, cap);
+            running.store(task, Ordering::Relaxed);
+        }
+        if pthread_mutex_unlock(mutex) != 0 {
+            barf(c"tryGrabCapability: mutex unlock failed".as_ptr());
+        }
+        free
     }
 }

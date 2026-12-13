@@ -1,7 +1,8 @@
 #![no_std]
 #![cfg(not(ghc_rts_profiling))]
 
-use core::ffi::c_void;
+use core::ffi::{c_char, c_void};
+use core::sync::atomic::{AtomicI32, AtomicU32, Ordering};
 
 include!(env!("SCHEDULE_QUEUE_LAYOUT_RS"));
 
@@ -17,6 +18,14 @@ struct RunQueueLayout {
 
 unsafe extern "C" {
     static stg_END_TSO_QUEUE_closure: u8;
+    #[cfg(ghc_rts_threaded)]
+    static enabled_capabilities: u32;
+    #[cfg(ghc_rts_threaded)]
+    static mut capabilities: *mut *mut u8;
+    #[cfg(ghc_rts_threaded)]
+    fn tryWakeupThread(cap: *mut c_void, tso: *mut c_void);
+    #[cfg(ghc_rts_threaded)]
+    fn barf(format: *const c_char, ...) -> !;
     fn ghc_rust_append_run_queue(cap: *mut u8, tso: *mut u8, layout: *const RunQueueLayout);
     fn ghc_rust_push_run_queue(cap: *mut u8, tso: *mut u8, layout: *const RunQueueLayout);
     fn ghc_rust_remove_run_queue(cap: *mut u8, tso: *mut u8, layout: *const RunQueueLayout);
@@ -91,6 +100,55 @@ pub unsafe extern "C" fn scheduleThread(cap: *mut c_void, tso: *mut c_void) {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn scheduleThreadNow(cap: *mut c_void, tso: *mut c_void) {
     unsafe { pushOnRunQueue(cap, tso) };
+}
+
+/// Move a thread to another capability through its wakeup path.
+#[cfg(ghc_rts_threaded)]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn migrateThread(from: *mut c_void, tso: *mut c_void, to: *mut c_void) {
+    unsafe {
+        let tso = tso.cast::<u8>();
+        tso.add(TSO_BLOCK_UNUSED)
+            .cast::<*mut u8>()
+            .write((&raw const stg_END_TSO_QUEUE_closure).cast_mut());
+        AtomicU32::from_ptr(tso.add(TSO_WHY_BLOCKED).cast())
+            .store(THREAD_MIGRATING_VALUE as u32, Ordering::Release);
+        tso.add(TSO_CAP).cast::<*mut c_void>().write(to);
+        tryWakeupThread(from, tso.cast());
+    }
+}
+
+/// Schedule a thread on a requested capability.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn scheduleThreadOn(cap: *mut c_void, cpu: usize, tso: *mut c_void) {
+    unsafe {
+        let tso_bytes = tso.cast::<u8>();
+        AtomicU32::from_ptr(tso_bytes.add(TSO_FLAGS).cast())
+            .fetch_or(TSO_LOCKED_VALUE as u32, Ordering::Relaxed);
+        #[cfg(ghc_rts_threaded)]
+        {
+            let enabled = AtomicU32::from_ptr((&raw const enabled_capabilities).cast_mut())
+                .load(Ordering::Relaxed) as usize;
+            if enabled == 0 {
+                barf(c"scheduleThreadOn: no enabled capability".as_ptr());
+            }
+            let destination = capabilities.add(cpu % enabled).read();
+            if destination == cap.cast() {
+                appendToRunQueue(cap, tso);
+            } else {
+                migrateThread(cap, tso, destination.cast());
+            }
+            AtomicI32::from_ptr(destination.add(CAP_CONTEXT_SWITCH).cast())
+                .store(1, Ordering::Relaxed);
+        }
+        #[cfg(not(ghc_rts_threaded))]
+        {
+            let _ = cpu;
+            appendToRunQueue(cap, tso);
+            AtomicI32::from_ptr(cap.cast::<u8>().add(CAP_CONTEXT_SWITCH).cast())
+                .store(1, Ordering::Relaxed);
+        }
+    }
 }
 
 core::arch::global_asm!(
