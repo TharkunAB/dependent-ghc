@@ -211,7 +211,7 @@ stg_gc_l1:
     .size stg_gc_l1, .-stg_gc_l1
 
     .balign 8
-    .quad 0x41
+    .quad 1
     .long 30
     .long 0
     .globl stg_ret_p_info
