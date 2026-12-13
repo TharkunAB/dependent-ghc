@@ -54,6 +54,7 @@ module GHC.Driver.Session (
         PackageDBFlag(..), PkgDbRef(..),
         Option(..), showOpt,
         DynLibLoader(..),
+        UnloadStrategy(..),
         fFlags, xFlags,
         wWarningFlags,
         makeDynFlagsConsistent,
@@ -741,6 +742,12 @@ parseDynLibLoaderMode f d =
    ("sysdep", "")       -> d { dynLibLoader = SystemDependent }
    _                    -> throwGhcException (CmdLineError ("Unknown dynlib loader: " ++ f))
 
+parseUnloadStrategy :: String -> DynFlags -> DynFlags
+parseUnloadStrategy f d = case f of
+  "unload" -> d { unloadStrategy = Just UnloadStrategyUnload }
+  "purge"  -> d { unloadStrategy = Just UnloadStrategyPurge }
+  _        -> throwGhcException (CmdLineError ("Unknown unload strategy: " ++ f))
+
 setDumpPrefixForce f d = d { dumpPrefixForce = f}
 
 -- XXX HACK: Prelude> words "'does not' work" ===> ["'does","not'","work"]
@@ -1152,7 +1159,7 @@ dynamic_flags_deps = [
   , make_ord_flag defGhcFlag "static"         (NoArg (removeWayDynP WayDyn))
   , make_ord_flag defGhcFlag "dynamic"        (NoArg (addWayDynP WayDyn))
   , make_ord_flag defGhcFlag "rdynamic" $ noArg $
-#if defined(linux_HOST_OS)
+#if defined(linux_HOST_OS) || defined(openbsd_HOST_OS)
                               addOptl "-rdynamic"
 #elif defined(mingw32_HOST_OS)
                               addOptl "-Wl,--export-all-symbols"
@@ -1884,6 +1891,8 @@ dynamic_flags_deps = [
       (intSuffix (\n d -> d {maxForcedSpecArgs = n}))
   , make_ord_flag defGhciFlag "fghci-hist-size"
       (intSuffix (\n d -> d {ghciHistSize = n}))
+  , make_ord_flag defFlag "funload-strategy"
+      (hasArg parseUnloadStrategy)
 
   -- wasm ghci browser mode
   , make_ord_flag defGhciFlag "fghci-browser-host"

@@ -16,7 +16,11 @@ module GHC.CmmToAsm.Ppr (
         pprString,
         pprFileEmbed,
         pprCOFFComdatKey,
-        pprSectionHeader
+        pprSectionHeader,
+        pprGloblDecl,
+        pprTypeDecl,
+        pprSizeDecl,
+        pprLabel
 )
 
 where
@@ -42,6 +46,53 @@ import qualified Data.ByteString as BS
 import GHC.Exts
 import GHC.Word
 
+
+-- -----------------------------------------------------------------------------
+-- Label directives
+
+-- | Print a label with its @.globl@ and @.type@ directives.
+pprLabel :: IsDoc doc => Platform -> CLabel -> doc
+pprLabel platform lbl =
+   pprGloblDecl platform lbl
+   $$ pprTypeDecl platform lbl
+   $$ line (pprAsmLabel platform lbl <> colon)
+{-# SPECIALIZE pprLabel :: Platform -> CLabel -> SDoc #-}
+{-# SPECIALIZE pprLabel :: Platform -> CLabel -> HDoc #-} -- see Note [SPECIALIZE to HDoc] in GHC.Utils.Outputable
+
+-- | Print the @.globl@ directive of an exported label.
+pprGloblDecl :: IsDoc doc => Platform -> CLabel -> doc
+pprGloblDecl platform lbl
+  | externallyVisibleCLabel lbl = line (text ".globl " <> pprAsmLabel platform lbl)
+  | otherwise                   = empty
+{-# SPECIALIZE pprGloblDecl :: Platform -> CLabel -> SDoc #-}
+{-# SPECIALIZE pprGloblDecl :: Platform -> CLabel -> HDoc #-} -- see Note [SPECIALIZE to HDoc] in GHC.Utils.Outputable
+
+-- | Print the ELF @.size@ directive of a label: from the label to the
+-- current position.
+pprSizeDecl :: IsDoc doc => Platform -> CLabel -> doc
+pprSizeDecl platform lbl
+  | osElfTarget (platformOS platform)
+  = line (text "\t.size" <+> pprAsmLabel platform lbl <> text ", .-" <> pprAsmLabel platform lbl)
+  | otherwise
+  = empty
+{-# SPECIALIZE pprSizeDecl :: Platform -> CLabel -> SDoc #-}
+{-# SPECIALIZE pprSizeDecl :: Platform -> CLabel -> HDoc #-} -- see Note [SPECIALIZE to HDoc] in GHC.Utils.Outputable
+
+-- | Print the ELF @.type@ directive of an exported label.
+-- See Note [ELF symbol type of code labels] in GHC.Cmm.CLabel
+pprTypeDecl :: IsDoc doc => Platform -> CLabel -> doc
+pprTypeDecl platform lbl
+  | osElfTarget (platformOS platform)
+  , externallyVisibleCLabel lbl
+  = line (text ".type " <> pprAsmLabel platform lbl <> text ", " <> sym_type)
+  | otherwise
+  = empty
+  where
+    sym_type
+      | isFunctionSymbolLabel platform lbl = text "@function"
+      | otherwise                          = text "@object"
+{-# SPECIALIZE pprTypeDecl :: Platform -> CLabel -> SDoc #-}
+{-# SPECIALIZE pprTypeDecl :: Platform -> CLabel -> HDoc #-} -- see Note [SPECIALIZE to HDoc] in GHC.Utils.Outputable
 
 -- -----------------------------------------------------------------------------
 -- Converting floating-point literals to integrals for printing

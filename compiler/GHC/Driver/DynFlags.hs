@@ -40,6 +40,7 @@ module GHC.Driver.DynFlags (
         isPackageDbRef,
         Option(..), showOpt,
         DynLibLoader(..),
+        UnloadStrategy(..),
         positionIndependent,
         optimisationFlags,
 
@@ -296,6 +297,7 @@ data DynFlags = DynFlags {
   outputHi              :: Maybe String,
   dynOutputHi           :: Maybe String,
   dynLibLoader          :: DynLibLoader,
+  unloadStrategy        :: Maybe UnloadStrategy,
 
   dynamicNow            :: !Bool, -- ^ Indicate if we are now generating dynamic output
                                   -- because of -dynamic-too. This predicate is
@@ -637,6 +639,7 @@ defaultDynFlags mySettings =
         outputHi                = Nothing,
         dynOutputHi             = Nothing,
         dynLibLoader            = SystemDependent,
+        unloadStrategy          = Nothing,
         dumpPrefix              = "non-module.",
         dumpPrefixForce         = Nothing,
         ldInputs                = [],
@@ -708,8 +711,8 @@ defaultDynFlags mySettings =
 
         unfoldingOpts = defaultUnfoldingOpts,
         maxWorkerArgs = 10,
-        maxForcedSpecArgs = 333,
-        -- 333 is fairly arbitrary, see Note [Forcing specialisation]:FS5
+        maxForcedSpecArgs = 1024,
+        -- This limit is fairly arbitrary; see Note [Forcing specialisation]:FS5
 
         ghciHistSize = 50, -- keep a log of length 50 by default
 
@@ -942,6 +945,11 @@ instance Outputable PackageFlag where
 data DynLibLoader
   = Deployable
   | SystemDependent
+  deriving Eq
+
+data UnloadStrategy
+  = UnloadStrategyUnload
+  | UnloadStrategyPurge
   deriving Eq
 
 data RtsOptsEnabled

@@ -1099,7 +1099,10 @@ getRegister' config plat expr =
     do_mul_may_oflo w@W64 x y = do
       (reg_x, format_x, code_x) <- getSomeReg x
       (reg_y, format_y, code_y) <- getSomeReg y
-      -- TODO: Can't we clobber reg_x and reg_y to save registers?
+      -- Sign-extend into fresh registers: the operands may be locals which
+      -- are still live after this operation.
+      (reg_x', code_x') <- signExtendReg (formatToWidth format_x) W64 reg_x
+      (reg_y', code_y') <- signExtendReg (formatToWidth format_y) W64 reg_y
       lo <- getNewRegNat II64
       hi <- getNewRegNat II64
       -- TODO: Overhaul CSET: 3rd operand isn't needed for SNEZ
@@ -1109,12 +1112,12 @@ getRegister' config plat expr =
           (intFormat w)
           ( \dst ->
               code_x
-                `appOL` signExtend (formatToWidth format_x) W64 reg_x reg_x
+                `appOL` code_x'
                 `appOL` code_y
-                `appOL` signExtend (formatToWidth format_y) W64 reg_y reg_y
+                `appOL` code_y'
                 `appOL` toOL
-                  [ annExpr expr (MULH (OpReg w hi) (OpReg w reg_x) (OpReg w reg_y)),
-                    MUL (OpReg w lo) (OpReg w reg_x) (OpReg w reg_y),
+                  [ annExpr expr (MULH (OpReg w hi) (OpReg w reg_x') (OpReg w reg_y')),
+                    MUL (OpReg w lo) (OpReg w reg_x') (OpReg w reg_y'),
                     SRA (OpReg w lo) (OpReg w lo) (OpImm (ImmInt (widthInBits W64 - 1))),
                     ann
                       (text "Set flag if result of MULH contains more than sign bits.")
@@ -1144,15 +1147,19 @@ getRegister' config plat expr =
           if use32BitMul
             then do
               narrowedReg <- getNewRegNat II64
+              -- Sign-extend into fresh registers: the operands may be locals
+              -- which are still live after this operation.
+              (reg_x', code_x') <- signExtendReg (formatToWidth format_x) W32 reg_x
+              (reg_y', code_y') <- signExtendReg (formatToWidth format_y) W32 reg_y
               pure
                 $ Any
                   (intFormat w)
                   ( \dst ->
                       code_x
-                        `appOL` signExtend (formatToWidth format_x) W32 reg_x reg_x
+                        `appOL` code_x'
                         `appOL` code_y
-                        `appOL` signExtend (formatToWidth format_y) W32 reg_y reg_y
-                        `snocOL` annExpr expr (MUL (OpReg W32 dst) (OpReg W32 reg_x) (OpReg W32 reg_y))
+                        `appOL` code_y'
+                        `snocOL` annExpr expr (MUL (OpReg W32 dst) (OpReg W32 reg_x') (OpReg W32 reg_y'))
                         `appOL` signExtendAdjustPrecission W32 w dst narrowedReg
                         `appOL` toOL
                           [ ann
@@ -1451,21 +1458,23 @@ genCondJump bid expr = do
                   `appOL` code_y
                   `snocOL` annExpr expr (BCOND cmp x' y' (TBlock bid))
 
-          sbcond w cmp = do
+          sbcond _w cmp = do
             -- compute both sides.
             (reg_x, format_x, code_x) <- getSomeReg x
             (reg_y, format_y, code_y) <- getSomeReg y
-            let x' = OpReg w reg_x
-                y' = OpReg w reg_y
-            return $ case w of
-              w
-                | w `elem` [W8, W16, W32] ->
-                    code_x
-                      `appOL` signExtend (formatToWidth format_x) W64 reg_x reg_x
-                      `appOL` code_y
-                      `appOL` signExtend (formatToWidth format_y) W64 reg_y reg_y
-                      `appOL` unitOL (annExpr expr (BCOND cmp x' y' (TBlock bid)))
-              _ -> code_x `appOL` code_y `appOL` unitOL (annExpr expr (BCOND cmp x' y' (TBlock bid)))
+            -- Sign-extend the operands into fresh registers rather than in
+            -- place.  The source may be a local which is still live past the
+            -- branch and in-place extension would violate the subword
+            -- invariant documented in Note [Signed arithmetic on RISCV64].
+            (reg_x', code_x') <- signExtendReg (formatToWidth format_x) W64 reg_x
+            (reg_y', code_y') <- signExtendReg (formatToWidth format_y) W64 reg_y
+            let x' = OpReg W64 reg_x'
+                y' = OpReg W64 reg_y'
+            return $ code_x
+              `appOL` code_x'
+              `appOL` code_y
+              `appOL` code_y'
+              `snocOL` annExpr expr (BCOND cmp x' y' (TBlock bid))
 
           fbcond w cmp = do
             -- ensure we get float regs
@@ -1838,16 +1847,18 @@ genCCall (PrimTarget mop) dest_regs arg_regs = do
           -- __atomic_load_n(&a, __ATOMIC_ACQUIRE);
           -- __atomic_load_n(&a, __ATOMIC_SEQ_CST);
           let instrs = case ord of
-                MemOrderRelaxed -> unitOL $ ann moDescr (LDR (intFormat w) (OpReg w dst) (OpAddr $ AddrReg p))
+                -- N.B. use an unsigned load to maintain the subword invariant;
+                -- a signed load would leave the upper bits sign-extended.
+                MemOrderRelaxed -> unitOL $ ann moDescr (LDRU (intFormat w) (OpReg w dst) (OpAddr $ AddrReg p))
                 MemOrderAcquire ->
                   toOL
-                    [ ann moDescr (LDR (intFormat w) (OpReg w dst) (OpAddr $ AddrReg p)),
+                    [ ann moDescr (LDRU (intFormat w) (OpReg w dst) (OpAddr $ AddrReg p)),
                       FENCE FenceRead FenceReadWrite
                     ]
                 MemOrderSeqCst ->
                   toOL
                     [ ann moDescr (FENCE FenceReadWrite FenceReadWrite),
-                      LDR (intFormat w) (OpReg w dst) (OpAddr $ AddrReg p),
+                      LDRU (intFormat w) (OpReg w dst) (OpAddr $ AddrReg p),
                       FENCE FenceRead FenceReadWrite
                     ]
                 MemOrderRelease -> panic $ "Unexpected MemOrderRelease on an AtomicRead: " ++ show mo

@@ -1,6 +1,7 @@
 {-# LANGUAGE GADTs, DeriveGeneric, StandaloneDeriving, ScopedTypeVariables,
     GeneralizedNewtypeDeriving, ExistentialQuantification, RecordWildCards,
     CPP, NamedFieldPuns #-}
+{-# LANGUAGE PatternSynonyms #-}
 {-# OPTIONS_GHC -fno-warn-name-shadowing -fno-warn-orphans #-}
 
 -- |
@@ -14,12 +15,11 @@ module GHCi.Message
   , ConInfoTable(..)
   , THMessage(..), THMsg(..)
   , QResult(..)
-  , EvalStatus_(..), EvalStatus, EvalResult(..), EvalOpts(..), EvalExpr(..)
-  , EvalBreakpoint (..)
+  , EvalStatus(..,EvalBreak), EvalResult(..), EvalOpts(..), EvalExpr(..)
+  , EvalBreak(..), EvalBreakpoint (..)
   , SerializableException(..)
   , toSerializableException, fromSerializableException
   , THResult(..), THResultType(..)
-  , ResumeContext(..)
   , QState(..)
   , getMessage, putMessage, getTHMessage, putTHMessage
   , Pipe, mkPipeFromHandles, mkPipeFromContinuations, remoteCall, remoteTHCall, readPipe, writePipe
@@ -93,6 +93,8 @@ data Message a where
   LoadArchive :: String -> Message () -- error?
   LoadObj :: String -> Message () -- error?
   UnloadObj :: String -> Message () -- error?
+  -- | See Note [Unloading vs purging objects] in GHC.Runtime.Interpreter
+  PurgeObj :: String -> Message ()
   AddLibrarySearchPath :: String -> Message (RemotePtr ())
   RemoveLibrarySearchPath :: RemotePtr () -> Message Bool
   ResolveObjs :: Message Bool
@@ -111,6 +113,7 @@ data Message a where
 
   -- | Add entries to the Static Pointer Table
   AddSptEntry :: Fingerprint -> HValueRef -> Message ()
+  RemoveSptEntry :: Fingerprint -> Message ()
   -- | Add module to hpc
   AddHpcModule :: BS.ShortByteString -> Int -> Int -> BS.ShortByteString -> Message ()
 
@@ -138,12 +141,12 @@ data Message a where
   -- | Resume evaluation of a statement after a breakpoint
   ResumeStmt
    :: EvalOpts
-   -> RemoteRef (ResumeContext [HValueRef])
+   -> RemoteRef ThreadId
    -> Message (EvalStatus [HValueRef])
 
   -- | Abandon evaluation of a statement after a breakpoint
   AbandonStmt
-   :: RemoteRef (ResumeContext [HValueRef])
+   :: RemoteRef ThreadId
    -> Message ()
 
   -- | Evaluate something of type @IO String@
@@ -241,12 +244,12 @@ data Message a where
   -- | Evaluate something. This is used to support :force in GHCi.
   Seq
     :: HValueRef
-    -> Message (EvalStatus ())
+    -> Message (EvalStatus [HValueRef])
 
   -- | Resume forcing a free variable in a breakpoint (#2950)
   ResumeSeq
-    :: RemoteRef (ResumeContext ())
-    -> Message (EvalStatus ())
+    :: RemoteRef ThreadId
+    -> Message (EvalStatus [HValueRef])
 
   -- | User-defined request encoded as a tag/payload pair.  This is left
   -- uninterpreted by GHC and is meant for GHC API applications to be able to supply
@@ -397,16 +400,15 @@ data EvalOpts = EvalOpts
   , stepOut :: Bool
   , breakOnException :: Bool
   , breakOnError :: Bool
+  , readAllBreaks :: Bool
+    -- ^ Whether we should return an EvalBreak result if a thread other than
+    -- the main evaluation thread hits a breakpoint, or @False@ if we should
+    -- only return from the evaluation if the main thread breaks or yields a
+    -- result.
   }
   deriving (Generic, Show)
 
 instance Binary EvalOpts
-
-data ResumeContext a = ResumeContext
-  { resumeBreakMVar :: MVar ()
-  , resumeStatusMVar :: MVar (EvalStatus a)
-  , resumeThreadId :: ThreadId
-  }
 
 -- | We can pass simple expressions to EvalStmt, consisting of values
 -- and application.  This allows us to wrap the statement to be
@@ -420,18 +422,25 @@ data EvalExpr a
 
 instance Binary a => Binary (EvalExpr a)
 
-type EvalStatus a = EvalStatus_ a a
-
-data EvalStatus_ a b
+data EvalStatus a
   = EvalComplete Word64 (EvalResult a)
-  | EvalBreak
+  | EvalPaused EvalBreak
+  deriving (Generic, Show)
+
+pattern EvalBreak :: HValueRef -> (Maybe EvalBreakpoint) -> (RemoteRef ThreadId) -> (RemotePtr CostCentreStack) -> EvalStatus a
+pattern EvalBreak a b c d = EvalPaused (EvalBreak_ a b c d)
+{-# COMPLETE EvalComplete, EvalBreak #-}
+
+data EvalBreak
+  = EvalBreak_
        HValueRef{- AP_STACK -}
        (Maybe EvalBreakpoint)
-       (RemoteRef (ResumeContext b))
+       (RemoteRef ThreadId)
        (RemotePtr CostCentreStack) -- Cost centre stack
   deriving (Generic, Show)
 
-instance Binary a => Binary (EvalStatus_ a b)
+instance Binary EvalBreak
+instance Binary a => Binary (EvalStatus a)
 
 data EvalBreakpoint = EvalBreakpoint
   { eb_info_mod      :: !BS.ShortByteString -- ^ Breakpoint info module
@@ -613,7 +622,9 @@ getMessage = do
       40 -> Msg <$> (WhereFrom <$> get)
       41 -> Msg <$> (AddHpcModule <$> get <*> get <*> get <*> get)
       42 -> Msg <$> (CustomMessage <$> get <*> get)
-      43 -> Msg <$> HasSymbol <$> get
+      43 -> Msg <$> PurgeObj <$> get
+      44 -> Msg <$> RemoveSptEntry <$> get
+      45 -> Msg <$> HasSymbol <$> get
       _  -> error $ "Unknown Message code " ++ (show b)
 
 putMessage :: Message a -> Put
@@ -662,7 +673,9 @@ putMessage m = case m of
   WhereFrom a                 -> putWord8 40 >> put a
   AddHpcModule m n h ticks    -> putWord8 41 >> put m >> put n >> put h >> put ticks
   CustomMessage tag payload   -> putWord8 42 >> put tag >> put payload
-  HasSymbol str               -> putWord8 43 >> put str
+  PurgeObj str                -> putWord8 43 >> put str
+  RemoveSptEntry fpr          -> putWord8 44 >> put fpr
+  HasSymbol str               -> putWord8 45 >> put str
 
 {-
 Note [Parallelize CreateBCOs serialization]

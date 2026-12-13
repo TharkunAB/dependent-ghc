@@ -4640,14 +4640,14 @@ pprHoleFit (HFDC _ _ sTy _ sMs) (ExprHoleFit (MkExprHoleFit {..})) =
     docs = maybe empty pprHsDocStrings ehfDoc
 pprHoleFit (HFDC sWrp sWrpVars sTy sProv sMs) (TcHoleFit (HoleFit {..})) =
  hang display 2 provenance
- where tyApp = sep $ zipWith pprArg vars hfWrap
+ where tyApps = concat $ zipWith pprArg vars hfWrap
          where pprArg b arg = case binderFlag b of
-                                InvisibleForAll _ SpecifiedSpec -> text "@" <> pprParendType arg
+                                InvisibleForAll _ SpecifiedSpec -> [text "@" <> pprParendType arg]
                                   -- Do not print type application for inferred
                                   -- variables (#16456)
-                                InvisibleForAll _ InferredSpec -> empty
+                                InvisibleForAll _ InferredSpec -> []
                                 RequiredForAll _ -> pprPanic "pprHoleFit: bad Required"
-                                                             (ppr b <+> ppr arg)
+                                                         (ppr b <+> ppr arg)
        tyAppVars = sep $ punctuate comma $
            zipWith (\v t -> ppr (binderVar v) <+> text "~" <+> pprParendType t)
            vars hfWrap
@@ -4661,9 +4661,9 @@ pprHoleFit (HFDC sWrp sWrpVars sTy sProv sMs) (TcHoleFit (HoleFit {..})) =
                    IdHFCand id_    -> pprPrefixOcc id_
        tyDisp = ppWhen sTy $ dcolon <+> ppr hfType
        has = not . null
-       wrapDisp = ppWhen (has hfWrap && (sWrp || sWrpVars))
+       wrapDisp = ppWhen (has tyApps && (sWrp || sWrpVars))
                    $ text "with" <+> if sWrp || not sTy
-                                     then occDisp <+> tyApp
+                                     then occDisp <+> sep tyApps
                                      else tyAppVars
        docs = case hfDoc of
                 Just d -> pprHsDocStrings d

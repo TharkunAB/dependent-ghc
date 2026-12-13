@@ -1,0 +1,8 @@
+section: compiler
+synopsis: LoadDependenciesOf excludes the requested module
+description:
+  This compiler keeps the ``LoadDependenciesOf`` constructor of ``LoadHowMuch``.
+  It loads the dependencies and excludes the requested module. Use
+  ``LoadUpTo`` to load the module together with its dependencies.
+issues: #23423
+mrs: !16375

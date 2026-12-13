@@ -33,7 +33,7 @@ import GHC.Tc.Gen.Bind( tcValBinds )
 import GHC.Tc.Gen.SourceTable (publishPlainRecordFieldSelector, publishRetainedRecordWitness, sourceTableReferenceUse)
 import GHC.Tc.Utils.TcType
 
-import GHC.Builtin.WiredIn.Types( unitTy, unmatchableDataConTy )
+import GHC.Builtin.WiredIn.Types( unitTy, unmatchableDataConTy, manyDataConTy, multiplicityTy )
 import GHC.Builtin.KnownKeys ( extSizeTyConKey, sizeTyConKey, hasKey )
 import GHC.Builtin.Uniques ( mkBuiltinUnique )
 
@@ -1046,7 +1046,7 @@ mkRecSelBinds tycons = concat <$> mapM make_selectors tycons
                      { mb_table <- publishPlainRecordFieldSelector con idx sel0
                      ; pure $ maybe plain (\tbl -> mkRecordSelector (Just tbl) Nothing cons parent fl FieldSelectors) mb_table } })
                (zip [0..] flds) }
-      | otherwise = pure (map (mkRecSelBind . (tc,)) (tyConFieldLabels tc))
+      | otherwise = pure (map (mkRecSelBind tc) (tyConFieldLabels tc))
       where
         retained_con_info con = do
           first_fl : rest_fls <- pure (dataConFieldLabels con)
@@ -1058,8 +1058,8 @@ mkRecSelBinds tycons = concat <$> mapM make_selectors tycons
           | flSelector fl `elemNameEnv` seen = collect_payloads seen rest
           | otherwise = entry : collect_payloads (extendNameEnv seen (flSelector fl) ()) rest
 
-mkRecSelBind :: (TyCon, FieldLabel) -> (Id, LHsBind GhcRn)
-mkRecSelBind (tycon, fl)
+mkRecSelBind :: TyCon -> FieldLabel -> (Id, LHsBind GhcRn)
+mkRecSelBind tycon fl
   = mkOneRecordSelector all_cons (RecSelData tycon) fl
         FieldSelectors  -- See Note [NoFieldSelectors and naughty record selectors]
   where
@@ -1122,18 +1122,27 @@ mkRecordSelector source_table dependent_type all_cons idDetails fl has_sel
       --
       -- See Note [NoFieldSelectors and naughty record selectors]
 
+    all_other_fields_unrestricted = all all_other_unrestricted all_cons
+      where
+        all_other_unrestricted PatSynCon{} = False
+        all_other_unrestricted (RealDataCon dc) =
+          -- See Note [Selectors of retained records].
+          null (dataConRepArgBinders dc) && dataConOtherFieldsAllMultMany dc lbl
+
     sel_ty | is_naughty = unitTy  -- See Note [Naughty record selectors]
            | Just ty <- dependent_type = ty
-           | otherwise  = mkForAllTys [(unmatchableDataConTy, b) | b <- sel_tvbs] $
+           | otherwise  = mkForAllTys [(unmatchableDataConTy, b) | b <- sel_tvbs ++ mult_tvb] $
                           -- Urgh! See Note [The stupid context] in GHC.Core.DataCon
-                          mkPhiTy (conLikeStupidTheta con1) $
+                          mkPhiTy (conLikeStupidTheta con1)                       $
                           -- req_theta is empty for normal DataCon
-                          mkPhiTy req_theta                 $
-                          mkVisFunTyManyU data_ty            $
-                            -- Record selectors are always typed with Many. We
-                            -- could improve on it in the case where all the
-                            -- fields in all the constructor have multiplicity Many.
+                          mkPhiTy req_theta                                       $
+                          mkVisFunTy unmatchableDataConTy sel_mult data_ty        $
                           field_ty
+    non_partial = length all_cons == length cons_w_field -- See Note [Multiplicity and partial selectors]
+    (mult_tvb, sel_mult) = if non_partial && all_other_fields_unrestricted
+      then ([mkForAllTyBinder Inferred mult_var], mkTyVarTy mult_var)
+      else ([], manyDataConTy)
+    mult_var = mkTyVar (mkSysTvName (mkBuiltinUnique 2) (fsLit "m")) multiplicityTy
 
     -- make the binding: sel (C2 { fld = x }) = x
     --                   sel (C7 { fld = x }) = x
@@ -1197,6 +1206,8 @@ Generate both kinds of selectors from the exact constructor. The first
 selector returns the witness. Its checked source equation describes the
 same case. Keep the equation with the selector's field metadata.
 Read the fields in constructor order. The datatype's label map is sorted.
+Keep the witness selector unrestricted. Its equation takes the parameters
+of the datatype and the record, with no extra multiplicity parameter.
 
 For a payload selector, substitute the first selector's checked family
 applied to a fresh record binder. Its result can depend on that same
@@ -1434,4 +1445,14 @@ Therefore, when used in the right-hand side of `unT`, GHC attempts to
 instantiate `a` with `(forall b. b -> b) -> Int`, which is impredicative.
 To make sure that GHC is OK with this, we enable ImpredicativeTypes internally
 when typechecking these HsBinds so that the user does not have to.
+
+Note [Multiplicity and partial selectors]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+While all logic for making record selectors multiplicity-polymorphic also
+applies to partial selectors, there is a technical difficulty: the catch-all
+default case that is added throws away its argument, and so cannot be linear.
+A possible workaround turned up a bug (see #23380). There may exist a more
+complicated workaround, but the combination of linear types and partial
+selectors is not expected to be very popular in practice, so it was decided
+to not allow multiplicity-polymorphic partial selectors at all.
 -}

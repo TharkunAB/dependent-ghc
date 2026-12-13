@@ -8,8 +8,6 @@
 
 #pragma once
 
-#include <BeginPrivate.h>
-
 #include <rts/Types.h>
 #include <rts/storage/Closures.h>
 #include <stg/Types.h>
@@ -24,7 +22,5 @@ void exitTopHandler(void);
 // Returns NULL if there is no such thread
 StgTSO *getTopHandlerThread(void);
 
-#include <EndPrivate.h>
-
 // Called from Haskell
-void rts_setMainThread(StgWeak *ptr);
+RTS_PUBLIC void rts_setMainThread(StgWeak *ptr);

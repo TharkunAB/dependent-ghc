@@ -35,8 +35,6 @@
 #include <errno.h>
 #include <string.h>
 
-#include "Clock.h"
-
 #if defined(IOMGR_ENABLED_SELECT)
 
 // The target time for a threadDelay is stored in a one-word quantity
@@ -94,7 +92,7 @@ void interruptIOManagerSelect(CapIOManager *iomgr USED_IF_PREEMPTION)
  */
 static LowResTime getLowResTimeOfDay(void)
 {
-    return TimeToLowResTimeRoundDown(getProcessElapsedTime());
+    return TimeToLowResTimeRoundDown(getMonotonicTime());
 }
 
 /*
@@ -103,7 +101,7 @@ static LowResTime getLowResTimeOfDay(void)
 LowResTime getDelayTarget (HsInt us)
 {
     Time elapsed;
-    elapsed = getProcessElapsedTime();
+    elapsed = getMonotonicTime();
 
     // If the desired target would be larger than the maximum Time,
     // default to the maximum Time. (#7087)

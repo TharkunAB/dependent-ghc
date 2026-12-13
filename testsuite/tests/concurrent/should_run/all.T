@@ -40,7 +40,8 @@ test('T3279', normal, compile_and_run, [''])
 # This test takes a long time with the default context switch interval
 test('T3429', [ extra_run_opts('+RTS -C0.001 -RTS'),
                 req_ghc_with_threaded_rts,
-                unless(unregisterised(), extra_ways(['debug_numa'])) ],
+                unless(unregisterised(), extra_ways(['debug_numa'])),
+                when(opsys('mingw32'), fragile_for(28249, ['debug_numa'])) ],
      compile_and_run, [''])
 
 # without -O, goes into an infinite loop
@@ -168,7 +169,7 @@ test('conc030', extra_run_opts('+RTS -K4M -RTS'), compile_and_run, [''])
 test('conc031', exit_code(1), compile_and_run, [''])
 
 test('conc032', normal, compile_and_run, [''])
-test('conc033', normal, compile_and_run, [''])
+test('conc033', when(config.have_ext_interp and not js_arch() and not wasm_arch(), extra_ways(['ghci-ext'])), compile_and_run, [''])
 
 # Omit for GHCi, because it just sits there waiting for you to press ^C
 test('conc034', [

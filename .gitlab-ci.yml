@@ -17,8 +17,7 @@ variables:
   # Bump to invalidate GitLab CI cache.
   CACHE_REV: 12
 
-  # Disable shallow clones; they break our linting rules
-  GIT_DEPTH: 0
+  GIT_DEPTH: 1
 
   # Always start with a fresh clone to avoid non-hermetic builds
   GIT_STRATEGY: clone
@@ -153,7 +152,7 @@ workflow:
   - apt install -qy build-essential curl libffi-dev libffi8 libgmp-dev libgmp10 libncurses-dev libncurses6 libtinfo6 pkg-config python3 cmake git happy alex autoconf automake python3 libgmp-dev libnuma-dev libncurses-dev
   - curl --proto '=https' --tlsv1.2 -sSf https://get-ghcup.haskell.org | BOOTSTRAP_HASKELL_NONINTERACTIVE=1 BOOTSTRAP_HASKELL_MINIMAL=1 sh
   - source /root/.ghcup/env
-  - ghcup --no-verbose install ghc --set --install-targets 'install_bin install_lib update_package_db' '9.10'
+  - ghcup --no-verbose install ghc --set --install-targets 'install_bin install_lib update_package_db' '9.10.3'
   - ghcup --no-verbose install cabal --set
   - ghc --info
   - cabal --version
@@ -272,6 +271,7 @@ ghc-linters:
   extends: .lint-params
   variables:
     BUILD_FLAVOUR: default
+    GIT_DEPTH: 0
   script:
     - .gitlab/ci.sh configure
     - timeout 10m .gitlab/ci.sh run_hadrian test --test-root-dirs="testsuite/tests/linters"
@@ -287,7 +287,6 @@ lint-changelog:
   extends: .lint-ghc-toolchain
   variables:
     CHANGELOG_EXPECT_MR: "$CI_MERGE_REQUEST_IID"
-    GIT_DEPTH: 1
     GIT_SUBMODULE_STRATEGY: none
   script:
     - .gitlab/ci.sh lint_changelog
@@ -302,7 +301,6 @@ lint-changelog:
 lint-linters:
   extends: .lint-python
   variables:
-    GIT_DEPTH: 1
     GIT_SUBMODULE_STRATEGY: none
   script:
     - mypy testsuite/tests/linters/regex-linters/*.py
@@ -312,7 +310,6 @@ lint-linters:
 lint-testsuite:
   extends: .lint-ghc-toolchain
   variables:
-    GIT_DEPTH: 1
     GIT_SUBMODULE_STRATEGY: none
   script:
     - make -Ctestsuite list_broken TEST_HC=$(which ghc)
@@ -322,7 +319,6 @@ lint-testsuite:
 typecheck-testsuite:
   extends: .lint-python
   variables:
-    GIT_DEPTH: 1
     GIT_SUBMODULE_STRATEGY: none
   script:
     - mypy testsuite/driver/runtests.py
@@ -335,6 +331,7 @@ typecheck-testsuite:
   extends: .lint-params
   variables:
     BUILD_FLAVOUR: default
+    GIT_DEPTH: 0
     GIT_SUBMODULE_DEPTH: 0 # full history
   script:
     - .gitlab/ci.sh configure
@@ -351,6 +348,7 @@ typecheck-testsuite:
 lint-author:
   extends: .lint-python
   variables:
+    GIT_DEPTH: 0
     GIT_SUBMODULE_STRATEGY: none
   script:
     - git fetch "$CI_MERGE_REQUEST_PROJECT_URL" $CI_MERGE_REQUEST_TARGET_BRANCH_NAME
@@ -367,7 +365,6 @@ lint-ci-config:
   extends: .lint
   # We don't need history/submodules in this job
   variables:
-    GIT_DEPTH: 1
     GIT_SUBMODULE_STRATEGY: none
   before_script:
     - echo "experimental-features = nix-command flakes" >> /etc/nix/nix.conf
@@ -604,6 +601,8 @@ abi-test-nightly:
 
 doc-tarball:
   stage: packaging
+  rules:
+    - if: '$ONLY_JOBS == null || $ONLY_JOBS =~ /.*\bdoc-tarball(\s|$).*/'
   needs:
     - job: x86_64-linux-deb13-numa-slow-validate
       optional: true
@@ -1188,6 +1187,10 @@ pages:
       EOF
     - cp -f docs/index.html public/doc
   rules:
+    # Don't run in ONLY_JOBS pipelines: the doc-tarball job we need may
+    # not be part of them.
+    - if: '$ONLY_JOBS != null'
+      when: never
     # N.B. only run this on ghc/ghc since the deployed pages are quite large
     # and we only serve GitLab Pages for ghc/ghc.
     - if: '$CI_COMMIT_BRANCH == "master" && $CI_PROJECT_NAMESPACE == "ghc"'
@@ -1221,6 +1224,9 @@ project-version:
   artifacts:
     paths:
       - version.sh
+  rules:
+    - if: '$NIGHTLY'
+    - if: '$RELEASE_JOB == "yes"'
 
 .ghcup-metadata:
   stage: deploy

@@ -10,6 +10,7 @@
 
 #include "Rts.h"
 #include "Hash.h"
+#include "RtsPublic.h"
 #include "linker/M32Alloc.h"
 #include "linker/ProddableBlocks.h"
 
@@ -17,7 +18,7 @@
 #include <sys/mman.h>
 #endif
 
-void printLoadedObjects(void);
+RTS_PUBLIC void printLoadedObjects(void);
 
 /* Which object file format are we targeting? */
 #if defined(linux_HOST_OS) || defined(solaris2_HOST_OS) \
@@ -379,7 +380,7 @@ struct _ObjectCode {
  * is valid return value of get_shndx_table. Thus SHNDX_TABLE_UNINIT is defined
  * as the address of global variable shndx_table_uninit_label, defined in
  * rts/linker/Elf.c, which is definitely unequal to any heap-allocated address */
-extern Elf_Word shndx_table_uninit_label;
+extern RTS_PUBLIC Elf_Word shndx_table_uninit_label;
 #define SHNDX_TABLE_UNINIT (&shndx_table_uninit_label)
 #endif
 
@@ -397,7 +398,7 @@ extern Elf_Word shndx_table_uninit_label;
 
 
 #if defined(THREADED_RTS)
-extern Mutex linker_mutex;
+extern RTS_PUBLIC Mutex linker_mutex;
 #endif /* THREADED_RTS */
 
 /* Type of an initializer */
@@ -425,8 +426,6 @@ typedef struct _RtsSymbolInfo {
     SymType type;
     unsigned long size; // symbol size: only used for COMMON symbols
 } RtsSymbolInfo;
-
-#include "BeginPrivate.h"
 
 void exitLinker( void );
 
@@ -502,5 +501,3 @@ void initSegment(Segment *s, void *start, size_t size, SegmentProt prot, int n_s
 void freeSegments(ObjectCode *oc);
 
 void initLinkerRtsSyms(StrHashTable *symhash);
-
-#include "EndPrivate.h"

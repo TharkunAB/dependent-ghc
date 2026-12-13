@@ -6,6 +6,10 @@
 # Run `ci.sh usage` for usage information.
 set -Eeuo pipefail
 
+# Unset some of GitLab's pre-defined CI variables to avoid running into issues
+# with Windows environment length restrictions when the commit message is too large.
+unset CI_COMMIT_MESSAGE CI_COMMIT_DESCRIPTION CI_MERGE_REQUEST_DESCRIPTION
+
 # Configuration:
 # N.B. You may want to also update the index-state in hadrian/cabal.project.
 HACKAGE_INDEX_STATE="2026-03-10T17:36:36Z"
@@ -236,10 +240,27 @@ function set_toolchain_paths() {
   fi
 }
 
-function cabal_update() {
+function cabal_update_once() {
   # In principle -w shouldn't be necessary here but with
   # cabal-install 3.8.1.0 it is, due to cabal#8447.
   run "$CABAL" update -w "$GHC" "hackage.haskell.org,${HACKAGE_INDEX_STATE}"
+}
+
+# Dead mirrors in Hackage's mirrors.json
+# (https://github.com/haskell/hackage-server/issues/1530) resulted in
+# frequent `cabal update` failures.
+# TODO: Consider removing the retry logic once that is fixed.
+function cabal_update() {
+  local delay
+  for delay in 60 120; do
+    cabal_update_once && return
+    info "Retrying cabal update in $delay seconds"
+    sleep "$delay"
+  done
+  cabal_update_once && return
+
+  [ -f "$CABAL_DIR/packages/hackage.haskell.org/01-index.tar" ] || return 1
+  warn "cabal update failed, continuing with the existing package index"
 }
 
 
@@ -965,7 +986,9 @@ function run_abi_test() {
 }
 
 function save_test_output() {
-    tar -czf unexpected-test-output.tar.gz unexpected-test-output
+    if [[ -d unexpected-test-output ]]; then
+        tar -czf unexpected-test-output.tar.gz unexpected-test-output
+    fi
 }
 
 function save_cache () {

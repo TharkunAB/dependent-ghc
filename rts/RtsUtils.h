@@ -8,8 +8,6 @@
 
 #pragma once
 
-#include "BeginPrivate.h"
-
 /* -----------------------------------------------------------------------------
  * (Checked) dynamic allocation
  * -------------------------------------------------------------------------- */
@@ -47,7 +45,6 @@ void stgFreeAligned(void *p);
  * Misc other utilities
  * -------------------------------------------------------------------------- */
 
-int rtsSleep(Time t);
 char *time_str(void);
 char *showStgWord64(StgWord64, char *, bool);
 
@@ -64,5 +61,3 @@ void checkFPUStack(void);
 
 // Drop the given extension from a filepath.
 void dropExtension(char *path, const char *extension);
-
-#include "EndPrivate.h"
