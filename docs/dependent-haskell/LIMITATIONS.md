@@ -596,7 +596,8 @@ decisions. Entry E3 there (syntactic unification) also has status Partial.
     constructors. The supplied arguments must select an equation, and the
     result must contain no local table. A group with a signature that
     depends on a sibling must contain only singleton function groups and
-    plain single-name signatures. `Strict` does not use this path
+    plain signatures. Several functions can share one signature.
+    `Strict` does not use this path
     (`LargeElimLocals`, `LargeElimLocalsTerm`, `LargeElimLocalsRec`,
     `LargeElimLocalsCaptured`, `LargeElimLocalsRecFail`);
   - a class method that returns `Type` outside the supported instance case.

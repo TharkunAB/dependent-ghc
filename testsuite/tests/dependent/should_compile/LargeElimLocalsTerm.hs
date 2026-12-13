@@ -47,3 +47,22 @@ choose z a =
       proof :: '(pick True, pick False) :~: '(z, a)
       proof = Refl
   in case proof of Refl -> Proxy
+
+data Hidden where
+  Hidden :: Proxy t -> Hidden
+
+-- A guard keeps these bindings in the where group. Check each name
+-- in the shared signature with its own type variables.
+shared :: foreach (z %L :: Bool) (a %L :: Bool) -> Hidden -> (z :~: z, a :~: a)
+shared z a (Hidden witness)
+  | Refl <- left witness, Refl <- right (Proxy :: Proxy Bool) = (Refl, Refl)
+  where
+    pick, other :: Bool -> Bool
+    pick True = z
+    pick False = a
+    other True = a
+    other False = z
+
+    left, right :: forall u. Proxy u -> '(pick True, other True) :~: '(z, a)
+    left _ = Refl
+    right _ = Refl
