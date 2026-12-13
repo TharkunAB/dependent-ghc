@@ -44,6 +44,8 @@ The following batch adds native thread ID and allocation-limit APIs, POSIX signa
 
 Shake did not revisit an existing RTS archive when `rtsRustObjects` gained new members. The Rust object list now records `Rules/Rts.hs` as an archive dependency. The first rebuild after this fix used `--rebuild=_build/stage1/rts/build/libHSrts-1.0.3*` to refresh the old archive nodes (Pueue `20616`).
 
+The next native batch adds Linux linker memory and search-path helpers, array constructor wrappers, bound Task and top-handler lifecycle, PAP and BCO entries, interpreter yield, and the complete native stack-apply table. Capped probes checked linker mapping and protection (Pueue `20630`), array ABI and constructors with a test allocator (Pueue `20637`), Task and top-handler lifecycle (Pueue `20652`, `20633`), PAP and BCO dispatch (Pueue `20644`), and stack-apply argument registers (Pueue `20653`). The PAP, BCO, and interpreter info-table prefixes match the Cmm objects. These focused probes do not exercise live nursery allocation or the complete scheduler. Hadrian rebuilt all Stage 1 RTS ways without a forced archive rebuild (Pueue `20655`); the threaded archive now has 27 Rust object members and no C, Cmm, or separate assembly runtime objects. The actual Stage 2 compiler link still fails, but its missing-name count fell from 230 to 212 (Pueue `20657`). The list is `/tmp/rust-rts-stage2-missing-20657.txt`. A Rust-linked compiler and GHC self-build remain outstanding.
+
 ## Work order
 
 1. **Build contract.** Validate the native Rust toolchain, compile separate Rust objects for each RTS way, and record the selected objects. Keep C and Rust builds in separate build roots. Compare their package configuration, static archive members, shared symbols, and loader metadata.
