@@ -28,9 +28,6 @@ pub static mut numa_map: [u32; MAX_NUMA_NODES_VALUE] = [0; MAX_NUMA_NODES_VALUE]
 #[unsafe(no_mangle)]
 pub static mut pending_sync: *mut c_void = null_mut();
 
-static mut LAST_FREE_CAPABILITY: [*mut u8; MAX_NUMA_NODES_VALUE] =
-    [null_mut(); MAX_NUMA_NODES_VALUE];
-
 unsafe extern "C" {
     static RtsFlags: u8;
     static stg_END_TSO_QUEUE_closure: u8;
@@ -215,8 +212,6 @@ pub unsafe extern "C" fn initCapabilities() {
             moreCapabilities(0, 1);
         }
         enabled_capabilities = n_capabilities;
-        let first = capabilities.read();
-        (&raw mut LAST_FREE_CAPABILITY).write([first; MAX_NUMA_NODES_VALUE]);
     }
 }
 

@@ -257,6 +257,33 @@ non_enterable_info!(
     "TIMEOUT_QUEUE_EMPTY",
     "TIMEOUT_QUEUE_EMPTY"
 );
+non_enterable_info!(
+    "stg_END_STM_WATCH_QUEUE",
+    0,
+    1,
+    7,
+    "END_STM_WATCH_QUEUE object (%p) entered!",
+    "END_STM_WATCH_QUEUE",
+    "END_STM_WATCH_QUEUE"
+);
+non_enterable_info!(
+    "stg_END_STM_CHUNK_LIST",
+    0,
+    1,
+    7,
+    "END_STM_CHUNK_LIST object (%p) entered!",
+    "END_STM_CHUNK_LIST",
+    "END_STM_CHUNK_LIST"
+);
+non_enterable_info!(
+    "stg_NO_TREC",
+    0,
+    1,
+    7,
+    "NO_TREC object (%p) entered!",
+    "NO_TREC",
+    "NO_TREC"
+);
 
 non_enterable_info!(
     "stg_SRT_1",
@@ -560,6 +587,33 @@ stg_TIMEOUT_QUEUE_EMPTY_closure:
     .quad CCS_DONT_CARE
     .quad 0
     .size stg_TIMEOUT_QUEUE_EMPTY_closure, .-stg_TIMEOUT_QUEUE_EMPTY_closure
+
+    .balign 8
+    .globl stg_END_STM_WATCH_QUEUE_closure
+    .type stg_END_STM_WATCH_QUEUE_closure, @object
+stg_END_STM_WATCH_QUEUE_closure:
+    .quad stg_END_STM_WATCH_QUEUE_info
+    .quad CCS_DONT_CARE
+    .quad 0
+    .size stg_END_STM_WATCH_QUEUE_closure, .-stg_END_STM_WATCH_QUEUE_closure
+
+    .balign 8
+    .globl stg_END_STM_CHUNK_LIST_closure
+    .type stg_END_STM_CHUNK_LIST_closure, @object
+stg_END_STM_CHUNK_LIST_closure:
+    .quad stg_END_STM_CHUNK_LIST_info
+    .quad CCS_DONT_CARE
+    .quad 0
+    .size stg_END_STM_CHUNK_LIST_closure, .-stg_END_STM_CHUNK_LIST_closure
+
+    .balign 8
+    .globl stg_NO_TREC_closure
+    .type stg_NO_TREC_closure, @object
+stg_NO_TREC_closure:
+    .quad stg_NO_TREC_info
+    .quad CCS_DONT_CARE
+    .quad 0
+    .size stg_NO_TREC_closure, .-stg_NO_TREC_closure
 "#,
     options(att_syntax)
 );
@@ -614,6 +668,27 @@ stg_CLOSURE_TABLE_NULL_closure:
 stg_TIMEOUT_QUEUE_EMPTY_closure:
     .quad stg_TIMEOUT_QUEUE_EMPTY_info
     .size stg_TIMEOUT_QUEUE_EMPTY_closure, .-stg_TIMEOUT_QUEUE_EMPTY_closure
+
+    .balign 8
+    .globl stg_END_STM_WATCH_QUEUE_closure
+    .type stg_END_STM_WATCH_QUEUE_closure, @object
+stg_END_STM_WATCH_QUEUE_closure:
+    .quad stg_END_STM_WATCH_QUEUE_info
+    .size stg_END_STM_WATCH_QUEUE_closure, .-stg_END_STM_WATCH_QUEUE_closure
+
+    .balign 8
+    .globl stg_END_STM_CHUNK_LIST_closure
+    .type stg_END_STM_CHUNK_LIST_closure, @object
+stg_END_STM_CHUNK_LIST_closure:
+    .quad stg_END_STM_CHUNK_LIST_info
+    .size stg_END_STM_CHUNK_LIST_closure, .-stg_END_STM_CHUNK_LIST_closure
+
+    .balign 8
+    .globl stg_NO_TREC_closure
+    .type stg_NO_TREC_closure, @object
+stg_NO_TREC_closure:
+    .quad stg_NO_TREC_info
+    .size stg_NO_TREC_closure, .-stg_NO_TREC_closure
 "#,
     options(att_syntax)
 );

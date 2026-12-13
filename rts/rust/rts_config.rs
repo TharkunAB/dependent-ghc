@@ -4,7 +4,7 @@ use core::ptr;
 
 #[repr(C)]
 #[derive(Clone, Copy)]
-struct RtsConfig {
+pub(super) struct RtsConfig {
     rts_opts_enabled: c_int,
     rts_opts_suggestions: i64,
     rts_opts: *const c_char,
