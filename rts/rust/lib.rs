@@ -3,6 +3,7 @@
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 mod adjustor;
 mod adjustor_slots;
+mod allocator;
 mod alloc_array;
 mod atomic_access;
 mod archive_member;
@@ -56,6 +57,7 @@ mod gc_todo;
 mod hash_chain;
 mod hash_insert;
 mod hash_walk;
+mod hash_public;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 mod hs_ffi;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]

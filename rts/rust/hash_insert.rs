@@ -38,7 +38,20 @@ unsafe extern "C" {
     fn stgMallocBytes(size: usize, label: *const c_char) -> *mut c_void;
     fn stgFree(ptr: *mut c_void);
     fn strlen(value: *const c_char) -> usize;
-    fn ghc_c_hash_buffer(buf: *const c_void, len: usize) -> usize;
+}
+
+// Note [Hash buckets in the Rust RTS]
+// ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+// HashTable is opaque to callers. The hash API returns a bucket number,
+// so the Rust RTS can use a simple byte hash for new tables. Compare full
+// keys in each bucket to resolve collisions.
+unsafe fn hash_buffer_bytes(buf: *const c_void, len: usize) -> usize {
+    let mut hash = 0xcbf2_9ce4_8422_2325usize ^ 1_048_583;
+    for index in 0..len {
+        hash ^= unsafe { *buf.cast::<u8>().add(index) } as usize;
+        hash = hash.wrapping_mul(0x100_0000_01b3);
+    }
+    hash
 }
 
 unsafe fn segment_slot(table: *mut Table, segment: usize) -> *mut *mut *mut Entry {
@@ -176,7 +189,7 @@ pub(super) unsafe extern "C" fn ghc_rust_hash_buffer(
     buf: *const c_void,
     len: usize,
 ) -> c_int {
-    unsafe { select_bucket(table, ghc_c_hash_buffer(buf, len)) }
+    unsafe { select_bucket(table, hash_buffer_bytes(buf, len)) }
 }
 
 /// The table must be stable and the key must point to a C string.
