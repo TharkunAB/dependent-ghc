@@ -14,6 +14,8 @@ The current branch imports the Rust source and selects the object set in Hadrian
 
 The first native batch supplies the eight time and process-statistics exports from `GetTime.c`, `posix/GetTime.c`, and `posix/OSStats.c`. A capped probe compared their results with the Linux clocks and `getrusage` (Pueue `20253`). Rust now also supplies the x86-64 `StgRun` and `StgReturn` entry assembly. A capped probe checked BaseReg, R1, stack alignment, and all six C callee-saved registers (Pueue `20263`). `readelf` decoded the intended DWARF expressions. The native adjustor templates and their descriptors also live in Rust source. Their 96 template bytes matched the original GNU assembler output. These checks cover isolated objects; a Rust-linked GHC build remains outstanding.
 
+`./boot` and `./configure --enable-rust-rts` passed on this host (Pueue `20276`). The generated Hadrian configuration selects Rust 1.100.0. Rust now also exports the native page size, available processor count, and borrowed process environment. A capped probe compared these four exports with libc and the process environment (Pueue `20280`).
+
 ## Work order
 
 1. **Build contract.** Validate the native Rust toolchain, compile separate Rust objects for each RTS way, and record the selected objects. Keep C and Rust builds in separate build roots. Compare their package configuration, static archive members, shared symbols, and loader metadata.
