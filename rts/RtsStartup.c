@@ -364,9 +364,6 @@ hs_init_ghc(int *argc, char **argv[], RtsConfig rts_config)
     /* Initialise the stats department, phase 0 */
     initStats0();
 
-    /* Initialize system timer before starting to collect stats */
-    initializeTimer();
-
     /* Next we do is grab the start time...just in case we're
      * collecting timing statistics.
      */
@@ -441,8 +438,10 @@ hs_init_ghc(int *argc, char **argv[], RtsConfig rts_config)
     /* Initialise the adjustors subsystem */
     initAdjustors();
 
+#if RTS_LINKER_USE_MMAP
     /* Initialise mmapForLinker */
     initLinkerMMap();
+#endif
 
     /* Initialise the stats department, phase 1 */
     initStats1();
@@ -656,8 +655,10 @@ hs_exit_(bool wait_foreign)
     /* free shared Typeable store */
     exitGlobalStore();
 
+#if !defined(wasm32_HOST_ARCH)
     /* free linker data */
     exitLinker();
+#endif
 
     /* free file locking tables, if necessary */
     freeFileLocking();

@@ -874,54 +874,58 @@ orderedFVs ignore_tvs tys
 
 -------------------------------------------------------------------------------
 
--- | Traverses the type, defaulting type variables of kind 'RuntimeRep' to
--- 'LiftedType'. See 'defaultRuntimeRepVars' in GHC.Iface.Type the original such
+-- | Traverses the type, defaulting top-level type variables of kind 'RuntimeRep' to
+-- 'LiftedType'. See 'defaultIfaceTyVarsOfKind' in GHC.Iface.Type the original such
 -- function working over `IfaceType`'s.
 defaultRuntimeRepVars :: Type -> Type
-defaultRuntimeRepVars = go emptyVarEnv
+defaultRuntimeRepVars = go True emptyVarEnv
   where
-    go :: TyVarEnv () -> Type -> Type
-    go subs (ForAllTy ma (Bndr var flg) ty)
-      | isRuntimeRepVar var
+    go :: Bool -> TyVarEnv () -> Type -> Type
+    -- See Wrinkle (W1) in Note [Defaulting RuntimeRep variables] in GHC.Iface.Type
+    -- for why we have the 'rank1' parameter.
+    go rank1 subs (ForAllTy ma (Bndr var flg) ty)
+      | rank1
+      , isRuntimeRepVar var
       , isInvisibleForAllTyFlag flg
       , ma `eqType` matchableDataConTy =
           let subs' = extendVarEnv subs var ()
-           in go subs' ty
+           in go rank1 subs' ty
       | otherwise =
           ForAllTy
-            (go subs ma)
-            (Bndr (updateTyVarKind (go subs) var) flg)
-            (go subs ty)
-    go subs (TyVarTy tv)
+            (go False subs ma)
+            (Bndr (updateTyVarKind (go False subs) var) flg)
+            (go rank1 subs ty)
+    go _ subs (TyVarTy tv)
       | tv `elemVarEnv` subs =
           liftedRepTy
       | otherwise =
-          TyVarTy (updateTyVarKind (go subs) tv)
-    go subs (TermVarTy var) = TermVarTy (go_id subs var)
-    go subs (TermAppTy fun arg) = TermAppTy (go_id subs fun) (go subs arg)
-    go subs (DepFunTy vis binder body) =
+          TyVarTy (updateTyVarKind (go False subs) tv)
+    go _ subs (TermVarTy var) = TermVarTy (go_id subs var)
+    go rank1 subs (TermAppTy fun arg) = TermAppTy (go_id subs fun) (go rank1 subs arg)
+    go rank1 subs (DepFunTy vis binder body) =
       -- See Note [Retained types in Haddock] in Haddock.Convert.
-      DepFunTy vis (go_id subs binder) (go subs body)
-    go subs (DepDictTy binder body) =
-      DepDictTy (go_id subs binder) (go subs body)
-    go subs (ClassAppTy sel insts dict arg kind) =
-      ClassAppTy (go_id subs sel) (map (go subs) insts) (go subs dict) (go subs arg) (go subs kind)
-    go subs (ExistsTy flag binder body) =
-      ExistsTy flag (updateTyVarKind (go subs) binder) (go subs body)
-    go subs (TyConApp tc tc_args) =
-      TyConApp tc (map (go subs) tc_args)
-    go subs (FunTy af ma w arg res) =
+      DepFunTy vis (go_id subs binder) (go rank1 subs body)
+    go rank1 subs (DepDictTy binder body) =
+      DepDictTy (go_id subs binder) (go rank1 subs body)
+    go rank1 subs (ClassAppTy sel insts dict arg kind) =
+      ClassAppTy (go_id subs sel) (map (go rank1 subs) insts) (go False subs dict)
+                 (go False subs arg) (go False subs kind)
+    go rank1 subs (ExistsTy flag binder body) =
+      ExistsTy flag (updateTyVarKind (go False subs) binder) (go rank1 subs body)
+    go _ subs (TyConApp tc tc_args) =
+      TyConApp tc (map (go False subs) tc_args)
+    go rank1 subs (FunTy af ma w arg res) =
       -- See Note [Arrow matchability in Haddock] in Haddock.Convert.
-      FunTy af (go subs ma) (go subs w) (go subs arg) (go subs res)
-    go subs (AppTy t u) =
-      AppTy (go subs t) (go subs u)
-    go subs (CastTy x co) =
-      CastTy (go subs x) co
-    go _ ty@(LitTy{}) = ty
-    go _ ty@(CoercionTy{}) = ty
+      FunTy af (go False subs ma) (go False subs w) (go False subs arg) (go rank1 subs res)
+    go _ subs (AppTy t u) =
+      AppTy (go False subs t) (go False subs u)
+    go rank1 subs (CastTy x co) =
+      CastTy (go rank1 subs x) co
+    go _ _ ty@(LitTy{}) = ty
+    go _ _ ty@(CoercionTy{}) = ty
 
     go_id subs var =
-      setIdMult (setVarType var (go subs $ varType var)) (go subs $ idMult var)
+      setIdMult (setVarType var (go False subs $ varType var)) (go False subs $ idMult var)
 
 fromMaybeContext :: Maybe (LHsContext DocNameI) -> HsContext DocNameI
 fromMaybeContext Nothing = HsContext noExtField []

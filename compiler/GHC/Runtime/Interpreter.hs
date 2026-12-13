@@ -8,7 +8,7 @@ module GHC.Runtime.Interpreter
   ( module GHC.Runtime.Interpreter.Types
 
   -- * High-level interface to the interpreter
-  , evalStmt, EvalStatus_(..), EvalStatus, EvalResult(..), EvalExpr(..)
+  , evalStmt, EvalStatus(..), EvalResult(..), EvalExpr(..)
   , resumeStmt
   , abandonStmt
   , evalIO
@@ -18,6 +18,7 @@ module GHC.Runtime.Interpreter
   , mallocData
   , createBCOs
   , addSptEntry
+  , removeSptEntry
   , addHpcModule
   , mkCostCentres
   , costCentreStackInfo
@@ -44,6 +45,7 @@ module GHC.Runtime.Interpreter
   , loadArchive
   , loadObj
   , unloadObj
+  , purgeObj
   , addLibrarySearchPath
   , removeLibrarySearchPath
   , resolveObjs
@@ -104,6 +106,7 @@ import GHC.Unit.Env
 import GHCi.Run
 import Control.DeepSeq (force)
 import Unsafe.Coerce (unsafeCoerce)
+import qualified GHCi.ObjLink as ObjLink
 #endif
 
 import Control.Concurrent
@@ -290,7 +293,7 @@ evalStmt
   :: Interp
   -> EvalOpts
   -> EvalExpr ForeignHValue
-  -> IO (EvalStatus_ [ForeignHValue] [HValueRef])
+  -> IO (EvalStatus [ForeignHValue])
 evalStmt interp opts foreign_expr = do
   status <- withExpr foreign_expr $ \expr ->
     interpCmd interp (EvalStmt opts expr)
@@ -307,22 +310,22 @@ evalStmt interp opts foreign_expr = do
 resumeStmt
   :: Interp
   -> EvalOpts
-  -> ForeignRef (ResumeContext [HValueRef])
-  -> IO (EvalStatus_ [ForeignHValue] [HValueRef])
-resumeStmt interp opts resume_ctxt = do
-  status <- withForeignRef resume_ctxt $ \rhv ->
+  -> ForeignRef ThreadId
+  -> IO (EvalStatus [ForeignHValue])
+resumeStmt interp opts resume_tid = do
+  status <- withForeignRef resume_tid $ \rhv ->
     interpCmd interp (ResumeStmt opts rhv)
   handleEvalStatus interp status
 
-abandonStmt :: Interp -> ForeignRef (ResumeContext [HValueRef]) -> IO ()
-abandonStmt interp resume_ctxt =
-  withForeignRef resume_ctxt $ \rhv ->
+abandonStmt :: Interp -> ForeignRef ThreadId -> IO ()
+abandonStmt interp resume_tid =
+  withForeignRef resume_tid $ \rhv ->
     interpCmd interp (AbandonStmt rhv)
 
 handleEvalStatus
   :: Interp
   -> EvalStatus [HValueRef]
-  -> IO (EvalStatus_ [ForeignHValue] [HValueRef])
+  -> IO (EvalStatus [ForeignHValue])
 handleEvalStatus interp status =
   case status of
     EvalBreak a b c d -> return (EvalBreak a b c d)
@@ -438,6 +441,10 @@ addSptEntry interp fpr ref =
   withForeignRef ref $ \val ->
     interpCmd interp (AddSptEntry fpr val)
 
+removeSptEntry :: Interp -> Fingerprint -> IO ()
+removeSptEntry interp fpr =
+  interpCmd interp (RemoveSptEntry fpr)
+
 addHpcModule :: Interp -> SBS.ShortByteString -> Int -> Int -> SBS.ShortByteString -> IO ()
 addHpcModule interp modLabel tickNo hash tickboxes  =
   interpCmd interp (AddHpcModule modLabel tickNo hash tickboxes)
@@ -483,7 +490,7 @@ seqHValue :: Interp -> UnitEnv -> Logger -> ForeignHValue -> IO (EvalResult ())
 seqHValue interp unit_env logger ref =
   withForeignRef ref $ \hval -> do
     status <- interpCmd interp (Seq hval)
-    handleSeqHValueStatus interp unit_env logger status
+    handleSeqHValueStatus interp unit_env logger (clearEvalStatus status)
 
 evalBreakpointToId :: EvalBreakpoint -> InternalBreakpointId
 evalBreakpointToId eval_break =
@@ -500,10 +507,10 @@ evalBreakpointToId eval_break =
 handleSeqHValueStatus :: Interp -> UnitEnv -> Logger -> EvalStatus () -> IO (EvalResult ())
 handleSeqHValueStatus interp unit_env logger eval_status =
   case eval_status of
-    (EvalBreak _ maybe_break resume_ctxt _) -> do
+    (EvalBreak _ maybe_break resume_tid _) -> do
       -- A breakpoint was hit; inform the user and tell them
       -- which breakpoint was hit.
-      resume_ctxt_fhv <- liftIO $ mkFinalizedHValue interp resume_ctxt
+      resume_tid_fhv <- liftIO $ mkFinalizedHValue interp resume_tid
       let put loc = logMsg logger MCOutput loc ("*** Ignoring breakpoint" <+> brackets (ppr loc))
       let nothing_case = put noSrcSpan
       case maybe_break of
@@ -525,9 +532,9 @@ handleSeqHValueStatus interp unit_env logger eval_status =
             Just modbreaks -> put =<< getBreakLoc (readIModModBreaks hug) ibi modbreaks
 
       -- resume the seq (:force) processing in the iserv process
-      withForeignRef resume_ctxt_fhv $ \hval -> do
-        status <- interpCmd interp (ResumeSeq hval)
-        handleSeqHValueStatus interp unit_env logger status
+      withForeignRef resume_tid_fhv $ \rtid -> do
+        status <- interpCmd interp (ResumeSeq rtid)
+        handleSeqHValueStatus interp unit_env logger (clearEvalStatus status)
     (EvalComplete _ r) -> return r
 
 
@@ -669,6 +676,49 @@ unloadObj :: Interp -> String -> IO ()
 unloadObj interp path = do
   path' <- canonicalizePath path -- Note [loadObj and relative paths]
   interpCmd interp (UnloadObj path')
+
+{- Note [Unloading vs purging objects]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+There are two ways to drop objects:
+
+- unloadObj removes the object's symbols and eventually the RTS may decide to free its memory.
+- purgeObj removes the symbols and never frees the memory.
+
+purgeObj is enough for correctness, but leaks memory. unloadObj can be finnicky on certain
+platforms and/or may not be implemented correctly.
+
+We use the unload strategy given by -funload-strategy.
+The strategy we use by default depends on platform calculus, given the
+bugs that apply to each platform. We try to unload where we don't know of
+any bugs affecting correctness:
+
+- Linux: mostly unload on the common platforms.
+  - i386/x86_64: unload
+  - AArch64: We unload, but perhaps we should purge instead because of #24170.
+  - 32-bit ARM: purge. Unloading is broken (#21991).
+  - Other architectures: unload
+- FreeBSD: purge. Unloading is not implemented (#25491).
+- Darwin: purge. The process crashes at exit if an unloaded object
+  had C finalizers (#27616).
+- Windows: purge. Unloading code that is still in use is fragile
+  (#20852).
+- Purge as a fallback for everything else
+
+With a dynamic interpreter we never purge, or unload:
+Dynamic objects are linked into temporary shared libraries, and if a library is
+reloaded, then it shadows over the old one.
+-}
+
+-- | Purge an object's symbols.
+-- See Note [Unloading vs purging objects]
+purgeObj :: Interp -> String -> IO ()
+purgeObj interp path = do
+  path' <- canonicalizePath path -- Note [loadObj and relative paths]
+  case interpInstance interp of
+#if defined(HAVE_INTERNAL_INTERPRETER)
+    InternalInterp -> ObjLink.purgeObj path'
+#endif
+    ExternalInterp {} -> interpCmd interp (PurgeObj path')
 
 -- Note [loadObj and relative paths]
 -- ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -849,3 +899,9 @@ readIModModBreaks hug mod = imodBreaks_modBreaks . expectJust <$> readIModBreaks
 fromEvalResult :: EvalResult a -> IO a
 fromEvalResult (EvalException e) = throwIO (fromSerializableException e)
 fromEvalResult (EvalSuccess a) = return a
+
+clearEvalStatus :: EvalStatus a -> EvalStatus ()
+clearEvalStatus = \case
+  EvalComplete w (EvalException se) -> EvalComplete w (EvalException se)
+  EvalComplete w (EvalSuccess _)    -> EvalComplete w (EvalSuccess ())
+  EvalBreak ap mb rt rccs           -> EvalBreak ap mb rt rccs

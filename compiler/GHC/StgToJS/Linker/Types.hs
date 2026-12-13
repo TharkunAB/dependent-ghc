@@ -18,6 +18,9 @@
 module GHC.StgToJS.Linker.Types
   ( JSLinkConfig (..)
   , LinkPlan (..)
+  , ArchiveBlockInfoCache (..)
+  , ArchiveStamp (..)
+  , newArchiveBlockInfoCache
   )
 where
 
@@ -31,6 +34,8 @@ import Data.Set             (Set)
 import qualified Data.Set        as S
 
 import System.IO
+import Data.IORef
+import Data.Time (UTCTime)
 
 import Prelude
 
@@ -54,10 +59,10 @@ data JSLinkConfig = JSLinkConfig
   }
 
 data LinkPlan = LinkPlan
-  { lkp_block_info :: Map Module LocatedBlockInfo
-      -- ^ Block information
+  { lkp_block_info :: !(Map Module LocatedBlockInfo)
+      -- ^ Block information. Strict: see Note [Strict LinkPlan fields]
 
-  , lkp_dep_blocks :: Set BlockRef
+  , lkp_dep_blocks :: !(Set BlockRef)
       -- ^ Blocks to link
 
   , lkp_archives   :: !(Set FilePath)
@@ -70,6 +75,35 @@ data LinkPlan = LinkPlan
   , lkp_objs_cc   :: !(Set FilePath)
       -- ^ Cc objects to link
   }
+
+-- Note [Strict LinkPlan fields]
+-- ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+-- The JS interpreter keeps the total LinkPlan of what it has linked so far
+-- (jsLinkState). Each new link (e.g. one per TH splice) sets it to
+--
+--   total = incrementLinkPlan old new
+--     lkp_block_info total = M.union (lkp_block_info old) (lkp_block_info new)
+--
+-- Nothing reads lkp_block_info of the total. If the field is lazy, the
+-- thunk is never forced and it keeps every block info map ever loaded
+-- alive. Each map holds the block info of all the dependency archives, thus
+-- memory grows linearly with the number of splices (#28190: 9 GB of live
+-- data for 301 splices). The strict field forces the union: M.union is
+-- left-biased, so the new map can then be collected.
+
+-- | Block info of each archive with the stamp of the archive, cached across
+-- links.
+-- See Note [Archive block info cache] in GHC.StgToJS.Linker.Linker
+newtype ArchiveBlockInfoCache = ArchiveBlockInfoCache
+  { archiveBlockInfos :: IORef (Map FilePath (ArchiveStamp, [LocatedBlockInfo])) }
+
+-- | Modification time and size of an archive file.
+-- See Note [Archive block info cache] in GHC.StgToJS.Linker.Linker
+data ArchiveStamp = ArchiveStamp !UTCTime !Integer
+  deriving (Eq)
+
+newArchiveBlockInfoCache :: IO ArchiveBlockInfoCache
+newArchiveBlockInfoCache = ArchiveBlockInfoCache <$> newIORef mempty
 
 instance Outputable LinkPlan where
   ppr s = hang (text "LinkPlan") 2 $ vcat

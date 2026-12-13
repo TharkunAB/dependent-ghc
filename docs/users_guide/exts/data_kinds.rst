@@ -391,5 +391,8 @@ The new type constructors are exported from the library
 ``Data.Sum.Experimental`` and ``Prelude.Experimental``. ``List`` is also
 exported by ``GHC.Types`` in ``ghc-prim`` and by ``Data.List`` in ``base``, and
 ``Unit`` and ``Tuple2`` by ``GHC.Tuple`` in ``ghc-prim``.
+The module ``Data.Tuple`` also exports tuple type constructors in ``base``.
+See `CLC proposal #442 <https://github.com/haskell/core-libraries-committee/issues/442>`__.
+
 
 Please refer to `GHC Proposal #475 <https://github.com/ghc-proposals/ghc-proposals/blob/master/proposals/0475-tuple-syntax.rst>`__ for the full specification of effects and interactions.

@@ -53,7 +53,7 @@ import GHC.Builtin.Modules (gHC_CLASSES, gHC_INTERNAL_BASE, gHC_INTERNAL_NUM_INT
 import GHC.Builtin.PrimOps (PrimOp(DataToTagLargeOp, DataToTagSmallOp))
 import GHC.Builtin.WiredIn.Types
   ( nilDataCon, consDataCon, boolTy, falseDataCon, trueDataCon, charTy, intDataCon, integerTy, integerTyConName
-  , justDataCon, listTyCon, manyDataConTy, matchableDataConTy, maybeTyCon, mkListTy, mkTupleTy
+  , justDataCon, listTyCon, manyDataConTy, matchableDataConTy, maybeTyCon, mkListTy, mkTupleTy, multiplicityTy
   , nothingDataCon, promotedTupleDataCon, tupleDataCon, tupleTyCon
   , unboxedUnitTy, unitDataConId, unmatchableDataConTy )
 import GHC.Core (CoreRule(..), isAutoRule, maybeUnfoldingTemplate, ruleActivation)
@@ -183,7 +183,7 @@ import GHC.Types.Unique (hasKey, minLocalUnique)
 import GHC.Types.Unique.FM (plusUFM_C)
 import GHC.Types.Unique.Set (addOneToUniqSet, elementOfUniqSet, emptyUniqSet, mkUniqSet, nonDetEltsUniqSet, sizeUniqSet)
 import GHC.Types.Unique.Supply (UniqSupply)
-import GHC.Types.Var (CoVar, ForAllTyFlag(Invisible,Specified), Id, VarBndr(..), forAllTermMode, funTyShape, idDetails, isCoVar, isFUNArg, isGlobalId, isId, mkCoVar, mkTyVar, setIdDetails, setVarType, varName)
+import GHC.Types.Var (CoVar, ForAllTyFlag(Inferred,Invisible,Specified), Id, VarBndr(..), forAllTermMode, funTyShape, idDetails, isCoVar, isFUNArg, isGlobalId, isId, mkCoVar, mkTyVar, setIdDetails, setVarType, varName)
 import GHC.Types.Var.Env (InScopeSet, VarEnv, elemVarEnv, emptyVarEnv, extendInScopeSet, extendVarEnv, extendVarEnvList, lookupVarEnv, mkInScopeSet, uniqAway)
 import GHC.Types.Var.Set (TyCoVarSet, VarSet, delVarSet, elemVarSet, emptyVarSet, extendVarSet, extendVarSetList, intersectVarSet, isEmptyVarSet, mkVarSet, subVarSet, unionVarSet, unionVarSets)
 import GHC.Unit.External (eps_PIT, eps_PTE, eps_rule_base)
@@ -7022,7 +7022,18 @@ publishPlainRecordFieldSelector con idx owner = do
   where
     plain_selector_spec = do
       let tc = dataConTyCon con
-          (telescope, body) = splitForAllForAllTyBinders (varType owner)
+          (binders0, rho) = splitForAllForAllTyBinders (varType owner)
+          -- A selector can take an inferred multiplicity after the datatype
+          -- parameters. Its equation describes the unrestricted use only.
+          -- Keep the actual selector polymorphic.
+          (telescope, body)
+            | Just (params, (ma, Bndr m Inferred)) <- unsnoc binders0
+            , ma `eqType` unmatchableDataConTy, isTyVar m
+            , tyVarKind m `eqType` multiplicityTy
+            , Just (_, _, mult, _, _) <- splitFunTy_maybe rho
+            , mult `eqType` mkTyVarTy m
+            = (params, substTyWith [m] [manyDataConTy] rho)
+            | otherwise = (binders0, rho)
       guard (isVanillaAlgTyCon tc && isLiftedDataOrNewTyCon tc && [con] == tyConDataCons tc
              && isVanillaDataCon con && null (dataConRepArgBinders con))
       binders <- traverse ordinaryCaseBinder telescope

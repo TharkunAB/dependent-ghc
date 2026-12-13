@@ -71,12 +71,6 @@ pprNatCmmDecl config proc@(CmmProc top_info lbl _ (ListGraph blocks)) =
 {-# SPECIALIZE pprNatCmmDecl :: NCGConfig -> NatCmmDecl RawCmmStatics Instr -> SDoc #-}
 {-# SPECIALIZE pprNatCmmDecl :: NCGConfig -> NatCmmDecl RawCmmStatics Instr -> HDoc #-} -- see Note [SPECIALIZE to HDoc] in GHC.Utils.Outputable
 
-pprLabel :: IsDoc doc => Platform -> CLabel -> doc
-pprLabel platform lbl =
-   pprGloblDecl platform lbl
-   $$ pprTypeDecl platform lbl
-   $$ line (pprAsmLabel platform lbl <> char ':')
-
 -- | Print appropriate alignment for the given section type.
 pprAlignForSection :: IsDoc doc => Platform -> SectionType -> doc
 pprAlignForSection _platform _seg
@@ -105,13 +99,6 @@ pprSectionAlign config sec@(Section seg suffix) =
       = line (pprCOFFComdatKey platform suffix <> colon)
       | otherwise
       = empty
-
--- | Output the ELF .size directive.
-pprSizeDecl :: IsDoc doc => Platform -> CLabel -> doc
-pprSizeDecl platform lbl
- = if osElfTarget (platformOS platform)
-   then line (text "\t.size" <+> pprAsmLabel platform lbl <> text ", .-" <> pprAsmLabel platform lbl)
-   else empty
 
 pprBasicBlock :: IsDoc doc => Platform -> {- dwarf enabled -} Bool -> LabelMap RawCmmStatics -> NatBasicBlock Instr
               -> doc
@@ -178,38 +165,6 @@ pprData platform (CmmUninitialised bytes)
                 else text ".skip "  <> int bytes
 
 pprData platform (CmmStaticLit lit) = pprDataItem platform lit
-
-pprGloblDecl :: IsDoc doc => Platform -> CLabel -> doc
-pprGloblDecl platform lbl
-  | not (externallyVisibleCLabel lbl) = empty
-  | otherwise = line (text "\t.globl " <> pprAsmLabel platform lbl)
-
--- Note [Always use objects for info tables]
--- ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
--- See discussion in X86.Ppr for why this is necessary.  Essentially we need to
--- ensure that we never pass function symbols when we might want to lookup the
--- info table.  If we did, we could end up with procedure linking tables
--- (PLT)s, and thus the lookup wouldn't point to the function, but into the
--- jump table.
---
--- Fun fact: The LLVMMangler exists to patch this issue su on the LLVM side as
--- well.
-pprLabelType' :: IsLine doc => Platform -> CLabel -> doc
-pprLabelType' platform lbl =
-  if isCFunctionLabel lbl || functionOkInfoTable then
-    text "@function"
-  else
-    text "@object"
-  where
-    functionOkInfoTable = platformTablesNextToCode platform &&
-      isInfoTableLabel lbl && not (isCmmInfoTableLabel lbl) && not (isConInfoTableLabel lbl)
-
--- this is called pprTypeAndSizeDecl in PPC.Ppr
-pprTypeDecl :: IsDoc doc => Platform -> CLabel -> doc
-pprTypeDecl platform lbl
-    = if osElfTarget (platformOS platform) && externallyVisibleCLabel lbl
-      then line (text ".type " <> pprAsmLabel platform lbl <> text ", " <> pprLabelType' platform lbl)
-      else empty
 
 pprDataItem :: IsDoc doc => Platform -> CmmLit -> doc
 pprDataItem platform lit

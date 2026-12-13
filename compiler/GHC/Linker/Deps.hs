@@ -42,14 +42,11 @@ import qualified GHC.Unit.Home.Graph as HUG
 import GHC.Data.Maybe
 
 import Control.Applicative
-import Control.Monad (unless)
+import Control.Monad (filterM, foldM, forM_, unless)
 import Control.Monad.Trans.Class (lift)
 import Control.Monad.Trans.Except (catchE, runExceptT, throwE)
 
-import Data.List (isSuffixOf)
-
-import System.FilePath
-import System.Directory
+import System.Directory (doesFileExist)
 
 data LinkDepsOpts = LinkDepsOpts
   { ldObjSuffix   :: !String                        -- ^ Suffix of .o files
@@ -70,6 +67,10 @@ data LinkDeps = LinkDeps
   , ldAllLinkables    :: [LinkableUsage]
   , ldUnits           :: [UnitId]
   , ldNeededUnits     :: UniqDSet UnitId
+  , ldStaleModules    :: ModuleSet
+    -- ^ Loaded modules whose code no longer matches the home unit graph;
+    -- we must drop them before loading their replacements.
+    -- See Note [Automatically reloading stale linkables] in GHC.Linker.Loader
   }
 
 -- | Find all the packages and linkables that a set of modules depends on
@@ -88,44 +89,46 @@ getLinkDeps
   -> IO LinkDeps  -- ... then link these first
 getLinkDeps opts interp pls span mods = do
       result <- planLinkDeps False opts interp pls span mods
-      LinkDepsPlan loadable loaded units all_units <- either (dieWith opts span) pure result
+      LinkDepsPlan loadable loaded units all_units stale <- either (dieWith opts span) pure result
       lnks <- sequence loadable
-      let usages = mkLinkablesUsage lnks
+      let usages = mkLinkablesUsage (map (interpLinkable interp) lnks)
       -- Do not retain 'Linkable' through lazy usage records.
       pure $! seqList usages (LinkDeps
         { ldNeededLinkables = lnks
         , ldAllLinkables = loaded ++ usages
         , ldUnits = units
         , ldNeededUnits = all_units
+        , ldStaleModules = stale
         })
 
 -- | Find the required packages if all home artifacts are available.
 -- Invalid interfaces and invalid ways still report errors.
+-- See Note [Probing interpreter dependencies].
 getLinkDepsIfAvailable :: LinkDepsOpts -> Interp -> LoaderState -> SrcSpan
                        -> [Module] -> IO (Maybe [UnitId])
 getLinkDepsIfAvailable opts interp pls span mods = do
   result <- planLinkDeps True opts interp pls span mods
   pure $ case result of
-    Right (LinkDepsPlan _ _ units _) -> Just units
+    Right (LinkDepsPlan _ _ units _ _) -> Just units
     Left _ -> Nothing
 
 -- | Newly needed linkables may still need bytecode materialization.
-data LinkDepsPlan = LinkDepsPlan [IO Linkable] [LinkableUsage] [UnitId] (UniqDSet UnitId)
+data LinkDepsPlan = LinkDepsPlan [IO Linkable] [LinkableUsage] [UnitId] (UniqDSet UnitId) ModuleSet
 
 planLinkDeps :: Bool -> LinkDepsOpts -> Interp -> LoaderState -> SrcSpan
              -> [Module] -> IO (Either SDoc LinkDepsPlan)
 planLinkDeps check_artifacts opts interp pls span mods = do
-  suffix <- checkNonStdWay opts interp span
-  get_link_deps check_artifacts opts pls suffix mods
+  checkNonStdWay opts interp span
+  get_link_deps check_artifacts opts interp pls mods
 
 get_link_deps
   :: Bool
   -> LinkDepsOpts
+  -> Interp
   -> LoaderState
-  -> Maybe FilePath  -- replace object suffixes?
   -> [Module]
   -> IO (Either SDoc LinkDepsPlan)
-get_link_deps check_artifacts opts pls maybe_normal_osuf mods = runExceptT $ do
+get_link_deps check_artifacts opts interp pls mods = runExceptT $ do
 
       -- Three step process:
 
@@ -136,92 +139,125 @@ get_link_deps check_artifacts opts pls maybe_normal_osuf mods = runExceptT $ do
       let
         -- 2.  Exclude ones already linked
         --      Main reason: avoid findModule calls in get_linkable
-        (mods_needed, links_got) = partitionWith split_mods mods_s
+        (mods_unlinked, links_linked) = partitionWith (split_mods emptyModuleSet) mods_s
         pkgs_needed = eltsUDFM $ getUniqDSet pkgs_s `minusUDFM` pkgs_loaded pls
 
-        split_mods mod =
+        split_mods stale_mods mod
+          | mod `elemModuleSet` stale_mods = Left mod
+          | otherwise =
             let is_linked = lookupModuleEnv (objs_loaded pls) mod
                             <|> lookupModuleEnv (bcos_loaded pls) mod
             in case is_linked of
                  Just linkable -> Right linkable
                  Nothing -> Left mod
 
-        -- 3.  For each dependent module, find its linkable
-        --     This will either be in the HPT or (in the case of one-shot
-        --     compilation) we may need to use maybe_getFileLinkable
-      loadable <- mapM (get_linkable (ldObjSuffix opts)) mods_needed
-      pure (LinkDepsPlan loadable links_got pkgs_needed pkgs_s)
+        -- Find linked modules whose hash disagrees with the home unit graph.
+        -- See Note [Automatically reloading stale linkables] in GHC.Linker.Loader
+      stale_direct <- lift $ foldM add_if_stale [] links_linked
+      let stale_objects = filter is_loaded_object stale_direct
+        -- Changed objects invalidate the loaded objects that transitively
+        -- depend on them.
+        -- See Note [Automatically reloading stale linkables] in GHC.Linker.Loader
+      object_taint <-
+        if null stale_objects
+          then pure []
+          else lift $ filterM (depends_on_stale stale_objects)
+                 [ m | m <- mods_s
+                     , is_loaded_object m
+                     , m `notElem` stale_direct ]
+      let stale = loadedDependentsClosure pls
+                    (mkModuleSet (stale_direct ++ object_taint))
+          (mods_needed, links_got)
+            | isEmptyModuleSet stale = (mods_unlinked, links_linked)
+            | otherwise = partitionWith (split_mods stale) mods_s
+
+        -- 3. Find each home artifact. Only getLinkDeps runs the actions.
+      loadable <- mapM get_linkable mods_needed
+      pure (LinkDepsPlan loadable links_got pkgs_needed pkgs_s stale)
   where
     unit_env = ldUnitEnv opts
     relevant_mods = filterOut isInteractiveModule mods
 
+    -- See Note [Using Byte Code rather than Object Code for Template Haskell].
+    home_object hmi
+      | ldUseByteCode opts, isJust (homeModInfoByteCode hmi) = Nothing
+      | otherwise = homeModInfoObject hmi
+
+    -- See Note [Probing interpreter dependencies].
+    add_if_stale acc lu =
+      HUG.lookupHugByModule m (ue_home_unit_graph unit_env) >>= \case
+        Just hmi
+          | Just obj <- home_object hmi -> compare_hash obj
+          | Just bc <- homeModInfoByteCode hmi
+          -> if check_artifacts then pure (m : acc) else compare_hash bc
+        _ -> pure acc
+      where
+        m = linkableModule lu
+        compare_hash l
+          | linkableHash l /= linkableHash lu = pure (m : acc)
+          | otherwise = pure acc
+
+    is_loaded_object m =
+      elemModuleEnv m (objs_loaded pls) && not (elemModuleEnv m (bcos_loaded pls))
+
+    depends_on_stale stale_objects m = do
+      (deps, _) <- ldGetDependencies opts [m]
+      pure (any (`elem` stale_objects) deps)
+
     no_obj mod = missing (text "cannot find object file for module" <+> quotes (ppr mod))
     missing reason = throwE (reason $$ text "while linking an interpreted expression")
 
-    get_linkable osuf mod = do
+    get_linkable mod = do
       info <- lift $ HUG.lookupHugByModule mod (ue_home_unit_graph unit_env)
       case info of
-        Just hmi ->
-          case preferredHomeLinkable opts hmi of
-            Just lnk ->
-              catchE (checked_linkable osuf lnk) $ \err ->
-                case homeModInfoByteCode hmi of
-                  Just bc -> checked_linkable osuf bc
-                  Nothing -> fallback_home_bytecode mod (throwE err)
-            Nothing -> fallback_home_bytecode mod (no_obj mod)
-        Nothing
-          | Just home_unit <- ue_homeUnit unit_env -> do
-              -- In one-shot mode, prefer bytecode. Discovery returns an
-              -- action so a probe never compiles Core or writes foreign stubs.
+        Just hmi
+          | Just obj <- home_object hmi ->
+              catchE (checked_object obj) $ \err -> home_bytecode hmi (throwE err)
+          | otherwise -> home_bytecode hmi (no_obj mod)
+        Nothing -> from_disk (no_obj mod) $ \loc -> do
+          object <- lift $ findObjectLinkableMaybe mod loc
+          maybe (no_obj mod) checked_object object
+      where
+        home_bytecode hmi on_missing
+          | Just bc <- homeModInfoByteCode hmi = pure (pure bc)
+          | otherwise = from_disk on_missing (const on_missing)
+
+        from_disk on_missing no_bytecode
+          | Just home_unit <- ue_homeUnit unit_env = do
               found <- lift $ runFinderM $ findHomeModule
                          (ldFinderCache opts) (ldFinderOpts opts) home_unit (moduleName mod)
               case found of
                 Found loc _ -> do
                   bytecode <- lift $ ldFindByteCode opts mod loc
-                  case bytecode of
-                    Just load -> pure load
-                    Nothing -> do
-                      object <- lift $ findObjectLinkableMaybe mod loc
-                      maybe (no_obj mod) (checked_linkable osuf) object
-                _ -> no_obj mod
-        Nothing -> no_obj mod
+                  maybe (no_bytecode loc) pure bytecode
+                _ -> on_missing
+          | otherwise = on_missing
 
-    fallback_home_bytecode mod on_missing
-      | Just home_unit <- ue_homeUnit unit_env = do
-          found <- lift $ runFinderM $ findHomeModule
-                     (ldFinderCache opts) (ldFinderOpts opts) home_unit (moduleName mod)
-          case found of
-            Found loc _ -> do
-              bytecode <- lift $ ldFindByteCode opts mod loc
-              maybe on_missing pure bytecode
-            _ -> on_missing
-      | otherwise = on_missing
-
-    checked_linkable osuf lnk = do
-      parts <- traverse (adjust_part osuf) (linkableParts lnk)
-      pure (pure (lnk {linkableParts = parts}))
-
-    adjust_part osuf part = case (maybe_normal_osuf, part) of
-      (Just new_osuf, DotO file ModuleObject) -> do
-        massert (osuf `isSuffixOf` file)
-        let file_base = fromJust (stripExtension osuf file)
-            new_file = file_base <.> new_osuf
-        requireFile new_file
-        pure (DotO new_file ModuleObject)
-      (_, DotO file _) | check_artifacts -> requireFile file >> pure part
-      -- Inspecting DotGBC payloads here can force lazy code generation from
-      -- the home table. Serialized bytecode carries its foreign object bytes.
-      _ -> pure part
+    checked_object lnk = do
+      forM_ (linkableParts (interpLinkable interp lnk)) $ \case
+        DotO file ModuleObject | isJust (interpObjSuffix interp) -> requireFile file
+        DotO file _ | check_artifacts -> requireFile file
+        _ -> pure ()
+      pure (pure lnk)
 
     requireFile file = do
       exists <- lift (doesFileExist file)
       unless exists (missing (text "cannot find object file" <+> quotes (text file)))
 
--- | Select the same in-memory linkable for planning and linking.
-preferredHomeLinkable :: LinkDepsOpts -> HomeModInfo -> Maybe Linkable
-preferredHomeLinkable opts hmi
-  | ldUseByteCode opts = homeModInfoByteCode hmi <|> homeModInfoObject hmi
-  | otherwise = homeModInfoObject hmi <|> homeModInfoByteCode hmi
+{- Note [Probing interpreter dependencies]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+A closed type call can check for executable dependencies before loading
+code. Keep bytecode discovery separate from materialization. In particular,
+reading linkableHash on home bytecode can compile interface Core and write
+foreign stubs. The probe treats that bytecode as potentially stale and
+checks the artifacts for its dependents too. Only an actual load compares
+bytecode hashes and drops stale modules.
+See Note [Automatically reloading stale linkables] in GHC.Linker.Loader.
+
+Check object paths and record usages for the interpreter's way. Return
+the original linkables to loadObjects in GHC.Linker.Loader. It applies
+interpLinkable to the original paths when it loads the objects.
+-}
 
 {-
 Note [Using Byte Code rather than Object Code for Template Haskell]
@@ -253,19 +289,11 @@ dieWith opts span msg = throwProgramError opts (mkLocMessage MCFatal span msg)
 throwProgramError :: LinkDepsOpts -> SDoc -> IO a
 throwProgramError opts doc = throwGhcExceptionIO (ProgramError (renderWithContext (ldPprOpts opts) doc))
 
-checkNonStdWay :: LinkDepsOpts -> Interp -> SrcSpan -> IO (Maybe FilePath)
+checkNonStdWay :: LinkDepsOpts -> Interp -> SrcSpan -> IO ()
 checkNonStdWay _opts interp _srcspan
-  -- On some targets (e.g. wasm) the RTS linker only supports loading
-  -- dynamic code, in which case we need to ensure the .dyn_o object
-  -- is picked (instead of .o which is also present because of
-  -- -dynamic-too)
-  | ldForceDyn _opts = do
-      let target_ways = fullWays $ ldWays _opts
-      pure $ if target_ways `hasWay` WayDyn
-        then Nothing
-        else Just $ waysTag (WayDyn `addWay` target_ways) ++ "_o"
+  | ldForceDyn _opts = return ()
 
-  | ExternalInterp {} <- interpInstance interp = return Nothing
+  | ExternalInterp {} <- interpInstance interp = return ()
     -- with -fexternal-interpreter we load the .o files, whatever way
     -- they were built.  If they were built for a non-std way, then
     -- we will use the appropriate variant of the iserv binary to load them.
@@ -274,26 +302,23 @@ checkNonStdWay _opts interp _srcspan
 -- complain that they are redundant.
 #if defined(HAVE_INTERNAL_INTERPRETER)
 checkNonStdWay opts _interp srcspan
-  | hostFullWays == targetFullWays = return Nothing
+  | hostFullWays == targetFullWays = return ()
     -- Only if we are compiling with the same ways as GHC is built
     -- with, can we dynamically load those object files. (see #3604)
 
   | ldObjSuffix opts == normalObjectSuffix && not (null targetFullWays)
   = failNonStd opts srcspan
 
-  | otherwise = return (Just (hostWayTag ++ "o"))
+  | otherwise = return ()
   where
     targetFullWays = fullWays (ldWays opts)
-    hostWayTag = case waysTag hostFullWays of
-                  "" -> ""
-                  tag -> tag ++ "_"
 
     normalObjectSuffix :: String
     normalObjectSuffix = "o"
 
 data Way' = Normal | Prof | Dyn | ProfDyn
 
-failNonStd :: LinkDepsOpts -> SrcSpan -> IO (Maybe FilePath)
+failNonStd :: LinkDepsOpts -> SrcSpan -> IO ()
 failNonStd opts srcspan = dieWith opts srcspan $
   text "Cannot load" <+> pprWay' compWay <+>
      text "objects when GHC is built" <+> pprWay' ghciWay $$

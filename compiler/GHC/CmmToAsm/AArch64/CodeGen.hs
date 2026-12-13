@@ -1856,22 +1856,27 @@ isAArch64Bitmask width n =
       -> False -- 1111...1111
       | otherwise
       -> (width == W64 && check 64) || check 32 || check 16 || check 8
+          || check 4 || check 2
   where
     -- Check whether @n@ can be represented as a subpattern of the given
-    -- width.
-    check width
-      | hasOneRun subpat =
-          let n' = fromIntegral (mkPat width subpat)
+    -- width. A run crossing the element boundary has a non-wrapping run
+    -- in its element-masked complement.
+    check element_width
+      | hasOneRun subpat || hasOneRun (subpat `xor` mask) =
+          let n' = fromIntegral (mkPat element_width subpat)
           in n == n'
       | otherwise = False
       where
+        mask :: Word64
+        mask = fromInteger (bit element_width - 1)
         subpat :: Word64
-        subpat = fromIntegral (n .&. (bit width - 1))
+        subpat = fromIntegral n .&. mask
 
-    -- Construct a bit-pattern from a repeated subpatterns the given width.
+    -- Repeat the subpattern up to the requested register width.
     mkPat :: Int -> Word64 -> Word64
-    mkPat width subpat =
-        foldl' (.|.) 0 [ subpat `shiftL` p | p <- [0, width..63] ]
+    mkPat element_width subpat =
+        foldl' (.|.) 0
+          [ subpat `shiftL` p | p <- [0, element_width .. widthInBits width - 1] ]
 
     -- Does the given number's bit representation match the regular expression
     -- @0*1*0*@?
@@ -2402,8 +2407,8 @@ genCCall target dest_regs arg_regs = do
           -- Can't handle > 64 bit operands
           | otherwise -> unsupported (MO_S_Mul2 w)
     PrimTarget (MO_U_Mul2  w)
-          -- The unsigned case is much simpler than the signed, all we need to
-          -- do is the multiplication straight into the destination registers.
+          -- The unsigned case is much simpler than the signed: we only need
+          -- the high and low halves of the product, with no overflow flag.
           | w == W64
           , [src_a, src_b] <- arg_regs
           , [dst_hi, dst_lo] <- dest_regs
@@ -2413,11 +2418,19 @@ genCCall target dest_regs arg_regs = do
 
               let lo = getRegisterReg platform (CmmLocal dst_lo)
                   hi = getRegisterReg platform (CmmLocal dst_hi)
+
+              -- Generate a fresh virtual register for the low word computation.
+              -- This avoids clobbering reg_a or reg_b in the first MUL instruction,
+              -- which could for example happen if 'lo' and 'reg_a' are the same
+              -- virtual register.
+              tmp_lo <- getNewRegNat II64
+
               return (
                   code_x `appOL`
                   code_y `snocOL`
-                  MUL   II64 (OpReg W64 lo) (OpReg W64 reg_a) (OpReg W64 reg_b) `snocOL`
-                  UMULH (OpReg W64 hi) (OpReg W64 reg_a) (OpReg W64 reg_b)
+                  MUL   II64 (OpReg W64 tmp_lo) (OpReg W64 reg_a) (OpReg W64 reg_b) `snocOL`
+                  UMULH (OpReg W64 hi) (OpReg W64 reg_a) (OpReg W64 reg_b) `snocOL`
+                  MOV   (OpReg W64 lo) (OpReg W64 tmp_lo)
                   )
             -- For sizes < platform width, we can just perform a multiply and shift
             -- Need to be careful to truncate the low half, but the upper half should be

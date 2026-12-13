@@ -83,15 +83,19 @@ resolveVisibility kind ty_args
 foldType :: (HieType a -> a) -> HieTypeFix -> a
 foldType f (Roll t) = f $ fmap (foldType f) t
 
-selectPoint :: HieFile -> (Int,Int) -> Maybe (HieAST Int)
-selectPoint hf (sl,sc) = getFirst $
+selectPoint :: HieFile -> (Int,Int) -> Maybe (HieAST TypeIndex)
+selectPoint hf p = selectRange hf p p
+
+selectRange :: HieFile -> (Int,Int) -> (Int,Int) -> Maybe (HieAST TypeIndex)
+selectRange hf (sl,sc) (el, ec) = getFirst $
   flip foldMap (M.toList (getAsts $ hie_asts hf)) $ \(HiePath fs,ast) -> First $
       case selectSmallestContaining (sp fs) ast of
         Nothing -> Nothing
         Just ast' -> Just ast'
  where
    sloc fs = mkRealSrcLoc fs sl sc
-   sp fs = mkRealSrcSpan (sloc fs) (sloc fs)
+   eloc fs = mkRealSrcLoc fs el ec
+   sp fs = mkRealSrcSpan (sloc fs) (eloc fs)
 
 findEvidenceUse :: NodeIdentifiers a -> [Name]
 findEvidenceUse ni = [n | (Right n, dets) <- xs, any isEvidenceUse (identInfo dets)]
@@ -142,7 +146,7 @@ getEvidenceTree refmap var = go emptyNameSet var
                  det <- S.toList $ identInfo dets
                  case det of
                    EvidenceVarBind src@(EvLetBind (getEvBindDeps -> xs)) scp spn ->
-                     pure $ Just ((src,scp,spn),mapMaybe (go $ extendNameSet seen var) xs)
+                     pure $ Just ((src,scp,spn),mapMaybe (go (extendNameSet seen var) . evBindDepName) xs)
                    EvidenceVarBind src scp spn -> pure $ Just ((src,scp,spn),[])
                    _ -> pure Nothing
               pure $ Tree.Node (EvidenceInfo var sp typ (Just evdet)) children
@@ -416,7 +420,7 @@ definedInAsts asts n = case nameSrcSpan n of
 
 getEvidenceBindDeps :: ContextInfo -> [Name]
 getEvidenceBindDeps (EvidenceVarBind (EvLetBind xs) _ _) =
-  getEvBindDeps xs
+  evBindDepsNames xs
 getEvidenceBindDeps _ = []
 
 isEvidenceBind :: ContextInfo -> Bool

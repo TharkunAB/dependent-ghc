@@ -5121,14 +5121,17 @@ data AnnExpr' bndr annot
   | AnnCoercion Coercion
   | AnnPack     Type Type (AnnExpr bndr annot)
   | AnnUnpack   bndr bndr (AnnExpr bndr annot) (AnnExpr bndr annot)
+  deriving Data
 
 -- | A clone of the 'Alt' type but allowing annotation at every tree node
 data AnnAlt bndr annot = AnnAlt AltCon [bndr] (AnnExpr bndr annot)
+  deriving Data
 
 -- | A clone of the 'Bind' type but allowing annotation at every tree node
 data AnnBind bndr annot
   = AnnNonRec bndr (AnnExpr bndr annot)
   | AnnRec    [(bndr, AnnExpr bndr annot)]
+  deriving Data
 
 -- | Takes a nested application expression and returns the function
 -- being applied and the arguments to which it is applied

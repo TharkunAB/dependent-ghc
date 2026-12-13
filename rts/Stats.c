@@ -15,6 +15,7 @@
 #include "Stats.h"
 #include "Profiling.h"
 #include "GetTime.h"
+#include "OSStats.h"
 #include "sm/Storage.h"
 #include "sm/GCThread.h"
 #include "sm/BlockAlloc.h"
@@ -28,7 +29,7 @@
 
 #if defined(THREADED_RTS)
 // Protects all statistics below
-Mutex stats_mutex;
+RTS_PUBLIC Mutex stats_mutex;
 #endif
 
 static Time
@@ -51,8 +52,8 @@ static Time HCe_start_time, HCe_tot_time = 0;   // heap census prof elap time
 #if defined(PROF_SPIN)
 volatile StgWord64 whitehole_lockClosure_spin = 0;
 volatile StgWord64 whitehole_lockClosure_yield = 0;
-volatile StgWord64 whitehole_threadPaused_spin = 0;
-volatile StgWord64 whitehole_executeMessage_spin = 0;
+RTS_PUBLIC volatile StgWord64 whitehole_threadPaused_spin = 0;
+RTS_PUBLIC volatile StgWord64 whitehole_executeMessage_spin = 0;
 #endif
 
 //
@@ -74,12 +75,22 @@ static void statsFlush( void );
 static void statsClose( void );
 
 /* -----------------------------------------------------------------------------
-   Current elapsed time
+   Current time
+
+   We use the high resolution clock, not the accurate steady clock.
+   This is for measuring how long things take over relatively short intervals.
    ------------------------------------------------------------------------- */
 
+/* Used for eventlog timestamps, and matching census->rtime */
 Time stat_getElapsedTime(void)
 {
-    return getProcessElapsedTime() - start_init_elapsed;
+    return getHighResolutionTime() - start_init_elapsed;
+}
+
+static void getProcessTimes(Time *user, Time *elapsed)
+{
+    *user    = getProcessCPUTime();
+    *elapsed = getHighResolutionTime();
 }
 
 /* ---------------------------------------------------------------------------
@@ -198,7 +209,7 @@ initStats0(void)
    initStats1() can be called after setupRtsFlags()
    ------------------------------------------------------------------------ */
 
-void initGenerationStats(void);
+RTS_PUBLIC void initGenerationStats(void);
 
 void
 initStats1 (void)
@@ -294,7 +305,7 @@ stat_endExit(void)
 void
 stat_startGCSync (gc_thread *gct)
 {
-    gct->gc_sync_start_elapsed = getProcessElapsedTime();
+    gct->gc_sync_start_elapsed = getHighResolutionTime();
 }
 
 void
@@ -302,7 +313,7 @@ stat_startNonmovingGc (void)
 {
     ACQUIRE_LOCK(&stats_mutex);
     start_nonmoving_gc_cpu = getCurrentThreadCPUTime();
-    start_nonmoving_gc_elapsed = getProcessElapsedTime();
+    start_nonmoving_gc_elapsed = getHighResolutionTime();
     RELEASE_LOCK(&stats_mutex);
 }
 
@@ -310,7 +321,7 @@ void
 stat_endNonmovingGc (void)
 {
     Time cpu = getCurrentThreadCPUTime();
-    Time elapsed = getProcessElapsedTime();
+    Time elapsed = getHighResolutionTime();
 
     ACQUIRE_LOCK(&stats_mutex);
     stats.gc.nonmoving_gc_elapsed_ns = elapsed - start_nonmoving_gc_elapsed;
@@ -329,7 +340,7 @@ void
 stat_startNonmovingGcSync (void)
 {
     ACQUIRE_LOCK(&stats_mutex);
-    start_nonmoving_gc_sync_elapsed = getProcessElapsedTime();
+    start_nonmoving_gc_sync_elapsed = getHighResolutionTime();
     RELEASE_LOCK(&stats_mutex);
     traceConcSyncBegin();
 }
@@ -337,7 +348,7 @@ stat_startNonmovingGcSync (void)
 void
 stat_endNonmovingGcSync (void)
 {
-    Time end_elapsed = getProcessElapsedTime();
+    Time end_elapsed = getHighResolutionTime();
     ACQUIRE_LOCK(&stats_mutex);
     stats.gc.nonmoving_gc_sync_elapsed_ns = end_elapsed - start_nonmoving_gc_sync_elapsed;
     stats.nonmoving_gc_sync_elapsed_ns +=  stats.gc.nonmoving_gc_sync_elapsed_ns;
@@ -444,7 +455,7 @@ stat_startGC (Capability *cap, gc_thread *gct)
         gct->gc_start_cpu = getCurrentThreadCPUTime();
     }
 
-    gct->gc_start_elapsed = getProcessElapsedTime();
+    gct->gc_start_elapsed = getHighResolutionTime();
 #if !defined(THREADED_RTS)
     // Non-threaded RTS has no sync phase. Initializing in this way makes the
     // calculated statistics correctly read zero.
@@ -469,6 +480,9 @@ stat_startGC (Capability *cap, gc_thread *gct)
 
 /* -----------------------------------------------------------------------------
    Called at the end of each GC
+
+   par_n_threads is the number of GC threads that took part in the
+   collection, idle threads excluded.
    -------------------------------------------------------------------------- */
 
 void
@@ -541,6 +555,7 @@ stat_endGC (Capability *cap, gc_thread *initiating_gct, W_ live, W_ copied, W_ s
     }
 
     stats.copied_bytes += stats.gc.copied_bytes;
+    // A collection is parallel when more than one GC thread took part.
     if (par_n_threads > 1) {
         stats.par_copied_bytes += stats.gc.copied_bytes;
         stats.cumulative_par_max_copied_bytes +=
