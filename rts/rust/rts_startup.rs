@@ -6,8 +6,21 @@ unsafe extern "C" {
 
 core::arch::global_asm!(".hidden ghc_rust_stg_exit");
 
-/// Terminate the process after C calls the exit hook.
+#[unsafe(no_mangle)]
+static mut exitFn: Option<unsafe extern "C" fn(c_int)> = None;
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn stg_exit(code: c_int) -> ! {
+    unsafe {
+        if let Some(hook) = exitFn {
+            hook(code);
+        }
+        exit(code)
+    }
+}
+
+/// Terminate the process after the exit hook runs.
 #[unsafe(no_mangle)]
 unsafe extern "C" fn ghc_rust_stg_exit(code: c_int) -> ! {
-    unsafe { exit(code) }
+    unsafe { stg_exit(code) }
 }

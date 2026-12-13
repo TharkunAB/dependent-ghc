@@ -1,9 +1,12 @@
-use core::ffi::{CStr, c_char, c_void};
-use core::ptr::{copy_nonoverlapping, null_mut};
+use core::ffi::{CStr, c_char, c_int, c_void};
+use core::ptr::{copy, copy_nonoverlapping, null_mut};
 
 unsafe extern "C" {
     fn strnlen(s: *const c_char, maxlen: usize) -> usize;
     fn stgMallocBytes(size: usize, label: *const c_char) -> *mut c_void;
+    fn raise(signal: c_int) -> c_int;
+    fn time(value: *mut i64) -> i64;
+    fn ctime_r(value: *const i64, buffer: *mut c_char) -> *mut c_char;
 }
 
 core::arch::global_asm!(".hidden stgStrndup");
@@ -25,6 +28,65 @@ unsafe extern "C" fn ghc_rust_drop_extension(path: *mut c_char, extension: *cons
         if suffix.len() < path_bytes.len() && path_bytes.ends_with(suffix) {
             path.add(path_bytes.len() - suffix.len()).write(0);
         }
+    }
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn dropExtension(path: *mut c_char, extension: *const c_char) {
+    unsafe { ghc_rust_drop_extension(path, extension) }
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn genericRaise(signal: c_int) -> c_int {
+    unsafe { raise(signal) }
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn checkFPUStack() {
+    // The x86-64 ABI does not use the x87 register stack for arguments.
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn rts_isProfiled() -> c_int {
+    c_int::from(cfg!(ghc_rts_profiling))
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn rts_isDynamic() -> c_int {
+    c_int::from(cfg!(ghc_rts_dynamic))
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn rts_isThreaded() -> c_int {
+    c_int::from(cfg!(ghc_rts_threaded))
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn rts_isDebugged() -> c_int {
+    c_int::from(cfg!(ghc_rts_debug))
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn rts_isTracing() -> c_int {
+    1
+}
+
+static mut TIME_NOW: i64 = 0;
+static mut TIME_STRING: [u8; 26] = [0; 26];
+
+// Match the once-per-process timestamp used in profiling reports.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn time_str() -> *mut c_char {
+    unsafe {
+        let now = &raw mut TIME_NOW;
+        let output = (&raw mut TIME_STRING).cast::<c_char>();
+        if now.read() == 0 {
+            time(now);
+            ctime_r(now, output);
+            copy(output.add(19), output.add(16), 7);
+            output.add(21).write(0);
+        }
+        output
     }
 }
 
