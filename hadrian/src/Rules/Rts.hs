@@ -27,6 +27,7 @@ rtsRules = priority 3 $ do
                   , ("heap-pointers", "heap_pointers", "HeapPointerConstants", "HEAP_POINTER_LAYOUT_RS")
                   , ("startup", "stg_startup", "StartupConstants", "STARTUP_LAYOUT_RS")
                   , ("flags-native", "rts_flags_native", "FlagsConstants", "RTS_FLAGS_LAYOUT_RS")
+                  , ("storage-barriers-native", "storage_barriers_native", "StorageBarrierConstants", "STORAGE_BARRIERS_LAYOUT_RS")
                   ] $ \(stem, crate, probeName, layoutEnv) -> do
                 let probe  = buildPath -/- ("c/rust/" ++ probeName ++ ".") ++ osuf rtsWay
                     layout = buildPath -/- (stem ++ "-layout-") ++ show rtsWay ++ ".rs"
@@ -47,10 +48,31 @@ rtsRules = priority 3 $ do
                             "closure-size" -> ["rts/rust/compact.rs", "rts/rust/nonmoving.rs"]
                             "heap-pointers" -> ["rts/rust/mutable_list.rs"]
                             _ -> []
-                        wayCfg = if stem == "startup" || stem == "flags-native"
+                        wayCfg = if stem `elem` ["startup", "flags-native", "storage-barriers-native"]
                             then rustRtsWayCfg rtsWay else []
                     buildRustRtsWithEnv [AddEnv layoutEnv layoutPath]
                         stage ("ghc_rts_" ++ crate) ("rts/rust/" ++ crate ++ ".rs") modules wayCfg output
+            let heapLayout = buildPath -/- ("heapstack-layout-" ++ show rtsWay ++ ".rs")
+                heapProbe = buildPath -/- ("c/rust/HeapStackConstants.") ++ osuf rtsWay
+                heapObject = buildPath -/- ("rust-rts-heapstack-native-" ++ show rtsWay ++ ".o")
+                startupLayout = buildPath -/- ("startup-layout-" ++ show rtsWay ++ ".rs")
+            heapLayout %> \output -> do
+                need [heapProbe, sourcePath -/- "Rules/Rts.hs"]
+                nmPath <- builderPath (Nm stage)
+                nm <- exeSpawnPath nmPath
+                Stdout symbols <- cmdExe nm ["-P", "-t", "d", "-S", heapProbe]
+                constants <- mapM parseRustLayoutConstant
+                    [line | line <- lines symbols, "ghc_rust_" `isPrefixOf` line]
+                when (null constants) $ fail $ "No Rust layout constants in " ++ heapProbe
+                writeFileAtomic output (unlines constants)
+            heapObject %> \output -> do
+                need [heapLayout, startupLayout]
+                heapLayoutPath <- liftIO $ makeAbsolute heapLayout
+                startupLayoutPath <- liftIO $ makeAbsolute startupLayout
+                buildRustRtsWithEnv
+                    [AddEnv "HEAPSTACK_LAYOUT_RS" heapLayoutPath, AddEnv "STARTUP_LAYOUT_RS" startupLayoutPath]
+                    stage "ghc_rts_heapstack_native" "rts/rust/stg_heapstack_native.rs" []
+                    (rustRtsWayCfg rtsWay) output
             let applyLayout = buildPath -/- ("startup-layout-" ++ show rtsWay ++ ".rs")
                 applyObject = buildPath -/- ("rust-rts-apply-native-" ++ show rtsWay ++ ".o")
             applyObject %> \output -> do
@@ -59,6 +81,10 @@ rtsRules = priority 3 $ do
                 buildRustRtsWithEnv [AddEnv "STARTUP_LAYOUT_RS" layoutPath]
                     stage "ghc_rts_apply_native" "rts/rust/stg_apply_native.rs" []
                     (rustRtsWayCfg rtsWay) output
+            let primopsObject = buildPath -/- ("rust-rts-primops-decode-native-" ++ show rtsWay ++ ".o")
+            primopsObject %> \output ->
+                buildRustRts stage "ghc_rts_primops_decode_native"
+                    "rts/rust/primops_decode_native.rs" [] (rustRtsWayCfg rtsWay) output
         forM_ (map wayFromUnits (subsequences [minBound .. maxBound])) $ \rtsWay -> do
             let rustMainObject = buildPath -/- ("rust-rts-" ++ show rtsWay ++ ".o")
             rustMainObject %> \output -> do
@@ -237,7 +263,10 @@ rtsRustObjects stage way = do
             ++ [path -/- "rust-rts-heap-pointers-" ++ show way ++ ".o" | rustTsanSafe]
             ++ [path -/- "rust-rts-startup-" ++ show way ++ ".o"]
             ++ [path -/- "rust-rts-apply-native-" ++ show way ++ ".o" | not (Profiling `wayUnit` way)]
+            ++ [path -/- "rust-rts-heapstack-native-" ++ show way ++ ".o" | not (Profiling `wayUnit` way)]
+            ++ [path -/- "rust-rts-primops-decode-native-" ++ show way ++ ".o" | not (Profiling `wayUnit` way)]
             ++ [path -/- "rust-rts-flags-native-" ++ show way ++ ".o"]
+            ++ [path -/- "rust-rts-storage-barriers-native-" ++ show way ++ ".o"]
             ++ [path -/- "rust-rts-check-vector-support.o" | rustTsanSafe]
             ++ [path -/- "rust-rts-pathdir.o" | rustTsanSafe]
             ++ [path -/- "rust-rts-posix-getenv.o" | rustTsanSafe]
