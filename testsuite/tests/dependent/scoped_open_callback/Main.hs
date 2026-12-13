@@ -29,6 +29,10 @@ proof _ = Refl
 #if !defined(WITHHELD_TWO)
 one :: forall (y :: Nat). Proxy y -> app (kon y) Z :~: y
 one _ = Refl
+
+-- The callback captures y. Its argument x has a separate scope entry.
+independent :: forall (y :: Nat) (x :: Nat). Proxy y -> Proxy x -> app (kon y) x :~: y
+independent _ _ = Refl
 #endif
 
 #if !defined(WITHHELD_ONE)

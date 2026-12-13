@@ -6177,7 +6177,8 @@ tcTryOpenTypeCall mode name fun (tvs, domains, result_tpl, wrap) exp_ty_args arg
       let (variables, callbacks) = unzip (catMaybes substitutions)
           restore ty
             | null variables = (ty, result_kind)
-            | otherwise = (Subst.substTyWith variables callbacks ty, result_kind)
+            | otherwise = (Subst.substTyAddInScope subst ty, result_kind)
+          subst = Subst.zipTvSubst variables callbacks
       pure (fmap restore observed)
   where
     prepare_callback arg operand
@@ -6226,7 +6227,11 @@ the callback or choose a branch that demands its result. On success,
 substitute the original, kind-checked callback for the skolem. The usual
 family rewriter can then reduce the application with the same equations
 as a direct source call. The substitution preserves the exact identity
-and order of the caller's free variables.
+and order of the caller's free variables. For example, the readback
+of app (kon y) x can contain the application of the skolem to x.
+Include x in the substitution's in-scope set even though kon y
+does not mention it. See Note [The substitution invariant] in
+GHC.Core.TyCo.Subst.
 
 Require a checked partial closed family, a closed unrestricted
 unmatchable arrow kind, and free variables that are in-scope skolems.
