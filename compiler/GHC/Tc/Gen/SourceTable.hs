@@ -8,7 +8,7 @@ module GHC.Tc.Gen.SourceTable
   , clearCheckedSourceUseCache
   , CaseTableScope(..), caseTablesFromCore
   , sourceMapperType, sourceMapperTable, sourceCharacterTables, sourceRetainedWitnessTables
-  , publishRetainedRecordWitness, publishPlainRecordFieldSelector
+  , publishRetainedRecordWitness, publishPlainRecordFieldSelector, certifyImportedRecordSelector
   , checkLocalRetainedWitnessExports, isMonomorphicRetainedWitness
   , finalCoreMapperOwner, finalCoreMappers, finalCoreRuleConflict, finalCoreRuleConflictM, verifyFinalCoreMapper, failedFinalListTables, finalCoreSourceFamilies
   , isFinalCoreIdentity, indexedProjectionSource, isFinalCoreReverseWrapper
@@ -154,13 +154,14 @@ import GHC.Types.Literal (Literal(LitNumber), LitNumType(LitNumInt))
 import GHC.Types.Avail (availsToNameSet)
 import GHC.Types.Basic (ConSourceOrder(LegacyConOrder), DoPmc(SkipPmc), GenReason(OtherExpansion), LeftOrRight(..), Origin(..), SourceTableOrigin(..), UnfoldingSource(VanillaSrc), isMarkedCbv, mkIntWithInf, pickLR)
 import GHC.Types.Error (Messages, errorsFound)
+import GHC.Types.FieldLabel (FieldSelectors(FieldSelectors), flHasFieldSelector, flSelector)
 import GHC.Types.Id
   ( globaliseId, idArity, idCbvMarks_maybe, idCoreRules, idInfo, idInlineActivation, idInlinePragma, idJoinArity, idMult, idName
   , idType, idUnfolding, isClassOpId_maybe, isDataConId_maybe, isDataConWorkId_maybe, isFCallId, isJoinId, isPrimOpId_maybe
   , mkLocalId, mkSysLocal, mkSysLocalM, mkVanillaGlobal, realIdUnfolding, setIdExported, setIdInfo, setIdType, setSourceMethodIds
   , sourceLiteralCons_maybe, sourceMethodAliases, sourceMethodDFunClass, sourceMethodTarget_maybe, sourceTableId_maybe
   , splitSourceDFunTy, uninterpTableId_maybe )
-import GHC.Types.Id.Info (IdDetails(CheckedClosureSourceTableId, DFunId, InstMethId, RecSelId, SourceTableId, UninterpTableId, VanillaId, WithheldBodyId, sel_sourceTable), SourceDFun(..), hasDeclaredLogicalResult, logicalResultInfo, setLogicalResultInfo, setSourceProofRuleInfo)
+import GHC.Types.Id.Info (IdDetails(CheckedClosureSourceTableId, DFunId, InstMethId, RecSelId, SourceTableId, UninterpTableId, VanillaId, WithheldBodyId, sel_cons, sel_fieldLabel, sel_naughty, sel_sourceTable, sel_tycon), RecSelInfo(RSI), RecSelParent(RecSelData), SourceDFun(..), hasDeclaredLogicalResult, logicalResultInfo, setLogicalResultInfo, setSourceProofRuleInfo)
 import GHC.Types.Id.Make (mkDictSelRhs)
 import GHC.Types.InlinePragma (ActivationX(ActiveAfter, ActiveBefore), PhaseNum, isDefaultInlinePragma, isNeverActive, isOpaquePragma)
 import GHC.Types.Name
@@ -7035,6 +7036,54 @@ publishPlainRecordFieldSelector con idx owner = do
              && all (\t -> tcIsLiftedTypeKind (typeKind t) && isTauTy t) field_tys
              && result `eqType` (field_tys !! idx))
       pure (binders, args, domain, result, field_tys)
+
+-- | Certify the nominal projection in an imported selector's own Core.
+-- The caller excludes rule owners and supplies the body before alias resolution.
+-- See Note [Certifying imported record selectors].
+certifyImportedRecordSelector :: Id -> Core.CoreExpr -> TcM (Maybe (Id, TyCon))
+certifyImportedRecordSelector owner rhs
+  | details@RecSelId { sel_tycon = RecSelData tc, sel_naughty = False, sel_fieldLabel = field
+                     , sel_cons = RSI constructors [], sel_sourceTable = Nothing } <- idDetails owner
+  , flSelector field == idName owner, flHasFieldSelector field == FieldSelectors
+  , nameModule_maybe (tyConName tc) == nameModule_maybe (idName owner)
+  , not (isNewTyCon tc || isOpaquePragma (idInlinePragma owner))
+  , Just slots <- traverse (field_slot field) constructors
+  , not (null slots), map fst slots == tyConDataCons tc
+  , Just sig@(ConstructorCaseType _ root _ [_] 0 _) <- constructorCaseType (varType owner)
+  , root == tc, isNothing (monomorphicEnumCaseArity (varType owner))
+  , Just cct <- compileOrdinaryCase (const True) (const Nothing) sig owner rhs
+  , Just used <- traverse (projection_slot slots) (cct_rows cct)
+  , lengthIs used (length slots), mkUniqSet used == mkUniqSet (map fst slots)
+  , not (cct_used_build cct)
+  = publishCompiledWithGuard owner cct >>= \case
+      Just (t, [])
+        | let updated = setIdDetails owner (details { sel_sourceTable = Just t })
+        , sourceTableId_maybe updated == Just t -> pure (Just (updated, t))
+      _ -> pure Nothing
+  | otherwise = pure Nothing
+  where
+    field_slot field (RealDataCon con)
+      | isVanillaDataCon con && null (dataConRepArgBinders con) =
+          (con,) <$> elemIndex field (dataConFieldLabels con)
+    field_slot _ _ = Nothing
+
+    projection_slot slots (CompiledCoreRow [PatCon con _ fields] (RhsVar result)) = do
+      idx <- lookup con slots
+      PatVar field : _ <- pure (drop idx fields)
+      con <$ guard (lengthIs fields (dataConSourceArity con) && all isPatVar fields && result == field)
+    projection_slot _ _ = Nothing
+
+{- Note [Certifying imported record selectors]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+A selector keeps its original RecSelId when the importer attaches a table.
+The renamer needs the field label and parent. The desugarer needs the
+selector and constructor information. Replacing the details with a generic
+SourceTableId can break both users in the same client that checks a table.
+
+Use the ordinary nominal case checker on the raw body and check the labeled
+field of each constructor. The table cannot depend on an alias or on the
+executable or final-Core path, whose provenance RecSelId does not represent.
+-}
 
 checkLocalRetainedWitnessExports :: TcGblEnv -> [Id] -> TcM ()
 checkLocalRetainedWitnessExports env owners = do

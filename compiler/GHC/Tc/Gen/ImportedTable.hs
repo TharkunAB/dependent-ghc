@@ -28,10 +28,11 @@ import GHC.Iface.Type (IfaceType(IfaceForAllTy, IfaceTyConApp))
 import GHC.IfaceToCore (tcIfaceExpr, tcIfaceGlobal, tcTopIfaceBindings)
 import GHC.Tc.Gen.SourceTable
   ( CaseTableScope(..), canHaveImportedSourceTable, caseTablesFromCore, isEligibleSourceDFun
-  , publishCheckedMapMethodsWith, publishListFoldMethodsWith, sourceMapperType )
+  , certifyImportedRecordSelector, publishCheckedMapMethodsWith, publishListFoldMethodsWith, sourceMapperType )
 import GHC.Tc.Utils.Monad
+import GHC.Types.Avail (availsToNameSet)
 import GHC.Types.Basic (SourceTableOrigin(NominalSourceTable))
-import GHC.Types.Id (idName, isClassOpId_maybe, isDFunId, isDataConId_maybe, realIdUnfolding, sourceTableId_maybe)
+import GHC.Types.Id (idName, isClassOpId_maybe, isDFunId, isDataConId_maybe, isRecordSelector, realIdUnfolding, sourceTableId_maybe)
 import GHC.Types.Id.Info (IdDetails(CheckedClosureSourceTableId, DFunId, SourceTableId))
 import GHC.Types.InlinePragma (isNeverActive)
 import GHC.Types.Name (Name, getName, getOccName, isExternalName, nameModule_maybe)
@@ -237,7 +238,7 @@ certifyImportedModule hsc_env mod
                     heads | is_boot   = emptyNameSet
                           | otherwise = rule_heads
                 pairs_with_aliases <- initIfaceTcRn $ initIfaceLcl mod doc NotBoot
-                                        (importedModuleCoreWithAliases heads home iface)
+                                        (importedModuleCoreWithAliases (not . isRecordSelector) heads home iface)
                 let pairs = [(b, e) | (b, e, _) <- pairs_with_aliases]
                     alias_env = mkNameEnv [(idName b, as) | (b, _, as) <- pairs_with_aliases, not (null as)]
                 -- Certify the modules below M whose functions the Core calls.
@@ -273,11 +274,17 @@ certifyImportedModule hsc_env mod
                       Just m | below m -> sourceTableId_maybe (current v)
                              | certified m -> Nothing
                       _ -> sourceTableId_maybe v
-                (tables, fields) <- updGblEnv (\env -> env { tcg_mod = mod, tcg_semantic_mod = mod
-                                                           , tcg_type_env = things
-                                                           , tcg_exports = mi_exports iface }) $
-                  caseTablesFromCore scope callee emptyNameSet
-                    [(pure (Just e), o) | (o, e) <- pairs, not (isDFunId o)]
+                (record_tables, tables, fields) <- updGblEnv (\env -> env { tcg_mod = mod, tcg_semantic_mod = mod
+                                                                        , tcg_type_env = things
+                                                                        , tcg_exports = mi_exports iface }) $ do
+                  let exported = availsToNameSet (mi_exports iface)
+                  records <- fmap catMaybes $ forM
+                    [(o, e) | (o, e) <- pairs, isRecordSelector o
+                            , idName o `elemNameSet` exported, not (idName o `elemNameSet` rule_heads)] $
+                    uncurry certifyImportedRecordSelector
+                  (tables, fields) <- caseTablesFromCore scope callee emptyNameSet
+                    [(pure (Just e), o) | (o, e) <- pairs, not (isDFunId o || isRecordSelector o)]
+                  pure (records, tables, fields)
                 let owners = [ case (idDetails o, lookupNameEnv alias_env (idName o)) of
                                  (SourceTableId _ _ NominalSourceTable, Just as) ->
                                    setIdDetails o (CheckedClosureSourceTableId (idName o) t as)
@@ -288,13 +295,14 @@ certifyImportedModule hsc_env mod
                                    setIdDetails o (CheckedClosureSourceTableId (idName o) t as)
                                  _ | sourceTableId_maybe o == Just t -> o
                                    | otherwise -> setIdDetails o (SourceTableId (idName o) t NominalSourceTable)
-                             | (o, t) <- tables ]
+                             | (o, t) <- tables ] ++ map fst record_tables
+                    case_tycons = map snd (record_tables ++ tables)
                     owner_env = mkNameEnv [(idName o, o) | o <- owners]
                     updated_binds = [ NonRec (fromMaybe o (lookupNameEnv owner_env (idName o))) e | (o, e) <- pairs ]
                     fold_binds = publishListFoldMethodsWith current mod updated_binds
                     fold_dfuns = [ b | NonRec b _ <- fold_binds, DFunId _ (Just _) <- [idDetails b] ]
                     things_with_owners = extendTypeEnvList things
-                      (map AnId (owners ++ fold_dfuns) ++ map ATyCon (map snd tables ++ fields))
+                      (map AnId (owners ++ fold_dfuns) ++ map ATyCon (case_tycons ++ fields))
                 (method_ids, method_tcs) <- updGblEnv (\env -> env { tcg_mod = mod, tcg_semantic_mod = mod
                                                                    , tcg_type_env = things_with_owners
                                                                    , tcg_exports = mi_exports iface }) $ do
@@ -306,11 +314,11 @@ certifyImportedModule hsc_env mod
                               ++ filter (\b -> not (idName b `elemNameSet` method_names)) fold_dfuns
                               ++ method_ids
                     all_dfuns = mkNameEnv [(idName d, d) | d <- all_owners, DFunId _ (Just _) <- [idDetails d]]
-                    tycons = map snd tables ++ fields ++ method_tcs
+                    tycons = case_tycons ++ fields ++ method_tcs
                     new = map AnId all_owners ++ map ATyCon tycons ++
                           [ACoAxiom ax | tc <- tycons, Just ax <- [closedFamilyTyConCoAxiom_maybe tc]]
                     upd_dfun d = fromMaybe d (lookupNameEnv all_dfuns (idName d))
-                traceTc "importedSourceTables" (ppr mod <+> ppr (map snd tables ++ method_tcs))
+                traceTc "importedSourceTables" (ppr mod <+> ppr (case_tycons ++ method_tcs))
                 updateEps_ $ \e -> e
                   { eps_PTE = extendTypeEnvList (eps_PTE e) new
                   , eps_home_source_names =
@@ -349,10 +357,10 @@ publishesTables iface = any (isJust . sourceTableTermOcc . getOccName . ifName .
 -- See Note [Source tables of imported functions].
 importedModuleCore :: Bool -> ModIface -> IfL [(Id, CoreExpr)]
 importedModuleCore home iface =
-    map (\(b, e, _) -> (b, e)) <$> importedModuleCoreWithAliases emptyNameSet home iface
+    map (\(b, e, _) -> (b, e)) <$> importedModuleCoreWithAliases (const True) emptyNameSet home iface
 
-importedModuleCoreWithAliases :: NameSet -> Bool -> ModIface -> IfL [(Id, CoreExpr, [Name])]
-importedModuleCoreWithAliases blocked_heads home iface = do
+importedModuleCoreWithAliases :: (Id -> Bool) -> NameSet -> Bool -> ModIface -> IfL [(Id, CoreExpr, [Name])]
+importedModuleCoreWithAliases follow_alias blocked_heads home iface = do
     ty_var <- liftIO (newIORef emptyTypeEnv)
     binds <- tcTopIfaceBindings ty_var (mapMaybe with_rhs simplified ++ unfolded)
     let pairs = flattenBinds binds
@@ -384,7 +392,8 @@ importedModuleCoreWithAliases blocked_heads home iface = do
           _ -> pure Nothing
     pure $ [ (b, e', as)
            | (b, e) <- pairs, isExternalName (idName b)
-           , let (e', as) = unalias (unitNameSet (idName b)) [] e ]
+           , let (e', as) | follow_alias b = unalias (unitNameSet (idName b)) [] e
+                          | otherwise = (e, []) ]
         ++ dfun_pairs
   where
     noIfaceContext (IfaceForAllTy _ _ t) = noIfaceContext t
