@@ -12,6 +12,8 @@ The source branch starts at upstream `f34b8b81b5`. The prior mixed RTS supplies 
 
 The current branch imports the Rust source and selects the object set in Hadrian. The default C object set remains unchanged. The Rust selection is not complete until it supplies the full symbol and ABI contract. A failed Rust link is a missing-implementation result, not a passing compiler build.
 
+The first native batch supplies the eight time and process-statistics exports from `GetTime.c`, `posix/GetTime.c`, and `posix/OSStats.c`. A capped probe compared their results with the Linux clocks and `getrusage` (Pueue `20253`). Rust now also supplies the x86-64 `StgRun` and `StgReturn` entry assembly. A capped probe checked BaseReg, R1, stack alignment, and all six C callee-saved registers (Pueue `20263`). `readelf` decoded the intended DWARF expressions. The native adjustor templates and their descriptors also live in Rust source. Their 96 template bytes matched the original GNU assembler output. These checks cover isolated objects; a Rust-linked GHC build remains outstanding.
+
 ## Work order
 
 1. **Build contract.** Validate the native Rust toolchain, compile separate Rust objects for each RTS way, and record the selected objects. Keep C and Rust builds in separate build roots. Compare their package configuration, static archive members, shared symbols, and loader metadata.
