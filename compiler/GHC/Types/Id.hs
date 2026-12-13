@@ -237,7 +237,9 @@ constructing an opaque family from the selector Id.
 Keep the original Id and apply it to Many in the term. When recovering
 the index from Core, check that argument before omitting it from the
 family application. Only omit an inferred binder which occurs solely
-as the multiplicity of the receiver. A user function can have the same
+as the multiplicity of the receiver. A datatype context can precede
+the receiver. Keep its constraints in the type so that a boot binding
+still needs the same dictionaries. A user function can have the same
 type as the selector and still require all its type arguments.
 -}
 
@@ -248,12 +250,13 @@ recordSelectorTypeAtMany owner
   | RecSelId{} <- idDetails owner
   , let (telescope, rho) = splitForAllForAllTyBinders ty
   , Just (params, (ma, Bndr mult Inferred)) <- unsnoc telescope
-  , Just (FTF_T_T, arrow_ma, arrow_mult, domain, result) <- splitFunTy_maybe rho
+  , let (_, context, tau) = splitInvisPiTys rho
+  , Just (FTF_T_T, arrow_ma, arrow_mult, domain, result) <- splitFunTy_maybe tau
   , ma `eqType` defaultForAllMatchability TypeLevel
   , arrow_ma `eqType` defaultForAllMatchability TypeLevel
   , isTyVar mult, isMultiplicityVar mult
   , arrow_mult `eqType` mkTyVarTy mult
-  , not (any (anyFreeVarsOfType (== mult)) [domain, result])
+  , not (anyFreeVarsOfTypes (== mult) (domain : result : map piTyBinderType context))
   , Just _ <- ordinaryRecordSelectorFields owner
   = (mkForAllTys params (substTyWith [mult] [ManyTy] rho), Just mult)
   | otherwise = (ty, Nothing)
