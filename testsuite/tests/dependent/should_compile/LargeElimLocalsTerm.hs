@@ -34,3 +34,16 @@ whereCapture n = case step of Refl -> Proxy
 
     step :: outputLength True :~: S n
     step = Refl
+
+data Box = Box { getNat :: Nat }
+
+-- Both captures have the same type. Each branch must select its own index.
+choose :: foreach (z %L :: Nat) (a %L :: Nat) -> Proxy '(z, a)
+choose z a =
+  let pick :: Bool -> Nat
+      pick False = getNat (Box a)
+      pick True = z
+
+      proof :: '(pick True, pick False) :~: '(z, a)
+      proof = Refl
+  in case proof of Refl -> Proxy

@@ -588,10 +588,10 @@ decisions. Entry E3 there (syntactic unification) also has status Partial.
   - a call to a local function that uses a partial signature or has an
     enclosing Given. A closed function in `let` or `where` can use a checked
     table for a call that reduces while checking its type. A nonrecursive,
-    monomorphic function can capture one unrestricted logical index of
-    closed type. The index must be bound by a pattern and in scope at the
-    call. A programmatic capture, multiple captures, or recursion with a
-    capture keeps the call opaque. A closed signed function that recurses on
+    monomorphic function can capture several unrestricted logical indices.
+    Each index must have a closed type. A pattern must bind it, and it must
+    remain in scope at the call. A programmatic capture or recursion with
+    a capture keeps the call opaque. A closed signed function that recurses on
     a field can reduce a head call or a single recursive path under promoted
     constructors. The supplied arguments must select an equation, and the
     result must contain no local table. A group with a signature that

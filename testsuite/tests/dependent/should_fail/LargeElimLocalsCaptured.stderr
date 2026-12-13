@@ -46,3 +46,33 @@ LargeElimLocalsCaptured.hs:25:17: error: [GHC-83865]
                 result False = Bool
     • Relevant bindings include
         rigid :: Proxy b -> Int (bound at LargeElimLocalsCaptured.hs:25:1)
+
+LargeElimLocalsCaptured.hs:33:21: error: [GHC-83865]
+    • Couldn't match type ‘a1’ with ‘z1’
+      Expected: a1 :~: z1
+        Actual: a1 :~: a1
+    • In the expression: Refl :: pick False :~: z
+      In the expression:
+        case (Refl :: pick False :~: z) of Refl -> (Refl, Refl)
+      In an equation for ‘swapped’:
+          swapped z a
+            = case (Refl :: pick False :~: z) of Refl -> (Refl, Refl)
+            where
+                pick :: Bool -> Bool
+                pick False = a
+                pick True = z
+
+LargeElimLocalsCaptured.hs:41:19: error: [GHC-83865]
+    • Couldn't match type ‘select True’ with ‘z’
+      Expected: select True :~: z
+        Actual: select True :~: select True
+    • In the expression: Refl :: select True :~: z
+      In the expression:
+        case (Refl :: select True :~: z) of Refl -> (Refl, Refl)
+      In an equation for ‘mixed’:
+          mixed z a
+            = case (Refl :: select True :~: z) of Refl -> (Refl, Refl)
+            where
+                select :: Bool -> Bool
+                select False = a
+                select True = z
