@@ -168,6 +168,15 @@ non_enterable_info!(
     "MVAR"
 );
 non_enterable_info!(
+    "stg_STACK",
+    0,
+    0,
+    53,
+    "STACK object (%p) entered!",
+    "STACK",
+    "STACK"
+);
+non_enterable_info!(
     "stg_TVAR_CLEAN",
     2,
     1,
@@ -184,6 +193,33 @@ non_enterable_info!(
     "TVAR_DIRTY object (%p) entered!",
     "TVAR",
     "TVAR"
+);
+non_enterable_info!(
+    "stg_TVAR_WATCH_QUEUE",
+    3,
+    0,
+    51,
+    "TVAR_WATCH_QUEUE object (%p) entered!",
+    "TVAR_WATCH_QUEUE",
+    "TVAR_WATCH_QUEUE"
+);
+non_enterable_info!(
+    "stg_TREC_CHUNK",
+    0,
+    0,
+    54,
+    "TREC_CHUNK object (%p) entered!",
+    "TREC_CHUNK",
+    "TREC_CHUNK"
+);
+non_enterable_info!(
+    "stg_TREC_HEADER",
+    2,
+    1,
+    51,
+    "TREC_HEADER object (%p) entered!",
+    "TREC_HEADER",
+    "TREC_HEADER"
 );
 non_enterable_info!(
     "stg_ARR_WORDS",
