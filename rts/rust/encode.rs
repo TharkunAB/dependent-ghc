@@ -1,11 +1,35 @@
 use core::ffi::c_int;
 
-// See Note [Floating-point environment for encoders] in StgPrimFloat.c.
 unsafe extern "C" {
     fn ldexp(value: f64, exponent: c_int) -> f64;
-    fn ghc_rust_encode_to_double(value: usize, signed: bool) -> f64;
-    fn ghc_rust_encode_to_float_as_double(value: usize, signed: bool) -> f64;
-    fn ghc_rust_encode_narrow(value: f64) -> f32;
+}
+
+// Note [Native floating encoder conversions]
+// ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+// The C encoder converts the word before it calls ldexp.
+// The Rust unsigned conversion can produce negative zero under FE_DOWNWARD.
+// Return positive zero before that conversion. Round Float operands before
+// scaling, then narrow the result after scaling.
+fn to_double(value: usize, signed: bool) -> f64 {
+    if value == 0 {
+        return 0.0;
+    }
+    if signed {
+        (value as isize) as f64
+    } else {
+        value as f64
+    }
+}
+
+fn to_float_as_double(value: usize, signed: bool) -> f64 {
+    if value == 0 {
+        return 0.0;
+    }
+    if signed {
+        ((value as isize) as f32) as f64
+    } else {
+        (value as f32) as f64
+    }
 }
 
 fn scale(value: f64, magnitude: usize, exponent: isize) -> f64 {
@@ -18,14 +42,14 @@ fn scale(value: f64, magnitude: usize, exponent: isize) -> f64 {
 }
 
 fn encode_double(magnitude: usize, exponent: isize, signed: bool) -> f64 {
-    let value = unsafe { ghc_rust_encode_to_double(magnitude, signed) };
+    let value = to_double(magnitude, signed);
     scale(value, magnitude, exponent)
 }
 
 fn encode_float(magnitude: usize, exponent: isize, signed: bool) -> f32 {
     // Round the integer to Float, scale in Double, then narrow.
-    let value = unsafe { ghc_rust_encode_to_float_as_double(magnitude, signed) };
-    unsafe { ghc_rust_encode_narrow(scale(value, magnitude, exponent)) }
+    let value = to_float_as_double(magnitude, signed);
+    scale(value, magnitude, exponent) as f32
 }
 
 /// Scale an unsigned word to a Double with the RTS exponent range.
