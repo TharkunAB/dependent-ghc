@@ -125,6 +125,7 @@ rtsRules = priority 3 $ do
                     , "rts/rust/posix_signal_delivery.rs"
                     , "rts/rust/physical_memory.rs"
                     , "rts/rust/spin_lock.rs"
+                    , "rts/rust/stg_run.rs"
                     , "rts/rust/stats.rs"
                     , "rts/rust/stm_lookup.rs"
                     , "rts/rust/stable_name.rs"
