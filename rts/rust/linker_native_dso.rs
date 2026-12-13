@@ -53,8 +53,12 @@ unsafe extern "C" {
     fn dlsym(handle: *mut c_void, name: *const c_char) -> *mut c_void;
     fn dlclose(handle: *mut c_void) -> c_int;
     fn dlerror() -> *mut c_char;
+    fn fopen(path: *const c_char, mode: *const c_char) -> *mut c_void;
+    fn fgets(line: *mut c_char, size: c_int, file: *mut c_void) -> *mut c_char;
+    fn fclose(file: *mut c_void) -> c_int;
     fn strlen(text: *const c_char) -> usize;
     fn strcmp(left: *const c_char, right: *const c_char) -> c_int;
+    fn strstr(haystack: *const c_char, needle: *const c_char) -> *mut c_char;
     fn stgMallocBytes(size: usize, label: *const c_char) -> *mut c_void;
     fn stgFree(pointer: *mut c_void);
     fn freeStablePtr(pointer: *mut c_void);
@@ -113,6 +117,81 @@ unsafe fn copy_error(slot: *mut *mut c_char, message: *const c_char) {
             };
             slot.write(copy_string(message));
         }
+    }
+}
+
+unsafe fn open_dso(path: *const c_char, object: *mut NativeObject) -> *mut c_void {
+    unsafe {
+        for mode in [RTLD_NOW_VALUE, RTLD_LAZY_VALUE] {
+            ghc_rust_foreign_exports_begin_loading(object.cast());
+            let handle = dlopen(path, (mode | RTLD_LOCAL_VALUE) as c_int);
+            ghc_rust_foreign_exports_finish_loading(
+                Some(check_foreign_exports),
+                foreign_exports_head,
+            );
+            if !handle.is_null() {
+                return handle;
+            }
+        }
+        null_mut()
+    }
+}
+
+// Some Linux .so files are linker scripts. Load the first GROUP or INPUT member.
+unsafe fn open_linker_script(error: *const c_char, object: *mut NativeObject) -> *mut c_void {
+    unsafe {
+        if error.is_null() {
+            return null_mut();
+        }
+        let invalid = strstr(error, c": invalid ELF header".as_ptr());
+        if invalid.is_null() {
+            return null_mut();
+        }
+        let path_len = invalid.offset_from(error) as usize;
+        let mut path = [0 as c_char; 1024];
+        if path_len == 0 || path_len >= path.len() {
+            return null_mut();
+        }
+        ptr::copy_nonoverlapping(error, path.as_mut_ptr(), path_len);
+        let file = fopen(path.as_ptr(), c"r".as_ptr());
+        if file.is_null() {
+            return null_mut();
+        }
+        let mut line = [0 as c_char; 1024];
+        let mut handle = null_mut();
+        while !fgets(line.as_mut_ptr(), line.len() as c_int, file).is_null() {
+            let group = strstr(line.as_ptr(), c"GROUP".as_ptr());
+            let input = strstr(line.as_ptr(), c"INPUT".as_ptr());
+            if group.is_null() && input.is_null() {
+                continue;
+            }
+            let mut member = if group.is_null() || (!input.is_null() && input < group) {
+                input.add(5)
+            } else {
+                group.add(5)
+            };
+            while matches!(*member as u8, b' ' | b'\t') {
+                member = member.add(1);
+            }
+            if *member as u8 != b'(' {
+                continue;
+            }
+            member = member.add(1);
+            while matches!(*member as u8, b' ' | b'\t') {
+                member = member.add(1);
+            }
+            let start = member;
+            while !matches!(*member as u8, 0 | b' ' | b'\t' | b')' | b'\n') {
+                member = member.add(1);
+            }
+            if member != start {
+                *member = 0;
+                handle = open_dso(start, object);
+                break;
+            }
+        }
+        fclose(file);
+        handle
     }
 }
 
@@ -283,20 +362,31 @@ pub unsafe extern "C" fn loadNativeObj(
             foreign_exports: null_mut(),
             next: null_mut(),
         });
-        let mut handle = null_mut();
-        for mode in [RTLD_NOW_VALUE, RTLD_LAZY_VALUE] {
-            ghc_rust_foreign_exports_begin_loading(object.cast());
-            handle = dlopen(path, (mode | RTLD_LOCAL_VALUE) as c_int);
-            ghc_rust_foreign_exports_finish_loading(
-                Some(check_foreign_exports),
-                foreign_exports_head,
-            );
-            if !handle.is_null() {
-                break;
+        let mut handle = open_dso(path, object);
+        if handle.is_null() {
+            let error = dlerror();
+            let saved_error = if error.is_null() {
+                null_mut()
+            } else {
+                copy_string(error)
+            };
+            handle = open_linker_script(saved_error, object);
+            if handle.is_null() {
+                let retry_error = dlerror();
+                copy_error(
+                    errmsg,
+                    if retry_error.is_null() {
+                        saved_error
+                    } else {
+                        retry_error
+                    },
+                );
+            }
+            if !saved_error.is_null() {
+                stgFree(saved_error.cast());
             }
         }
         if handle.is_null() {
-            copy_error(errmsg, dlerror());
             free_foreign_exports(object);
             stgFree((*object).path.cast());
             stgFree(object.cast());
