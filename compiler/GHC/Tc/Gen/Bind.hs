@@ -272,7 +272,10 @@ A signature in a let or where group can call an earlier closed function.
 The renamer includes references from local signatures when it sorts the
 binding groups. For singleton function groups with ordinary signatures,
 check each binding with its signature before checking the remaining groups
-and the body.
+and the body. A signature can name functions from different groups.
+Pass only the current name to tcValBinds. This keeps the other functions
+out of scope until we check their groups. Like tcNativeLet in
+GHC.Tc.Gen.Expr, keep the original signature type and source location.
 
 Require a complete signature, no free type variables and no surrounding
 givens. A recursive function may refer to itself but cannot capture any
@@ -320,12 +323,14 @@ tcLocalValBinds groups sigs inside = do
     singleton_function (rec, [b@(L _ FunBind{fun_id = L _ n})]) = Just (n, rec, b)
     singleton_function _ = Nothing
 
-    simple_sig (L _ (TypeSig _ [] [_] _)) = True
+    simple_sig (L _ (TypeSig _ [] (_:_) _)) = True
     simple_sig _ = False
 
     check (n, rec, b) rest = do
       (checked, (bs, result)) <- tcValBinds NotTopLevel [(rec, [b])]
-        [s | s@(L _ (TypeSig _ _ [L _ target] _)) <- sigs, n == target] rest
+        [ L loc (TypeSig ext [] [target] ty)
+        | L loc (TypeSig ext [] names ty) <- sigs
+        , target <- names, unLoc target == n ] rest
       pure (checked ++ bs, result)
 
     mentionsLocalName :: Data t => NameSet -> t -> Bool
