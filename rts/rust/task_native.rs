@@ -444,3 +444,66 @@ pub unsafe extern "C" fn freeTaskManager() -> u32 {
     TASKS_INITIALIZED.store(false, Ordering::Release);
     running
 }
+
+// Note [Task list across fork]
+// ~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+// The parent holds the task-list lock while it forks. The child has one OS
+// thread. It resets the lock and releases the Tasks owned by missing threads.
+
+/// Stop changes to the Task list before a process fork.
+#[cfg(ghc_rts_threaded)]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ghc_rust_task_fork_prepare() {
+    while TASKS_LOCK
+        .compare_exchange_weak(false, true, Ordering::Acquire, Ordering::Relaxed)
+        .is_err()
+    {
+        core::hint::spin_loop();
+    }
+}
+
+/// Resume Task-list changes in the parent after a process fork.
+#[cfg(ghc_rts_threaded)]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ghc_rust_task_fork_parent() {
+    TASKS_LOCK.store(false, Ordering::Release);
+}
+
+/// Remove Tasks whose OS threads do not exist in the fork child.
+///
+/// # Safety
+///
+/// `keep` must be the current bound Task. The parent must have called
+/// `ghc_rust_task_fork_prepare` before it forks.
+#[cfg(ghc_rts_threaded)]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ghc_rust_task_fork_child(keep: *mut c_void) {
+    unsafe {
+        TASKS_LOCK.store(false, Ordering::Release);
+        if pthread_mutex_init(ptr_at(keep, TASK_LOCK), null()) != 0 {
+            barf(c"forkProcess: surviving Task lock reset failed".as_ptr());
+        }
+        write(keep, TASK_ID, pthread_self());
+        let _guard = TaskLock::acquire();
+        let mut task = all_tasks;
+        while !task.is_null() {
+            let next = read::<*mut c_void>(task, TASK_ALL_NEXT);
+            if task != keep {
+                if pthread_cond_init(ptr_at(task, TASK_COND), null()) != 0
+                    || pthread_mutex_init(ptr_at(task, TASK_LOCK), null()) != 0
+                {
+                    barf(c"forkProcess: dead Task sync reset failed".as_ptr());
+                }
+                free_task(task);
+            }
+            task = next;
+        }
+        all_tasks = keep;
+        write(keep, TASK_ALL_NEXT, null_mut::<c_void>());
+        write(keep, TASK_ALL_PREV, null_mut::<c_void>());
+        taskCount = 1;
+        workerCount = 0;
+        currentWorkerCount = 0;
+        peakWorkerCount = 0;
+    }
+}
