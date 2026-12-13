@@ -1001,19 +1001,22 @@ decisions. Entry E3 there (syntactic unification) also has status Partial.
   - Primitives and instances that perform effects or partial operations
     (`IO`/`STM` monad binds, `TVar` ops, `Show Int`/`Show Bool`,
     `uncheckedShiftL#`) remain `unknown` unless bounded with `TRUSTED`.
-- **C10. Productivity (design item).** The check reads a data type
-  inductively. A consumer such as `countS (Cons _ xs) = 1 + countS xs` is
-  `total`, and so is `mapS`. A producer of an infinite stream is not:
+- **C10. Productivity of unsized streams.** The checker treats this
+  `Stream` type as inductive. It can verify a consumer that recurses on
+  the tail, such as `countS (Cons _ xs) = 1 + countS xs`. The recursive
+  call in `repeatS` has no smaller argument.
 
   ```haskell
   data Stream a = Cons a (Stream a)
   repeatS x = Cons x (repeatS x)
   ```
 
-  Verdict: `repeatS: unknown (recursion does not decrease)`. The same
-  holds for `iterateS` and for a proof by infinite recursion. The users
-  guide documents that the check does not check productivity. A fix needs
-  coinductive types with a guardedness or sized-type check.
+  GHC reports `repeatS: unknown (recursion does not decrease)`. Writing
+  the producer with `GAcoDTs` observations alone gives the same verdict.
+  With `SizedTypes`, a delayed tail can call the producer at a smaller
+  size. GHC reports that producer as `productive` and rejects a `TOTAL`
+  claim for a call at the same size. See the [sized stream example](../users_guide/exts/gacodts.rst)
+  and `GAcoDTsSizedRecursion`.
 - **C11. Reviewing and recording trusted boundaries (resolved).**
   Under `-XDependentTypes`, unified `{-# TRUSTED ... #-}` pragmas record
   reviewed boundaries in interfaces without weakening `{-# TOTAL f #-}`
