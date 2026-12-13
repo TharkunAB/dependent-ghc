@@ -134,7 +134,7 @@ stg_writeTVarzh:
     .size stg_writeTVarzh, .-stg_writeTVarzh
 
     .balign 8
-    .quad 0x143
+    .quad 0x103
     .long {ret_small_type}
     .long 0
 .Lstm_write_gc_info:
@@ -374,7 +374,7 @@ stg_catchSTMzh:
     .size stg_catchSTMzh, .-stg_catchSTMzh
 
     .balign 8
-    .quad 0x143
+    .quad 0x103
     .long {ret_small_type}
     .long 0
 .Lcatch_stm_gc_info:
@@ -424,7 +424,7 @@ stg_catchRetryzh:
     .size stg_catchRetryzh, .-stg_catchRetryzh
 
     .balign 8
-    .quad 0x143
+    .quad 0x103
     .long {ret_small_type}
     .long 0
 .Lcatch_retry_gc_info:

@@ -492,7 +492,7 @@ stg_putMVarzh:
     .size stg_putMVarzh, .-stg_putMVarzh
 
     .balign 8
-    .quad 0x143
+    .quad 0x103
     .long {ret_small_type}
     .long 0
 .Lput_mvar_gc_info:
