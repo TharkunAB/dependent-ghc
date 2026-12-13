@@ -115,6 +115,7 @@ rtsRules = priority 3 $ do
                     , "rts/rust/rts_api.rs"
                     , "rts/rust/rts_startup.rs"
                     , "rts/rust/rts_messages.rs"
+                    , "rts/rust/rts_config.rs"
                     , "rts/rust/rts_symbols.rs"
                     , "rts/rust/run_queue.rs"
                     , "rts/rust/pool.rs"
@@ -175,6 +176,8 @@ rtsRules = priority 3 $ do
                     ] (rustCfg ++ wayCfg) output
         buildPath -/- "rust-rts-prim-bits.o" %>
             buildRustRts stage "ghc_rts_prim_bits" "rts/rust/prim_bits.rs" [] []
+        buildPath -/- "rust-rts-default-hooks.o" %>
+            buildRustRts stage "ghc_rts_default_hooks" "rts/rust/default_hooks.rs" [] []
         buildPath -/- "rust-rts-check-vector-support.o" %>
             buildRustRts stage "ghc_rts_check_vector_support" "rts/rust/check_vector_support.rs" [] []
         buildPath -/- "rust-rts-pathdir.o" %>
@@ -211,6 +214,7 @@ rtsRustObjects stage way = do
         rustTsanSafe <- notElem "thread-sanitizer" <$> interpret flags getArgs
         let rustDeque = Threaded `wayUnit` way && rustTsanSafe
         pure $ [path -/- ("rust-rts-" ++ show way ++ ".o"), path -/- "rust-rts-prim-bits.o"]
+            ++ [path -/- "rust-rts-default-hooks.o"]
             ++ [path -/- "rust-rts-closure-size-" ++ show way ++ ".o" | rustTsanSafe]
             ++ [path -/- "rust-rts-heap-pointers-" ++ show way ++ ".o" | rustTsanSafe]
             ++ [path -/- "rust-rts-startup-" ++ show way ++ ".o"]

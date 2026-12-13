@@ -147,6 +147,7 @@ mod rts_startup;
 mod rts_api;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 mod rts_messages;
+mod rts_config;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 mod rts_utils;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]

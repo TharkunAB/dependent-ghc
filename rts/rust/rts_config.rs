@@ -1,0 +1,107 @@
+use core::ffi::{c_char, c_int, c_void};
+use core::mem::{offset_of, size_of};
+use core::ptr;
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct RtsConfig {
+    rts_opts_enabled: c_int,
+    rts_opts_suggestions: i64,
+    rts_opts: *const c_char,
+    rts_hs_main: i64,
+    keep_cafs: i64,
+    eventlog_writer: *const c_void,
+    defaults_hook: Option<unsafe extern "C" fn()>,
+    on_exit_hook: Option<unsafe extern "C" fn()>,
+    stack_overflow_hook: Option<unsafe extern "C" fn(usize)>,
+    out_of_heap_hook: Option<unsafe extern "C" fn(usize, usize)>,
+    malloc_fail_hook: Option<unsafe extern "C" fn(usize, *const c_char)>,
+    gc_done_hook: Option<unsafe extern "C" fn(*const c_void)>,
+    long_gc_sync: Option<unsafe extern "C" fn(u32, i64)>,
+    long_gc_sync_end: Option<unsafe extern "C" fn(i64)>,
+}
+
+const _: () = {
+    assert!(size_of::<RtsConfig>() == 112);
+    assert!(offset_of!(RtsConfig, rts_opts_suggestions) == 8);
+    assert!(offset_of!(RtsConfig, rts_opts) == 16);
+    assert!(offset_of!(RtsConfig, eventlog_writer) == 40);
+    assert!(offset_of!(RtsConfig, defaults_hook) == 48);
+    assert!(offset_of!(RtsConfig, long_gc_sync_end) == 104);
+};
+
+unsafe impl Sync for RtsConfig {}
+
+unsafe extern "C" {
+    fn FlagDefaultsHook();
+    fn OnExitHook();
+    fn StackOverflowHook(stack_size: usize);
+    fn OutOfHeapHook(request_size: usize, heap_size: usize);
+    fn MallocFailHook(request_size: usize, message: *const c_char);
+    fn LongGCSync(capability: u32, time: i64);
+    fn LongGCSyncEnd(time: i64);
+}
+
+const EMPTY_CONFIG: RtsConfig = RtsConfig {
+    rts_opts_enabled: 0,
+    rts_opts_suggestions: 0,
+    rts_opts: ptr::null(),
+    rts_hs_main: 0,
+    keep_cafs: 0,
+    eventlog_writer: ptr::null(),
+    defaults_hook: None,
+    on_exit_hook: None,
+    stack_overflow_hook: None,
+    out_of_heap_hook: None,
+    malloc_fail_hook: None,
+    gc_done_hook: None,
+    long_gc_sync: None,
+    long_gc_sync_end: None,
+};
+
+// The first native Rust RTS does not enable the eventlog writer by default.
+// Add its Rust writer table before qualifying eventlog support.
+#[unsafe(no_mangle)]
+static defaultRtsConfig: RtsConfig = RtsConfig {
+    rts_opts_enabled: 3,
+    rts_opts_suggestions: 1,
+    rts_opts: ptr::null(),
+    rts_hs_main: 0,
+    keep_cafs: 0,
+    eventlog_writer: ptr::null(),
+    defaults_hook: Some(FlagDefaultsHook),
+    on_exit_hook: Some(OnExitHook),
+    stack_overflow_hook: Some(StackOverflowHook),
+    out_of_heap_hook: Some(OutOfHeapHook),
+    malloc_fail_hook: Some(MallocFailHook),
+    gc_done_hook: None,
+    long_gc_sync: Some(LongGCSync),
+    long_gc_sync_end: Some(LongGCSyncEnd),
+};
+
+#[unsafe(no_mangle)]
+static mut rtsConfig: RtsConfig = EMPTY_CONFIG;
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn ghc_rust_rts_opts_suggestions() -> c_int {
+    unsafe { (rtsConfig.rts_opts_suggestions != 0) as c_int }
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn ghc_rust_rts_opts_all() -> c_int {
+    unsafe { (rtsConfig.rts_opts_enabled == 4) as c_int }
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn ghc_rust_report_malloc_failure(size: usize, message: *const c_char) {
+    unsafe {
+        let hook = rtsConfig.malloc_fail_hook.unwrap_or(MallocFailHook);
+        hook(size, message);
+    }
+}
+
+core::arch::global_asm!(
+    ".hidden ghc_rust_rts_opts_suggestions",
+    ".hidden ghc_rust_rts_opts_all",
+    ".hidden ghc_rust_report_malloc_failure",
+);
