@@ -113,7 +113,15 @@ struct Object {
     resolved: bool,
     active: bool,
     purged: bool,
+    marked: bool,
+    dependencies: *mut Dependency,
     next: *mut Object,
+}
+
+#[repr(C)]
+struct Dependency {
+    object: *mut Object,
+    next: *mut Dependency,
 }
 
 #[repr(C)]
@@ -147,8 +155,16 @@ static mut OBJECTS: *mut Object = null_mut();
 static mut ARCHIVES: *mut Archive = null_mut();
 static mut ELF_MUTEX: Mutex = Mutex([0; 40]);
 static mut ELF_ONCE: c_int = 0;
+static mut UNLOAD_READY: bool = false;
+static mut UNLOAD_PREPARED: bool = false;
+
+#[unsafe(no_mangle)]
+pub static mut object_code_mark_bit: u8 = 0;
+#[unsafe(no_mangle)]
+pub static mut n_unloaded_objects: c_int = 0;
 
 unsafe extern "C" {
+    static RtsFlags: u8;
     fn fopen(path: *const c_char, mode: *const c_char) -> *mut c_void;
     fn fclose(file: *mut c_void) -> c_int;
     fn fseek(file: *mut c_void, offset: c_long, origin: c_int) -> c_int;
@@ -502,6 +518,168 @@ unsafe fn find_symbol(name: *const c_char) -> usize {
     }
 }
 
+unsafe fn object_containing(address: usize) -> *mut Object {
+    unsafe {
+        let mut object = OBJECTS;
+        while !object.is_null() {
+            for index in 0..(*object).section_count {
+                let section = &*(*object).sections.add(index);
+                let start = section.address.addr();
+                if start != 0 && address >= start && address - start < section.size {
+                    return object;
+                }
+            }
+            let mut page = (*object).extras;
+            while !page.is_null() {
+                let start = (*page).address.addr();
+                if address >= start && address - start < 4096 {
+                    return object;
+                }
+                page = (*page).next;
+            }
+            object = (*object).next;
+        }
+        null_mut()
+    }
+}
+
+unsafe fn add_dependency(object: *mut Object, target_address: usize) {
+    unsafe {
+        let target = object_containing(target_address);
+        if target.is_null() || target == object {
+            return;
+        }
+        let mut dependency = (*object).dependencies;
+        while !dependency.is_null() {
+            if (*dependency).object == target {
+                return;
+            }
+            dependency = (*dependency).next;
+        }
+        let dependency = stgMallocBytes(size_of::<Dependency>(), c"ELF dependency".as_ptr())
+            .cast::<Dependency>();
+        dependency.write(Dependency {
+            object: target,
+            next: (*object).dependencies,
+        });
+        (*object).dependencies = dependency;
+    }
+}
+
+unsafe fn mark_live(object: *mut Object) {
+    unsafe {
+        if (*object).marked {
+            return;
+        }
+        (*object).marked = true;
+        let mut dependency = (*object).dependencies;
+        while !dependency.is_null() {
+            mark_live((*dependency).object);
+            dependency = (*dependency).next;
+        }
+    }
+}
+
+unsafe fn can_unload() -> bool {
+    unsafe {
+        UNLOAD_READY
+            && (&raw const RtsFlags)
+                .add(FLAGS_HEAP_PROFILE)
+                .cast::<u32>()
+                .read_unaligned()
+                == NO_HEAP_PROFILING_VALUE as u32
+    }
+}
+
+/// Enable native ELF section marking after linker initialization.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn initUnloadCheck() {
+    unsafe {
+        lock();
+        UNLOAD_READY = true;
+        unlock();
+    }
+}
+
+/// Disable ELF object unloading during RTS shutdown.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn exitUnloadCheck() {
+    unsafe {
+        lock();
+        UNLOAD_READY = false;
+        UNLOAD_PREPARED = false;
+        unlock();
+    }
+}
+
+/// Mark a loaded ELF section and every object that its relocations reference.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn markObjectCode(address: *const c_void) {
+    unsafe {
+        lock();
+        if UNLOAD_PREPARED && can_unload() {
+            let object = object_containing(address.addr());
+            if !object.is_null() {
+                mark_live(object);
+            }
+        }
+        unlock();
+    }
+}
+
+/// Start one major-GC object reachability pass.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn prepareUnloadCheck() -> bool {
+    unsafe {
+        lock();
+        if !can_unload() {
+            unlock();
+            return false;
+        }
+        object_code_mark_bit = !object_code_mark_bit;
+        let mut object = OBJECTS;
+        while !object.is_null() {
+            (*object).marked = false;
+            object = (*object).next;
+        }
+        UNLOAD_PREPARED = true;
+        unlock();
+        true
+    }
+}
+
+/// Release explicitly unloaded ELF objects that major GC did not mark.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn checkUnload() {
+    unsafe {
+        lock();
+        if !UNLOAD_PREPARED || !can_unload() {
+            unlock();
+            return;
+        }
+        let mut object = OBJECTS;
+        while !object.is_null() {
+            if (*object).active || (*object).purged {
+                mark_live(object);
+            }
+            object = (*object).next;
+        }
+        let mut link = &raw mut OBJECTS;
+        while !(*link).is_null() {
+            let object = *link;
+            if !(*object).active && !(*object).purged && !(*object).marked {
+                *link = (*object).next;
+                release_object(object);
+                n_unloaded_objects -= 1;
+            } else {
+                link = &raw mut (*object).next;
+            }
+        }
+        UNLOAD_PREPARED = false;
+        unlock();
+    }
+}
+
 unsafe fn strong_definition_exists(name: *const c_char) -> bool {
     unsafe {
         let mut object = OBJECTS;
@@ -526,6 +704,12 @@ unsafe fn strong_definition_exists(name: *const c_char) -> bool {
 unsafe fn release_object(object: *mut Object) {
     unsafe {
         free_foreign_exports(object);
+        let mut dependency = (*object).dependencies;
+        while !dependency.is_null() {
+            let next = (*dependency).next;
+            stgFree(dependency.cast());
+            dependency = next;
+        }
         for index in 0..(*object).section_count {
             let section = &*(*object).sections.add(index);
             if section.mapped_size != 0 {
@@ -904,6 +1088,9 @@ unsafe fn relocation_target(object: *mut Object, symbol_index: usize) -> Option<
             );
             None
         } else {
+            if address != 0 {
+                add_dependency(object, address);
+            }
             Some((address, symbol.kind))
         }
     }
@@ -1150,6 +1337,7 @@ unsafe fn unload_obj(path: *const c_char) -> isize {
                 (*object).active = false;
                 (*object).purged = false;
                 free_foreign_exports(object);
+                n_unloaded_objects += 1;
                 unloaded = true;
             }
             object = (*object).next;
