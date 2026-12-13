@@ -168,6 +168,15 @@ non_enterable_info!(
     "MVAR"
 );
 non_enterable_info!(
+    "stg_MVAR_TSO_QUEUE",
+    2,
+    0,
+    50,
+    "MVAR_TSO_QUEUE object (%p) entered!",
+    "MVAR_TSO_QUEUE",
+    "MVAR_TSO_QUEUE"
+);
+non_enterable_info!(
     "stg_STACK",
     0,
     0,

@@ -24,3 +24,21 @@ valgrind --leak-check=full --show-leak-kinds=all /tmp/rts-trace-init
 ```
 
 An observed retained node would support a small shutdown leak. The expected behavior is to release the registered nodes when the RTS exits, regardless of eventlog output. Do not report this candidate upstream before testing the exact C build.
+
+## Candidate: late HPC module retains freed file data
+
+This is a source-derived hypothesis. The C behavior has not been measured. Put `Tix [ TixModule "Late" 1 1 [7]]` in the `.tix` file before startup. After `startupHpc` reads that file, call `hs_hpc_module("Late", 1, 1, ticks)` with a one-word array. `Hpc.c:320-324` frees the file name and array, then clears `from_file`. It does not replace `modName` or `tixArr` in the hashed `HpcModuleInfo`. It also does not link that module into the exported `modules` list. A later hash lookup can read the freed name, and `hs_hpc_rootModule` can omit the registered module.
+
+To reproduce, build the default C RTS from this branch. Set `HPCTIXFILE` to the prepared file. Call `hs_init`, then `hs_hpc_module` and `hs_hpc_rootModule` from a small C program linked with that RTS. Check whether the root list contains `Late`. Run the same program under Valgrind or AddressSanitizer and repeat the name lookup. The expected behavior is to retain the registered name and array and expose the module in the root list. Do not report this candidate upstream before running this reproduction.
+
+## Candidate: HPC file count can exceed a registered tick array
+
+This is a source-derived hypothesis. The C behavior has not been measured. Register a module with name `Count`, hash `1`, and one tick before `startupHpc`. Put `Tix [ TixModule "Count" 1 2 [3,4]]` in `HPCTIXFILE`. When `readTix` finds the registered module, `Hpc.c:155-174` checks the hash but does not check the tick count. Its loop writes both file ticks into the one-word registered array.
+
+To reproduce, call `hs_hpc_module("Count", 1, 1, ticks)` from a C constructor before `hs_init`, then run `hs_init` with that file under AddressSanitizer or Valgrind. The expected behavior is to reject the mismatched count before copying ticks. Test the exact default C RTS from this branch before reporting the candidate upstream.
+
+## Candidate: `tryTakeMVar#` omits a nonmoving write barrier
+
+This is a source-derived hypothesis. The C behavior has not been measured. In `rts/PrimOps.cmm:1906-1916`, the no-waiter branch of `stg_takeMVarzh` clears `MVar.value` and calls `updateRemembSetPushPtr(val)` before returning the value. In `rts/PrimOps.cmm:1977-1982`, the equivalent `stg_tryTakeMVarzh` branch clears the field and returns the value without that call. The Rust port currently follows the C branch.
+
+To reproduce, use the default C RTS with the nonmoving collector and at least two capabilities. Promote an MVar and its sole referenced value to the oldest generation. Run concurrent marking, then call `tryTakeMVar#` when the MVar has no waiting putter. Keep and inspect the returned value after collection. Run the same case with `takeMVar#` as the control, and use GC verification or a mark trace to check whether the value remains live. The expected behavior is to retain the removed value during concurrent marking. Report this candidate upstream only after a deterministic failing run or a stronger invariant proof.

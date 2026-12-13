@@ -48,6 +48,7 @@ unsafe extern "C" {
     fn pthread_mutex_lock(mutex: *mut c_void) -> c_int;
     fn pthread_mutex_unlock(mutex: *mut c_void) -> c_int;
     fn pthread_cond_init(cond: *mut c_void, attr: *const c_void) -> c_int;
+    fn pthread_cond_signal(cond: *mut c_void) -> c_int;
     fn barf(format: *const c_char, ...) -> !;
     fn errorBelch(format: *const c_char, ...);
     fn stg_exit(status: c_int) -> !;
@@ -180,6 +181,14 @@ pub unsafe extern "C" fn initScheduler() {
             unlock(cap_lock);
         }
         unlock((&raw mut sched_mutex).cast());
+    }
+}
+
+/// Wake Tasks waiting for a global scheduler synchronization.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ghc_rust_schedule_signal_sync_finished() {
+    if unsafe { pthread_cond_signal((&raw mut SYNC_FINISHED_COND).cast()) } != 0 {
+        unsafe { barf(c"native scheduler: synchronization signal failed".as_ptr()) };
     }
 }
 
