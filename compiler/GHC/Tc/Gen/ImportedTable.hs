@@ -34,7 +34,7 @@ import GHC.Types.Basic (SourceTableOrigin(NominalSourceTable))
 import GHC.Types.Id (idName, isClassOpId_maybe, isDFunId, isDataConId_maybe, realIdUnfolding, sourceTableId_maybe)
 import GHC.Types.Id.Info (IdDetails(CheckedClosureSourceTableId, DFunId, SourceTableId))
 import GHC.Types.InlinePragma (isNeverActive)
-import GHC.Types.Name (Name, getOccName, isExternalName, nameModule_maybe)
+import GHC.Types.Name (Name, getName, getOccName, isExternalName, nameModule_maybe)
 import GHC.Types.Name.Env (elemNameEnv, isEmptyNameEnv, lookupNameEnv, mkNameEnv)
 import GHC.Types.Name.Occurrence (sourceTableTermOcc)
 import GHC.Types.Name.Set (NameSet, elemNameSet, emptyNameSet, extendNameSet, mkNameSet, unitNameSet)
@@ -42,13 +42,14 @@ import GHC.Types.SourceFile (HscSource(HsSrcFile), isHsBootOrSig)
 import GHC.Types.TyThing (TyThing(..))
 import GHC.Types.TypeEnv (emptyTypeEnv, extendTypeEnvList, lookupTypeEnv)
 import GHC.Types.Var (Id, idDetails, isId, setIdDetails, varType)
-import GHC.Unit.External (ExternalPackageState(..))
+import GHC.Unit.External (ExternalPackageState(..), forgetHomeSourceTables)
 import GHC.Unit.Module (Module, getModuleInstantiation, isHoleModule, mkModule, moduleUnit)
 import GHC.Unit.Module.Deps (dep_direct_mods)
 import GHC.Unit.Module.Env (elemModuleSet, extendModuleEnv, lookupModuleEnv, mkModuleSet, moduleSetElts)
 import GHC.Unit.Module.ModIface
 import GHC.Unit.Types (GenWithIsBoot(..), IsBootInterface(NotBoot), isInteractiveModule, toUnitId)
 import GHC.Data.Maybe (MaybeErr(..))
+import GHC.Utils.Misc (strictMap)
 import GHC.Utils.Outputable (ppr, text, (<+>))
 
 import Control.Concurrent (ThreadId, myThreadId)
@@ -116,7 +117,8 @@ type. GHC then builds the table `T:f` on the importer side, from the Core of
   not cover it either). So GHC certifies a home module from its unfoldings
   only. Then a change to a body at -O1 recompiles the importer. GHC keys the
   result by the interface hash of M and certifies M again when the hash
-  changes. The home package table keeps the Ids of a home module without
+  changes. See Note [Reloading home source tables] in GHC.Unit.External.
+  The home package table keeps the Ids of a home module without
   their tables, so a lookup of an owner prefers the Id in the external
   package state (`lookupImportedOwner` in GHC.Tc.Gen.SourceTable).
 
@@ -216,7 +218,10 @@ certifyImportedModule hsc_env mod
           let key = mi_iface_hash iface
           first <- updateEps $ \eps -> case lookupModuleEnv (eps_source_table_mods eps) mod of
             Just (seen, _) | seen == key -> (eps, False)
-            _ -> (eps { eps_source_table_mods = extendModuleEnv (eps_source_table_mods eps) mod (key, False) }, True)
+            _ ->
+              let fresh = forgetHomeSourceTables eps mod
+                  markers = extendModuleEnv (eps_source_table_mods fresh) mod (key, False)
+              in (fresh { eps_source_table_mods = markers }, True)
           let decides = withholdsBodies iface || publishesTables iface
           when (first && not (isHsBootOrSig (mi_hsc_src iface)) && not decides) $ do
                 -- GHC trusts the rules of the boot libraries. A user rule
@@ -308,7 +313,12 @@ certifyImportedModule hsc_env mod
                 traceTc "importedSourceTables" (ppr mod <+> ppr (map snd tables ++ method_tcs))
                 updateEps_ $ \e -> e
                   { eps_PTE = extendTypeEnvList (eps_PTE e) new
-                  , eps_inst_env = if isEmptyNameEnv all_dfuns then eps_inst_env e
+                  , eps_home_source_names =
+                      if isJust from_hpt
+                      then let !names = strictMap getName new
+                           in extendModuleEnv (eps_home_source_names e) mod names
+                      else eps_home_source_names e
+                  , eps_inst_env = if isJust from_hpt || isEmptyNameEnv all_dfuns then eps_inst_env e
                                    else updateClsInstDFuns upd_dfun (eps_inst_env e)
                   , eps_source_table_mods = extendModuleEnv (eps_source_table_mods e) mod (key, True) }
         Failed _ -> pure ()

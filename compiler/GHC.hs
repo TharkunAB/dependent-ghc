@@ -442,6 +442,7 @@ import GHC.Types.PkgQual
 
 import GHC.Unit
 import GHC.Unit.Env as UnitEnv
+import GHC.Unit.External (discardHomeSourceTables)
 import GHC.Unit.Finder
 import GHC.Unit.Module.ModIface
 import GHC.Unit.Module.ModGuts
@@ -838,8 +839,10 @@ setProgramHUG_ :: GhcMonad m => Bool -> HomeUnitGraph -> m Bool
 setProgramHUG_ invalidate_needed new_hug0 = do
   logger <- getLogger
 
-  hug0 <- hsc_HUG <$> getSession
-  (changed, new_hug1) <- checkNewHugDynFlags logger hug0 new_hug0
+  hsc_env0 <- getSession
+  (changed, new_hug1) <- checkNewHugDynFlags logger (hsc_HUG hsc_env0) new_hug0
+  -- See Note [Reloading home source tables] in GHC.Unit.External.
+  liftIO $ discardHomeSourceTables (ue_eps (hsc_unit_env hsc_env0))
 
   if changed
     then do
