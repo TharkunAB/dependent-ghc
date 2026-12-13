@@ -35,18 +35,12 @@ static mut CHARLIKE: [IntCharlikeClosure; CHARLIKE_COUNT] = [const { EMPTY }; CH
 core::arch::global_asm!(".hidden ghc_rust_init_builtin_closures");
 
 #[cfg(not(ghc_rts_profiling))]
-unsafe extern "C" {
-    static Izh_con_info: u8;
-    static Czh_con_info: u8;
-}
-
-#[cfg(not(ghc_rts_profiling))]
 #[unsafe(no_mangle)]
 unsafe extern "C" fn initBuiltinClosures() {
     unsafe {
         ghc_rust_init_builtin_closures(
-            (&raw const Izh_con_info).cast(),
-            (&raw const Czh_con_info).cast(),
+            crate::hs_iface::info(crate::hs_iface::IZH_INFO),
+            crate::hs_iface::info(crate::hs_iface::CZH_INFO),
         );
     }
 }

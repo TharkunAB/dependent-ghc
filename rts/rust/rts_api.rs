@@ -41,8 +41,6 @@ unsafe extern "C" {
 
 #[cfg(not(ghc_rts_profiling))]
 unsafe extern "C" {
-    static Izh_con_info: u8;
-    static Ptr_con_info: u8;
     static stg_ap_2_upd_info: u8;
     static stg_INTLIKE_closure: u8;
 }
@@ -699,7 +697,7 @@ unsafe extern "C" fn rts_mkInt(cap: *mut c_void, value: isize) -> *mut c_void {
     unsafe {
         ghc_rust_rts_make_boxed(
             cap,
-            (&raw const Izh_con_info).cast(),
+            crate::hs_iface::info(crate::hs_iface::IZH_INFO),
             (&raw const value).cast(),
             core::mem::size_of::<isize>(),
             cached,
@@ -713,11 +711,51 @@ unsafe extern "C" fn rts_mkPtr(cap: *mut c_void, pointer: *mut c_void) -> *mut c
     unsafe {
         ghc_rust_rts_make_boxed(
             cap,
-            (&raw const Ptr_con_info).cast(),
+            crate::hs_iface::info(crate::hs_iface::PTR_INFO),
             (&raw const pointer).cast(),
             core::mem::size_of::<*mut c_void>(),
             core::ptr::null_mut(),
         )
+    }
+}
+
+#[cfg(not(ghc_rts_profiling))]
+#[unsafe(no_mangle)]
+unsafe extern "C" fn rts_mkInt32(cap: *mut c_void, value: i32) -> *mut c_void {
+    unsafe {
+        ghc_rust_rts_make_boxed(
+            cap,
+            crate::hs_iface::info(crate::hs_iface::I32_INFO),
+            (&raw const value).cast(),
+            core::mem::size_of::<i32>(),
+            core::ptr::null_mut(),
+        )
+    }
+}
+
+#[cfg(not(ghc_rts_profiling))]
+#[unsafe(no_mangle)]
+unsafe extern "C" fn rts_mkStablePtr(cap: *mut c_void, handle: *mut c_void) -> *mut c_void {
+    unsafe {
+        ghc_rust_rts_make_boxed(
+            cap,
+            crate::hs_iface::info(crate::hs_iface::STABLE_PTR_INFO),
+            (&raw const handle).cast(),
+            core::mem::size_of::<*mut c_void>(),
+            core::ptr::null_mut(),
+        )
+    }
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn rts_getInt32(closure: *mut c_void) -> i32 {
+    let header_size = if cfg!(ghc_rts_profiling) { 24 } else { 8 };
+    unsafe {
+        closure
+            .map_addr(|address| address & !7)
+            .byte_add(header_size)
+            .cast::<i32>()
+            .read()
     }
 }
 
