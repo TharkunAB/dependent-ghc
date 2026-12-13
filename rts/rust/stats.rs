@@ -280,3 +280,6 @@ pub unsafe extern "C" fn ghc_rust_stats_times(
         ptr::write(out.add(3), elapsed.wrapping_sub(gc_elapsed));
     }
 }
+
+#[path = "stats_native_impl.rs"]
+mod native_impl;
