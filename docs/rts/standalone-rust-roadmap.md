@@ -26,6 +26,8 @@ Rust now supplies the native `RtsMessages.c` diagnostics, including C variadic e
 
 Rust now owns the native program, full-program, and RTS argument vectors. A capped probe checked deep copies, program-name derivation, Haskell-visible setters and getters, cleanup, and the program-name diagnostic prefix (Pueue `20365`). Rust also defines the 112-byte `RtsConfig`, its default value, and replaceable default hooks. A C-header probe checked offsets, the static archive's strong-hook override, callbacks, and the configurable allocation-failure path (Pueue `20369`). Hadrian rebuilt and produced the Rust hooks object with weak hook symbols (Pueue `20370`). The shared diagnostic probe passed again after the argument-vector change (Pueue `20371`). The Rust default configuration currently leaves the eventlog writer unset; eventlog support remains incomplete. The RTS archive and GHC self-build remain outstanding.
 
+The three C floating-conversion helpers used by the Rust encoders are now Rust casts. A differential probe found that the unsigned Rust cast of zero returned negative zero under `FE_DOWNWARD`; an explicit zero case restored the C result. The final probe compared binary results and floating-point exception flags across four rounding modes, selected boundary values, and six exponents (Pueue `20383`). This check covers those inputs and the native compiler settings. It does not prove all floating-point behavior or a linked RTS.
+
 ## Work order
 
 1. **Build contract.** Validate the native Rust toolchain, compile separate Rust objects for each RTS way, and record the selected objects. Keep C and Rust builds in separate build roots. Compare their package configuration, static archive members, shared symbols, and loader metadata.
