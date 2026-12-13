@@ -32,6 +32,7 @@ unsafe extern "C" {
     fn getenv(name: *const c_char) -> *mut c_char;
     fn strlen(text: *const c_char) -> usize;
     fn strcmp(left: *const c_char, right: *const c_char) -> c_int;
+    fn strtod(text: *const c_char, end: *mut *mut c_char) -> f64;
     fn stgMallocBytes(bytes: usize, label: *const c_char) -> *mut c_void;
     fn setProgArgv(argc: c_int, argv: *const *mut c_char);
     fn errorBelch(format: *const c_char, ...);
@@ -135,54 +136,180 @@ unsafe fn fail(message: *const c_char, value: *const c_char) -> ! {
     }
 }
 
-// The first native parser accepts the old-generation size used by Hadrian.
-unsafe fn parse_option(option: *const c_char, enabled: c_int) {
-    if unsafe { option.read() } != b'-' as c_char
-        || unsafe { option.add(1).read() } != b'O' as c_char
-    {
-        unsafe { fail(c"unsupported Rust RTS option: %s".as_ptr(), option) }
-    }
-    if enabled != 4 {
-        unsafe { fail(c"RTS option is disabled: %s".as_ptr(), option) }
-    }
-    let mut cursor = unsafe { option.add(2) };
-    let mut number = 0_u64;
-    while unsafe { cursor.read() } >= b'0' as c_char && unsafe { cursor.read() } <= b'9' as c_char {
-        number = match number
-            .checked_mul(10)
-            .and_then(|n| n.checked_add((unsafe { cursor.read() } as u8 - b'0') as u64))
-        {
-            Some(n) => n,
-            None => unsafe { fail(c"invalid Rust RTS size: %s".as_ptr(), option) },
+unsafe fn size_option(option: *const c_char, minimum: u64, maximum: u64, zero: bool) -> u64 {
+    unsafe {
+        let text = option.add(2);
+        let mut end = ptr::null_mut();
+        let number = strtod(text, &raw mut end);
+        if end == text.cast_mut() || !number.is_finite() || number < 0.0 {
+            fail(c"invalid Rust RTS size: %s".as_ptr(), option);
+        }
+        let multiplier = match end.read() as u8 {
+            0 | b'B' | b'b' => 1_u64,
+            b'W' | b'w' => 8,
+            b'K' | b'k' => 1 << 10,
+            b'M' | b'm' => 1 << 20,
+            b'G' | b'g' => 1 << 30,
+            b'T' | b't' => 1 << 40,
+            _ => fail(c"invalid Rust RTS size suffix: %s".as_ptr(), option),
         };
-        cursor = unsafe { cursor.add(1) };
-    }
-    if cursor == unsafe { option.add(2) } {
-        unsafe { fail(c"invalid Rust RTS size: %s".as_ptr(), option) }
-    }
-    let suffix = unsafe { cursor.read() } as u8;
-    if suffix != 0 && unsafe { cursor.add(1).read() } != 0 {
-        unsafe { fail(c"invalid Rust RTS size suffix: %s".as_ptr(), option) }
-    }
-    let multiplier = match suffix {
-        0 | b'B' | b'b' => 1_u64,
-        b'W' | b'w' => 8,
-        b'K' | b'k' => 1 << 10,
-        b'M' | b'm' => 1 << 20,
-        b'G' | b'g' => 1 << 30,
-        b'T' | b't' => 1 << 40,
-        _ => unsafe { fail(c"invalid Rust RTS size suffix: %s".as_ptr(), option) },
-    };
-    let bytes = match number.checked_mul(multiplier) {
-        Some(n) if n >= BLOCK_BYTES as u64 && n <= u32::MAX as u64 * BLOCK_BYTES as u64 => n,
-        _ => unsafe {
+        if end.read() != 0 && end.add(1).read() != 0 {
+            fail(c"invalid Rust RTS size suffix: %s".as_ptr(), option);
+        }
+        let scaled = number * multiplier as f64;
+        if scaled > maximum as f64 || (scaled < minimum as f64 && !(zero && scaled == 0.0)) {
             fail(
                 c"Rust RTS size is outside the allowed range: %s".as_ptr(),
                 option,
-            )
-        },
-    };
-    unsafe { field(GC_MIN_OLD, (bytes / BLOCK_BYTES as u64) as u32) };
+            );
+        }
+        scaled as u64
+    }
+}
+
+unsafe fn seconds_option(option: *const c_char, start: usize) -> i64 {
+    unsafe {
+        let text = option.add(start);
+        let mut end = ptr::null_mut();
+        let seconds = strtod(text, &raw mut end);
+        if end == text.cast_mut()
+            || end.read() != 0
+            || !seconds.is_finite()
+            || seconds < 0.0
+            || seconds > i64::MAX as f64 / 1_000_000_000.0
+        {
+            fail(c"invalid Rust RTS time: %s".as_ptr(), option);
+        }
+        (seconds * 1_000_000_000.0) as i64
+    }
+}
+
+unsafe fn parse_option(option: *const c_char, enabled: c_int) {
+    unsafe {
+        if option.read() != b'-' as c_char {
+            fail(c"unsupported Rust RTS option: %s".as_ptr(), option);
+        }
+        let kind = option.add(1).read() as u8;
+        if kind != b'T' && enabled != 4 {
+            fail(c"RTS option is disabled: %s".as_ptr(), option);
+        }
+        if kind == b'T' && enabled != 3 && enabled != 4 {
+            fail(c"RTS option is disabled: %s".as_ptr(), option);
+        }
+        match kind {
+            b'O' => field(
+                GC_MIN_OLD,
+                (size_option(
+                    option,
+                    BLOCK_BYTES as u64,
+                    u32::MAX as u64 * BLOCK_BYTES as u64,
+                    false,
+                ) / BLOCK_BYTES as u64) as u32,
+            ),
+            b'K' => {
+                let bytes = if option.add(2).read() == 0 {
+                    0
+                } else {
+                    size_option(option, 8, u32::MAX as u64 * 8, true)
+                };
+                field(GC_MAX_STACK, (bytes / 8) as u32);
+            }
+            b'H' => {
+                if option.add(2).read() == 0 {
+                    field(GC_HEAP_SUGGESTION_AUTO, true);
+                } else {
+                    let blocks = size_option(
+                        option,
+                        BLOCK_BYTES as u64,
+                        u32::MAX as u64 * BLOCK_BYTES as u64,
+                        true,
+                    ) / BLOCK_BYTES as u64;
+                    field(GC_HEAP_SUGGESTION, blocks as u32);
+                    field(GC_HEAP_SUGGESTION_AUTO, false);
+                }
+            }
+            b'I' => {
+                let suffix = option.add(2).read() as u8;
+                if suffix == b'w' {
+                    if option.add(3).read() != 0 {
+                        field(GC_INTER_IDLE_WAIT, seconds_option(option, 3));
+                    }
+                } else if suffix != 0 {
+                    let delay = seconds_option(option, 2);
+                    field(GC_DO_IDLE, delay != 0);
+                    if delay != 0 {
+                        field(GC_IDLE_DELAY, delay);
+                    }
+                }
+            }
+            b'T' if option.add(2).read() == 0 => field(GC_GIVE_STATS, 1_u32),
+            _ => fail(c"unsupported Rust RTS option: %s".as_ptr(), option),
+        }
+    }
+}
+
+#[inline]
+fn option_space(byte: u8) -> bool {
+    matches!(byte, b' ' | b'\t' | b'\n' | b'\r' | 0x0b | 0x0c)
+}
+
+unsafe fn option_count(mut text: *const c_char) -> usize {
+    unsafe {
+        if text.is_null() {
+            return 0;
+        }
+        let mut count = 0usize;
+        loop {
+            while option_space(text.read() as u8) {
+                text = text.add(1);
+            }
+            if text.read() == 0 {
+                return count;
+            }
+            count = count
+                .checked_add(1)
+                .unwrap_or_else(|| fail(c"too many Rust RTS options: %s".as_ptr(), text));
+            while text.read() != 0 && !option_space(text.read() as u8) {
+                text = text.add(1);
+            }
+        }
+    }
+}
+
+unsafe fn append_options(
+    mut text: *const c_char,
+    enabled: c_int,
+    args: *mut *mut c_char,
+    capacity: usize,
+) {
+    unsafe {
+        if text.is_null() {
+            return;
+        }
+        loop {
+            while option_space(text.read() as u8) {
+                text = text.add(1);
+            }
+            if text.read() == 0 {
+                return;
+            }
+            let start = text;
+            while text.read() != 0 && !option_space(text.read() as u8) {
+                text = text.add(1);
+            }
+            let length = text.offset_from(start) as usize;
+            let copy =
+                stgMallocBytes(length + 1, c"setupRtsFlags option".as_ptr()).cast::<c_char>();
+            ptr::copy_nonoverlapping(start, copy, length);
+            copy.add(length).write(0);
+            parse_option(copy, enabled);
+            if rts_argc < 0 || rts_argc as usize >= capacity - 1 {
+                fail(c"too many Rust RTS options: %s".as_ptr(), copy);
+            }
+            args.add(rts_argc as usize).write(copy);
+            rts_argc += 1;
+        }
+    }
 }
 
 #[unsafe(no_mangle)]
@@ -193,24 +320,31 @@ unsafe extern "C" fn setupRtsFlags(argc: *mut c_int, argv: *mut *mut c_char, con
             (&raw mut rtsConfig).cast::<u8>(),
             112,
         );
-        if !config.options.is_null() || !getenv(c"GHCRTS".as_ptr()).is_null() {
-            fail(
-                c"Rust RTS does not support configured or GHCRTS options: %s".as_ptr(),
-                c"".as_ptr(),
-            );
-        }
         let original = argc.read();
         if original < 1 || argv.is_null() {
             fail(c"invalid Rust RTS arguments: %s".as_ptr(), c"".as_ptr());
         }
+        let environment = if config.enabled == 0 || config.enabled == 2 {
+            ptr::null_mut()
+        } else {
+            getenv(c"GHCRTS".as_ptr())
+        };
+        let capacity = (original as usize)
+            .checked_add(option_count(config.options))
+            .and_then(|n| n.checked_add(option_count(environment)))
+            .and_then(|n| n.checked_add(1))
+            .filter(|&n| n <= c_int::MAX as usize)
+            .unwrap_or_else(|| fail(c"too many Rust RTS options: %s".as_ptr(), c"".as_ptr()));
         let args = stgMallocBytes(
-            (original as usize + 1) * size_of::<*mut c_char>(),
+            capacity * size_of::<*mut c_char>(),
             c"setupRtsFlags".as_ptr(),
         )
         .cast::<*mut c_char>();
         rts_argv = args;
-        rts_argv_size = original + 1;
+        rts_argv_size = capacity as c_int;
         rts_argc = 0;
+        append_options(config.options, 4, args, capacity);
+        append_options(environment, config.enabled, args, capacity);
         let mut program = 1_usize;
         let mut in_rts = false;
         let mut all_program = config.enabled == 1 || config.enabled == 2;
