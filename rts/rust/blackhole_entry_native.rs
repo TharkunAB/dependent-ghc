@@ -48,7 +48,8 @@ unsafe fn load_info(closure: *mut u8, order: Ordering) -> *mut u8 {
 // ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 // The helper selects the next STG action after it calls C ABI services.
 // A tagged indirectee returns to the current frame. An untagged value
-// enters its closure. A queued message blocks the current TSO.
+// uses the zero-argument entry path. That path returns evaluated closures
+// and enters unevaluated closures. A queued message blocks the current TSO.
 
 /// Select the next STG action for a blackhole.
 ///
@@ -184,8 +185,7 @@ stg_BLACKHOLE_info:
 .Lbh_return:
     jmp *(%rbp)
 .Lbh_enter:
-    andq $-8, %rbx
-    jmp *(%rbx)
+    jmp stg_ap_0_fast@PLT
     .size stg_BLACKHOLE_info, .-stg_BLACKHOLE_info
 
     .balign 8
