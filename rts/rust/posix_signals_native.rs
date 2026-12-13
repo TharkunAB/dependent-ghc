@@ -13,6 +13,7 @@ const SIGSET_SIZE: usize = SIGSET_WORDS * core::mem::size_of::<usize>();
 #[cfg(ghc_rts_threaded)]
 const SIGINFO_SIZE: usize = 128;
 const SIG_BLOCK: c_int = 0;
+const SIG_UNBLOCK: c_int = 1;
 const SIG_SETMASK: c_int = 2;
 const SIGALRM: c_int = 14;
 #[cfg(ghc_rts_threaded)]
@@ -51,13 +52,15 @@ const _: () = assert!(SIGSET_SIZE == 128);
 
 unsafe extern "C" {
     fn sigemptyset(set: *mut c_void) -> c_int;
-    #[cfg(ghc_rts_threaded)]
     fn sigaddset(set: *mut c_void, sig: c_int) -> c_int;
     #[cfg(ghc_rts_threaded)]
     fn sigdelset(set: *mut c_void, sig: c_int) -> c_int;
     fn sigprocmask(how: c_int, set: *const c_void, old: *mut c_void) -> c_int;
-    #[cfg(ghc_rts_threaded)]
     fn sigaction(sig: c_int, action: *const SigAction, old: *mut SigAction) -> c_int;
+    fn hs_exit_(wait_foreign_calls: bool);
+    fn getpid() -> c_int;
+    fn kill(pid: c_int, sig: c_int) -> c_int;
+    fn exit(status: c_int) -> !;
     #[cfg(ghc_rts_threaded)]
     fn write(fd: c_int, buffer: *const c_void, len: usize) -> isize;
     #[cfg(ghc_rts_threaded)]
@@ -115,6 +118,39 @@ pub extern "C" fn freeSignalHandlers() {
 /// Complete user signal shutdown.
 #[unsafe(no_mangle)]
 pub extern "C" fn finiUserSignals() {}
+
+/// Stop the RTS and terminate the process with a POSIX signal.
+///
+/// # Safety
+///
+/// The caller must not need the RTS after this call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn shutdownHaskellAndSignal(sig: c_int, fast_exit: c_int) -> ! {
+    unsafe {
+        if fast_exit == 0 {
+            hs_exit_(false);
+        }
+        let mut action = SigAction {
+            handler: 0,
+            mask: [0; SIGSET_WORDS],
+            flags: 0,
+            restorer: null_mut(),
+        };
+        sigemptyset(action.mask.as_mut_ptr().cast());
+        sigaction(sig, &action, null_mut());
+
+        let mut set = [0usize; SIGSET_WORDS];
+        sigemptyset(set.as_mut_ptr().cast());
+        sigaddset(set.as_mut_ptr().cast(), sig);
+        sigprocmask(SIG_UNBLOCK, set.as_ptr().cast(), null_mut());
+
+        // Linux assigns 18 through 22 to the stop and continue signals.
+        if !(18..=22).contains(&sig) {
+            kill(getpid(), sig);
+        }
+        exit(255)
+    }
+}
 
 /// Block signals for which the Haskell program installed a handler.
 #[unsafe(no_mangle)]

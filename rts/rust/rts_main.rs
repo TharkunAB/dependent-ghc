@@ -6,8 +6,6 @@ use crate::rts_config::RtsConfig;
 unsafe extern "C" {
     fn hs_init_ghc(argc: *mut c_int, argv: *mut *mut *mut c_char, config: RtsConfig);
     fn hs_exit_(wait_foreign_calls: bool);
-    fn interp_startup();
-    fn interp_shutdown();
     fn rts_lock() -> *mut c_void;
     fn rts_evalLazyIO(cap: *mut *mut c_void, main_closure: *mut c_void, result: *mut *mut c_void);
     fn rts_getSchedStatus(cap: *mut c_void) -> c_int;
@@ -16,6 +14,14 @@ unsafe extern "C" {
     fn errorBelch(format: *const c_char, ...);
     fn barf(format: *const c_char, ...) -> !;
 }
+
+// The configured native RTS does not enable INTERP_STATS. The C hooks are
+// empty in this configuration.
+#[unsafe(no_mangle)]
+extern "C" fn interp_startup() {}
+
+#[unsafe(no_mangle)]
+extern "C" fn interp_shutdown() {}
 
 core::arch::global_asm!(".hidden ghc_rust_main_exit_status");
 

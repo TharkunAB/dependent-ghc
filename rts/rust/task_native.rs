@@ -177,12 +177,13 @@ unsafe fn free_task(task: *mut c_void) {
     }
 }
 
-unsafe fn new_task() -> *mut c_void {
+unsafe fn new_task(worker: bool) -> *mut c_void {
     let alloc_size = TASK_SIZE.div_ceil(64) * 64;
     let task = unsafe { stgMallocBytes(alloc_size, c"newTask".as_ptr()) };
     unsafe {
         write_bytes(task, 0, alloc_size);
         init_task_sync(task);
+        write(task, TASK_WORKER, worker);
         write(task, TASK_STOPPED, true);
         write(task, TASK_PREFERRED, -1i32);
         let _guard = TaskLock::acquire();
@@ -193,6 +194,11 @@ unsafe fn new_task() -> *mut c_void {
         }
         all_tasks = task;
         taskCount = taskCount.wrapping_add(1);
+        if worker {
+            workerCount = workerCount.wrapping_add(1);
+            currentWorkerCount = currentWorkerCount.wrapping_add(1);
+            peakWorkerCount = peakWorkerCount.max(currentWorkerCount);
+        }
     }
     task
 }
@@ -242,9 +248,68 @@ pub unsafe extern "C" fn getMyTask() -> *mut c_void {
     if !task.is_null() {
         return task;
     }
-    let task = unsafe { new_task() };
+    let task = unsafe { new_task(false) };
     unsafe { set_my_task(task) };
     task
+}
+
+/// Create a worker Task before its OS thread starts.
+///
+/// The caller must hold the target capability lock until it assigns the
+/// worker to that capability.
+#[cfg(ghc_rts_threaded)]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ghc_rust_new_worker_task() -> *mut c_void {
+    let task = unsafe { new_task(true) };
+    unsafe { write(task, TASK_STOPPED, false) };
+    task
+}
+
+/// Install the worker Task on its new OS thread and create its InCall.
+///
+/// # Safety
+///
+/// `task` must be a live worker Task. Its creator must complete the Task
+/// fields before it releases the Task lock.
+#[cfg(ghc_rts_threaded)]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ghc_rust_bind_worker_task(task: *mut c_void) {
+    unsafe {
+        set_my_task(task);
+        new_incall(task);
+    }
+}
+
+/// Remove a stopped worker from the Task list and release its storage.
+///
+/// # Safety
+///
+/// `task` must be the current OS thread's worker Task. The caller must hold
+/// the capability lock until this function returns.
+#[cfg(ghc_rts_threaded)]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn workerTaskStop(task: *mut c_void) {
+    unsafe {
+        if my_task_ptr() != task || read::<usize>(task, TASK_ID) != pthread_self() {
+            barf(c"workerTaskStop: wrong OS thread".as_ptr());
+        }
+        {
+            let _guard = TaskLock::acquire();
+            let previous = read::<*mut c_void>(task, TASK_ALL_PREV);
+            let next = read::<*mut c_void>(task, TASK_ALL_NEXT);
+            if previous.is_null() {
+                all_tasks = next;
+            } else {
+                write(previous, TASK_ALL_NEXT, next);
+            }
+            if !next.is_null() {
+                write(next, TASK_ALL_PREV, previous);
+            }
+            currentWorkerCount -= 1;
+        }
+        set_my_task(null_mut());
+        free_task(task);
+    }
 }
 
 /// Enter one bound in-call for the current OS thread.
