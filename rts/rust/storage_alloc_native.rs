@@ -209,6 +209,12 @@ unsafe fn alloc_nursery(mut blocks: usize, mut tail: *mut u8) -> *mut u8 {
     first
 }
 
+/// Allocate a nursery chain on the current native node.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ghc_rust_alloc_nursery(blocks: usize, tail: *mut u8) -> *mut u8 {
+    unsafe { alloc_nursery(blocks, tail) }
+}
+
 unsafe fn assign_nursery(cap: *mut u8, index: u32) {
     unsafe {
         let owned = nursery(index);

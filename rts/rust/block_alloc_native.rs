@@ -401,3 +401,45 @@ pub unsafe extern "C" fn ghc_c_free_nonmoving_segment_group(
 pub unsafe extern "C" fn freeGroup_lock(descriptor: *mut c_void) {
     unsafe { freeGroup(descriptor) }
 }
+
+/// Count the blocks in a linked descriptor list.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn countBlocks(mut descriptor: *mut u8) -> usize {
+    let mut total = 0usize;
+    unsafe {
+        while !descriptor.is_null() {
+            total = total.wrapping_add(blocks(descriptor));
+            descriptor = free_next(descriptor);
+        }
+    }
+    total
+}
+
+/// Count allocated blocks without descriptor blocks in later megablocks.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn countAllocdBlocks(mut descriptor: *mut u8) -> usize {
+    let mut total = 0usize;
+    let blocks_per_mblock = MBLOCK_BYTES / BLOCK_BYTES;
+    let descriptor_blocks = blocks_per_mblock - BLOCKS_PER_MBLOCK_VALUE;
+    unsafe {
+        while !descriptor.is_null() {
+            let count = blocks(descriptor);
+            total = total.wrapping_add(count);
+            if count > BLOCKS_PER_MBLOCK_VALUE {
+                total = total.wrapping_sub(descriptor_blocks * (count / blocks_per_mblock));
+            }
+            descriptor = free_next(descriptor);
+        }
+    }
+    total
+}
+
+// Note [Eager megablock release]
+// ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+// freeGroup releases a complete free megablock through freeMBlocks.
+// The allocator retains only partial free groups. It has no complete
+// megablock left for returnMemoryToOS to release.
+#[unsafe(no_mangle)]
+pub extern "C" fn returnMemoryToOS(_megablocks: u32) -> u32 {
+    0
+}

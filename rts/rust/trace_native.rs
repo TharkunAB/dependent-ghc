@@ -219,6 +219,18 @@ pub unsafe extern "C" fn resetTracing() {
 #[unsafe(no_mangle)]
 pub extern "C" fn traceWallClockTime_() {}
 
+/// Emit no memory-return event while trace mode is disabled.
+///
+/// `initTracing` rejects trace modes in the current native Rust RTS.
+#[unsafe(no_mangle)]
+pub extern "C" fn ghc_rust_gc_trace_mem_return(
+    _cap: *mut u8,
+    _got: u32,
+    _needed: u32,
+    _returned: u32,
+) {
+}
+
 #[unsafe(no_mangle)]
 pub extern "C" fn traceOSProcessInfo_() {}
 
