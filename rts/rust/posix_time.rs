@@ -49,6 +49,16 @@ core::arch::global_asm!(".hidden ghc_rust_process_times");
 core::arch::global_asm!(".hidden ghc_rust_unix_epoch_time");
 core::arch::global_asm!(".hidden ghc_rust_page_faults");
 
+// Note [Native Linux clock IDs]
+// ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+// These values come from the x86-64 GNU/Linux time and resource headers.
+// The Rust RTS selects this target in configure before compiling this module.
+const CLOCK_REALTIME: c_int = 0;
+const CLOCK_PROCESS_CPUTIME_ID: c_int = 2;
+const CLOCK_THREAD_CPUTIME_ID: c_int = 3;
+const CLOCK_BOOTTIME: c_int = 7;
+const RUSAGE_SELF: c_int = 0;
+
 static THREAD_CLOCK_CHECKED: AtomicBool = AtomicBool::new(false);
 static PROCESS_CLOCK_RESULT: AtomicI32 = AtomicI32::new(-2);
 
@@ -152,4 +162,44 @@ unsafe extern "C" fn ghc_rust_unix_epoch_time(sec: *mut u64, nsec: *mut u32) {
 #[unsafe(no_mangle)]
 extern "C" fn ghc_rust_page_faults(who: c_int) -> u64 {
     read_rusage(who).majflt as u64
+}
+
+#[unsafe(export_name = "getCurrentThreadCPUTime")]
+pub extern "C" fn get_current_thread_cpu_time() -> i64 {
+    ghc_rust_monotonic_ns(CLOCK_THREAD_CPUTIME_ID) as i64
+}
+
+#[unsafe(export_name = "getProcessCPUTime")]
+pub extern "C" fn get_process_cpu_time() -> i64 {
+    ghc_rust_monotonic_ns(CLOCK_PROCESS_CPUTIME_ID) as i64
+}
+
+#[unsafe(export_name = "getMonotonicTime")]
+pub extern "C" fn get_monotonic_time() -> i64 {
+    ghc_rust_monotonic_ns(CLOCK_BOOTTIME) as i64
+}
+
+#[unsafe(export_name = "getHighResolutionTime")]
+pub extern "C" fn get_high_resolution_time() -> i64 {
+    get_monotonic_time()
+}
+
+#[unsafe(export_name = "getWallClockTime")]
+pub extern "C" fn get_wall_clock_time() -> i64 {
+    ghc_rust_monotonic_ns(CLOCK_REALTIME) as i64
+}
+
+#[unsafe(export_name = "getMonotonicNSec")]
+pub extern "C" fn get_monotonic_nsec() -> u64 {
+    get_monotonic_time() as u64
+}
+
+#[unsafe(export_name = "getProcessElapsedTime")]
+pub extern "C" fn get_process_elapsed_time() -> i64 {
+    get_monotonic_time()
+}
+
+#[unsafe(export_name = "getPageFaults")]
+pub extern "C" fn get_page_faults() -> c_long {
+    ghc_rust_page_faults(RUSAGE_SELF) as c_long
 }
