@@ -184,9 +184,9 @@ import GHC.Types.Unique (hasKey, minLocalUnique)
 import GHC.Types.Unique.FM (plusUFM_C)
 import GHC.Types.Unique.Set (addOneToUniqSet, elementOfUniqSet, emptyUniqSet, mkUniqSet, nonDetEltsUniqSet, sizeUniqSet)
 import GHC.Types.Unique.Supply (UniqSupply)
-import GHC.Types.Var (CoVar, ForAllTyFlag(Inferred,Invisible,Specified), Id, TerminationMode(LogicalMode), VarBndr(..), forAllTermMode, funTyShape, idDetails, isCoVar, isFUNArg, isGlobalId, isId, mkCoVar, mkTyVar, setIdDetails, setVarType, varName, varTermMode)
+import GHC.Types.Var (CoVar, ForAllTyFlag(Inferred,Invisible,Specified), Id, TerminationMode(LogicalMode), VarBndr(..), forAllTermMode, funTyShape, idDetails, isCoVar, isFUNArg, isGlobalId, isId, isNonCoVarId, mkCoVar, mkTyVar, setIdDetails, setVarType, varName, varTermMode)
 import GHC.Types.Var.Env (InScopeSet, VarEnv, elemVarEnv, emptyVarEnv, extendInScopeSet, extendVarEnv, extendVarEnvList, lookupVarEnv, mkInScopeSet, uniqAway)
-import GHC.Types.Var.Set (TyCoVarSet, VarSet, delVarSet, elemVarSet, emptyVarSet, extendVarSet, extendVarSetList, intersectVarSet, isEmptyVarSet, mkVarSet, subVarSet, unionVarSet, unionVarSets)
+import GHC.Types.Var.Set (TyCoVarSet, VarSet, allVarSet, delVarSet, elemVarSet, emptyVarSet, extendVarSet, extendVarSetList, intersectVarSet, isEmptyVarSet, mkVarSet, subVarSet, unionVarSet, unionVarSets)
 import GHC.Unit.External (eps_PIT, eps_PTE, eps_rule_base)
 import GHC.Unit.Home (homeUnitId)
 import GHC.Unit.Home.Graph (lookupHugByModule)
@@ -8063,7 +8063,11 @@ certifyLocalSourceTable captures located@(L _ binding)
                    (_, Just rhs)
                      | let free = exprsFreeVars [rhs]
                      , let indices = mkVarSet captures
-                     , free `subVarSet` indices, indices `subVarSet` free -> do
+                     -- A top-level function in this module can still be a
+                     -- LocalId. Leave such calls to the helper check above.
+                     , let allowed v = v `elemVarSet` indices
+                                    || (isNonCoVarId v && isExternalName (idName v))
+                     , indices `subVarSet` free, allVarSet allowed free -> do
                          args <- forM captures $ \index -> do
                            name <- newSysName (mkVarOcc "$local_index")
                            pure (mkLocalId name ManyTy (varType index))
