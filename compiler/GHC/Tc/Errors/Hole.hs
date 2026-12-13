@@ -74,7 +74,7 @@ import GHC.Unit.Module ( moduleUnit, moduleName, moduleNameString )
 import GHC.Unit.Types ( unitString )
 import GHC.Types.Var ( TyVar, mkTyVar, setTyVarKind, isVisibleFunArg, isInvisibleForAllTyFlag
                      , DepFunTyFlag(..), eqDepFunVis, VarBndr(..), isNonCoVarId, isTyVar
-                     , tyVarKind, varType )
+                     , tyVarKind, varType, varMultMaybe )
 import GHC.Types.Var.Set
 import GHC.Types.Var.Env ( TidyEnv )
 import GHC.Types.TyThing
@@ -1309,6 +1309,10 @@ Checking is strictly diagnostic:
      'th_relevant_cts', local binders from 'ctl_bndrs', 'hole_term_ids', and
      'ic_given'/'ic_skols' of 'th_implics') before 'withoutUnification' so
      direct and indirect flexi metavariables are restored unconditionally.
+     Include the multiplicity of each Id. For example, when a case binder
+     has an inferred multiplicity, a retained call can set it to Many even
+     if a later part of the candidate fails. The binder's type alone does
+     not contain that metavariable.
   4. Extract genuine expression sub-holes ('DE_Hole' with
      'not . isOutOfScopeHole') from the captured 'WantedConstraints' (including
      under nested implications) before solving, so partial expressions succeed
@@ -1418,9 +1422,9 @@ tcCheckExprHoleFit (TypedHole { th_hole = Just (Hole { hole_sort = ExprHole _
           hole_ty
           : map ctEvPred (bagToList rel_cts)
           ++ bndr_tys
-          ++ map varType hole_term_ids
-          ++ map varType all_givens
-          ++ map varType all_skols
+          ++ concatMap var_tys hole_term_ids
+          ++ concatMap var_tys all_givens
+          ++ concatMap var_tys all_skols
     z_seed_tys <- liftZonkM (zonkTcTypes seed_tys)
     let free_vars = tyCoVarsOfTypes seed_tys `unionVarSet` tyCoVarsOfTypes z_seed_tys
     withoutUnification free_vars $
@@ -1458,7 +1462,9 @@ tcCheckExprHoleFit (TypedHole { th_hole = Just (Hole { hole_sort = ExprHole _
                   then Just <$> mk_fit sub_holes
                   else pure Nothing
   where
-    binder_tys (TcIdBndr ident _)                = pure [varType ident]
+    var_tys v = varType v : maybeToList (varMultMaybe v)
+
+    binder_tys (TcIdBndr ident _)                = pure (var_tys ident)
     binder_tys (TcIdBndr_ExpType _ (Check ty) _) = pure [ty]
     binder_tys (TcIdBndr_ExpType _ (Infer ir) _) = maybeToList <$> readTcRef (ir_ref ir)
     binder_tys (TcTvBndr _ tv)                   = pure [mkTyVarTy tv, tyVarKind tv]
