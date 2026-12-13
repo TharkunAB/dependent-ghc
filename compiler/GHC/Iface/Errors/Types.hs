@@ -89,6 +89,7 @@ data MissingInterfaceError
 
   | BadIfaceFile ReadInterfaceError
   | FailedToLoadDynamicInterface Module ReadInterfaceError
+  | StaleProofDependency !Module !Module
     deriving Generic
 
 data ReadInterfaceError

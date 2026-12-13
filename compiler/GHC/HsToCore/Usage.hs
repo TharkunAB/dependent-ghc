@@ -66,7 +66,8 @@ its dep_orphs. This was the cause of #14128.
 mkUsedNames :: TcGblEnv -> NameSet
 mkUsedNames TcGblEnv{ tcg_dus = dus } = allUses dus
 
--- | Add the exact home interfaces inspected by accepted source proofs.
+-- | Add the exact interfaces inspected by accepted source proofs.
+-- See Note [Installed proof dependencies] in GHC.Iface.Make.
 -- An ordinary usage tracks the ABI and the declarations used by the client.
 -- A proof can also depend on the absence of an applicable source rule. Its
 -- dependency must select the full interface inspected by the rule check.

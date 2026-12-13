@@ -19,6 +19,7 @@ module GHC.Iface.Binary (
         getIfaceWithExtFields,
         putIfaceWithExtFields,
         sourceTableLocations,
+        installedProofDeps,
         getWithUserData,
         putWithUserData,
 
@@ -52,7 +53,8 @@ import GHC.Unit.Module.ModIface
 import GHC.Platform.Profile
 import GHC.Platform
 import GHC.Settings.Constants
-import GHC.Iface.Ext.Fields ( readFieldWith, writeFieldWith, deleteField, charTablesField )
+import GHC.Iface.Ext.Fields ( readFieldWith, writeFieldWith, deleteField, charTablesField, installedProofDepsField )
+import GHC.Utils.Fingerprint (Fingerprint)
 import GHC.Iface.Syntax ( IfaceAxBranch(..), IfaceCharTable(..), IfaceCharTableKind(..)
                         , IfaceDecl(..) )
 import GHC.Iface.Type ( IfaceAppArgs(..), IfaceForAllTyFlag(..), IfaceTyLit(..), IfaceType(..),
@@ -117,6 +119,12 @@ data CompressionIFace
 
 instance Outputable CompressionIFace where
   ppr = text . show
+
+-- | Read the installed body dependencies of this interface and its imports.
+-- See Note [Installed proof dependencies] in GHC.Iface.Make.
+installedProofDeps :: NameCache -> ModIface_ phase -> IO [(Module, Fingerprint)]
+installedProofDeps nc iface =
+    maybe [] id <$> readFieldWith installedProofDepsField (getWithUserData nc) (mi_ext_fields iface)
 
 -- | Read an interface file header, checking the magic number, version, and
 -- way. Returns a BinHandle which points at the start of the rest of the

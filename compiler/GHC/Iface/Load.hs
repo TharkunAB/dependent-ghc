@@ -34,7 +34,7 @@ module GHC.Iface.Load (
         -- IfM functions
         loadInterface,
         loadSysInterface, loadUserInterface, loadPluginInterface,
-        findAndReadIface, readIface, writeIface,
+        findAndReadIface, readIface, writeIface, checkInstalledProofDeps,
         flagsToIfCompression,
         moduleFreeHolesPrecise,
         needWiredInHomeIface, loadWiredInHomeIface,
@@ -1444,6 +1444,39 @@ findAndReadIface
   -> IsBootInterface -- ^ Looking for .hi-boot or .hi file
   -> IO (MaybeErr MissingInterfaceError (ModIface, ModLocation))
 findAndReadIface hsc_env doc_str mod wanted_mod hi_boot_file = do
+  result <- findAndReadIfaceRaw hsc_env doc_str mod wanted_mod hi_boot_file
+  case result of
+    Failed err -> pure (Failed err)
+    Succeeded (iface, loc) -> do
+      checked <- checkInstalledProofDeps hsc_env iface
+      pure ((,loc) <$> checked)
+
+-- | Validate an installed proof before admitting any of its declarations.
+-- See Note [Installed proof dependencies] in GHC.Iface.Make.
+checkInstalledProofDeps :: HscEnv -> ModIface -> IO (MaybeErr MissingInterfaceError ModIface)
+checkInstalledProofDeps hsc_env iface = do
+  deps <- installedProofDeps (hsc_NC hsc_env) iface
+  go deps
+  where
+    go [] = pure (Succeeded iface)
+    go ((m, expected) : rest) = do
+      cached <- lookupIfaceByModuleHsc hsc_env m
+      actual <- case cached of
+        Just found -> pure (Just found)
+        Nothing -> do
+          found <- findAndReadIfaceRaw hsc_env (text "installed proof dependency")
+                     (fst (getModuleInstantiation m)) m NotBoot
+          pure $ case found of
+            Succeeded (provider, _) -> Just provider
+            Failed _ -> Nothing
+      case actual of
+        Just provider | mi_iface_hash provider == expected -> go rest
+        _ -> pure (Failed (StaleProofDependency (mi_module iface) m))
+
+-- | Read one interface without recursively checking its proof dependencies.
+findAndReadIfaceRaw :: HscEnv -> SDoc -> InstalledModule -> Module -> IsBootInterface
+                    -> IO (MaybeErr MissingInterfaceError (ModIface, ModLocation))
+findAndReadIfaceRaw hsc_env doc_str mod wanted_mod hi_boot_file = do
 
   let profile = targetProfile dflags
       unit_state = hsc_units hsc_env

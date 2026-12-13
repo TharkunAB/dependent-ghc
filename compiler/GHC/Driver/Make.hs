@@ -69,7 +69,7 @@ import GHC.Driver.MakeAction
 
 import GHC.Types.UnresolvedImport
 
-import GHC.Iface.Load      ( cannotFindModule, readIface )
+import GHC.Iface.Load      ( cannotFindModule, checkInstalledProofDeps, readIface )
 import GHC.IfaceToCore     ( typecheckIface )
 import GHC.Iface.Recomp    ( RecompileRequired(..), CompileReason(..) )
 
@@ -1675,10 +1675,13 @@ executeCompileNode k n !old_hmi hug mrehydrate_mods mni = do
         forM_ me_messager $ \hscMessage -> hscMessage hsc_env (k, n) UpToDate (ModuleNode [] (ModuleNodeFixed mod loc))
         read_result <- readIface (hsc_hooks hsc_env) (hsc_logger hsc_env) (hsc_dflags hsc_env) (hsc_NC hsc_env) (mnkToModule mod) (ml_hi_file loc)
         let sec = initSourceErrorContext (hsc_dflags hsc_env)
-        case read_result of
+        checked <- case read_result of
+          M.Failed err -> pure (M.Failed (BadIfaceFile err))
+          M.Succeeded iface -> checkInstalledProofDeps hsc_env iface
+        case checked of
           M.Failed interface_err ->
             let mn = mnkModuleName mod
-                err = Can'tFindInterface (BadIfaceFile interface_err) (LookingForModule (gwib_mod mn) (gwib_isBoot mn))
+                err = Can'tFindInterface interface_err (LookingForModule (gwib_mod mn) (gwib_isBoot mn))
             in throwErrors sec $ singleMessage $ mkPlainErrorMsgEnvelope noSrcSpan (GhcDriverMessage (DriverInterfaceError err))
           M.Succeeded iface -> do
             details <- genModDetails hsc_env iface

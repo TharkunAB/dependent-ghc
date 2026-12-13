@@ -110,6 +110,7 @@ import GHC.Utils.Outputable
 import GHC.Utils.Panic
 import GHC.Utils.Logger
 import GHC.Utils.Binary
+import GHC.Utils.Fingerprint (Fingerprint)
 import GHC.Iface.Binary
 
 import GHC.Data.FastString
@@ -132,6 +133,7 @@ import Data.Function
 import Data.List ( sortBy )
 import Data.Ord
 import Data.IORef
+import qualified Data.Map.Strict as Map
 import qualified Data.Set as Set
 import Data.Traversable
 import Data.Foldable ( for_ )
@@ -365,17 +367,69 @@ mkIfaceTc hsc_env safe_mode mod_details mod_summary mb_program mb_modBreaks
 
           mkFullIface hsc_env partial_iface Nothing Nothing NoStubs []
 
+{- Note [Installed proof dependencies]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+Suppose package P stores the simplified Core of f, but no unfolding.
+A client C can use this Core to check a proof with a type that mentions
+P.T:f. A later client that imports C reconstructs P.T:f from P. If we
+replace P under the same unit ID and keep its ABI, the old proof can
+then have a different type. Even a fresh compiler can accept False :~: True.
+
+* Include the stored bindings in the full interface hash in addFingerprints.
+  Leave the ABI of an ordinary function alone. A term use of f still needs
+  only the ABI. See Note [Source tables of imported functions] in
+  GHC.Tc.Gen.ImportedTable.
+* A proof records the full interface hashes of the installed modules
+  whose tables or bodies it uses. This includes callees of a table.
+  Carry these hashes through imports, even if an intermediate module
+  only forwards the proof. A home module can also become an installed
+  module. Keep the dependency list in stable usage order.
+* Use the full-interface check in checkModUsage when C has source.
+  Also save the installed part in an interface field. An installed C
+  need not contain self-recompilation data. Check this field before
+  loading C and require a rebuild on a mismatch. The list is transitive,
+  so this check need not load a graph of declarations.
+* An empty list needs no field. The reader must still distinguish this
+  case from files made before the compiler checked proof dependencies.
+  See ifaceCheckedProofDepsBit in GHC.Unit.Module.ModIface.
+-}
+
+-- | Collect the installed interfaces that justify this module's proofs.
+installedProofUses :: HscEnv -> TcGblEnv -> NameSet -> IO (Map.Map Module Fingerprint)
+installedProofUses hsc_env env body_names = do
+    let this_mod = tcg_mod env
+        external m = moduleUnitId m `Set.notMember` hsc_all_home_unit_ids hsc_env
+        providers = Set.fromList [ m | n <- nonDetEltsUniqSet body_names
+                                    , not (isWiredInName n)
+                                    , Just m <- [nameModule_maybe n]
+                                    , not (isHoleModule m || isInteractiveModule m)
+                                    , external m ]
+        imports = Map.keysSet (imp_mods (tcg_imports env))
+        modules = Set.delete this_mod (Set.union providers imports)
+    checked <- forM (Set.toList modules) $ \m -> do
+        if m `Set.member` providers
+          then do
+            iface <- initIfaceLoad hsc_env $
+                       loadSysInterface (text "installed proof dependency") m
+            deps <- installedProofDeps (hsc_NC hsc_env) iface
+            pure ((m, mi_iface_hash iface) : deps)
+          else do
+            mb_iface <- lookupIfaceByModuleHsc hsc_env m
+            maybe (pure []) (installedProofDeps (hsc_NC hsc_env)) mb_iface
+    pure (Map.fromList (concat checked))
+
+-- | Carry proof dependencies to interface construction in both compilation paths.
 mkRecompUsageInfo :: HscEnv -> TcGblEnv -> IO (Maybe [Usage])
 mkRecompUsageInfo hsc_env tc_result = do
   let dflags = hsc_dflags hsc_env
+  scs <- readIORef (tcg_source_check tc_result)
+  let body_names = scs_table_uses scs `unionNameSet` scs_evaluated_uses scs
+  proofs <- installedProofUses hsc_env tc_result body_names
   if not (gopt Opt_WriteSelfRecompInfo dflags)
-    then return Nothing
+    then return (if Map.null proofs then Nothing else Just (addHomeRuleUsageInfo proofs []))
     else do
-     scs <- readIORef (tcg_source_check tc_result)
-     let tables = scs_table_uses scs
-         evaluated_terms = scs_evaluated_uses scs
-         home_rule_deps = scs_home_rule_deps scs
-     let used_names = mkUsedNames tc_result `unionNameSet` tables `unionNameSet` evaluated_terms
+     let home_rule_deps = scs_home_rule_deps scs
+         used_names = mkUsedNames tc_result `unionNameSet` body_names
      dep_files <- (readIORef (tcg_dependent_files tc_result))
      dep_dirs  <- (readIORef (tcg_dependent_dirs tc_result))
      (needed_links, needed_pkgs) <- readIORef (tcg_th_needed_deps tc_result)
@@ -402,7 +456,7 @@ mkRecompUsageInfo hsc_env tc_result = do
           (tcg_merged tc_result)
           needed_links
           needed_pkgs
-     return (Just (addHomeRuleUsageInfo home_rule_deps usages))
+     return (Just (addHomeRuleUsageInfo (Map.union proofs home_rule_deps) usages))
 
 mkIface_ :: HscEnv -> Module -> CoreProgram -> HscSource
          -> Dependencies -> GlobalRdrEnv -> [ImportUserSpec]
@@ -504,11 +558,19 @@ mkIface_ hsc_env
              (\bh -> putWithUserData QuietBinIFace NormalCompression bh
                        (all_rule_heads, stripped_rule_heads))
              emptyExtensibleFields
-    fields <- case type_eval_bodies of
+    fields1 <- case type_eval_bodies of
       Nothing  -> pure fields0
       Just teb -> writeFieldWith typeEvalBodiesField
                     (\bh -> putWithUserData QuietBinIFace NormalCompression bh teb)
                     fields0
+    -- See Note [Installed proof dependencies].
+    let proof_deps = [ (m, fp) | Just sr <- [self_recomp]
+                              , UsageHomeModuleInterface m fp <- mi_sr_usages sr
+                              , moduleUnitId m `Set.notMember` hsc_all_home_unit_ids hsc_env ]
+    fields <- if null proof_deps
+      then pure fields1
+      else writeFieldWith installedProofDepsField
+             (\bh -> putWithUserData QuietBinIFace NormalCompression bh proof_deps) fields1
     direct_dep_flags <- forM (Set.toList (dep_direct_mods deps)) $ \(_, uid, gwib) -> do
       let mod = mkModule (RealUnit (Definite uid)) (gwib_mod gwib)
       maybe (False, False) (\i -> (mi_has_dep_constructs i, mi_has_logical_constructs i))
@@ -543,7 +605,8 @@ mkIface_ hsc_env
                                       else Just semantic_mod)
           & set_mi_hsc_src          hsc_src
           & set_mi_dep_flags        dep_flags
-          & set_mi_self_recomp      self_recomp
+          & set_mi_self_recomp      (if gopt Opt_WriteSelfRecompInfo dflags
+                                     then self_recomp else Nothing)
           & set_mi_deps             deps
           & set_mi_exports          (mkIfaceExports exports)
 

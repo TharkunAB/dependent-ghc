@@ -411,6 +411,8 @@ data Usage
         usg_mod :: Module,
         usg_iface_hash :: Fingerprint
             -- ^ Fingerprint of the inspected interface (mi_iface_hash).
+            -- Also used for installed proof dependencies. See
+            -- Note [Installed proof dependencies] in GHC.Iface.Make.
   }
     deriving( Eq )
         -- The export list field is (Just v) if we depend on the export list:

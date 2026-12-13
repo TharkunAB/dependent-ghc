@@ -706,6 +706,12 @@ instance Binary ModIface where
                  mi_hi_bytes_    = FullIfaceBinHandle Strict.Nothing
                  })
 
+-- | On disk this bit distinguishes an empty proof dependency list from
+-- an interface that predates the check. It is not a property of the module.
+-- See Note [Installed proof dependencies] in GHC.Iface.Make.
+ifaceCheckedProofDepsBit :: Int
+ifaceCheckedProofDepsBit = 4
+
 instance Binary IfaceModInfo where
   put_ bh (IfaceModInfo { mi_mod_info_module = mod
                         , mi_mod_info_sig_of = sig_of
@@ -715,13 +721,17 @@ instance Binary IfaceModInfo where
     put_ bh mod
     put_ bh sig_of
     put_ bh hsc_src
-    putByte bh dep_flags
+    putByte bh (setBit dep_flags ifaceCheckedProofDepsBit)
 
   get bh = do
     mod <- get bh
     sig_of <- get bh
     hsc_src <- get bh
-    dep_flags <- getByte bh
+    flags <- getByte bh
+    let dep_flags = clearBit flags ifaceCheckedProofDepsBit
+    if testBit flags ifaceCheckedProofDepsBit
+      then pure ()
+      else fail "Interface predates installed proof dependency checks. Rebuild the module."
     return (IfaceModInfo { mi_mod_info_module = mod
                          , mi_mod_info_sig_of = sig_of
                          , mi_mod_info_hsc_src = hsc_src
