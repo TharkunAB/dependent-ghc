@@ -1110,3 +1110,6 @@ test('NativeImportedTableReload',
      [req_process, req_host_target_ghc, req_interp, req_rts_linker, only_ways(['normal']),
       extra_run_opts(f'"{config.libdir}"')],
      compile_and_run, ['-package ghc'])
+
+test('NativeLetAliasCoverage', normal, compile_and_run,
+     ['-Werror=incomplete-patterns -dcore-lint -dstg-lint'])

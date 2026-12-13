@@ -289,6 +289,48 @@ dsUnliftedBind bind body = pprPanic "dsLet: unlifted" (ppr bind $$ ppr body)
 dsLExpr :: LHsExpr GhcTc -> DsM CoreExpr
 dsLExpr (L loc e) = putSrcSpanDsA loc $ dsExpr e
 
+{- Note [Coverage of lazy constructor aliases]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+A retained application can mention the Id of a lazy local binding in its
+result type. For example, `check h` can have type `SameLen h` under
+`let h = Push g`. The solver can use a checked source-let proof when a
+wanted equality needs it. Final zonking can discard that proof's canonical
+RHS when there is no such wanted. See Note [Checked optional let alias] in
+GHC.Hs.Expr.
+
+For coverage, use the actual checked RHS of that binding. Expose a direct
+ordinary constructor with lazy fields to the term oracle in the body only.
+Check the worker, the argument shape and the recorded index of the alias.
+The term oracle already substitutes constructor values into coverage types
+for the same retained Id. See Note [Retained constructor values in the
+type oracle] in GHC.HsToCore.Pmc.Solver. This creates no Core coercion.
+
+The guard excludes newtypes, wrappers, casts, strict fields and function
+calls. A lazy field can be bottom. The ordinary constructor worker still
+returns its outer value. Desugar the simple RHS once and keep the original
+lazy Core binding. A committed proof can make desugaring select a
+canonical RHS. Require it to be the same constructor application when
+present. Leave the existing proof and dependency checks in place.
+-}
+
+-- | Find the constructor at the head of a simple checked RHS.
+-- See Note [Coverage of lazy constructor aliases].
+directAliasCon :: HsExpr GhcTc -> Maybe DataCon
+directAliasCon (HsPar _ (L _ e)) = directAliasCon e
+directAliasCon (HsApp _ (L _ f) (L _ arg))
+  | HsVar{} <- stripParensHsExpr arg = directAliasCon f
+directAliasCon (HsAppType _ (L _ f) _) = directAliasCon f
+directAliasCon (XExpr (WrapExpr WpHole e)) = directAliasCon e
+directAliasCon (XExpr (WrapExpr (WpTyApp _) e)) = directAliasCon e
+directAliasCon (XExpr (ConLikeTc (RealDataCon dc)))
+  | isVanillaDataCon dc
+  , not (isNewDataCon dc)
+  , Nothing <- dataConWrapId_maybe dc
+  , null (dataConRepArgBinders dc)
+  , isLazyDataConRep dc
+  = Just dc
+directAliasCon _ = Nothing
+
 -- | Desugar a typechecked expression.
 dsExpr :: HsExpr GhcTc -> DsM CoreExpr
 
@@ -400,7 +442,28 @@ qualified pairs only at demand sites instead of using ambient IGiven scoping.
 
       -- See Note [Checked optional let alias] in GHC.Hs.Expr.
       NativeLetAlias rhs canonical_rhs value proof result_ty body
-        -> do { body' <- dsLExpr body
+        -> do { pm <- getPmNablas
+              ; mb_rhs <- case (canonical_rhs, pm) of
+                  (CheckedSourceLetRhs _, Ldi{})
+                    | isNativeIndexId value
+                    , Just dc <- directAliasCon (unLoc rhs)
+                    -> do { rhs' <- dsLExpr rhs; return (Just (dc, rhs')) }
+                  _ -> return Nothing
+              ; body' <- case (mb_rhs, canonical_rhs) of
+                  (Just (dc, rhs'), CheckedSourceLetRhs saved)
+                    | (Var worker, args) <- collectArgs rhs'
+                    , worker == dataConWorkId dc
+                    , let plainArg (Var v) = isNativeOpaqueValueId v
+                          plainArg e       = isTypeArg e
+                    , all plainArg args
+                    , all (cheapEqExpr rhs') saved
+                    , Just index <- exprToNativeIndex rhs'
+                    , coVarRole proof == Nominal
+                    , coVarLType proof `eqType` TermVarTy value
+                    , coVarRType proof `eqType` index
+                    -- See Note [Coverage of lazy constructor aliases].
+                    -> addCoreScrutTmCs [rhs'] [value] (dsLExpr body)
+                  _ -> dsLExpr body
               ; if proof `elemVarSet` exprFreeVars body'
                 then do
                   { env <- getGblEnv
@@ -430,7 +493,7 @@ qualified pairs only at demand sites instead of using ambient IGiven scoping.
                               else pprPanic "NativeLetAlias result type" (ppr result_ty $$ ppr result)
                       _ -> pprPanic "NativeLetAlias canonical index"
                              (ppr canonical $$ ppr value $$ ppr (idType proof)) }
-                else do { rhs' <- dsLExpr rhs
+                else do { rhs' <- maybe (dsLExpr rhs) (pure . snd) mb_rhs
                         ; return (Let (NonRec value rhs') body') } }
 
       -- Hpc Support

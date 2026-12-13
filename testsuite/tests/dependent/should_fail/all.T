@@ -1465,3 +1465,7 @@ test('GAcoDTsQuoteFail',
 test('GAcoDTsSizedRecursion',
      [grep_errmsg(r'(repeatS: productive|\[GHC-92844\]|Binding .repeatBad. has a TOTAL pragma, but could not be verified as total: recursion does not decrease)', [1])],
      compile_fail, ['-ddump-totality -fwrite-totality -Werror=non-total'])
+
+test('NativeLetAliasCoverageFail',
+     [grep_errmsg(r'(\[GHC-62161\]|SameLenNil)', [1])],
+     compile_fail, ['-Werror=incomplete-patterns'])
