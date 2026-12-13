@@ -765,8 +765,10 @@ the definition as unavailable. Final zonking still makes the committed
 decision from the original evidence state.
 
 Desugar the body once. If the body does not use the proof, emit an ordinary
-lazy let with the ordinary RHS. Do not inspect the canonical RHS in this
-case. If the proof is used, require the committed canonical RHS. Validate
+lazy let with the ordinary RHS. Coverage checking can compare a committed
+canonical RHS with the ordinary RHS before it checks the body. See
+Note [Coverage of lazy constructor aliases] in GHC.HsToCore.Expr. If the
+proof is used, require the committed canonical RHS. Validate
 its index and apply a retained lambda to that RHS and its reflexive proof.
 Use the same defining Id as dsApp for a certified function in this module.
 Zonking can replace a local occurrence with its earlier unannotated Id.

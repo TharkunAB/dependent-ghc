@@ -482,6 +482,11 @@ decisions. Entry E3 there (syntactic unification) also has status Partial.
   `NativeNestedRetainedTypeCaseRunO1`), and rule-checked
   `GHC.Internal.Base.build` list literals inside indexed-GADT functions at
   `-O1`/`-O2` (`GadtListLitO1Cert`) are implemented.
+- **Local constructor aliases:** In `let h = Push g`, the coverage checker
+  can use the constructor of `h` when it checks a match on `SameLen h`.
+  This applies to direct, lazy constructor applications with variable
+  fields. A new binding of `h` does not inherit the fact
+  (`NativeLetAliasCoverage`, `NativeLetAliasCoverageFail`).
 - **Status:** Open (remaining shapes above).
 
 ## L14. Calls in types that do not reduce
