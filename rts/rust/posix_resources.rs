@@ -16,7 +16,8 @@ core::arch::global_asm!(
 
 unsafe extern "C" {
     fn sysconf(name: c_int) -> c_long;
-    fn getPageSize() -> usize;
+    fn sched_getaffinity(pid: c_int, size: usize, mask: *mut u64) -> c_int;
+    fn barf(message: *const c_char, ...) -> !;
     fn stgMallocBytes(size: usize, label: *const c_char) -> *mut c_void;
     fn stgFree(ptr: *mut c_void);
     fn strlen(text: *const c_char) -> usize;
@@ -34,6 +35,34 @@ unsafe extern "C" {
 static PAGE_SIZE: AtomicUsize = AtomicUsize::new(0);
 static PHYSICAL_MEMORY: AtomicU64 = AtomicU64::new(0);
 static PROCESSOR_COUNT: AtomicU32 = AtomicU32::new(0);
+
+// Note [Native POSIX resource selectors]
+// ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+// These values come from the x86-64 GNU/Linux unistd.h selectors.
+// Configure limits the Rust RTS to this target.
+const SC_PAGESIZE: c_int = 30;
+const SC_NPROCESSORS_ONLN: c_int = 84;
+
+#[unsafe(no_mangle)]
+pub extern "C" fn getPageSize() -> usize {
+    let size = ghc_rust_page_size(SC_PAGESIZE);
+    if size == -1 {
+        unsafe { barf(c"getPageSize: cannot get page size".as_ptr()) }
+    }
+    size as usize
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn getNumberOfProcessors() -> u32 {
+    #[cfg(ghc_rts_threaded)]
+    {
+        unsafe { ghc_rust_processor_count(SC_NPROCESSORS_ONLN, sched_getaffinity) }
+    }
+    #[cfg(not(ghc_rts_threaded))]
+    {
+        1
+    }
+}
 
 /// Return the system page size, or -1 for the fatal error path in OSMem.c.
 #[unsafe(no_mangle)]
@@ -58,7 +87,7 @@ extern "C" fn ghc_rust_page_size(page_size: c_int) -> c_long {
 unsafe extern "C" fn ghc_rust_physical_memory_size(physical_pages: c_int, bytes: *mut u64) -> bool {
     let mut size = PHYSICAL_MEMORY.load(Relaxed);
     if size == 0 {
-        let page_size = unsafe { getPageSize() };
+        let page_size = getPageSize();
         let pages = unsafe { sysconf(physical_pages) };
         if pages == -1 {
             return false;
