@@ -110,6 +110,29 @@ rtsRules = priority 3 $ do
                   , ("exception-followup-native", "exception_followup_native", "ExceptionFollowupConstants", "EXCEPTION_FOLLOWUP_LAYOUT_RS")
                   , ("throw-to-native", "throw_to_native", "ThrowToNativeConstants", "THROW_TO_LAYOUT_RS")
                   , ("caf-native", "caf_native", "CafNativeConstants", "CAF_NATIVE_LAYOUT_RS")
+                  , ("gc-finish-generations-native", "gc_finish_generations_native", "GCFinishGenerationsConstants", "GC_FINISH_GENERATIONS_LAYOUT_RS")
+                  , ("gc-resize-generations-native", "gc_resize_generations_native", "GCResizeGenerationsConstants", "GC_RESIZE_GENERATIONS_LAYOUT_RS")
+                  , ("gc-resize-nursery-native", "gc_resize_nursery_native", "GCResizeNurseryConstants", "GC_RESIZE_NURSERY_LAYOUT_RS")
+                  , ("linker-adjustor-native", "linker_adjustor_native", "LinkerAdjustorConstants", "LINKER_ADJUSTOR_LAYOUT_RS")
+                  , ("raise-async-native", "raise_async_native", "RaiseAsyncNativeConstants", "RAISE_ASYNC_LAYOUT_RS")
+                  , ("gc-finish-stats-native", "gc_finish_stats_native", "GCFinishStatsConstants", "GC_FINISH_STATS_LAYOUT_RS")
+                  , ("gc-return-memory-native", "gc_return_memory_native", "GCReturnMemoryConstants", "GC_RETURN_MEMORY_LAYOUT_RS")
+                  , ("ap-stack-entry-native", "ap_stack_entry_native", "APStackEntryConstants", "AP_STACK_ENTRY_LAYOUT_RS")
+                  , ("gc-sweep-native", "gc_sweep_native", "GCSweepNativeConstants", "GC_SWEEP_LAYOUT_RS")
+                  , ("gc-compact-or-sweep-native", "gc_compact_or_sweep_native", "GCCompactOrSweepConstants", "GC_COMPACT_OR_SWEEP_LAYOUT_RS")
+                  , ("atomically-thunk-native", "atomically_thunk_native", "AtomicallyThunkConstants", "ATOMICALLY_THUNK_LAYOUT_RS")
+                  , ("dummy-ret-native", "dummy_ret_native", "DummyRetConstants", "DUMMY_RET_LAYOUT_RS")
+                  , ("stats-native", "stats_native_impl", "StatsNativeConstants", "STATS_NATIVE_LAYOUT_RS")
+                  , ("misc-primops-native", "misc_primops_native", "MiscPrimopsNativeConstants", "MISC_PRIMOPS_LAYOUT_RS")
+                  , ("stack-invariants-native", "stack_invariants_native", "StackInvariantsConstants", "STACK_INVARIANTS_LAYOUT_RS")
+                  , ("ipe-native", "ipe_native", "IpeNativeConstants", "IPE_NATIVE_LAYOUT_RS")
+                  , ("trace-introspection-primops-native", "trace_introspection_primops_native", "TraceIntrospectionPrimopsConstants", "TRACE_INTROSPECTION_PRIMOPS_LAYOUT_RS")
+                  , ("gc-weak-native", "gc_weak_native", "GCWeakNativeConstants", "GC_WEAK_LAYOUT_RS")
+                  , ("gc-resurrect-native", "gc_resurrect_native", "GCResurrectConstants", "GC_RESURRECT_LAYOUT_RS")
+                  , ("weak-finalizer-native", "weak_finalizer_native", "WeakFinalizerNativeConstants", "WEAK_FINALIZER_LAYOUT_RS")
+                  , ("exception-core-native", "exception_core_native", "ExceptionCoreConstants", "EXCEPTION_CORE_LAYOUT_RS")
+                  , ("raise-exception-scan-native", "raise_exception_scan_native", "RaiseExceptionScanConstants", "RAISE_EXCEPTION_SCAN_LAYOUT_RS")
+                  , ("clone-stack-native", "clone_stack_native", "CloneStackNativeConstants", "CLONE_STACK_NATIVE_LAYOUT_RS")
                   , ("async-exception-primops-native", "async_exception_primops_native", "AsyncExceptionPrimopsConstants", "ASYNC_EXCEPTION_PRIMOPS_LAYOUT_RS")
                   , ("dead-slot-native", "dead_slot_native", "DeadSlotConstants", "DEAD_SLOT_LAYOUT_RS")
                   ] $ \(stem, crate, probeName, layoutEnv) -> do
@@ -125,14 +148,14 @@ rtsRules = priority 3 $ do
                         [line | line <- lines symbols, "ghc_rust_" `isPrefixOf` line]
                     when (null constants) $ fail $ "No Rust layout constants in " ++ probe
                     writeFileAtomic output (unlines constants)
-                when (stem /= "primops-mutable-native") $ rustObject %> \output -> do
+                when (stem `notElem` ["primops-mutable-native", "stats-native"]) $ rustObject %> \output -> do
                     need [layout]
                     layoutPath <- liftIO $ makeAbsolute layout
                     let modules = case stem of
                             "closure-size" -> ["rts/rust/compact.rs", "rts/rust/nonmoving.rs"]
                             "heap-pointers" -> ["rts/rust/mutable_list.rs"]
                             _ -> []
-                        wayCfg = if stem `elem` ["startup", "flags-native", "storage-barriers-native", "primops-array-native", "alloc-array-native", "task-native", "update-frames-native", "io-manager-select-native", "schedule-queue-native", "blackhole-queues-native", "blackhole-entry-native", "closure-table-native", "storage-alloc-native", "blackhole-scheduler-native", "byte-array-primops-native", "io-manager-native", "exception-entries-native", "capability-native", "message-dispatch-native", "constructor-primops-native", "rts-main-native", "gc-thread-native", "capability-handoff-native", "startup-native", "primops-stm-native", "scheduler-worker-native", "thread-create-native", "debugger-flags-native", "timer-native", "stm-native", "schedule-loop-native", "stable-name-native", "trace-native", "stm-retry-native", "schedule-helpers-native", "stm-lifecycle-native", "gc-aux-native", "hpc-native", "mvar-native", "schedule-gc-native", "spark-native", "gc-need-native", "linker-dso", "gc-collector-native", "mvar-block-native", "thread-control-native", "gc-prepare-native", "thread-label-native", "linker-native-elf", "gc-evac-native", "gc-todo-native", "gc-scavenge-native", "mio-native", "gc-evac-special-native", "gc-evac-marked-native", "gc-evac-compact-native", "gc-evac-complex-native", "gc-scavenge-block-native", "thread-metadata-native", "gc-scavenge-complex-native", "gc-scavenge-srt-native", "gc-scavenge-stack-native", "gc-evac-blackhole-native", "gc-scavenge-fun-args-native", "gc-scavenge-tso-native", "gc-scavenge-static-native", "gc-prim-native", "weak-primops-native", "async-exception-primops-native", "dead-slot-native", "gc-scavenge-one-native", "gc-scavenge-large-native", "spark-take-native", "exception-followup-native", "gc-scavenge-weak-compact-native", "gc-mut-list-native", "gc-prepare-generations-native", "compact-free-native", "heap-introspection-primops-native", "throw-to-native", "caf-native"]
+                        wayCfg = if stem `elem` ["startup", "flags-native", "storage-barriers-native", "primops-array-native", "alloc-array-native", "task-native", "update-frames-native", "io-manager-select-native", "schedule-queue-native", "blackhole-queues-native", "blackhole-entry-native", "closure-table-native", "storage-alloc-native", "blackhole-scheduler-native", "byte-array-primops-native", "io-manager-native", "exception-entries-native", "capability-native", "message-dispatch-native", "constructor-primops-native", "rts-main-native", "gc-thread-native", "capability-handoff-native", "startup-native", "primops-stm-native", "scheduler-worker-native", "thread-create-native", "debugger-flags-native", "timer-native", "stm-native", "schedule-loop-native", "stable-name-native", "trace-native", "stm-retry-native", "schedule-helpers-native", "stm-lifecycle-native", "gc-aux-native", "hpc-native", "mvar-native", "schedule-gc-native", "spark-native", "gc-need-native", "linker-dso", "gc-collector-native", "mvar-block-native", "thread-control-native", "gc-prepare-native", "thread-label-native", "linker-native-elf", "gc-evac-native", "gc-todo-native", "gc-scavenge-native", "mio-native", "gc-evac-special-native", "gc-evac-marked-native", "gc-evac-compact-native", "gc-evac-complex-native", "gc-scavenge-block-native", "thread-metadata-native", "gc-scavenge-complex-native", "gc-scavenge-srt-native", "gc-scavenge-stack-native", "gc-evac-blackhole-native", "gc-scavenge-fun-args-native", "gc-scavenge-tso-native", "gc-scavenge-static-native", "gc-prim-native", "weak-primops-native", "async-exception-primops-native", "dead-slot-native", "gc-scavenge-one-native", "gc-scavenge-large-native", "spark-take-native", "exception-followup-native", "gc-scavenge-weak-compact-native", "gc-mut-list-native", "gc-prepare-generations-native", "compact-free-native", "heap-introspection-primops-native", "throw-to-native", "caf-native", "gc-finish-generations-native", "gc-resize-generations-native", "gc-resize-nursery-native", "linker-adjustor-native", "raise-async-native", "gc-finish-stats-native", "gc-return-memory-native", "ap-stack-entry-native", "gc-sweep-native", "gc-compact-or-sweep-native", "atomically-thunk-native", "dummy-ret-native", "misc-primops-native", "stack-invariants-native", "ipe-native", "trace-introspection-primops-native", "gc-weak-native", "gc-resurrect-native", "weak-finalizer-native", "exception-core-native", "raise-exception-scan-native", "clone-stack-native"]
                             then rustRtsWayCfg rtsWay else []
                     buildRustRtsWithEnv [AddEnv layoutEnv layoutPath]
                         stage ("ghc_rts_" ++ crate) ("rts/rust/" ++ crate ++ ".rs") modules wayCfg output
@@ -209,6 +232,10 @@ rtsRules = priority 3 $ do
             linkerVmObject %> \output ->
                 buildRustRts stage "ghc_rts_linker_posix_vm_native"
                     "rts/rust/linker_posix_vm_native.rs" [] (rustRtsWayCfg rtsWay) output
+            let scheduleGcRequestObject = buildPath -/- ("rust-rts-schedule-gc-request-native-" ++ show rtsWay ++ ".o")
+            scheduleGcRequestObject %> \output ->
+                buildRustRts stage "ghc_rts_schedule_gc_request_native"
+                    "rts/rust/schedule_gc_request_native.rs" [] (rustRtsWayCfg rtsWay) output
             let affinityObject = buildPath -/- ("rust-rts-osthread-affinity-native-" ++ show rtsWay ++ ".o")
             affinityObject %> \output ->
                 buildRustRts stage "ghc_rts_osthread_affinity_native"
@@ -218,11 +245,15 @@ rtsRules = priority 3 $ do
             rustMainObject %> \output -> do
                 largeAddressSpace <- rtsConfigDefines buildPath "USE_LARGE_ADDRESS_SPACE"
                 version <- setting ProjectVersion
+                let statsLayout = buildPath -/- ("stats-native-layout-" ++ show rtsWay ++ ".rs")
+                need [statsLayout]
+                statsLayoutPath <- liftIO $ makeAbsolute statsLayout
                 let rustCfg = if largeAddressSpace then ["--cfg", "ghc_use_large_address_space"] else []
                     wayCfg = rustRtsWayCfg rtsWay
                 buildRustRtsWithEnv
                     [ AddEnv "GHC_RTS_VERSION" version
                     , AddEnv "GHC_RTS_WAY" ("rts_" ++ show rtsWay)
+                    , AddEnv "STATS_NATIVE_LAYOUT_RS" statsLayoutPath
                     ] stage "ghc_rts" "rts/rust/lib.rs"
                     [ "rts/rust/adjustor.rs"
                     , "rts/rust/adjustor_slots.rs"
@@ -300,6 +331,7 @@ rtsRules = priority 3 $ do
                     , "rts/rust/stg_misc_closures.rs"
                     , "rts/rust/stg_std_thunks_native.rs"
                     , "rts/rust/stats.rs"
+                    , "rts/rust/stats_native_impl.rs"
                     , "rts/rust/stm_lookup.rs"
                     , "rts/rust/stable_name.rs"
                     , "rts/rust/stable_ptr.rs"
@@ -469,6 +501,29 @@ rtsRustObjects stage way = do
             ++ [path -/- "rust-rts-exception-followup-native-" ++ show way ++ ".o" | not (Profiling `wayUnit` way)]
             ++ [path -/- "rust-rts-throw-to-native-" ++ show way ++ ".o" | not (Profiling `wayUnit` way)]
             ++ [path -/- "rust-rts-caf-native-" ++ show way ++ ".o"]
+            ++ [path -/- "rust-rts-gc-finish-generations-native-" ++ show way ++ ".o" | Threaded `wayUnit` way && not (Profiling `wayUnit` way)]
+            ++ [path -/- "rust-rts-gc-resize-generations-native-" ++ show way ++ ".o" | Threaded `wayUnit` way && not (Profiling `wayUnit` way)]
+            ++ [path -/- "rust-rts-gc-resize-nursery-native-" ++ show way ++ ".o" | Threaded `wayUnit` way && not (Profiling `wayUnit` way)]
+            ++ [path -/- "rust-rts-linker-adjustor-native-" ++ show way ++ ".o"]
+            ++ [path -/- "rust-rts-raise-async-native-" ++ show way ++ ".o" | not (Profiling `wayUnit` way)]
+            ++ [path -/- "rust-rts-gc-finish-stats-native-" ++ show way ++ ".o" | Threaded `wayUnit` way && not (Profiling `wayUnit` way)]
+            ++ [path -/- "rust-rts-gc-return-memory-native-" ++ show way ++ ".o" | Threaded `wayUnit` way && not (Profiling `wayUnit` way)]
+            ++ [path -/- "rust-rts-ap-stack-entry-native-" ++ show way ++ ".o" | not (Profiling `wayUnit` way)]
+            ++ [path -/- "rust-rts-gc-sweep-native-" ++ show way ++ ".o" | Threaded `wayUnit` way && not (Profiling `wayUnit` way)]
+            ++ [path -/- "rust-rts-gc-compact-or-sweep-native-" ++ show way ++ ".o" | Threaded `wayUnit` way && not (Profiling `wayUnit` way)]
+            ++ [path -/- "rust-rts-atomically-thunk-native-" ++ show way ++ ".o" | not (Profiling `wayUnit` way)]
+            ++ [path -/- "rust-rts-dummy-ret-native-" ++ show way ++ ".o" | not (Profiling `wayUnit` way)]
+            ++ [path -/- "rust-rts-misc-primops-native-" ++ show way ++ ".o" | not (Profiling `wayUnit` way)]
+            ++ [path -/- "rust-rts-stack-invariants-native-" ++ show way ++ ".o"]
+            ++ [path -/- "rust-rts-schedule-gc-request-native-" ++ show way ++ ".o" | Threaded `wayUnit` way && not (Profiling `wayUnit` way)]
+            ++ [path -/- "rust-rts-ipe-native-" ++ show way ++ ".o"]
+            ++ [path -/- "rust-rts-trace-introspection-primops-native-" ++ show way ++ ".o"]
+            ++ [path -/- "rust-rts-gc-weak-native-" ++ show way ++ ".o" | Threaded `wayUnit` way && not (Profiling `wayUnit` way)]
+            ++ [path -/- "rust-rts-gc-resurrect-native-" ++ show way ++ ".o" | Threaded `wayUnit` way && not (Profiling `wayUnit` way)]
+            ++ [path -/- "rust-rts-weak-finalizer-native-" ++ show way ++ ".o" | Threaded `wayUnit` way && not (Profiling `wayUnit` way)]
+            ++ [path -/- "rust-rts-exception-core-native-" ++ show way ++ ".o" | not (Profiling `wayUnit` way)]
+            ++ [path -/- "rust-rts-raise-exception-scan-native-" ++ show way ++ ".o" | not (Profiling `wayUnit` way)]
+            ++ [path -/- "rust-rts-clone-stack-native-" ++ show way ++ ".o" | not (Profiling `wayUnit` way)]
             ++ [path -/- "rust-rts-async-exception-primops-native-" ++ show way ++ ".o" | not (Profiling `wayUnit` way)]
             ++ [path -/- "rust-rts-dead-slot-native-" ++ show way ++ ".o" | not (Profiling `wayUnit` way)]
             ++ [path -/- "rust-rts-primops-decode-native-" ++ show way ++ ".o" | not (Profiling `wayUnit` way)]

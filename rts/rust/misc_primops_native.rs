@@ -158,6 +158,12 @@ stg_keepAlivezh:
     movq 16(%rbp), %r14
     addq ${gc_frame_bytes}, %rbp
     jmp stg_keepAlivezh
+
+    .globl stg_clearCCSzh
+    .type stg_clearCCSzh, @function
+stg_clearCCSzh:
+    jmp stg_ap_v_fast@PLT
+    .size stg_clearCCSzh, .-stg_clearCCSzh
 "#,
     current_tso = const REG_CURRENT_TSO,
     tso_what_next = const TSO_WHAT_NEXT,

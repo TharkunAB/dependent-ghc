@@ -253,6 +253,12 @@ pub unsafe extern "C" fn getMyTask() -> *mut c_void {
     task
 }
 
+/// Return the current Task without creating one.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ghc_rust_current_task() -> *mut c_void {
+    unsafe { my_task_ptr() }
+}
+
 /// Create a worker Task before its OS thread starts.
 ///
 /// The caller must hold the target capability lock until it assigns the
