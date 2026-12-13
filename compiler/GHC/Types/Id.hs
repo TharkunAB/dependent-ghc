@@ -48,6 +48,7 @@ module GHC.Types.Id (
         recordSelectorTyCon,
         recordSelectorTyCon_maybe,
         sourceTableId_maybe, uninterpTableId_maybe, isWithheldBodyId,
+        ordinaryRecordSelectorFields, recordSelectorTypeAtMany,
         sourceTableKeepsExecutable, sourceMethodAliases, sourceMethodTarget_maybe,
         setSourceMethodIds, setSourceLiteralCons, sourceLiteralCons_maybe, sourceDFunDetails_maybe,
         sourceMethodDFunClass, splitSourceDFunTy,
@@ -135,9 +136,12 @@ module GHC.Types.Id (
 
 import GHC.Prelude
 
+import Control.Monad (guard)
+import Data.List (elemIndex, unsnoc)
+
 import GHC.Types.Id.Info
 import GHC.Types.Basic
-import GHC.Types.FieldLabel (flSelector)
+import GHC.Types.FieldLabel (FieldSelectors(FieldSelectors))
 
 -- Imported and re-exported
 import GHC.Types.Var( Id, CoVar, JoinId,
@@ -159,6 +163,7 @@ import GHC.Core.TyCon (TyCon, closedTypeFamily_maybe, isTerminatingTyCon,
                        isGadtSyntaxTyCon, tyConDataCons, tyConName)
 import GHC.Core.Predicate( getClassPredTys_maybe, isClassPred, isCoVarType )
 import GHC.Core.DataCon
+import GHC.Core.ConLike (ConLike(RealDataCon))
 import GHC.Core.Class
 import GHC.Core.Multiplicity
 
@@ -217,6 +222,56 @@ infixl  1 `setIdUnfolding`,
 
 idName   :: Id -> Name
 idName    = Var.varName
+
+{- Note [Record selector multiplicity in source types]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+A total record selector can have type
+
+  field :: forall a {m}. R a %m -> a
+
+The multiplicity controls the use of the record at run time. A checked
+projection in a type has only the parameter a and the record as arguments.
+Use the selector at Many for this projection. Use the same type when
+constructing an opaque family from the selector Id.
+
+Keep the original Id and apply it to Many in the term. When recovering
+the index from Core, check that argument before omitting it from the
+family application. Only omit an inferred binder which occurs solely
+as the multiplicity of the receiver. A user function can have the same
+type as the selector and still require all its type arguments.
+-}
+
+-- | View an ordinary record selector at Many. Return its inferred
+-- multiplicity binder when the term needs an extra type application.
+recordSelectorTypeAtMany :: Id -> (Type, Maybe TyVar)
+recordSelectorTypeAtMany owner
+  | RecSelId{} <- idDetails owner
+  , let (telescope, rho) = splitForAllForAllTyBinders ty
+  , Just (params, (ma, Bndr mult Inferred)) <- unsnoc telescope
+  , Just (FTF_T_T, arrow_ma, arrow_mult, domain, result) <- splitFunTy_maybe rho
+  , ma `eqType` defaultForAllMatchability TypeLevel
+  , arrow_ma `eqType` defaultForAllMatchability TypeLevel
+  , isTyVar mult, isMultiplicityVar mult
+  , arrow_mult `eqType` mkTyVarTy mult
+  , not (any (anyFreeVarsOfType (== mult)) [domain, result])
+  , Just _ <- ordinaryRecordSelectorFields owner
+  = (mkForAllTys params (substTyWith [mult] [ManyTy] rho), Just mult)
+  | otherwise = (ty, Nothing)
+  where ty = idType owner
+
+-- | Find the selected field in every constructor of a total ordinary selector.
+ordinaryRecordSelectorFields :: Id -> Maybe (TyCon, [(DataCon, Int)])
+ordinaryRecordSelectorFields owner = do
+    RecSelId { sel_tycon = RecSelData tc, sel_naughty = False, sel_fieldLabel = field
+             , sel_cons = RSI constructors [] } <- pure (idDetails owner)
+    guard (flSelector field == idName owner && flHasFieldSelector field == FieldSelectors
+           && nameModule_maybe (tyConName tc) == nameModule_maybe (idName owner))
+    let field_slot (RealDataCon con)
+          | null (dataConRepArgBinders con) = (con,) <$> elemIndex field (dataConFieldLabels con)
+        field_slot _ = Nothing
+    slots <- traverse field_slot constructors
+    guard (not (null slots) && map fst slots == tyConDataCons tc)
+    pure (tc, slots)
 
 -- | Recover the actual closed family for this checked top-level function.
 -- See Note [Certifying source equations from Core] in GHC.Tc.Gen.SourceTable.

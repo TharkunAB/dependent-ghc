@@ -200,7 +200,7 @@ import GHC.Types.Literal
 import GHC.Types.Literal.Floating (LitFloatingType(..), litFloatingToHostDouble, litFloatingToHostFloat)
 import GHC.Platform (platformInIntRange)
 import GHC.Float (castDoubleToWord64, castFloatToWord32)
-import GHC.Types.Id ( idDetails, idName, isClassOpId_maybe, isRecordSelector, isWithheldBodyId, mkLocalId, mkSysLocalM, setInlinePragma, sourceTableId_maybe, sourceTableKeepsExecutable )
+import GHC.Types.Id ( idDetails, idName, isClassOpId_maybe, isRecordSelector, recordSelectorTypeAtMany, isWithheldBodyId, mkLocalId, mkSysLocalM, setInlinePragma, sourceTableId_maybe, sourceTableKeepsExecutable )
 import GHC.Types.Id.Info ( IdDetails(SourceTableId, CheckedClosureSourceTableId, WithheldBodyId) )
 import GHC.Types.InlinePragma ( InlineSpec(NoInline), neverInlinePragma, setInlinePragmaSpec )
 import GHC.Types.Name.Env
@@ -11743,7 +11743,7 @@ getOrCreateUninterpretedTyCon fun n_val_args = do
       fam_name <- newGlobalBinder cur_mod occ Nothing span_loc
       -- See Note [Synthesizing uninterpreted families with DepFunTy] in GHC.Iface.Load.
       tcInternSynthClosedFamilyTcbs fam_name check_arity $ runMaybeT $ do
-        (tc_binders, res_kind) <- MaybeT (synthUninterpretedFamilySpec (varType fun))
+        (tc_binders, res_kind) <- MaybeT (synthUninterpretedFamilySpec (fst (recordSelectorTypeAtMany fun)))
         let vis_count = count isVisibleTyConBinder tc_binders
         guard (n_val_args >= vis_count && (vis_count > 0 || n_val_args == 0))
         pure (tc_binders, res_kind, SynthUninterpFam)

@@ -155,14 +155,13 @@ import GHC.Types.Literal (Literal(LitNumber), LitNumType(LitNumInt))
 import GHC.Types.Avail (availsToNameSet)
 import GHC.Types.Basic (ConSourceOrder(LegacyConOrder), DoPmc(SkipPmc), GenReason(OtherExpansion), LeftOrRight(..), Origin(..), SourceTableOrigin(..), UnfoldingSource(VanillaSrc), isMarkedCbv, mkIntWithInf, pickLR)
 import GHC.Types.Error (Messages, errorsFound)
-import GHC.Types.FieldLabel (FieldSelectors(FieldSelectors), flHasFieldSelector, flSelector)
 import GHC.Types.Id
   ( globaliseId, idArity, idCbvMarks_maybe, idCoreRules, idInfo, idInlineActivation, idInlinePragma, idJoinArity, idMult, idName
   , idType, idUnfolding, isClassOpId_maybe, isDataConId_maybe, isDataConWorkId_maybe, isFCallId, isJoinId, isPrimOpId_maybe
   , mkLocalId, mkSysLocal, mkSysLocalM, mkVanillaGlobal, realIdUnfolding, setIdExported, setIdInfo, setIdType, setSourceMethodIds
   , sourceLiteralCons_maybe, sourceMethodAliases, sourceMethodDFunClass, sourceMethodTarget_maybe, sourceTableId_maybe
-  , splitSourceDFunTy, uninterpTableId_maybe )
-import GHC.Types.Id.Info (IdDetails(CheckedClosureSourceTableId, DFunId, InstMethId, RecSelId, SourceTableId, UninterpTableId, VanillaId, WithheldBodyId, sel_cons, sel_fieldLabel, sel_naughty, sel_sourceTable, sel_tycon), RecSelInfo(RSI), RecSelParent(RecSelData), SourceDFun(..), hasDeclaredLogicalResult, logicalResultInfo, setLogicalResultInfo, setSourceProofRuleInfo)
+  , ordinaryRecordSelectorFields, recordSelectorTypeAtMany, splitSourceDFunTy, uninterpTableId_maybe )
+import GHC.Types.Id.Info (IdDetails(CheckedClosureSourceTableId, DFunId, InstMethId, RecSelId, SourceTableId, UninterpTableId, VanillaId, WithheldBodyId, sel_sourceTable), SourceDFun(..), hasDeclaredLogicalResult, logicalResultInfo, setLogicalResultInfo, setSourceProofRuleInfo)
 import GHC.Types.Id.Make (mkDictSelRhs)
 import GHC.Types.InlinePragma (ActivationX(ActiveAfter, ActiveBefore), PhaseNum, isDefaultInlinePragma, isNeverActive, isOpaquePragma)
 import GHC.Types.Name
@@ -7032,11 +7031,7 @@ publishPlainRecordFieldSelector con idx owner = do
   where
     plain_selector_spec = do
       let tc = dataConTyCon con
-          (binders0, rho) = splitForAllForAllTyBinders (varType owner)
-          (telescope, body)
-            | Just (params, _, arrow) <- splitRecordSelectorMultiplicity (varType owner)
-            = (params, arrow)
-            | otherwise = (binders0, rho)
+          (telescope, body) = splitForAllForAllTyBinders (fst (recordSelectorTypeAtMany owner))
       guard (isVanillaAlgTyCon tc && isLiftedDataOrNewTyCon tc && [con] == tyConDataCons tc
              && isVanillaDataCon con && null (dataConRepArgBinders con))
       binders <- traverse ordinaryCaseBinder telescope
@@ -7051,46 +7046,9 @@ publishPlainRecordFieldSelector con idx owner = do
              && result `eqType` (field_tys !! idx))
       pure (binders, args, domain, result, field_tys)
 
--- | Find an ordinary selector arrow with its inferred multiplicity fixed to Many.
--- See Note [Certifying imported record selectors].
-splitRecordSelectorMultiplicity :: Type -> Maybe ([(Matchability, ForAllTyBinder)], TyVar, Type)
-splitRecordSelectorMultiplicity ty = do
-    let (telescope, rho) = splitForAllForAllTyBinders ty
-    (params, (ma, Bndr mult Inferred)) <- unsnoc telescope
-    (FTF_T_T, arrow_ma, arrow_mult, domain, result) <- splitFunTy_maybe rho
-    guard (ma `eqType` unmatchableDataConTy && arrow_ma `eqType` unmatchableDataConTy
-           && isTyVar mult && tyVarKind mult `eqType` multiplicityTy
-           && arrow_mult `eqType` mkTyVarTy mult
-           && not (any (anyFreeVarsOfType (== mult)) [domain, result]))
-    pure (params, mult, substTyWith [mult] [manyDataConTy] rho)
-
--- | Find the selected field in every constructor of a total ordinary selector.
-ordinaryRecordSelectorFields :: Id -> Maybe (TyCon, [(DataCon, Int)])
-ordinaryRecordSelectorFields owner = do
-    RecSelId { sel_tycon = RecSelData tc, sel_naughty = False, sel_fieldLabel = field
-             , sel_cons = RSI constructors [] } <- pure (idDetails owner)
-    guard (flSelector field == idName owner && flHasFieldSelector field == FieldSelectors
-           && nameModule_maybe (tyConName tc) == nameModule_maybe (idName owner))
-    let field_slot (RealDataCon con)
-          | null (dataConRepArgBinders con) = (con,) <$> elemIndex field (dataConFieldLabels con)
-        field_slot _ = Nothing
-    slots <- traverse field_slot constructors
-    guard (not (null slots) && map fst slots == tyConDataCons tc)
-    pure (tc, slots)
-
 -- | Find the multiplicity to instantiate in an ordinary selector observation.
 ordinaryRecordSelectorMultiplicity :: Id -> Maybe TyVar
 ordinaryRecordSelectorMultiplicity owner = snd (recordSelectorTypeAtMany owner)
-
--- | View a generated selector at its unrestricted type without changing its Id.
-recordSelectorTypeAtMany :: Id -> (Type, Maybe TyVar)
-recordSelectorTypeAtMany owner
-  | RecSelId{} <- idDetails owner
-  , Just (params, mult, rho) <- splitRecordSelectorMultiplicity ty
-  , Just _ <- ordinaryRecordSelectorFields owner
-  = (mkForAllTys params rho, Just mult)
-  | otherwise = (ty, Nothing)
-  where ty = varType owner
 
 -- | Certify the nominal projection in an imported selector's own Core.
 -- The caller excludes rule owners and supplies the body before alias resolution.
@@ -9788,7 +9746,7 @@ uninterpEquationTables final_exports getUninterp raw_binds = do
                       cur <- currentImportedId env actual
                       pure (cur, fmap (, False) (sourceTableId_maybe cur)
                                  <|> fmap (, True) (uninterpTableId_maybe cur))
-              ty <- liftZonkM (zonkTcType (varType actual'))
+              ty <- liftZonkM (zonkTcType (fst (recordSelectorTypeAtMany actual')))
               case mb_cert of
                 Just (fam, used_u)
                   | matchesSourceFamilyKind ty fam && tyConArity fam > 0

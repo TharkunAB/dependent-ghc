@@ -711,7 +711,7 @@ synthImportedUninterpretedTyCon name
       fun <- case mb_thing of
         Just (AnId v) -> pure v
         _             -> mzero
-      (tc_binders, res_kind) <- MaybeT (synthUninterpretedFamilySpec (varType fun))
+      (tc_binders, res_kind) <- MaybeT (synthUninterpretedFamilySpec (fst (recordSelectorTypeAtMany fun)))
       let mk_bndr_ki (Bndr tv (NamedTCB vis)) k = mkForAllTy unmatchableDataConTy (Bndr tv vis) k
           mk_bndr_ki (Bndr tv AnonTCB)        k = mkVisFunTyManyU (tyVarKind tv) k
           tc_kind = foldr mk_bndr_ki res_kind tc_binders
