@@ -33,7 +33,13 @@ core::arch::global_asm!(
     ".hidden ghc_rust_save_thread_state",
     ".hidden ghc_rust_thread_finished",
     ".hidden ghc_rust_stop_thread",
+    ".hidden ghc_rust_tso_stack_bytes",
 );
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn ghc_rust_tso_stack_bytes(tso: *const u8) -> usize {
+    unsafe { tso.add(TSO_TOTAL_STACK_WORDS).cast::<u32>().read() as usize * size_of::<usize>() }
+}
 
 #[inline]
 unsafe fn read_ptr(base: *const u8, offset: usize) -> *mut u8 {

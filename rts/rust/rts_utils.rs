@@ -4,9 +4,31 @@ use core::ptr::{copy, copy_nonoverlapping, null_mut};
 unsafe extern "C" {
     fn strnlen(s: *const c_char, maxlen: usize) -> usize;
     fn stgMallocBytes(size: usize, label: *const c_char) -> *mut c_void;
+    fn ghc_rust_tso_stack_bytes(tso: *const u8) -> usize;
+    fn ghc_rust_report_stack_overflow(stack_size: usize);
+    fn ghc_rust_report_heap_overflow();
+    fn stg_exit(code: c_int) -> !;
     fn raise(signal: c_int) -> c_int;
     fn time(value: *mut i64) -> i64;
     fn ctime_r(value: *const i64, buffer: *mut c_char) -> *mut c_char;
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn reportStackOverflow(tso: *const u8) {
+    unsafe { ghc_rust_report_stack_overflow(ghc_rust_tso_stack_bytes(tso)) }
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn reportHeapOverflow() {
+    unsafe { ghc_rust_report_heap_overflow() }
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn exitHeapOverflow() -> ! {
+    unsafe {
+        reportHeapOverflow();
+        stg_exit(251)
+    }
 }
 
 core::arch::global_asm!(".hidden stgStrndup");

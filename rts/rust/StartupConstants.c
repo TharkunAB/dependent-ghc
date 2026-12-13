@@ -19,6 +19,7 @@ FIELD(TSO_CCCS, StgTSO, prof.cccs, CostCentreStack *);
 #endif
 FIELD(TSO_STACK, StgTSO, stackobj, StgStack *);
 FIELD(TSO_ALLOC_LIMIT, StgTSO, alloc_limit, StgInt64);
+FIELD(TSO_TOTAL_STACK_WORDS, StgTSO, tot_stack_size, StgWord32);
 FIELD(STACK_SP, StgStack, sp, StgPtr);
 FIELD(STACK_WORDS, StgStack, stack[0], StgWord);
 FIELD(NURSERY_START, bdescr, start, StgPtr);

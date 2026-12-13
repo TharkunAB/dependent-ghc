@@ -100,8 +100,28 @@ unsafe extern "C" fn ghc_rust_report_malloc_failure(size: usize, message: *const
     }
 }
 
+#[unsafe(no_mangle)]
+unsafe extern "C" fn ghc_rust_report_stack_overflow(stack_size: usize) {
+    unsafe {
+        let hook = rtsConfig.stack_overflow_hook.unwrap_or(StackOverflowHook);
+        hook(stack_size);
+    }
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn ghc_rust_report_heap_overflow() {
+    unsafe {
+        // The native Rust flag parser has not supplied maxHeapSize yet.
+        // Report an unknown heap limit until that value is available.
+        let hook = rtsConfig.out_of_heap_hook.unwrap_or(OutOfHeapHook);
+        hook(0, 0);
+    }
+}
+
 core::arch::global_asm!(
     ".hidden ghc_rust_rts_opts_suggestions",
     ".hidden ghc_rust_rts_opts_all",
     ".hidden ghc_rust_report_malloc_failure",
+    ".hidden ghc_rust_report_stack_overflow",
+    ".hidden ghc_rust_report_heap_overflow",
 );
