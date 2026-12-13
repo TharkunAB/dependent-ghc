@@ -4,8 +4,8 @@
 #include "RtsFlags.h"
 #include "rts/RtsToHsIface.h"
 
-#if !defined(THREADED_RTS) || !defined(TABLES_NEXT_TO_CODE)
-#error Native weak finalizers require threaded tables-next-to-code RTS.
+#if !defined(TABLES_NEXT_TO_CODE)
+#error Native weak finalizers require tables-next-to-code RTS.
 #endif
 
 FIELD(FLAGS_INITIAL_STK_SIZE, RTS_FLAGS, GcFlags.initialStkSize, StgWord32);

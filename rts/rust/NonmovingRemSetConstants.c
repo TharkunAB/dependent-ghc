@@ -3,8 +3,8 @@
 #include "sm/Storage.h"
 #include "sm/NonMovingMark.h"
 
-#if !defined(THREADED_RTS) || !defined(TABLES_NEXT_TO_CODE)
-#error Native remembered sets require threaded tables-next-to-code RTS.
+#if !defined(TABLES_NEXT_TO_CODE)
+#error Native remembered sets require tables-next-to-code RTS.
 #endif
 
 FIELD(CAP_UPD_REM_SET, Capability, upd_rem_set, UpdRemSet);

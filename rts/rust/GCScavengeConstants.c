@@ -4,9 +4,6 @@
 #include "sm/GC.h"
 #include "sm/GCThread.h"
 
-#if !defined(THREADED_RTS)
-#error Native sequential scavenging requires the threaded RTS.
-#endif
 
 OFFSET(GCT_GENS, offsetof(gc_thread, gens));
 OFFSET(WORKSPACE_BYTES, sizeof(gen_workspace));

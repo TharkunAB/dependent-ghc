@@ -5,9 +5,6 @@
 #include "sm/GC.h"
 #include "sm/GCThread.h"
 
-#if !defined(THREADED_RTS)
-#error Native GC preparation requires the threaded RTS.
-#endif
 
 FIELD(CAP_PINNED, Capability, pinned_object_blocks, bdescr *);
 FIELD(CAP_MUT_LISTS, Capability, mut_lists, bdescr **);

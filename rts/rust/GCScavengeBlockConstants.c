@@ -4,8 +4,8 @@
 #include "sm/GCThread.h"
 #include "RtsFlags.h"
 
-#if !defined(THREADED_RTS) || !defined(TABLES_NEXT_TO_CODE)
-#error Native block scanner requires threaded tables-next-to-code RTS.
+#if !defined(TABLES_NEXT_TO_CODE)
+#error Native block scanner requires tables-next-to-code RTS.
 #endif
 
 OFFSET(GCT_GENS, offsetof(gc_thread, gens));

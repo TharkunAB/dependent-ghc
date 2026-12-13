@@ -5,6 +5,42 @@ import Hadrian.Target (target)
 import Hadrian.Utilities
 import Settings.Builders.Common
 
+vanillaNativeCrates :: [(String, String)]
+vanillaNativeCrates =
+    [ ("vanilla-capability-native", "vanilla_capability_native")
+    , ("vanilla-foreign-call-native", "vanilla_foreign_call_native")
+    , ("vanilla-schedule-api-native", "vanilla_schedule_api_native")
+    , ("vanilla-schedule-loop-native", "vanilla_schedule_loop_native")
+    , ("vanilla-schedule-helpers-native", "vanilla_schedule_helpers_native")
+    , ("vanilla-schedule-gc-native", "vanilla_schedule_gc_native")
+    , ("vanilla-shutdown-native", "vanilla_shutdown_native")
+    , ("vanilla-gc-roots-native", "vanilla_gc_roots_native")
+    , ("vanilla-fork-process-native", "vanilla_fork_process_native")
+    ]
+
+vanillaAdditionalStems :: [String]
+vanillaAdditionalStems =
+    [ "poll-vanilla-native", "idle-gc-vanilla-native"
+    , "gc-collector-native", "gc-prepare-native", "gc-evac-native"
+    , "gc-todo-native", "gc-scavenge-native", "gc-evac-special-native"
+    , "gc-evac-marked-native", "gc-evac-compact-native", "gc-evac-complex-native"
+    , "gc-scavenge-block-native", "gc-scavenge-complex-native"
+    , "gc-scavenge-srt-native", "gc-scavenge-stack-native"
+    , "gc-evac-blackhole-native", "gc-scavenge-fun-args-native"
+    , "gc-scavenge-tso-native", "gc-scavenge-static-native"
+    , "gc-scavenge-one-native", "gc-scavenge-large-native"
+    , "gc-scavenge-weak-compact-native", "gc-mut-list-native"
+    , "gc-prepare-generations-native", "gc-finish-generations-native"
+    , "gc-resize-generations-native", "gc-resize-nursery-native"
+    , "gc-finish-stats-native", "gc-return-memory-native"
+    , "gc-sweep-native", "gc-compact-or-sweep-native"
+    , "gc-weak-native", "gc-resurrect-native"
+    , "nonmoving-remset-native", "nonmoving-thunk-native"
+    , "nonmoving-tso-stack-native", "nonmoving-mark-state-native"
+    , "nonmoving-liveness-native", "nonmoving-sweep-bridge-native"
+    , "weak-finalizer-native", "thread-pause-stack-native", "interpreter-native"
+    ]
+
 -- Note [Rust RTS objects by way]
 -- ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 -- RTS layouts and entry behavior can differ by way. Build the main Rust object
@@ -84,6 +120,8 @@ rtsRules = priority 3 $ do
                   , ("gc-todo-native", "gc_todo_native", "GCTodoConstants", "GC_TODO_LAYOUT_RS")
                   , ("gc-scavenge-native", "gc_scavenge_native", "GCScavengeConstants", "GC_SCAVENGE_LAYOUT_RS")
                   , ("mio-native", "mio_native", "MIONativeConstants", "MIO_NATIVE_LAYOUT_RS")
+                  , ("poll-vanilla-native", "poll_vanilla_native", "PollVanillaConstants", "POLL_VANILLA_LAYOUT_RS")
+                  , ("idle-gc-vanilla-native", "idle_gc_vanilla_native", "IdleGcVanillaConstants", "IDLE_GC_VANILLA_LAYOUT_RS")
                   , ("gc-evac-special-native", "gc_evac_special_native", "GCEvacSpecialConstants", "GC_EVAC_SPECIAL_LAYOUT_RS")
                   , ("gc-evac-marked-native", "gc_evac_marked_native", "GCEvacMarkedConstants", "GC_EVAC_MARKED_LAYOUT_RS")
                   , ("gc-evac-compact-native", "gc_evac_compact_native", "GCCompactNativeConstants", "GC_COMPACT_LAYOUT_RS")
@@ -197,7 +235,9 @@ rtsRules = priority 3 $ do
                         wayCfg = if stem == "nonmoving-startup-native" || stem `elem` ["ap-entry-native", "foreign-call-native", "gc-worker-roots-native", "gc-finish-nonmoving-native", "nonmoving-prepare-segments-native", "nonmoving-sweep-mut-lists-native", "nonmoving-mark-drain-native", "nonmoving-stable-name-sweep-native", "nonmoving-mark-fixpoint-native", "nonmoving-trace-one-native", "continuation-native", "caps-resize-native", "fork-process-native"] || stem `elem` ["startup", "flags-native", "storage-barriers-native", "primops-array-native", "alloc-array-native", "task-native", "update-frames-native", "io-manager-select-native", "schedule-queue-native", "blackhole-queues-native", "blackhole-entry-native", "closure-table-native", "storage-alloc-native", "blackhole-scheduler-native", "byte-array-primops-native", "io-manager-native", "exception-entries-native", "capability-native", "message-dispatch-native", "constructor-primops-native", "rts-main-native", "gc-thread-native", "capability-handoff-native", "startup-native", "primops-stm-native", "scheduler-worker-native", "thread-create-native", "debugger-flags-native", "timer-native", "stm-native", "schedule-loop-native", "stable-name-native", "trace-native", "stm-retry-native", "schedule-helpers-native", "stm-lifecycle-native", "gc-aux-native", "hpc-native", "mvar-native", "schedule-gc-native", "spark-native", "gc-need-native", "linker-dso", "gc-collector-native", "mvar-block-native", "thread-control-native", "gc-prepare-native", "thread-label-native", "linker-native-elf", "gc-evac-native", "gc-todo-native", "gc-scavenge-native", "mio-native", "gc-evac-special-native", "gc-evac-marked-native", "gc-evac-compact-native", "gc-evac-complex-native", "gc-scavenge-block-native", "thread-metadata-native", "gc-scavenge-complex-native", "gc-scavenge-srt-native", "gc-scavenge-stack-native", "gc-evac-blackhole-native", "gc-scavenge-fun-args-native", "gc-scavenge-tso-native", "gc-scavenge-static-native", "gc-prim-native", "weak-primops-native", "async-exception-primops-native", "dead-slot-native", "gc-scavenge-one-native", "gc-scavenge-large-native", "spark-take-native", "exception-followup-native", "gc-scavenge-weak-compact-native", "gc-mut-list-native", "gc-prepare-generations-native", "compact-free-native", "heap-introspection-primops-native", "throw-to-native", "caf-native", "gc-finish-generations-native", "gc-resize-generations-native", "gc-resize-nursery-native", "linker-adjustor-native", "raise-async-native", "gc-finish-stats-native", "gc-return-memory-native", "ap-stack-entry-native", "gc-sweep-native", "gc-compact-or-sweep-native", "atomically-thunk-native", "dummy-ret-native", "misc-primops-native", "stack-invariants-native", "ipe-native", "trace-introspection-primops-native", "gc-weak-native", "gc-resurrect-native", "weak-finalizer-native", "exception-core-native", "raise-exception-scan-native", "clone-stack-native", "ctoi-native", "compact-primops-simple-native", "interpreter-native", "nonmoving-remset-native", "nonmoving-thunk-native", "compact-add-native", "optional-host-native", "compact-contains-native", "nonmoving-tso-stack-native", "nonmoving-mark-state-native", "schedule-shutdown-native", "nonmoving-liveness-native", "gc-mark-nonmoving-native", "compact-alloc-native", "nonmoving-sweep-bridge-native", "list-threads-native", "compact-fixup-native", "nonmoving-scavenge-segment-native", "nonmoving-scavenge-one-native", "wait-io-native", "gc-fun-native", "thread-pause-stack-native", "gc-nonmoving-copy-native", "atomic-modify-native", "closure-object-primops-native"]
                             then rustRtsWayCfg rtsWay else []
                     buildRustRtsWithEnv [AddEnv layoutEnv layoutPath]
-                        stage ("ghc_rts_" ++ crate) ("rts/rust/" ++ crate ++ ".rs") modules wayCfg output
+                        stage ("ghc_rts_" ++ crate) ("rts/rust/" ++ crate ++ ".rs") modules
+                        (if stem `elem` ["poll-vanilla-native", "idle-gc-vanilla-native"]
+                         then rustRtsWayCfg rtsWay else wayCfg) output
             let heapLayout = buildPath -/- ("heapstack-layout-" ++ show rtsWay ++ ".rs")
                 heapProbe = buildPath -/- ("c/rust/HeapStackConstants.") ++ osuf rtsWay
                 heapObject = buildPath -/- ("rust-rts-heapstack-native-" ++ show rtsWay ++ ".o")
@@ -285,6 +325,25 @@ rtsRules = priority 3 $ do
                 buildRustRtsWithEnv [AddEnv "POSIX_SIGNAL_VANILLA_LAYOUT_RS" posixLayoutPath]
                     stage "ghc_rts_posix_signals_native" "rts/rust/posix_signals_native.rs"
                     [] (rustRtsWayCfg rtsWay) output
+            let vanillaProbe = buildPath -/- ("c/rust/VanillaRuntimeConstants.") ++ osuf rtsWay
+                vanillaLayout = buildPath -/- ("vanilla-runtime-layout-" ++ show rtsWay ++ ".rs")
+            vanillaLayout %> \output -> do
+                need [vanillaProbe, sourcePath -/- "Rules/Rts.hs"]
+                nmPath <- builderPath (Nm stage)
+                nm <- exeSpawnPath nmPath
+                Stdout symbols <- cmdExe nm ["-P", "-t", "d", "-S", vanillaProbe]
+                constants <- mapM parseRustLayoutConstant
+                    [line | line <- lines symbols, "ghc_rust_" `isPrefixOf` line]
+                when (null constants) $ fail $ "No Rust layout constants in " ++ vanillaProbe
+                writeFileAtomic output (unlines constants)
+            forM_ vanillaNativeCrates $ \(stem, crate) -> do
+                let vanillaObject = buildPath -/- ("rust-rts-" ++ stem ++ "-" ++ show rtsWay ++ ".o")
+                vanillaObject %> \output -> do
+                    need [vanillaLayout]
+                    vanillaLayoutPath <- liftIO $ makeAbsolute vanillaLayout
+                    buildRustRtsWithEnv [AddEnv "VANILLA_RUNTIME_LAYOUT_RS" vanillaLayoutPath]
+                        stage ("ghc_rts_" ++ crate) ("rts/rust/" ++ crate ++ ".rs")
+                        [] (rustRtsWayCfg rtsWay) output
             let linkerVmObject = buildPath -/- ("rust-rts-linker-posix-vm-native-" ++ show rtsWay ++ ".o")
             linkerVmObject %> \output ->
                 buildRustRts stage "ghc_rts_linker_posix_vm_native"
@@ -481,6 +540,14 @@ rtsRustObjects stage way = do
         let rustDeque = rustTsanSafe
         pure $ [path -/- ("rust-rts-" ++ show way ++ ".o"), path -/- "rust-rts-prim-bits.o"]
             ++ [path -/- "rust-rts-default-hooks.o"]
+            ++ [path -/- ("rust-rts-" ++ stem ++ "-" ++ show way ++ ".o")
+               | (stem, _) <- vanillaNativeCrates
+               , not (Threaded `wayUnit` way)
+               , not (Profiling `wayUnit` way)]
+            ++ [path -/- ("rust-rts-" ++ stem ++ "-" ++ show way ++ ".o")
+               | stem <- vanillaAdditionalStems
+               , not (Threaded `wayUnit` way)
+               , not (Profiling `wayUnit` way)]
             ++ [path -/- "rust-rts-closure-size-" ++ show way ++ ".o" | rustTsanSafe]
             ++ [path -/- "rust-rts-heap-pointers-" ++ show way ++ ".o" | rustTsanSafe]
             ++ [path -/- "rust-rts-startup-" ++ show way ++ ".o"]

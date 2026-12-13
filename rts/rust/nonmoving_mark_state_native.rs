@@ -1,5 +1,5 @@
 #![no_std]
-#![cfg(all(ghc_rts_threaded, not(ghc_rts_profiling)))]
+#![cfg(not(ghc_rts_profiling))]
 
 use core::ffi::c_char;
 use core::mem::size_of;

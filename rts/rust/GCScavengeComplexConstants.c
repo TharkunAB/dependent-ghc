@@ -3,8 +3,8 @@
 #include "sm/GC.h"
 #include "sm/GCThread.h"
 
-#if !defined(THREADED_RTS) || !defined(TABLES_NEXT_TO_CODE)
-#error Native complex scanner requires threaded tables-next-to-code RTS.
+#if !defined(TABLES_NEXT_TO_CODE)
+#error Native complex scanner requires tables-next-to-code RTS.
 #endif
 
 FIELD(GCT_EAGER_PROMOTION, gc_thread, eager_promotion, bool);

@@ -1,7 +1,8 @@
 #![no_std]
-#![cfg(all(ghc_rts_threaded, not(ghc_rts_profiling)))]
+#![cfg(not(ghc_rts_profiling))]
 
 use core::ffi::{c_char, c_void};
+#[cfg(ghc_rts_threaded)]
 use core::hint::spin_loop;
 use core::ptr;
 use core::sync::atomic::{AtomicU16, AtomicUsize, Ordering};
@@ -14,7 +15,9 @@ unsafe extern "C" {
     static mut oldest_gen: *mut u8;
     static major_gc: bool;
     static deadlock_detect_gc: bool;
+    #[cfg(ghc_rts_threaded)]
     fn ghc_rust_gc_mark_nonmoving(gct: *mut u8, closure: *mut u8);
+    #[cfg(ghc_rts_threaded)]
     fn yieldThread();
     fn barf(format: *const c_char, ...) -> !;
 }
@@ -29,6 +32,7 @@ unsafe fn write<T>(base: *mut u8, offset: usize, value: T) {
     unsafe { base.add(offset).cast::<T>().write(value) }
 }
 
+#[cfg(ghc_rts_threaded)]
 unsafe fn lock(generation: *mut u8) {
     unsafe {
         let word = AtomicUsize::from_ptr(generation.add(GEN_SYNC + SPIN_LOCK).cast());
@@ -47,12 +51,19 @@ unsafe fn lock(generation: *mut u8) {
     }
 }
 
+#[cfg(ghc_rts_threaded)]
 unsafe fn unlock(generation: *mut u8) {
     unsafe {
         AtomicUsize::from_ptr(generation.add(GEN_SYNC + SPIN_LOCK).cast())
             .store(1, Ordering::Release);
     }
 }
+
+#[cfg(not(ghc_rts_threaded))]
+unsafe fn lock(_generation: *mut u8) {}
+
+#[cfg(not(ghc_rts_threaded))]
+unsafe fn unlock(_generation: *mut u8) {}
 
 unsafe fn remove_double(descriptor: *mut u8, head: *mut *mut u8) {
     unsafe {
@@ -107,6 +118,7 @@ pub unsafe extern "C" fn ghc_rust_gc_evacuate_compact(
         let owner: *mut u8 = read(block, COMPACT_BLOCK_OWNER);
         let flags = AtomicU16::from_ptr(head.add(BD_FLAGS).cast());
         let original_flags = flags.load(Ordering::Acquire) as usize;
+        #[cfg(ghc_rts_threaded)]
         if original_flags & BF_NONMOVING_VALUE != 0 {
             if major_gc && !deadlock_detect_gc {
                 ghc_rust_gc_mark_nonmoving(gct, owner);
@@ -149,6 +161,7 @@ pub unsafe extern "C" fn ghc_rust_gc_evacuate_compact(
         }
         let destination = generations.add(destination_no as usize * GEN_BYTES);
         flags.fetch_or(BF_EVACUATED_VALUE as u16, Ordering::AcqRel);
+        #[cfg(ghc_rts_threaded)]
         if ptr::addr_of!(RtsFlags)
             .add(FLAGS_NONMOVING)
             .cast::<bool>()

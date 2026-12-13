@@ -1,5 +1,5 @@
 #![no_std]
-#![cfg(all(ghc_rts_threaded, not(ghc_rts_profiling)))]
+#![cfg(not(ghc_rts_profiling))]
 
 use core::ffi::c_char;
 use core::ptr;
@@ -20,6 +20,7 @@ unsafe extern "C" {
     // These functions scan the closure classes in each work source.
     fn ghc_rust_gc_scavenge_static(gct: *mut u8);
     fn ghc_rust_gc_scavenge_mark_stack(gct: *mut u8);
+    #[cfg(ghc_rts_threaded)]
     fn ghc_rust_gc_scavenge_nonmoving_segment(gct: *mut u8, workspace: *mut u8);
     fn ghc_rust_gc_scavenge_block(gct: *mut u8, block: *mut u8);
     fn ghc_rust_gc_scavenge_large(gct: *mut u8, workspace: *mut u8);
@@ -145,7 +146,9 @@ pub unsafe extern "C" fn ghc_rust_gc_scavenge_find_work(gct: *mut u8) -> bool {
             let mut found = false;
             for index in (0..count).rev() {
                 let ws = workspace(gct, index);
+                #[cfg(ghc_rts_threaded)]
                 let segment = read::<*mut u8>(ws, WS_TODO_SEG);
+                #[cfg(ghc_rts_threaded)]
                 if segment.addr() != END_NONMOVING_TODO_VALUE {
                     ghc_rust_gc_scavenge_nonmoving_segment(gct, ws);
                     found = true;

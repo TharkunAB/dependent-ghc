@@ -5,8 +5,8 @@
 #include "sm/GC.h"
 #include "sm/GCThread.h"
 
-#if !defined(THREADED_RTS) || !defined(TABLES_NEXT_TO_CODE)
-#error Native mutable-list scanning requires threaded tables-next-to-code RTS.
+#if !defined(TABLES_NEXT_TO_CODE)
+#error Native mutable-list scanning requires tables-next-to-code RTS.
 #endif
 
 FIELD(CAP_SAVED_MUT_LISTS, Capability, saved_mut_lists, bdescr **);

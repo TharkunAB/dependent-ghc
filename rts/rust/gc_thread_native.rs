@@ -67,7 +67,6 @@ pub static mut gc_exit_leave_now_cv: NativeCondition = NativeCondition([0; CONDI
 #[cfg(ghc_rts_threaded)]
 #[unsafe(no_mangle)]
 pub static mut gc_running_cv: NativeCondition = NativeCondition([0; CONDITION_BYTES]);
-#[cfg(ghc_rts_threaded)]
 #[unsafe(no_mangle)]
 pub static mut gc_running_threads: usize = 0;
 #[cfg(ghc_rts_threaded)]

@@ -2,8 +2,8 @@
 #include "sm/Storage.h"
 #include "sm/GC.h"
 
-#if !defined(THREADED_RTS) || !defined(TABLES_NEXT_TO_CODE)
-#error Native moving sweep requires threaded tables-next-to-code RTS.
+#if !defined(TABLES_NEXT_TO_CODE)
+#error Native moving sweep requires tables-next-to-code RTS.
 #endif
 
 FIELD(GEN_OLD_BLOCKS, generation, old_blocks, bdescr *);

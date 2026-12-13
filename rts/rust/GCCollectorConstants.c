@@ -6,9 +6,6 @@
 #include "sm/GC.h"
 #include "sm/GCThread.h"
 
-#if !defined(THREADED_RTS)
-#error Native sequential collector requires the threaded RTS.
-#endif
 
 OFFSET(GC_CONFIG_SIZE, sizeof(struct GcConfig));
 OFFSET(GEN_BYTES, sizeof(generation));

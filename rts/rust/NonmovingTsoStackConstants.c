@@ -5,8 +5,8 @@
 #include "sm/GC.h"
 #include "sm/NonMovingMark.h"
 
-#if !defined(THREADED_RTS) || !defined(TABLES_NEXT_TO_CODE) || !defined(USE_INLINE_SRT_FIELD)
-#error Native remembered-set stack scanning requires threaded 64-bit inline-SRT tables.
+#if !defined(TABLES_NEXT_TO_CODE) || !defined(USE_INLINE_SRT_FIELD)
+#error Native remembered-set stack scanning requires 64-bit inline-SRT tables.
 #endif
 
 FIELD(CAP_UPD_REM_SET, Capability, upd_rem_set, UpdRemSet);

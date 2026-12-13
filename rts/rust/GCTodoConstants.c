@@ -3,9 +3,6 @@
 #include "sm/GCThread.h"
 #include "sm/Storage.h"
 
-#if !defined(THREADED_RTS)
-#error Native GC todo allocation requires the threaded RTS.
-#endif
 
 FIELD(WS_GEN, gen_workspace, gen, generation *);
 FIELD(WS_MY_GCT, gen_workspace, my_gct, gc_thread *);

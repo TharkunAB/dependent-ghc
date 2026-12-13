@@ -4,7 +4,7 @@
 #include "sm/NonMovingMark.h"
 #include "rts/storage/FunTypes.h"
 
-#if !defined(THREADED_RTS) || !defined(TABLES_NEXT_TO_CODE) || !defined(USE_INLINE_SRT_FIELD)
+#if !defined(TABLES_NEXT_TO_CODE) || !defined(USE_INLINE_SRT_FIELD)
 #error Native remembered-set thunk traversal requires x86-64 inline SRT tables.
 #endif
 

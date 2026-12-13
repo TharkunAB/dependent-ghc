@@ -3,8 +3,8 @@
 #include "sm/GC.h"
 #include "sm/GCThread.h"
 
-#if !defined(THREADED_RTS) || !defined(TABLES_NEXT_TO_CODE)
-#error Native complex evacuation requires threaded tables-next-to-code RTS.
+#if !defined(TABLES_NEXT_TO_CODE)
+#error Native complex evacuation requires tables-next-to-code RTS.
 #endif
 
 FIELD(BDESC_DEST_NO, bdescr, dest_no, StgWord16);

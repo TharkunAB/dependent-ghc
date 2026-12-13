@@ -4,8 +4,8 @@
 #include "sm/Storage.h"
 #include "sm/GC.h"
 
-#if !defined(THREADED_RTS) || !defined(TABLES_NEXT_TO_CODE)
-#error Native thread resurrection requires threaded tables-next-to-code RTS.
+#if !defined(TABLES_NEXT_TO_CODE)
+#error Native thread resurrection requires tables-next-to-code RTS.
 #endif
 
 FIELD(GEN_THREADS, generation, threads, StgTSO *);

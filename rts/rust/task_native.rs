@@ -473,22 +473,25 @@ pub unsafe extern "C" fn ghc_rust_task_fork_parent() {
 ///
 /// # Safety
 ///
-/// `keep` must be the current bound Task. The parent must have called
-/// `ghc_rust_task_fork_prepare` before it forks.
-#[cfg(ghc_rts_threaded)]
+/// `keep` must be the current bound Task. In threaded ways, the parent
+/// must call `ghc_rust_task_fork_prepare` before it forks.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn ghc_rust_task_fork_child(keep: *mut c_void) {
     unsafe {
         TASKS_LOCK.store(false, Ordering::Release);
-        if pthread_mutex_init(ptr_at(keep, TASK_LOCK), null()) != 0 {
-            barf(c"forkProcess: surviving Task lock reset failed".as_ptr());
+        #[cfg(ghc_rts_threaded)]
+        {
+            if pthread_mutex_init(ptr_at(keep, TASK_LOCK), null()) != 0 {
+                barf(c"forkProcess: surviving Task lock reset failed".as_ptr());
+            }
+            write(keep, TASK_ID, pthread_self());
         }
-        write(keep, TASK_ID, pthread_self());
         let _guard = TaskLock::acquire();
         let mut task = all_tasks;
         while !task.is_null() {
             let next = read::<*mut c_void>(task, TASK_ALL_NEXT);
             if task != keep {
+                #[cfg(ghc_rts_threaded)]
                 if pthread_cond_init(ptr_at(task, TASK_COND), null()) != 0
                     || pthread_mutex_init(ptr_at(task, TASK_LOCK), null()) != 0
                 {

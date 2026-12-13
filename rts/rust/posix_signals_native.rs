@@ -426,7 +426,12 @@ pub unsafe extern "C" fn startPendingSignalHandlers(cap: *mut u8) {
     unsafe { blockUserSignals() };
     while PENDING_COUNT.load(Ordering::Relaxed) != 0 {
         let index = PENDING_COUNT.fetch_sub(1, Ordering::Relaxed) - 1;
-        let info = unsafe { (&raw const PENDING[index].0).cast::<u8>() };
+        let info = unsafe {
+            (&raw const PENDING)
+                .cast::<PendingSignal>()
+                .add(index)
+                .cast::<u8>()
+        };
         let signal = unsafe { info.add(SIGINFO_SIGNO).cast::<c_int>().read() };
         if signal < 0
             || signal as usize >= HANDLERS.len()

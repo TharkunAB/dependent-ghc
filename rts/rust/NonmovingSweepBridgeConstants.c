@@ -4,8 +4,8 @@
 #include "sm/NonMoving.h"
 #include "sm/NonMovingMark.h"
 
-#if !defined(THREADED_RTS) || !defined(TABLES_NEXT_TO_CODE)
-#error Native nonmoving sweep publication requires threaded tables-next-to-code RTS.
+#if !defined(TABLES_NEXT_TO_CODE)
+#error Native nonmoving sweep publication requires tables-next-to-code RTS.
 #endif
 
 FIELD(HEAP_ALLOCATORS, struct NonmovingHeap, allocators, struct NonmovingAllocator *);

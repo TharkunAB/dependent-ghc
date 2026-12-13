@@ -1,5 +1,5 @@
 #![no_std]
-#![cfg(all(ghc_rts_threaded, not(ghc_rts_profiling)))]
+#![cfg(not(ghc_rts_profiling))]
 
 use core::ptr;
 
@@ -32,6 +32,7 @@ unsafe extern "C" {
     fn arenaBlocks() -> usize;
     fn returnMemoryToOS(megablocks: u32) -> u32;
     fn pow(base: f64, exponent: f64) -> f64;
+    #[cfg(ghc_rts_threaded)]
     fn ghc_rust_gc_nonmoving_live_words(copied: *mut usize, uncopied: *mut usize);
     fn ghc_rust_gc_trace_mem_return(cap: *mut u8, got: u32, needed: u32, returned: u32);
 }
@@ -86,6 +87,7 @@ pub unsafe extern "C" fn ghc_rust_gc_return_memory(config: GcConfig, cap: *mut u
                 .wrapping_add(read::<usize>(generation, GEN_N_LARGE_WORDS))
                 .wrapping_add(read::<usize>(generation, GEN_N_COMPACT_BLOCKS) * BLOCK_WORDS);
         }
+        #[cfg(ghc_rts_threaded)]
         if nonmoving {
             ghc_rust_gc_nonmoving_live_words(&raw mut copied_words, &raw mut uncopied_words);
         }

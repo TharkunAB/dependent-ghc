@@ -1,5 +1,5 @@
 #![no_std]
-#![cfg(all(ghc_rts_threaded, not(ghc_rts_profiling)))]
+#![cfg(not(ghc_rts_profiling))]
 
 include!(env!("GC_COMPACT_OR_SWEEP_LAYOUT_RS"));
 

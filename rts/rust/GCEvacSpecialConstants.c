@@ -4,14 +4,16 @@
 #include "sm/GC.h"
 #include "sm/GCThread.h"
 
-#if !defined(THREADED_RTS) || !defined(TABLES_NEXT_TO_CODE)
-#error Native special evacuation requires threaded tables-next-to-code RTS.
+#if !defined(TABLES_NEXT_TO_CODE)
+#error Native special evacuation requires tables-next-to-code RTS.
 #endif
 
 OFFSET(GEN_BYTES, sizeof(generation));
 OFFSET(GCT_GENS, offsetof(gc_thread, gens));
 OFFSET(WORKSPACE_BYTES, sizeof(gen_workspace));
+#if defined(THREADED_RTS)
 FIELD(GEN_SYNC, generation, sync, SpinLock);
+#endif
 FIELD(GEN_NO, generation, no, uint32_t);
 FIELD(GEN_TO, generation, to, generation *);
 FIELD(GEN_LARGE_OBJECTS, generation, large_objects, bdescr *);
@@ -31,7 +33,9 @@ FIELD(BDESC_BACK, bdescr, u.back, bdescr *);
 FIELD(BDESC_BLOCKS, bdescr, blocks, StgWord32);
 FIELD(FLAGS_NONMOVING, RTS_FLAGS, GcFlags.useNonmoving, bool);
 FIELD(FLAGS_GENERATIONS, RTS_FLAGS, GcFlags.generations, uint32_t);
+#if defined(THREADED_RTS)
 OFFSET(SPIN_LOCK, offsetof(SpinLock, lock));
+#endif
 OFFSET(INFO_SRT_BACK, sizeof(StgInfoTable) - offsetof(StgInfoTable, srt));
 OFFSET(INFO_PTRS_BACK, sizeof(StgInfoTable) - offsetof(StgInfoTable, layout.payload.ptrs));
 OFFSET(INFO_NPTRS_BACK, sizeof(StgInfoTable) - offsetof(StgInfoTable, layout.payload.nptrs));

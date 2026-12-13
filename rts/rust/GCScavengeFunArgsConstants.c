@@ -4,8 +4,8 @@
 #include "sm/GCThread.h"
 #include "rts/storage/FunTypes.h"
 
-#if !defined(THREADED_RTS) || !defined(TABLES_NEXT_TO_CODE)
-#error Native function argument scanning requires threaded tables-next-to-code RTS.
+#if !defined(TABLES_NEXT_TO_CODE)
+#error Native function argument scanning requires tables-next-to-code RTS.
 #endif
 
 OFFSET(FUN_TYPE_BACK, sizeof(StgFunInfoTable) - offsetof(StgFunInfoTable, f.fun_type));

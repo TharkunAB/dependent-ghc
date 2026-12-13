@@ -10,8 +10,11 @@ unsafe extern "C" {
     static mut generations: *mut u8;
     static stg_END_TSO_QUEUE_closure: u8;
     static ghc_hs_iface: *mut u8;
+    #[cfg(ghc_rts_threaded)]
     static mut sched_mutex: u8;
+    #[cfg(ghc_rts_threaded)]
     fn pthread_mutex_lock(mutex: *mut c_void) -> c_int;
+    #[cfg(ghc_rts_threaded)]
     fn pthread_mutex_unlock(mutex: *mut c_void) -> c_int;
     fn allocateMutArrPtrs(
         cap: *mut c_void,
@@ -29,7 +32,8 @@ unsafe fn read_ptr(base: *const u8, offset: usize) -> *mut u8 {
 
 // Note [Thread list snapshot]
 // ~~~~~~~~~~~~~~~~~~~~~~~~~~~
-// Hold the scheduler lock while counting and copying generation thread lists.
+// Threaded ways hold the scheduler lock while counting and copying lists.
+// The vanilla way has one capability and needs no scheduler lock.
 // The new array is a generation-zero allocation, so it needs no card barrier.
 // The allocator can report failure. The STG entry raises heap overflow then.
 
@@ -37,12 +41,14 @@ unsafe fn read_ptr(base: *const u8, offset: usize) -> *mut u8 {
 ///
 /// # Safety
 ///
-/// `cap` must be a live capability. Generation lists and the scheduler mutex
-/// must be initialized.
+/// `cap` must be a live capability. Generation lists must be initialized.
+/// The scheduler mutex must be initialized in threaded ways.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn listThreads(cap: *mut u8) -> *mut u8 {
     unsafe {
+        #[cfg(ghc_rts_threaded)]
         let mutex = (&raw mut sched_mutex).cast();
+        #[cfg(ghc_rts_threaded)]
         if pthread_mutex_lock(mutex) != 0 {
             barf(c"listThreads: scheduler lock failed".as_ptr());
         }
@@ -79,6 +85,7 @@ pub unsafe extern "C" fn listThreads(cap: *mut u8) -> *mut u8 {
                 }
             }
         }
+        #[cfg(ghc_rts_threaded)]
         if pthread_mutex_unlock(mutex) != 0 {
             barf(c"listThreads: scheduler unlock failed".as_ptr());
         }

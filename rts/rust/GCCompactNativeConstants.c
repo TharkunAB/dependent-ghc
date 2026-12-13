@@ -5,9 +5,6 @@
 #include "sm/GCThread.h"
 #include "sm/Storage.h"
 
-#if !defined(THREADED_RTS)
-#error Native compact evacuation requires the threaded RTS.
-#endif
 
 OFFSET(GEN_BYTES, sizeof(generation));
 OFFSET(GCT_GENS, offsetof(gc_thread, gens));
@@ -15,7 +12,9 @@ OFFSET(WORKSPACE_BYTES, sizeof(gen_workspace));
 FIELD(GCT_EVAC_GEN, gc_thread, evac_gen_no, uint32_t);
 FIELD(GCT_FAILED_TO_EVAC, gc_thread, failed_to_evac, bool);
 FIELD(GCT_EAGER_PROMOTION, gc_thread, eager_promotion, bool);
+#if defined(THREADED_RTS)
 FIELD(GEN_SYNC, generation, sync, SpinLock);
+#endif
 FIELD(GEN_TO, generation, to, generation *);
 FIELD(GEN_NO, generation, no, uint32_t);
 FIELD(GEN_COMPACT_OBJECTS, generation, compact_objects, bdescr *);
@@ -35,7 +34,9 @@ FIELD(COMPACT_TOTAL_WORDS, StgCompactNFData, totalW, StgWord);
 FIELD(COMPACT_HASH, StgCompactNFData, hash, struct hashtable *);
 FIELD(FLAGS_NONMOVING, RTS_FLAGS, GcFlags.useNonmoving, bool);
 FIELD(FLAGS_GENERATIONS, RTS_FLAGS, GcFlags.generations, uint32_t);
+#if defined(THREADED_RTS)
 OFFSET(SPIN_LOCK, offsetof(SpinLock, lock));
+#endif
 OFFSET(BLOCK_WORDS, BLOCK_SIZE_W);
 OFFSET(BF_NONMOVING_VALUE, BF_NONMOVING);
 OFFSET(BF_EVACUATED_VALUE, BF_EVACUATED);

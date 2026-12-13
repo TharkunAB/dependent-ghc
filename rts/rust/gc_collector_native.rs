@@ -1,5 +1,5 @@
 #![no_std]
-#![cfg(all(ghc_rts_threaded, not(ghc_rts_profiling)))]
+#![cfg(not(ghc_rts_profiling))]
 
 use core::ffi::{c_char, c_int, c_void};
 use core::mem::size_of;
@@ -30,6 +30,7 @@ unsafe extern "C" {
     static mut generations: *mut u8;
     static mut oldest_gen: *mut u8;
     static mut gc_threads: *mut *mut u8;
+    #[cfg(ghc_rts_threaded)]
     static mut sm_mutex: u8;
     static mut N: u32;
     static mut major_gc: bool;
@@ -42,13 +43,16 @@ unsafe extern "C" {
     static mut gc_running_threads: usize;
     static stg_END_TSO_QUEUE_closure: u8;
     fn barf(format: *const c_char, ...) -> !;
+    #[cfg(ghc_rts_threaded)]
     fn pthread_mutex_lock(mutex: *mut c_void) -> c_int;
+    #[cfg(ghc_rts_threaded)]
     fn pthread_mutex_unlock(mutex: *mut c_void) -> c_int;
     fn blockUserSignals();
     fn unblockUserSignals();
     fn stat_startGC(cap: *mut u8, gct: *mut u8);
     fn stablePtrLock();
     fn stablePtrUnlock();
+    #[cfg(ghc_rts_threaded)]
     fn nonmovingConcurrentMarkIsRunning() -> bool;
     fn prepareUnloadCheck() -> bool;
     fn checkUnload();
@@ -63,6 +67,7 @@ unsafe extern "C" {
     fn rememberOldStableNameAddresses();
     fn traverseWeakPtrList(dead: *mut *mut u8, resurrected: *mut *mut u8) -> bool;
     fn gcStableNameTable();
+    #[cfg(ghc_rts_threaded)]
     fn pruneSparkQueue(nonmoving_mark_finished: bool, cap: *mut u8);
     fn updateStableNameTable(full: bool);
     fn scheduleFinalizers(cap: *mut u8, dead: *mut u8);
@@ -110,17 +115,25 @@ unsafe fn cap_at(index: usize) -> *mut u8 {
     unsafe { AtomicPtr::from_ptr(capabilities.add(index)).load(Ordering::Relaxed) }
 }
 
+#[cfg(ghc_rts_threaded)]
 unsafe fn lock_storage() {
     if unsafe { pthread_mutex_lock((&raw mut sm_mutex).cast()) } != 0 {
         unsafe { barf(c"native GC: storage mutex lock failed".as_ptr()) };
     }
 }
 
+#[cfg(ghc_rts_threaded)]
 unsafe fn unlock_storage() {
     if unsafe { pthread_mutex_unlock((&raw mut sm_mutex).cast()) } != 0 {
         unsafe { barf(c"native GC: storage mutex unlock failed".as_ptr()) };
     }
 }
+
+#[cfg(not(ghc_rts_threaded))]
+unsafe fn lock_storage() {}
+
+#[cfg(not(ghc_rts_threaded))]
+unsafe fn unlock_storage() {}
 
 unsafe extern "C" fn mark_root(user: *mut c_void, root: *mut *mut u8) {
     unsafe { ghc_rust_gc_evacuate_root(user.cast(), root) }
@@ -158,6 +171,7 @@ pub unsafe extern "C" fn GarbageCollect(mut config: GcConfig, cap: *mut u8, _idl
         let generations_count = flag::<u32>(FLAGS_GENERATIONS);
         let nonmoving = flag::<bool>(FLAGS_NONMOVING);
         let mut major = collection == generations_count.wrapping_sub(1);
+        #[cfg(ghc_rts_threaded)]
         if major && nonmoving && nonmovingConcurrentMarkIsRunning() {
             collection = collection.wrapping_sub(1);
             config.collect_gen = collection;
@@ -207,7 +221,7 @@ pub unsafe extern "C" fn GarbageCollect(mut config: GcConfig, cap: *mut u8, _idl
         markCAFs(mark_root, gct.cast());
         write(gct, GCT_EVAC_GEN, 0u32);
         for index in 0..cap_count {
-            markCapability(mark_root, gct.cast(), cap_at(index), false);
+            markCapability(mark_root, gct.cast(), cap_at(index), true);
         }
         markWeakPtrList();
         initWeakForGC();
@@ -223,6 +237,7 @@ pub unsafe extern "C" fn GarbageCollect(mut config: GcConfig, cap: *mut u8, _idl
             ghc_rust_gc_scavenge_until_done(gct);
         }
         gcStableNameTable();
+        #[cfg(ghc_rts_threaded)]
         for index in 0..cap_count {
             pruneSparkQueue(false, cap_at(index));
         }

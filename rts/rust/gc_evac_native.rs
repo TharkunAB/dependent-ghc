@@ -1,5 +1,5 @@
 #![no_std]
-#![cfg(all(ghc_rts_threaded, not(ghc_rts_profiling)))]
+#![cfg(not(ghc_rts_profiling))]
 
 use core::ffi::c_char;
 use core::ptr;
@@ -14,6 +14,7 @@ unsafe extern "C" {
     static deadlock_detect_gc: bool;
     fn barf(format: *const c_char, ...) -> !;
     fn todo_block_full(size_words: u32, workspace: *mut u8) -> *mut usize;
+    #[cfg(ghc_rts_threaded)]
     fn ghc_rust_gc_alloc_nonmoving_copy(
         gct: *mut u8,
         size_words: u32,
@@ -91,7 +92,9 @@ unsafe fn allocate_copy(gct: *mut u8, words: usize, mut generation: u32) -> *mut
         if words > u32::MAX as usize {
             barf(c"native GC: closure too large to copy".as_ptr());
         }
+        #[cfg(ghc_rts_threaded)]
         let nonmoving = flag::<bool>(FLAGS_NONMOVING);
+        #[cfg(ghc_rts_threaded)]
         if nonmoving
             && AtomicBool::from_ptr(ptr::addr_of!(deadlock_detect_gc).cast_mut())
                 .load(Ordering::Relaxed)
@@ -106,6 +109,7 @@ unsafe fn allocate_copy(gct: *mut u8, words: usize, mut generation: u32) -> *mut
                 write(gct, GCT_FAILED_TO_EVAC, true);
             }
         }
+        #[cfg(ghc_rts_threaded)]
         if nonmoving {
             return ghc_rust_gc_alloc_nonmoving_copy(gct, words as u32, generation);
         }

@@ -1,5 +1,5 @@
 #![no_std]
-#![cfg(all(ghc_rts_threaded, not(ghc_rts_profiling)))]
+#![cfg(not(ghc_rts_profiling))]
 
 use core::ffi::{c_char, c_void};
 use core::ptr;
@@ -18,6 +18,7 @@ unsafe extern "C" {
     fn barf(format: *const c_char, ...) -> !;
     fn ghc_rust_gc_evacuate_root(gct: *mut u8, slot: *mut *mut u8);
     fn ghc_rust_gc_scavenge_one(gct: *mut u8, closure: *mut usize, scan_srt: bool) -> bool;
+    #[cfg(ghc_rts_threaded)]
     fn ghc_rust_gc_nonmoving_scavenge_one(gct: *mut u8, closure: *mut usize);
     fn ghc_rust_gc_record_mutable(gct: *mut u8, closure: *mut u8, generation: u32);
     fn freeGroup(descriptor: *mut c_void);
@@ -95,6 +96,7 @@ unsafe fn scan_list(gct: *mut u8, mut block: *mut u8, generation: *mut u8, nonmo
                         scan_marked_array(gct, closure.cast());
                         ghc_rust_gc_record_mutable(gct, closure.cast(), generation_no);
                     }
+                    #[cfg(ghc_rts_threaded)]
                     _ if nonmoving => ghc_rust_gc_nonmoving_scavenge_one(gct, closure),
                     _ => {
                         if ghc_rust_gc_scavenge_one(gct, closure, false) {

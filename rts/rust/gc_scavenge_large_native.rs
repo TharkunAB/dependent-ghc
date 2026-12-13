@@ -1,6 +1,7 @@
 #![no_std]
-#![cfg(all(ghc_rts_threaded, not(ghc_rts_profiling)))]
+#![cfg(not(ghc_rts_profiling))]
 
+#[cfg(ghc_rts_threaded)]
 use core::hint::spin_loop;
 use core::ptr;
 use core::sync::atomic::{AtomicUsize, Ordering};
@@ -8,6 +9,7 @@ use core::sync::atomic::{AtomicUsize, Ordering};
 include!(env!("GC_SCAVENGE_LARGE_LAYOUT_RS"));
 
 unsafe extern "C" {
+    #[cfg(ghc_rts_threaded)]
     fn yieldThread();
     fn ghc_rust_gc_scavenge_one(gct: *mut u8, closure: *mut usize, scan_srt: bool) -> bool;
     fn ghc_rust_gc_record_mutable(gct: *mut u8, closure: *mut u8, generation: u32);
@@ -24,6 +26,7 @@ unsafe fn write<T>(base: *mut u8, offset: usize, value: T) {
     unsafe { base.add(offset).cast::<T>().write(value) }
 }
 
+#[cfg(ghc_rts_threaded)]
 unsafe fn lock(generation: *mut u8) {
     unsafe {
         let word = AtomicUsize::from_ptr(generation.add(GEN_SYNC + SPIN_LOCK).cast());
@@ -42,12 +45,19 @@ unsafe fn lock(generation: *mut u8) {
     }
 }
 
+#[cfg(ghc_rts_threaded)]
 unsafe fn unlock(generation: *mut u8) {
     unsafe {
         AtomicUsize::from_ptr(generation.add(GEN_SYNC + SPIN_LOCK).cast())
             .store(1, Ordering::Release);
     }
 }
+
+#[cfg(not(ghc_rts_threaded))]
+unsafe fn lock(_generation: *mut u8) {}
+
+#[cfg(not(ghc_rts_threaded))]
+unsafe fn unlock(_generation: *mut u8) {}
 
 unsafe fn prepend_double(block: *mut u8, head: *mut *mut u8) {
     unsafe {

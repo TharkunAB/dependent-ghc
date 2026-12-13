@@ -1,5 +1,5 @@
 #![no_std]
-#![cfg(all(ghc_rts_threaded, not(ghc_rts_profiling)))]
+#![cfg(not(ghc_rts_profiling))]
 
 use core::ffi::{c_char, c_void};
 use core::mem::size_of;
@@ -43,7 +43,9 @@ unsafe extern "C" {
     fn freeGroup(descriptor: *mut c_void);
     fn compactFree(owner: *mut u8);
     fn resetNurseries();
+    #[cfg(ghc_rts_threaded)]
     fn ghc_rust_gc_flush_upd_rem_set(capability: *mut u8);
+    #[cfg(ghc_rts_threaded)]
     fn ghc_rust_gc_finish_nonmoving(
         config: GcConfig,
         cap: *mut u8,
@@ -320,6 +322,7 @@ pub unsafe extern "C" fn ghc_rust_gc_finish_generations(
                     .wrapping_add(read::<usize>(workspace, WS_N_SCAVD_BLOCKS));
             }
         }
+        #[cfg(ghc_rts_threaded)]
         if nonmoving {
             for index in 0..cap_count {
                 ghc_rust_gc_flush_upd_rem_set(capabilities.add(index).read());

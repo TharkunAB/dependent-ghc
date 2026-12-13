@@ -1,7 +1,8 @@
 #![no_std]
-#![cfg(all(ghc_rts_threaded, not(ghc_rts_profiling)))]
+#![cfg(not(ghc_rts_profiling))]
 
 use core::ffi::c_char;
+#[cfg(ghc_rts_threaded)]
 use core::hint::spin_loop;
 use core::ptr;
 use core::sync::atomic::{AtomicBool, AtomicPtr, AtomicU16, AtomicUsize, Ordering};
@@ -22,10 +23,12 @@ unsafe extern "C" {
     static stg_BLOCKING_QUEUE_CLEAN_info: u8;
     static stg_BLOCKING_QUEUE_DIRTY_info: u8;
     fn barf(format: *const c_char, ...) -> !;
+    #[cfg(ghc_rts_threaded)]
     fn yieldThread();
     fn markObjectCode(closure: *mut u8);
     fn ghc_rust_gc_evacuate_marked(gct: *mut u8, closure: *mut u8, descriptor: *mut u8);
     fn ghc_rust_gc_evacuate_compact(gct: *mut u8, closure: *mut u8, descriptor: *mut u8);
+    #[cfg(ghc_rts_threaded)]
     fn ghc_rust_gc_mark_nonmoving(gct: *mut u8, closure: *mut u8);
     fn ghc_rust_gc_evacuate_complex(
         gct: *mut u8,
@@ -63,6 +66,7 @@ unsafe fn flag<T: Copy>(offset: usize) -> T {
 }
 
 #[inline]
+#[cfg(ghc_rts_threaded)]
 unsafe fn spin_lock(generation: *mut u8) {
     unsafe {
         let lock = AtomicUsize::from_ptr(generation.add(GEN_SYNC + SPIN_LOCK).cast());
@@ -88,12 +92,19 @@ unsafe fn spin_lock(generation: *mut u8) {
 }
 
 #[inline]
+#[cfg(ghc_rts_threaded)]
 unsafe fn spin_unlock(generation: *mut u8) {
     unsafe {
         AtomicUsize::from_ptr(generation.add(GEN_SYNC + SPIN_LOCK).cast())
             .store(1, Ordering::Release);
     }
 }
+
+#[cfg(not(ghc_rts_threaded))]
+unsafe fn spin_lock(_generation: *mut u8) {}
+
+#[cfg(not(ghc_rts_threaded))]
+unsafe fn spin_unlock(_generation: *mut u8) {}
 
 unsafe fn static_link_offset(info: *mut u8) -> usize {
     unsafe {
@@ -149,6 +160,7 @@ unsafe fn evacuate_static(gct: *mut u8, closure: *mut u8, info: *mut u8, kind: u
         {
             markObjectCode(closure);
         }
+        #[cfg(ghc_rts_threaded)]
         if flag::<bool>(FLAGS_NONMOVING) {
             if major_gc && !deadlock_detect_gc {
                 ghc_rust_gc_mark_nonmoving(gct, closure);
@@ -230,6 +242,7 @@ unsafe fn evacuate_large(gct: *mut u8, closure: *mut u8, block: *mut u8) {
         let new_generation = generation_at(destination);
         let new_flags = flags | BF_EVACUATED_VALUE as u16;
         AtomicU16::from_ptr(block.add(BDESC_FLAGS).cast()).store(new_flags, Ordering::Release);
+        #[cfg(ghc_rts_threaded)]
         if flag::<bool>(FLAGS_NONMOVING) && new_generation == oldest_gen {
             AtomicU16::from_ptr(block.add(BDESC_FLAGS).cast())
                 .fetch_or(BF_NONMOVING_VALUE as u16, Ordering::AcqRel);
@@ -346,6 +359,7 @@ pub unsafe extern "C" fn ghc_rust_gc_evacuate_special(
         }
         let flags = AtomicU16::from_ptr(descriptor.add(BDESC_FLAGS).cast()).load(Ordering::Relaxed)
             as usize;
+        #[cfg(ghc_rts_threaded)]
         if flags & BF_NONMOVING_VALUE != 0 {
             if major_gc && !deadlock_detect_gc {
                 ghc_rust_gc_mark_nonmoving(gct, closure);
