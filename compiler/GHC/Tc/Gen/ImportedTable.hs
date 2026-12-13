@@ -114,21 +114,19 @@ type. GHC then builds the table `T:f` on the importer side, from the Core of
   variables, and does not read the interactive context.
 
 * A module of a home unit can change in the same build. Its unfoldings are
-  in its ABI hash, but its simplified Core is not (the interface hash does
-  not cover it either). So GHC certifies a home module from its unfoldings
-  only. Then a change to a body at -O1 recompiles the importer. GHC keys the
+  in its ABI hash, but its simplified Core is not. So GHC certifies
+  a home module from its unfoldings only. Then a change to a body at -O1
+  recompiles the importer. GHC keys the
   result by the interface hash of M and certifies M again when the hash
   changes. See Note [Reloading home source tables] in GHC.Unit.External.
   The home package table keeps the Ids of a home module without
   their tables, so a lookup of an owner prefers the Id in the external
   package state (`lookupImportedOwner` in GHC.Tc.Gen.SourceTable).
 
-* For a module of another unit, the usage of an importer records the ABI
-  hash, which covers the unfoldings. An installed unit does not change in a
-  build, so its simplified Core does not change either.
-  OPEN TODO: a package that is rebuilt in place under the same unit id,
-  after a body change that keeps the ABI hash, can leave stale tables in its
-  importers. A fix needs a usage that records the simplified Core.
+* For a module of another unit, record the full interface hash for
+  proof uses. This hash covers the simplified Core. An installed unit
+  must stay unchanged during a build. See Note [Installed proof dependencies]
+  in GHC.Iface.Make.
 
 * A declaration of an importer that mentions M.T:f, its axiom or a companion
   family needs a fingerprint for that name. The interface of M has none, so
@@ -408,7 +406,7 @@ importedModuleCoreWithAliases follow_alias blocked_heads home iface = do
                 | (_, IfaceId { ifName = name, ifIdInfo = items }) <- mi_decls iface
                 , HsUnfold _ (IfCoreUnfold _ _ _ template) <- items ]
     template_env = mkNameEnv templates
-    -- The interface hash does not cover the simplified Core, so a module of
+    -- The ABI hash does not cover the simplified Core, so a module of
     -- a home unit gives only its unfoldings.
     simplified | home      = []
                | otherwise = maybe [] mi_sc_extra_decls (mi_simplified_core iface)

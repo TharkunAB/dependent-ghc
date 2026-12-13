@@ -966,6 +966,7 @@ type family GhcDiagnosticCode c = n | n -> c where
   -- Interface errors
   GhcDiagnosticCode "BadSourceImport"                               = 64852
   GhcDiagnosticCode "HomeModError"                                  = 58427
+  GhcDiagnosticCode "StaleProofDependency"                           = 94237
   GhcDiagnosticCode "DynamicHashMismatchError"                      = 54709
   GhcDiagnosticCode "CouldntFindInFiles"                            = 94559
   GhcDiagnosticCode "GenericMissing"                                = 87110

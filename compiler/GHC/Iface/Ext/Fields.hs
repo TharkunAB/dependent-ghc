@@ -13,6 +13,7 @@ module GHC.Iface.Ext.Fields
    -- * Known field names
    , sourceRuleHeadsField
    , typeEvalBodiesField
+   , installedProofDepsField
    , charTablesField
    )
 where
@@ -108,6 +109,11 @@ sourceRuleHeadsField = "ghc.source-rule-heads.v1"
 -- See Note [Type-level evaluation bodies in interfaces] in GHC.Iface.Make.
 typeEvalBodiesField :: FieldName
 typeEvalBodiesField = "ghc.type-eval-bodies.v1"
+
+-- | Installed interfaces used by proofs, even without self-recompilation data.
+-- See Note [Installed proof dependencies] in GHC.Iface.Make.
+installedProofDepsField :: FieldName
+installedProofDepsField = "ghc.installed-proof-deps.v1"
 
 -- | Extensible interface field storing delta/run-length encoded large unary
 -- Char closed type-family axioms.
