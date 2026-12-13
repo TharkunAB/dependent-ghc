@@ -4,6 +4,12 @@ The [mixed RTS bug ledger](https://github.com/TharkunAB/dependent-ghc/blob/3477b
 
 For each new bug, record the affected function and RTS way, exact input, observed C result, expected result, and a runnable reproduction. Keep the C correction separate from the Rust implementation. Do not treat a Rust/C difference as a C bug until the expected result has independent support.
 
+## Source-documented race: adjacent blocks in `freeGroup`
+
+`rts/sm/BlockAlloc.c:939-956` documents a C11 data race, tracked upstream as #18913. During parallel GC, `freeGroup` reads `next->free` and `prev->free` without owning those adjacent descriptors (`BlockAlloc.c:1007-1036`). Another collector can update either field. The source assumes that a torn value will not look like the free marker. No failing local run has been observed.
+
+For a reproduction, build the default threaded C RTS with parallel GC and instrument `freeGroup`. Make two collectors free adjacent block groups at the same time. Record each descriptor's `free` writes and the neighboring reads while the groups coalesce. An isolated ThreadSanitizer run must remove the two `TSAN_ANNOTATE_BENIGN_RACE` calls for these reads; otherwise the annotations can hide the report. Keep this as an existing upstream issue, not a new local bug report.
+
 ## Candidate: startup event nodes without eventlog output
 
 This is a source-derived hypothesis. The C behavior has not been measured. In a native `TRACING` RTS without `-l`, `RtsStartup.c:470-471,508` registers three callbacks through `postInitEvent`. `rts/eventlog/EventLog.c:327` allocates one node for each callback. `Trace.c:175-180` calls `freeEventLogging` only when `eventlog_enabled` is true. That function calls `resetInitEvents` at `rts/eventlog/EventLog.c:553-557`.
