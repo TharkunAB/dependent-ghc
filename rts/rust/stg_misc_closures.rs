@@ -249,6 +249,253 @@ non_enterable_info!(
     "CLOSURE_TABLE_NULL"
 );
 
+non_enterable_info!(
+    "stg_SRT_1",
+    1,
+    0,
+    2,
+    "SRT_1 object (%p) entered!",
+    "SRT_1",
+    "SRT_1"
+);
+non_enterable_info!(
+    "stg_SRT_2",
+    2,
+    0,
+    4,
+    "SRT_2 object (%p) entered!",
+    "SRT_2",
+    "SRT_2"
+);
+non_enterable_info!(
+    "stg_SRT_3",
+    3,
+    0,
+    1,
+    "SRT_3 object (%p) entered!",
+    "SRT_3",
+    "SRT_3"
+);
+non_enterable_info!(
+    "stg_SRT_4",
+    4,
+    0,
+    1,
+    "SRT_4 object (%p) entered!",
+    "SRT_4",
+    "SRT_4"
+);
+non_enterable_info!(
+    "stg_SRT_5",
+    5,
+    0,
+    1,
+    "SRT_5 object (%p) entered!",
+    "SRT_5",
+    "SRT_5"
+);
+non_enterable_info!(
+    "stg_SRT_6",
+    6,
+    0,
+    1,
+    "SRT_6 object (%p) entered!",
+    "SRT_6",
+    "SRT_6"
+);
+non_enterable_info!(
+    "stg_SRT_7",
+    7,
+    0,
+    1,
+    "SRT_7 object (%p) entered!",
+    "SRT_7",
+    "SRT_7"
+);
+non_enterable_info!(
+    "stg_SRT_8",
+    8,
+    0,
+    1,
+    "SRT_8 object (%p) entered!",
+    "SRT_8",
+    "SRT_8"
+);
+non_enterable_info!(
+    "stg_SRT_9",
+    9,
+    0,
+    1,
+    "SRT_9 object (%p) entered!",
+    "SRT_9",
+    "SRT_9"
+);
+non_enterable_info!(
+    "stg_SRT_10",
+    10,
+    0,
+    1,
+    "SRT_10 object (%p) entered!",
+    "SRT_10",
+    "SRT_10"
+);
+non_enterable_info!(
+    "stg_SRT_11",
+    11,
+    0,
+    1,
+    "SRT_11 object (%p) entered!",
+    "SRT_11",
+    "SRT_11"
+);
+non_enterable_info!(
+    "stg_SRT_12",
+    12,
+    0,
+    1,
+    "SRT_12 object (%p) entered!",
+    "SRT_12",
+    "SRT_12"
+);
+non_enterable_info!(
+    "stg_SRT_13",
+    13,
+    0,
+    1,
+    "SRT_13 object (%p) entered!",
+    "SRT_13",
+    "SRT_13"
+);
+non_enterable_info!(
+    "stg_SRT_14",
+    14,
+    0,
+    1,
+    "SRT_14 object (%p) entered!",
+    "SRT_14",
+    "SRT_14"
+);
+non_enterable_info!(
+    "stg_SRT_15",
+    15,
+    0,
+    1,
+    "SRT_15 object (%p) entered!",
+    "SRT_15",
+    "SRT_15"
+);
+non_enterable_info!(
+    "stg_SRT_16",
+    16,
+    0,
+    1,
+    "SRT_16 object (%p) entered!",
+    "SRT_16",
+    "SRT_16"
+);
+non_enterable_info!(
+    "stg_MUT_ARR_PTRS_FROZEN_DIRTY",
+    0,
+    0,
+    45,
+    "MUT_ARR_PTRS_FROZEN_DIRTY object (%p) entered!",
+    "MUT_ARR_PTRS_FROZEN_DIRTY",
+    "MUT_ARR_PTRS_FROZEN_DIRTY"
+);
+non_enterable_info!(
+    "stg_SMALL_MUT_ARR_PTRS_FROZEN_DIRTY",
+    0,
+    0,
+    61,
+    "SMALL_MUT_ARR_PTRS_FROZEN_DIRTY object (%p) entered!",
+    "SMALL_MUT_ARR_PTRS_FROZEN_DIRTY",
+    "SMALL_MUT_ARR_PTRS_FROZEN_DIRTY"
+);
+
+// A static indirection enters the untagged indirectee in R1.
+#[cfg(not(ghc_rts_profiling))]
+core::arch::global_asm!(
+    r#"
+    .text
+    .balign 8
+    .quad 1
+    .long 28
+    .long 0
+    .globl stg_IND_STATIC_info
+    .type stg_IND_STATIC_info, @object
+stg_IND_STATIC_info:
+    movq 8(%rbx), %rbx
+    andq $-8, %rbx
+    movq (%rbx), %rax
+    jmp *%rax
+    .size stg_IND_STATIC_info, .-stg_IND_STATIC_info
+"#,
+    options(att_syntax)
+);
+
+#[cfg(ghc_rts_profiling)]
+core::arch::global_asm!(
+    r#"
+    .section .rodata
+.Lstg_IND_STATIC_type:
+    .asciz "IND_STATIC"
+    .text
+    .balign 8
+    .long .Lstg_IND_STATIC_type - stg_IND_STATIC_info
+    .long 0
+    .long .Lstg_IND_STATIC_type - stg_IND_STATIC_info
+    .long 0
+    .quad 1
+    .long 28
+    .long 0
+    .globl stg_IND_STATIC_info
+    .type stg_IND_STATIC_info, @object
+stg_IND_STATIC_info:
+    movq 24(%rbx), %rbx
+    andq $-8, %rbx
+    movq (%rbx), %rax
+    jmp *%rax
+    .size stg_IND_STATIC_info, .-stg_IND_STATIC_info
+"#,
+    options(att_syntax)
+);
+
+// The interpreter returns constructor tags through R1.
+core::arch::global_asm!(
+    r#"
+    .text
+    .globl stg_interp_constr1_entry
+stg_interp_constr1_entry:
+    addq $1, %rbx
+    jmp *(%rbp)
+    .globl stg_interp_constr2_entry
+stg_interp_constr2_entry:
+    addq $2, %rbx
+    jmp *(%rbp)
+    .globl stg_interp_constr3_entry
+stg_interp_constr3_entry:
+    addq $3, %rbx
+    jmp *(%rbp)
+    .globl stg_interp_constr4_entry
+stg_interp_constr4_entry:
+    addq $4, %rbx
+    jmp *(%rbp)
+    .globl stg_interp_constr5_entry
+stg_interp_constr5_entry:
+    addq $5, %rbx
+    jmp *(%rbp)
+    .globl stg_interp_constr6_entry
+stg_interp_constr6_entry:
+    addq $6, %rbx
+    jmp *(%rbp)
+    .globl stg_interp_constr7_entry
+stg_interp_constr7_entry:
+    addq $7, %rbx
+    jmp *(%rbp)
+"#,
+    options(att_syntax)
+);
+
 // The dead-thread frame carries a one-word bitmap. Entering it is an error.
 #[cfg(not(ghc_rts_profiling))]
 core::arch::global_asm!(
