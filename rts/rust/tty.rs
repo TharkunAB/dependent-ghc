@@ -75,3 +75,19 @@ unsafe extern "C" fn ghc_rust_set_saved_termios(fd: c_int, ts: *mut c_void) {
         slot.store(ts, Ordering::Relaxed);
     }
 }
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn __hscore_get_saved_termios(fd: c_int) -> *mut c_void {
+    unsafe { ghc_rust_get_saved_termios(fd) }
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn __hscore_set_saved_termios(fd: c_int, termios: *mut c_void) {
+    unsafe { ghc_rust_set_saved_termios(fd, termios) };
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn resetTerminalSettings() {
+    // Linux x86-64: TCSANOW=0, SIGTTOU=22, SIG_BLOCK=0, SIG_SETMASK=2.
+    unsafe { ghc_rust_reset_terminal_settings(0, 22, 0, 2) };
+}

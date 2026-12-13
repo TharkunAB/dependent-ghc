@@ -1,6 +1,7 @@
 use core::ffi::{c_char, c_int, c_void};
 use core::mem::size_of;
 use core::ptr::{null, with_exposed_provenance};
+use core::sync::atomic::{AtomicBool, AtomicPtr, Ordering};
 
 use super::hash_api::{
     HashTable, allocHashTable, freeHashTable, hashWord, insertHashTable, insertHashTable_,
@@ -33,6 +34,59 @@ struct Lock {
 pub(super) struct Registry {
     files: *mut HashTable,
     handles: *mut HashTable,
+}
+
+static FILE_LOCKS: AtomicPtr<Registry> = AtomicPtr::new(core::ptr::null_mut());
+static FILE_LOCK_MUTEX: AtomicBool = AtomicBool::new(false);
+
+fn acquire_file_lock() {
+    while FILE_LOCK_MUTEX
+        .compare_exchange_weak(false, true, Ordering::Acquire, Ordering::Relaxed)
+        .is_err()
+    {
+        core::hint::spin_loop();
+    }
+}
+
+fn release_file_lock() {
+    FILE_LOCK_MUTEX.store(false, Ordering::Release);
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn initFileLocking() {
+    unsafe { FILE_LOCKS.store(rts_rust_file_locks_new(), Ordering::Release) };
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn freeFileLocking() {
+    let registry = FILE_LOCKS.swap(core::ptr::null_mut(), Ordering::AcqRel);
+    if !registry.is_null() {
+        unsafe { rts_rust_file_locks_free(registry) };
+    }
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn lockFile(id: u64, device: u64, inode: u64, for_writing: c_int) -> c_int {
+    acquire_file_lock();
+    let result = unsafe {
+        rts_rust_file_locks_lock(
+            FILE_LOCKS.load(Ordering::Relaxed),
+            id,
+            device,
+            inode,
+            for_writing,
+        )
+    };
+    release_file_lock();
+    result
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn unlockFile(id: u64) -> c_int {
+    acquire_file_lock();
+    let result = unsafe { rts_rust_file_locks_unlock(FILE_LOCKS.load(Ordering::Relaxed), id) };
+    release_file_lock();
+    result
 }
 
 // The C table stores a pointer to a FileIdentity as a StgWord. A lookup
