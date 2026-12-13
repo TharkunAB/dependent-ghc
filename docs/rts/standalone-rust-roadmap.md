@@ -22,6 +22,8 @@ A first pass matched each unexpected failure to one category in the log: 1,396 u
 
 After the full run, a clean rebuild of the generated Stage 2 `Cabal-syntax` and dependent `Cabal` artifacts removed the stale `base` symbol from the installed archive and shared library (Pueue `21930`). `T20242` and `bug1465` then passed (Pueue `21936`). The whole suite has not been rerun after that repair. The next implementation batch must cover the interpreter, RTS flags, and missing linker symbols before another whole-suite gate can pass.
 
+The compact evacuation path used an appended block group's descriptor as the compact object's list descriptor. A debugger trace showed that GC then called `compactFree` twice for the same owner. Rust now resolves the owner's first-block descriptor before moving it between generation lists. The Stage 2 rebuild passed (Pueue `21958`). In the focused normal-way run (Pueue `21959`), `compact_gc` and `compact_largemap` passed; `compact_share` no longer aborted but failed its size output check. Two reported sizes each exceed the expected value by 622,592 bytes. The whole suite has not been rerun after this fix.
+
 ## Native API and Rust safety inventory
 
 A provisional symbol comparison used the local C RTS from a different compiler build. Of the public functions declared in `RtsAPI.h`, that library exports 73 and the threaded Rust RTS exports 32. The 41 absent Rust exports include boxed value constructors and getters, `rts_eval`, `rts_pause`, and `rts_resume`. Of the 18 exported `HsFFI.h` functions, the Rust RTS exports 16; `hs_try_putmvar` and `hs_try_putmvar_with_value` are absent. An exported name does not prove that its behavior matches C. The full public API and the other RTS ways still need separate qualification.

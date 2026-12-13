@@ -32,6 +32,14 @@ unsafe fn write<T>(base: *mut u8, offset: usize, value: T) {
     unsafe { base.add(offset).cast::<T>().write(value) }
 }
 
+#[inline]
+fn descriptor_for(pointer: *const u8) -> *mut u8 {
+    let address = pointer.addr();
+    let descriptor = (address & !MBLOCK_MASK_VALUE)
+        | ((address & MBLOCK_MASK_VALUE & !BLOCK_MASK_VALUE) >> BLOCK_TO_DESCR_SHIFT);
+    ptr::with_exposed_provenance_mut(descriptor)
+}
+
 #[cfg(ghc_rts_threaded)]
 unsafe fn lock(generation: *mut u8) {
     unsafe {
@@ -94,9 +102,10 @@ unsafe fn prepend_double(descriptor: *mut u8, head: *mut *mut u8) {
 
 // Note [Compact root ownership]
 // ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-// A secondary compact block points to its head descriptor. The head's first
-// block points to the owning Compact# closure. Move only the head descriptor
-// between generation lists. The compact's payload stays at its old address.
+// A secondary block points to its group head. The group head's first block
+// points to the owning Compact# closure. Only the descriptor of the owner's
+// first block belongs to a generation list. Move that descriptor between
+// lists. The compact's payload stays at its old address.
 
 /// Move a reachable compact region to its destination generation's live list.
 #[unsafe(no_mangle)]
@@ -106,16 +115,17 @@ pub unsafe extern "C" fn ghc_rust_gc_evacuate_compact(
     descriptor: *mut u8,
 ) {
     unsafe {
-        let head = if read::<u32>(descriptor, BD_BLOCKS) == 0 {
+        let group_head = if read::<u32>(descriptor, BD_BLOCKS) == 0 {
             read::<*mut u8>(descriptor, BD_LINK)
         } else {
             descriptor
         };
-        if head.is_null() {
+        if group_head.is_null() {
             barf(c"native GC compact: missing head block".as_ptr());
         }
-        let block: *mut u8 = read(head, BD_START);
+        let block: *mut u8 = read(group_head, BD_START);
         let owner: *mut u8 = read(block, COMPACT_BLOCK_OWNER);
+        let head = descriptor_for(owner);
         let flags = AtomicU16::from_ptr(head.add(BD_FLAGS).cast());
         let original_flags = flags.load(Ordering::Acquire) as usize;
         #[cfg(ghc_rts_threaded)]
