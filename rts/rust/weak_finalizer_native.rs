@@ -124,3 +124,9 @@ pub unsafe extern "C" fn runSomeFinalizers(all: bool) -> bool {
         )
     }
 }
+
+/// Run pending C finalizers while the capability is idle.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn doIdleGCWork(_cap: *mut u8, all: bool) -> bool {
+    unsafe { runSomeFinalizers(all) }
+}
