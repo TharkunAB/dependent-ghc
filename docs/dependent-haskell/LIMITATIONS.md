@@ -541,8 +541,12 @@ decisions. Entry E3 there (syntactic unification) also has status Partial.
     (`szN True n :~: S n`, GHC-68947). A closed call reduces. Also a class
     method call as a retained index that a later type must reduce, and an
     instance method of the same module as a retained index (compare L5);
-  - a function-valued argument that mentions a rigid variable, for example
-    `app (kon y) Z :~: y`;
+  - a function-valued argument that captures a retained term variable or
+    needs lexical evidence. Open calls such as `app (kon y) Z :~: y`
+    work for an in-scope type skolem `y` when the callback elaborates to
+    a checked partial closed family at a closed, unrestricted,
+    unmatchable arrow kind. A match on a neutral callback result still
+    stays stuck (test `ScopedOpenCallback`);
   - a call of an imported library function through a synonym parameter,
     for example `type Space (c :: Char) = isSpace c` with
     `Space ' ' :~: True` (GHC-83865). The direct call `isSpace ' ' :~: True`
