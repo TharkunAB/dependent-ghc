@@ -169,6 +169,7 @@ runRewrite allow_type_eval loc flav eq_rel thing_inside
        ; used_cos_ref  <- newTcRef emptyUnivCoDeps
        ; rewriters_ref <- newTcRef emptyCoHoleSet
        ; class_givens_ref <- newTcRef Nothing
+       ; closed_eval_count_ref <- newTcRef 0
        ; let fmode = RE { re_loc       = resetCtLocDepth loc
                             -- Start reducing from zero
                         , re_flavour   = flav
@@ -183,7 +184,8 @@ runRewrite allow_type_eval loc flav eq_rel thing_inside
                         , re_native_binders = native_binders
                         , re_fam_axioms_only = False
                         , re_coercion_policy = coercion_policy
-                        , re_class_givens = class_givens_ref }
+                        , re_class_givens = class_givens_ref
+                        , re_closed_eval_count = closed_eval_count_ref }
        ; res <- runRewriteM thing_inside fmode
        ; rewriters <- readTcRef rewriters_ref
        ; return (res, rewriters) }
@@ -459,9 +461,9 @@ rewriteTyConAppArgsNom loc tc args
 rewriteFamilyAxioms :: CtLoc -> TcType -> TcS Reduction
 rewriteFamilyAxioms loc ty = runFamilyAxioms loc (rewrite_one ty)
 
--- | Reduce family axioms and inert nominal Givens without plugins, Wanteds,
--- or coercion zapping. Used when retained function binder domains differ and
--- contain free type variables that Givens may equate.
+-- | Reduce family axioms and inert nominal Givens without TypeEval plugins,
+-- Wanteds, or coercion zapping. Used when retained function binder domains
+-- differ and contain free type variables that Givens may equate.
 -- See Note [Solving retained function equalities] in GHC.Tc.Solver.Equality.
 rewriteNominalGivens :: CtLoc -> TcType -> TcS Reduction
 rewriteNominalGivens loc ty = do
@@ -1710,6 +1712,7 @@ rewriteExactFamAppWithOrigins origins tc tys =
      ; !ev0 <- case re_coercion_policy env of
          TrackTypeEvalEvidence _ _ ev_ref -> liftTcS (readTcRef ev_ref)
          _                                -> pure noTypeEvalEvents
+     ; !ce0 <- liftTcS (readTcRef (re_closed_eval_count env))
      ; (deps, res) <- trackingDependencies $
                       rewrite_exact_fam_app origins fam_ty tc tys
      ; case res of
@@ -1728,8 +1731,11 @@ rewriteExactFamAppWithOrigins origins tc tys =
                          , tee_stuck ev1 /= tee_stuck ev0
                          , tee_accepted ev1 /= tee_accepted ev0 )
                   _ -> pure (False, False, False)
+              ; !ce1 <- liftTcS (readTcRef (re_closed_eval_count env))
               ; let cache_eligible =
                       worth_caching && not source_proof && not (isMarkedSourceFamily tc)
+                      && ce1 == ce0
+                      && isNothing (uninterpretedTermOcc (nameOccName (tyConName tc)))
                       && not (re_fam_axioms_only env)
                       && re_eq_rel env == NomEq        -- (FAC_Role)
                       && not (univCoDepsHasHoles deps) -- (FAC_Holes)
@@ -3059,7 +3065,11 @@ try_to_reduce tc tys tc_rewriters = mkRewriteM $ \env ->
                    Just redn -> finish FreshReduction redn
                    Nothing   -> do
                      closed <- tryClosedUninterpFam env tc tys
-                     maybe (return NoFamilyReduction) (finish FreshReduction) closed
+                     case closed of
+                       Nothing   -> return NoFamilyReduction
+                       Just redn -> do
+                         updTcRef (re_closed_eval_count env) (+ 1)
+                         finish FreshReduction redn
 
            no_scoped_vars
              = (isEmptyVarSet (re_native_binders env)
@@ -3114,8 +3124,10 @@ direct closed calls:
     missing bytecode) and 'tcHasClosedValueShape' before invoking
     'tcPrepareClosedApplication' and 'tcPrepareClosedResult' (which check
     rewrite rules, withheld provider interfaces, and Safe inference).
-  * Keep @U:f@ out of 'inert_famapp_cache' so 'scs_closed_eval_cache' handles
-    memoization while replaying rule-proof dependencies and evaluated uses.
+  * Keep @U:f@ and any enclosing family application whose reduction invokes
+    'tryClosedUninterpFam' (tracked via 're_closed_eval_count') out of
+    'inert_famapp_cache' so 'scs_closed_eval_cache' handles memoization while
+    replaying rule-proof dependencies and evaluated uses for every binding.
   * Catch evaluation or decode failures cleanly via 'tryTcDiscardingErrs' so
     unevaluable or diverging calls stay stuck rather than aborting unrelated
     reflexive equalities.

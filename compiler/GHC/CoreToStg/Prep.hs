@@ -73,7 +73,7 @@ import GHC.Types.Basic
 import GHC.Types.Name   ( OccName, NamedThing(..), isInternalName, mkSystemName, mkSystemVarName )
 import GHC.Types.Name.Occurrence (occNameString, mkTyVarOccFS)
 import GHC.Types.Var.Env ( mkInScopeSet, mkVarEnv )
-import GHC.Types.Var.Set ( unionVarSet, unionVarSets, extendVarSetList )
+import GHC.Types.Var.Set ( elemVarSet, unionVarSet, unionVarSets, extendVarSetList )
 import GHC.Types.Literal
 import GHC.Types.Tickish
 import GHC.Types.Unique.Supply
@@ -2343,6 +2343,7 @@ prepareNativeComputation :: CorePrepEnv -> CoreExpr -> CoreExpr
 -- CoreToStg never sees a Lam at the head of an App.
 prepareNativeComputation env' (App (Cast (Lam b (Cast (Var b') nt_co)) fun_fam_co) a)
   | b == b'
+  , not (b `elemVarSet` tyCoVarsOfCo nt_co)
   , isFunTy (coercionLKind fun_fam_co)
   , isFunTy (coercionRKind fun_fam_co)
   , let (_, _, arg_co, res_co) = decomposeFunCo fun_fam_co
@@ -2351,6 +2352,7 @@ prepareNativeComputation env' (App (Cast (Lam b (Cast (Var b') nt_co)) fun_fam_c
          (mkTransCo (cpSubstNativeCo env' nt_co) (cpSubstNativeCo env' res_co))
 prepareNativeComputation env' (App (Lam b (Cast (Var b') nt_co)) a)
   | b == b'
+  , not (b `elemVarSet` tyCoVarsOfCo nt_co)
   = Cast (prepareNativeComputation env' a) (cpSubstNativeCo env' nt_co)
 prepareNativeComputation env' (App f a) =
   App (prepareNativeComputation env' f) (prepareNativeComputation env' a)

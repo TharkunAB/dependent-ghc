@@ -481,6 +481,13 @@ data RewriteEnv
        , re_class_givens :: !(TcRef (Maybe ([Id], [Id])))
           -- ^ Lazy per-rewrite cache of zonked inert CDictCan Givens
           -- @(all_given_ids, direct_given_ids)@ for 'ClassAppTy' rewriting.
+
+       , re_closed_eval_count :: !(TcRef Int)
+          -- ^ Monotonic count of ground uninterpreted term-family reductions
+          -- ('tryClosedUninterpFam') during this rewrite, used to keep
+          -- enclosing family applications out of 'inert_famapp_cache'.
+          -- See Note [Ground evaluation of uninterpreted term families]
+          -- in GHC.Tc.Solver.Rewrite.
        }
 -- RewriteEnv is mostly used in @GHC.Tc.Solver.Rewrite@, but it is defined
 -- here so that it can also be passed to rewriting plugins.

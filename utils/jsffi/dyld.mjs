@@ -981,10 +981,14 @@ class DyLD {
       const bytes = await this.#rpc.fetchWasmBytes(p);
       r = await parseDyLink0Buffer(bytes);
       modp = WebAssembly.compile(bytes);
+      // Suppress unhandled rejections if an error aborts #downsweep before await modp.
+      modp.catch(() => {});
     } else {
       const resp = await this.#rpc.fetchWasm(p);
       const resp2 = resp.clone();
       modp = WebAssembly.compileStreaming(resp);
+      // Suppress unhandled rejections if parseDyLink0 or #downsweep throws before await modp.
+      modp.catch(() => {});
       // Parse dylink.0 from the raw buffer, not via
       // WebAssembly.Module.customSections(). This should return asap
       // without waiting for rest of the wasm module binary data.
@@ -995,8 +999,6 @@ class DyLD {
         reader.cancel().catch(() => {});
       }
     }
-    // Suppress unhandled rejections if an error aborts #downsweep before await modp.
-    modp.catch(() => {});
     r.modp = modp;
     r.soname = soname;
     let acc = [];

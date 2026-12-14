@@ -1486,4 +1486,16 @@ test('NativeClosedUninterpGivenFail',
      multimod_compile_fail,
      ['NativeClosedUninterpGivenFail', '-v0 -O2 ' + config.ghc_th_way_flags])
 test('NativeClosedUninterpSafeFail', normal, compile_fail, [''])
+test('NativeClosedUninterpWrapRuleFail',
+     [req_interp, req_rts_linker, only_ways(['normal']),
+      extra_files(['NativeClosedUninterpWrapRuleProv.hs', 'NativeClosedUninterpWrapRuleMid.hs'])],
+     multimod_compile_fail,
+     ['NativeClosedUninterpWrapRuleFail', '-v0 -O0 -fenable-rewrite-rules ' + config.ghc_th_way_flags])
+test('NativeClosedUninterpWrapRuleFailO2',
+     [req_interp, req_rts_linker, only_ways(['normal']),
+      extra_files(['NativeClosedUninterpWrapRuleProv.hs', 'NativeClosedUninterpWrapRuleMid.hs',
+                   'NativeClosedUninterpWrapRuleFail.hs']),
+      use_specs({'stderr': 'NativeClosedUninterpWrapRuleFail.stderr'})],
+     multimod_compile_fail,
+     ['NativeClosedUninterpWrapRuleFail', '-v0 -O2 ' + config.ghc_th_way_flags])
 test('NativeNewtypeRCInteractionsFail', normal, compile_fail, ['-fmax-errors=20'])
