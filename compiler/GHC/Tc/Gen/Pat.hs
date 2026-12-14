@@ -2221,6 +2221,7 @@ tcDataConPatWithIndex index (L con_span con_name) data_con pat_ty_scaled
         replace_under_newtypes 0 replacement _ = replacement
         replace_under_newtypes n replacement (L l (ParPat px inp))   = L l (ParPat px (replace_under_newtypes n replacement inp))
         replace_under_newtypes n replacement (L l (BangPat bx inp))  = L l (BangPat bx (replace_under_newtypes n replacement inp))
+        replace_under_newtypes n replacement (L l (AsPat ax av inp)) = L l (AsPat ax av (replace_under_newtypes n replacement inp))
         replace_under_newtypes n replacement (L l (SigPat sx inp s)) = L l (SigPat sx (replace_under_newtypes n replacement inp) s)
         replace_under_newtypes n replacement (L l p@(ConPat { pat_args = PrefixCon x [arg] }))
           = L l (p { pat_args = PrefixCon x [replace_under_newtypes (n - 1) replacement arg] })
@@ -2498,20 +2499,24 @@ bindRetainedWildcard name (L loc (ParPat x p))
   = L loc (ParPat x (bindRetainedWildcard name p))
 bindRetainedWildcard name (L loc (BangPat x p))
   = L loc (BangPat x (bindRetainedWildcard name p))
-bindRetainedWildcard name (L loc (LazyPat x p))
-  = L loc (LazyPat x (bindRetainedWildcard name p))
+bindRetainedWildcard name pat@(L loc (LazyPat x p))
+  | is_con_leaf p = L loc (AsPat noExtField (L (noAnnSrcSpan generatedSrcSpan) name) pat)
+  | otherwise     = L loc (LazyPat x (bindRetainedWildcard name p))
 bindRetainedWildcard name pat@(L loc (SigPat x p s))
   | is_con_leaf p = L loc (AsPat noExtField (L (noAnnSrcSpan generatedSrcSpan) name) pat)
   | otherwise     = L loc (SigPat x (bindRetainedWildcard name p) s)
-  where
-    is_con_leaf (L _ (ParPat _ q))   = is_con_leaf q
-    is_con_leaf (L _ (LazyPat _ q))  = is_con_leaf q
-    is_con_leaf (L _ (SigPat _ q _)) = is_con_leaf q
-    is_con_leaf (L _ ConPat{})       = True
-    is_con_leaf _                    = False
 bindRetainedWildcard name pat@(L loc ConPat{})
   = L loc (AsPat noExtField (L (noAnnSrcSpan generatedSrcSpan) name) pat)
 bindRetainedWildcard _ pat = pat
+
+is_con_leaf :: LPat GhcRn -> Bool
+is_con_leaf (L _ (ParPat _ q))   = is_con_leaf q
+is_con_leaf (L _ (BangPat _ q))  = is_con_leaf q
+is_con_leaf (L _ (LazyPat _ q))  = is_con_leaf q
+is_con_leaf (L _ (AsPat _ _ q))  = is_con_leaf q
+is_con_leaf (L _ (SigPat _ q _)) = is_con_leaf q
+is_con_leaf (L _ ConPat{})       = True
+is_con_leaf _                    = False
 
 -- | Convert a renamed @\@pat@ ('HsTyPat') into the corresponding runtime pattern
 -- for a 'SpecifiedSpec' invisible @foreach@ binder.
@@ -2820,8 +2825,13 @@ tcRetainedPatScaledWith allow_xstrict (Scaled scrut_mult domain) source_pat
   where
     peel !seen_bang cur_mult cur_dom acc_nts pat = case unLoc pat of
       ParPat _ p    -> peel seen_bang cur_mult cur_dom acc_nts p
-      SigPat _ p _  -> peel seen_bang cur_mult cur_dom acc_nts p
-      AsPat _ _ p   -> peel seen_bang cur_mult cur_dom acc_nts p
+      SigPat _ p _
+        | null acc_nts || not (isRetainedVarPat p)
+        -> peel seen_bang cur_mult cur_dom acc_nts p
+        | otherwise -> pure Nothing
+      AsPat _ _ p
+        | null acc_nts || not (isRetainedVarPat pat)
+        -> peel seen_bang cur_mult cur_dom acc_nts p
       BangPat _ p   -> peel True cur_mult cur_dom acc_nts p
       LazyPat _ _   -> pure Nothing
       ConPat { pat_con = L _ name, pat_args = con_args }
@@ -2842,7 +2852,8 @@ tcRetainedPatScaledWith allow_xstrict (Scaled scrut_mult domain) source_pat
         -> fmap (\(dc, fs) -> RetainedConMatch (reverse acc_nts) dc fs) <$>
              tcRetainedConScaled (Scaled cur_mult cur_dom) pat
       _ | not (null acc_nts)
-        , seen_bang
+        , seen_bang || has_leaf_bang pat
+        , not (has_leaf_sig pat)
         , isManyTy scrut_mult
         , isManyTy cur_mult
         , isNativeOpaqueValueType cur_dom
@@ -2850,6 +2861,17 @@ tcRetainedPatScaledWith allow_xstrict (Scaled scrut_mult domain) source_pat
         -> do { fid <- bind_leaf_id pat cur_dom
               ; pure (Just (RetainedNewtypeBangMatch (reverse acc_nts) fid)) }
         | otherwise -> pure Nothing
+
+    has_leaf_bang (L _ (BangPat _ _)) = True
+    has_leaf_bang (L _ (ParPat _ p))  = has_leaf_bang p
+    has_leaf_bang (L _ (AsPat _ _ p)) = has_leaf_bang p
+    has_leaf_bang _                   = False
+
+    has_leaf_sig (L _ (SigPat _ _ _)) = True
+    has_leaf_sig (L _ (ParPat _ p))   = has_leaf_sig p
+    has_leaf_sig (L _ (BangPat _ p))  = has_leaf_sig p
+    has_leaf_sig (L _ (AsPat _ _ p))  = has_leaf_sig p
+    has_leaf_sig _                    = False
 
     single_nt_arg (PrefixCon _ [arg]) = Just arg
     single_nt_arg (RecCon _ (HsRecFields { rec_flds = [L _ (HsFieldBind { hfbRHS = arg })] }))
@@ -2878,34 +2900,37 @@ bindRetainedPatFieldsNested :: (Id -> Maybe RetainedPatMatch) -> RetainedPatMatc
 bindRetainedPatFieldsNested nested rpm0 pat0 = go_outer rpm0 pat0
   where
     go_outer (RetainedConMatch [] _ fields) p
-      = bind_con_fields fields (retainedConPat p)
+      = bind_con_fields True fields (retainedConPat p)
     go_outer rpm p
-      = descend_nt (length (rpm_newtypes rpm)) rpm (retainedConPat p)
+      = descend_nt True (length (rpm_newtypes rpm)) rpm (retainedConPat p)
 
-    descend_nt :: Int -> RetainedPatMatch -> LPat GhcRn -> LPat GhcRn
-    descend_nt 0 (RetainedConMatch _ _ fields) p
-      = bind_con_fields fields (retainedConPat p)
-    descend_nt 0 (RetainedNewtypeBangMatch _ fid) p
+    descend_nt :: Bool -> Int -> RetainedPatMatch -> LPat GhcRn -> LPat GhcRn
+    descend_nt strip_outer 0 (RetainedConMatch _ _ fields) p
+      = bind_con_fields strip_outer fields (retainedConPat p)
+    descend_nt _ 0 (RetainedNewtypeBangMatch _ fid) p
       = bind_leaf fid p
-    descend_nt n rpm (L loc (ParPat x inner))
-      = L loc (ParPat x (descend_nt n rpm inner))
-    descend_nt n rpm (L loc (BangPat x inner))
-      = L loc (BangPat x (descend_nt n rpm inner))
-    descend_nt n rpm (L _ (AsPat _ _ inner))
-      = descend_nt n rpm inner
-    descend_nt n rpm (L loc (SigPat x inner s))
-      = L loc (SigPat x (descend_nt n rpm inner) s)
-    descend_nt n rpm (L loc con@(ConPat { pat_args = PrefixCon x [arg] }))
-      = L loc (con { pat_args = PrefixCon x [descend_nt (n - 1) rpm arg] })
-    descend_nt n rpm (L loc con@(ConPat { pat_args = RecCon x rf@(HsRecFields { rec_flds = [L lf fld] }) }))
-      = L loc (con { pat_args = RecCon x (rf { rec_flds = [L lf (fld { hfbRHS = descend_nt (n - 1) rpm (hfbRHS fld) })] }) })
-    descend_nt _ _ p = pprPanic "bindRetainedPatFields: not a checked newtype" (ppr p)
+    descend_nt strip_outer n rpm (L loc (ParPat x inner))
+      = L loc (ParPat x (descend_nt strip_outer n rpm inner))
+    descend_nt strip_outer n rpm (L loc (BangPat x inner))
+      = L loc (BangPat x (descend_nt strip_outer n rpm inner))
+    descend_nt strip_outer n rpm (L loc (AsPat x v inner))
+      | strip_outer = descend_nt True n rpm inner
+      | otherwise   = L loc (AsPat x v (descend_nt False n rpm inner))
+    descend_nt strip_outer n rpm (L loc (SigPat x inner s))
+      = L loc (SigPat x (descend_nt strip_outer n rpm inner) s)
+    descend_nt _ n rpm (L loc con@(ConPat { pat_args = PrefixCon x [arg] }))
+      = L loc (con { pat_args = PrefixCon x [descend_nt False (n - 1) rpm arg] })
+    descend_nt _ n rpm (L loc con@(ConPat { pat_args = RecCon x rf@(HsRecFields { rec_flds = [L lf fld] }) }))
+      = L loc (con { pat_args = RecCon x (rf { rec_flds = [L lf (fld { hfbRHS = descend_nt False (n - 1) rpm (hfbRHS fld) })] }) })
+    descend_nt _ _ _ p = pprPanic "bindRetainedPatFields: not a checked newtype" (ppr p)
 
-    bind_con_fields fields = go
+    bind_con_fields strip_outer fields = go
       where
         go (L loc (ParPat x inner))   = L loc (ParPat x (go inner))
         go (L loc (BangPat x inner))  = L loc (BangPat x (go inner))
-        go (L _   (AsPat _ _ inner))  = go inner
+        go (L loc (AsPat x v inner))
+          | strip_outer = go inner
+          | otherwise   = L loc (AsPat x v (go inner))
         go (L loc (SigPat x inner s)) = L loc (SigPat x (go inner) s)
         go (L loc con@(ConPat { pat_args = PrefixCon x pats }))
           = L loc (con { pat_args = PrefixCon x (zipWithEqual bind_field fields pats) })

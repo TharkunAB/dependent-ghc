@@ -2626,7 +2626,6 @@ tcRetainedVarMatches herald ctxt initial_ty source_pats = go [] initial_ty initi
       _ -> False
 
     outer_as_name (L _ (ParPat _ p))          = outer_as_name p
-    outer_as_name (L _ (LazyPat _ p))         = outer_as_name p
     outer_as_name (L _ (SigPat _ p _))        = outer_as_name p
     outer_as_name (L _ (AsPat _ (L _ nm) _))  = Just nm
     outer_as_name _                           = Nothing
@@ -3257,6 +3256,10 @@ checkRetainedRows (mb_motive_alias, capture_aliases) allow_linear allow_empty is
                      let one_row = isSingleton written_rows && null synthesized
                          is_nt_bang (_, _, RetainedNewtypeBangMatch{}) = True
                          is_nt_bang _                                  = False
+                   ; when (not one_row) $ do
+                       has_untracked <- anyM (\(r, L _ (Match { m_pats = L _ ps })) ->
+                                                 row_has_untracked_subpat r ps) written_rows
+                       when has_untracked argument_error
                    ; when (not one_row && any (\r -> has_nested r || any is_nt_bang r) (map fst written_rows)) $
                        check_nested_linear_rows written_rows
                    ; group_linear_rows written_rows }
@@ -3300,6 +3303,31 @@ checkRetainedRows (mb_motive_alias, capture_aliases) allow_linear allow_empty is
           sub_trees <- mapM (\f -> maybe (Just LinearWild) build (lookup f sub_map)) fields
           Just (foldr (\(nt, _) acc -> LinearCon nt [acc]) (LinearCon con sub_trees) nts)
     row_tree _ = Nothing
+
+    -- Reject any untracked non-variable subpattern (such as a lazy unbanged
+    -- newtype subpattern mapped to 'LinearWild' in 'row_tree') in multi-row
+    -- linear matches so grouping never drops inner bindings and disjointness
+    -- never misses a constructor group boundary.
+    row_has_untracked_subpat :: [(Int, Id, RetainedPatMatch)] -> [LPat GhcRn] -> TcM Bool
+    row_has_untracked_subpat ((col0, _, rpm0) : rest) pats
+      | let erased_k = length (filter (not . isRetainedRuntimeArg) (take col0 plan))
+      , Just con_pat <- listToMaybe (drop erased_k (filter isVisArgLPat pats))
+      = go rpm0 con_pat
+      where
+        sub_map = [(fld, srpm) | (_, fld, srpm) <- rest]
+        go (RetainedNewtypeBangMatch _ _) _ = pure False
+        go (RetainedConMatch nts _ fields) pat = do
+          expanded <- expandRetainedPat pat
+          case peelNewtypeLPat (length nts) expanded of
+            Just inner
+              | ConPat { pat_args = PrefixCon _ subs } <- unLoc (stripClausePatWrappers inner)
+              , subs `equalLength` fields
+              -> anyM check_field (zip fields subs)
+            _ -> pure False
+        check_field (fld, sub) = case lookup fld sub_map of
+          Just srpm -> go srpm sub
+          Nothing   -> pure (not (isRetainedVarPat sub))
+    row_has_untracked_subpat _ _ = pure False
 
     has_bang_pat :: LPat GhcRn -> Bool
     has_bang_pat (L _ (BangPat _ _)) = True

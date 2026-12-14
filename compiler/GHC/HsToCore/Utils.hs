@@ -1155,9 +1155,19 @@ decideBangHood dflags lpat
       = case p of
            ParPat x p -> L l (ParPat x (go p))
            LazyPat _ lp' -> lp'
+           -- Preserve laziness when 'bindRetainedWildcard' wraps a generated
+           -- retained binder outside a source 'LazyPat'.
+           AsPat x v@(L lv _) inner
+             | isGeneratedSrcSpan (locA lv)
+             , Just lp' <- peel_lazy inner
+             -> L l (AsPat x v lp')
            BangPat _ _   -> lp
            _ | isCoVarType (hsPatType p) -> lp
              | otherwise -> wrapGenSpan' (locA l) (BangPat noExtField lp)
+
+    peel_lazy (L _ (ParPat _ inner))  = peel_lazy inner
+    peel_lazy (L _ (LazyPat _ inner)) = Just inner
+    peel_lazy _                       = Nothing
 
 -- | Apply Strict to a match at its source pattern depth.
 decideMatchBangHood :: Origin -> DynFlags -> LPat GhcTc -> LPat GhcTc

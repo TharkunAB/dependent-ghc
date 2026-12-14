@@ -1170,3 +1170,10 @@ test('NativeNewtypeRCInteractionsO2',
       extra_files(['NativeNewtypeRCInteractions.hs']),
       use_specs({'stdout': 'NativeNewtypeRCInteractions.stdout'})],
      multimod_compile_and_run, ['NativeNewtypeRCInteractions', '-O2 -dcore-lint -dstg-lint'])
+test('NativeNewtypeEdgeCasesRun', normal, compile_and_run,
+     ['-O0 -dcore-lint -dstg-lint'])
+test('NativeNewtypeEdgeCasesRunO2',
+     [only_ways(['normal']),
+      extra_files(['NativeNewtypeEdgeCasesRun.hs']),
+      use_specs({'stdout': 'NativeNewtypeEdgeCasesRun.stdout'})],
+     multimod_compile_and_run, ['NativeNewtypeEdgeCasesRun', '-O2 -dcore-lint -dstg-lint'])

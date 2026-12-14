@@ -1499,3 +1499,4 @@ test('NativeClosedUninterpWrapRuleFailO2',
      multimod_compile_fail,
      ['NativeClosedUninterpWrapRuleFail', '-v0 -O2 ' + config.ghc_th_way_flags])
 test('NativeNewtypeRCInteractionsFail', normal, compile_fail, ['-fmax-errors=20'])
+test('NativeNewtypeEdgeCasesFail', normal, compile_fail, ['-fmax-errors=20'])
