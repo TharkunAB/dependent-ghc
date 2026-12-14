@@ -14,7 +14,8 @@ module GHC.Tc.Gen.Pat
    , newLetBndr
    , LetBndrSpec(..)
    , tcCheckPat, tcCheckPat_O, tcInferPat
-   , tcMatchPats, tcMatchPatsWithColHook, tcMatchPatsWithIndex
+   , tcMatchPats, tcMatchPatsWithColHook, tcMatchPatsWithColHookAndProofs
+   , tcMatchPatsWithIndex
    , implicitPayloadType, matchesImplicitPayloadPat, matchImplicitPayloadPatM
    , bindRetainedConFields, bindRetainedConFieldsNested, isRetainedVarPat
    , tcRetainedCon, tcRetainedConScaled, retainedConPat, expandRetainedPat
@@ -120,7 +121,8 @@ tcLetPat sig_fn no_gen pat pat_ty thing_inside
                            , pc_new    = no_gen }
              penv = PE { pe_lazy = is_lazy_let dflags pat
                        , pe_ctxt = ctxt
-                       , pe_orig = PatOrigin }
+                       , pe_orig = PatOrigin
+                       , pe_retained_proofs = Nothing }
        ; manyIfLazy dflags pat
        ; tc_lpat pat_ty penv pat thing_inside }
   where
@@ -186,7 +188,23 @@ tcMatchPatsWithColHook
   -> [ExpPatType]
   -> TcM a
   -> TcM ([LPat GhcTc], a)
-tcMatchPatsWithColHook match_ctxt col_hook pats pat_tys thing_inside
+tcMatchPatsWithColHook match_ctxt col_hook =
+  tcMatchPatsWithColHookAndProofs match_ctxt col_hook Nothing
+
+-- | Like 'tcMatchPatsWithColHook', also sharing pre-allocated nominal proofs
+-- for nested retained constructor fields.
+-- See Note [Shared proofs for nested retained constructor fields] in
+-- GHC.Tc.Gen.Match.
+tcMatchPatsWithColHookAndProofs
+  :: forall a.
+     HsMatchContextRn
+  -> (Int -> TcM ([LPat GhcTc], a) -> TcM ([LPat GhcTc], a))
+  -> Maybe (NameEnv EvVar, TcRef [EvVar])
+  -> [LPat GhcRn]
+  -> [ExpPatType]
+  -> TcM a
+  -> TcM ([LPat GhcTc], a)
+tcMatchPatsWithColHookAndProofs match_ctxt col_hook retained_proofs pats pat_tys thing_inside
   = assertPpr (count isVisibleExpPatType pat_tys == count isVisArgLPat pats)
               (ppr pats $$ ppr pat_tys) $
        -- Check PRECONDITION
@@ -276,7 +294,8 @@ tcMatchPatsWithColHook match_ctxt col_hook pats pat_tys thing_inside
 
        ; loop 0 pats pat_tys }
   where
-    penv = PE { pe_lazy = False, pe_ctxt = LamPat match_ctxt, pe_orig = PatOrigin }
+    penv = PE { pe_lazy = False, pe_ctxt = LamPat match_ctxt, pe_orig = PatOrigin
+              , pe_retained_proofs = retained_proofs }
 
 
 -- | A source logical lambda supplies one checked lexical value.
@@ -303,7 +322,8 @@ tcMatchPatsWithIndex :: Id -> HsMatchContextRn -> [LPat GhcRn] -> [ExpPatType]
 tcMatchPatsWithIndex index ctxt [p0] [ExpFunPatTy ProgrammaticMode pat_ty] inside
   = go_pat p0 pat_ty
   where
-    penv = PE { pe_lazy = False, pe_ctxt = LamPat ctxt, pe_orig = PatOrigin }
+    penv = PE { pe_lazy = False, pe_ctxt = LamPat ctxt, pe_orig = PatOrigin
+              , pe_retained_proofs = Nothing }
     ordinary p ty = tcMatchPats ctxt [p] [ExpFunPatTy ProgrammaticMode ty] (inside Nothing)
 
     go_pat (L loc (ParPat x inner)) ty = do
@@ -366,7 +386,8 @@ tcInferPat frr_orig ctxt pat thing_inside
   = runInferSigmaFRR frr_orig $ \ exp_ty ->
     tc_lpat (unrestricted exp_ty) penv pat thing_inside
  where
-    penv = PE { pe_lazy = False, pe_ctxt = LamPat ctxt, pe_orig = PatOrigin }
+    penv = PE { pe_lazy = False, pe_ctxt = LamPat ctxt, pe_orig = PatOrigin
+              , pe_retained_proofs = Nothing }
 
 tcCheckPat :: HsMatchContextRn
            -> LPat GhcRn -> Scaled TcSigmaTypeFRR
@@ -383,7 +404,8 @@ tcCheckPat_O :: HsMatchContextRn
 tcCheckPat_O ctxt orig pat (Scaled pat_mult pat_ty) thing_inside
   = tc_lpat (Scaled pat_mult (mkCheckExpType pat_ty)) penv pat thing_inside
   where
-    penv = PE { pe_lazy = False, pe_ctxt = LamPat ctxt, pe_orig = orig }
+    penv = PE { pe_lazy = False, pe_ctxt = LamPat ctxt, pe_orig = orig
+              , pe_retained_proofs = Nothing }
 
 
 {- Note [tcMatchPats]
@@ -417,6 +439,12 @@ data PatEnv
   = PE { pe_lazy :: Bool        -- True <=> lazy context, so no existentials allowed
        , pe_ctxt :: PatCtxt     -- Context in which the whole pattern appears
        , pe_orig :: CtOrigin    -- origin to use if the pat_ty needs inst'ing
+       , pe_retained_proofs :: Maybe (NameEnv EvVar, TcRef [EvVar])
+           -- ^ Optional map of pre-allocated nominal proofs for nested
+           -- retained constructor fields, paired with a ref that records
+           -- which proofs 'tc_rep_con_field' already bound.
+           -- See Note [Shared proofs for nested retained constructor fields]
+           -- in GHC.Tc.Gen.Match.
        }
 
 data PatCtxt
@@ -2052,7 +2080,7 @@ tcDataConPatWithIndex index (L con_span con_name) data_con pat_ty_scaled
       = do { (index_con, fields) <- maybe bad_pkg_pat pure =<< tcRetainedCon (varType idx) inner_pat
            ; let con_idx = retainedConIndex (varType idx) index_con fields
                  src_pat = wrap_alias (bindRetainedConFields fields inner_pat)
-           ; cv <- newEvVar (mkNomEqPred (TermVarTy idx) con_idx)
+           ; cv <- new_or_shared_cv idx con_idx
            ; (ev_binds, (L loc checked, r)) <-
                checkConstraints (PatSkol (RealDataCon index_con) mc) [] [cv] $
                  tcConArg parent_con penv (pos, src_pat, Scaled ManyTy (varType idx)) $
@@ -2074,7 +2102,7 @@ tcDataConPatWithIndex index (L con_span con_name) data_con pat_ty_scaled
                                       | (i, (fid, _, Just (sub_as, sub_in))) <- zip [0 :: Int ..] prepped]
                             src_pat = wrap_alias (rebuild_par_con inner_pat cname x shallow)
                             con_idx = retainedConIndex (varType idx) index_con fields
-                      ; cv <- newEvVar (mkNomEqPred (TermVarTy idx) con_idx)
+                      ; cv <- new_or_shared_cv idx con_idx
                       ; let run_tasks [] acc = ([],) <$> cont acc
                             run_tasks ((slot, sub_as, fid, sub_in) : more) acc =
                               do { (sub_tc, (rest_tc, r)) <-
@@ -2089,6 +2117,19 @@ tcDataConPatWithIndex index (L con_span con_name) data_con pat_ty_scaled
                _ -> bad_pkg_pat }
       | otherwise = bad_pkg_pat
       where
+        -- Reuse a pre-allocated nested proof when the enclosing retained
+        -- matrix already allocated one for this field and constructor.
+        -- See Note [Shared proofs for nested retained constructor fields]
+        -- in GHC.Tc.Gen.Match.
+        new_or_shared_cv field_id con_idx = do
+          let pred_ty = mkNomEqPred (TermVarTy field_id) con_idx
+          case pe_retained_proofs penv of
+            Just (proof_env, bound_ref)
+              | Just existing <- lookupNameEnv proof_env (idName field_id)
+              , varType existing `eqType` pred_ty -> do
+                  updTcRef bound_ref (existing :)
+                  pure existing
+            _ -> newEvVar pred_ty
         wrap_alias p = maybe p (\a -> L (getLoc inner_pat) (AsPat noExtField a p)) mb_alias
         finish_idx_pat loc cv eb checked =
           let p = add_idx_proof cv eb checked

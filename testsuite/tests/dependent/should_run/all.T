@@ -1113,3 +1113,11 @@ test('NativeImportedTableReload',
 
 test('NativeLetAliasCoverage', normal, compile_and_run,
      ['-Werror=incomplete-patterns -dcore-lint -dstg-lint'])
+
+test('NativeNestedRetainedFieldGadt', normal, compile_and_run,
+     ['-O0 -dcore-lint -dstg-lint'])
+test('NativeNestedRetainedFieldGadtO2',
+     [only_ways(['normal']),
+      extra_files(['NativeNestedRetainedFieldGadt.hs']),
+      use_specs({'stdout': 'NativeNestedRetainedFieldGadt.stdout'})],
+     multimod_compile_and_run, ['NativeNestedRetainedFieldGadt', '-O2 -dcore-lint -dstg-lint'])

@@ -106,7 +106,7 @@ import GHC.Core.DataCon ( DataCon, dataConCannotMatch, dataConFieldLabels, dataC
                         , isNativeIndexedRetainedCon, isVanillaDataCon )
 import GHC.Types.FieldLabel ( flSelector )
 import GHC.Types.Var ( TerminationMode(..), setVarName, setVarTermMode, tyVarKind, varTermMode )
-import GHC.Core.ConLike ( ConLike(RealDataCon) )
+import GHC.Core.ConLike ( ConLike(RealDataCon), conLikeArity )
 import GHC.Core.Predicate ( getClassPredTys_maybe, getEqPredTys_maybe, mkNomEqPred )
 import GHC.Core.Reduction ( Reduction(..) )
 import GHC.Core.Utils ( applyTypeToArgs, exprType, isEmptyTy, mkLamType )
@@ -123,7 +123,7 @@ import GHC.Utils.Panic
 import GHC.Utils.Misc
 
 import GHC.Types.Name
-import GHC.Types.Name.Env (anyNameEnv)
+import GHC.Types.Name.Env ( NameEnv, anyNameEnv, mkNameEnv )
 import GHC.Types.Name.Reader
 import GHC.Types.Name.Set
 import GHC.Types.Unique (getUnique)
@@ -3420,24 +3420,33 @@ checkRetainedRows (mb_motive_alias, capture_aliases) allow_linear allow_empty is
                        with_ids = if null all_prs then id else tcExtendIdEnv2 all_prs
                    foldr bind_view (with_ids act) row
                  fallback_binds = null cvs && not (null dictionaries)
-           ; ev_binds_ref <- newTcRef ([] :: [(EvVar, TcEvBinds)])
+                 -- See Note [Shared proofs for nested retained constructor fields].
+                 nested_proof_env = mkNameEnv
+                   [ (idName field, cv)
+                   | (col, (field, cv)) <- cvs
+                   , Just (root_idx, _) <- [lookup col cvs]
+                   , field /= root_idx ]
+           ; bound_nested_ref <- newTcRef ([] :: [EvVar])
+           ; ev_binds_ref <- newTcRef ([] :: [(Int, (EvVar, TcEvBinds))])
            ; fb_binds_ref <- newTcRef emptyTcEvBinds
            ; let col_hook :: forall r. Int -> TcM r -> TcM r
                  col_hook col act = bind_col_aliases col $ case row of
-                   (_, _, (first_con, _)) : _
-                     | let col_cvs = [cv | (c, (_, cv)) <- cvs, c == col]
-                     , not (null col_cvs)
-                     -> let skol = PatSkol (RealDataCon first_con) (m_ctxt match)
-                        in setSrcSpanA match_loc $
-                           if col == fst (last cvs)
-                             then do
-                               (eb, r) <- withRetainedRowGivens skol col_cvs rt_plan arg_cos act
-                               updTcRef ev_binds_ref ((last col_cvs, eb) :)
-                               pure r
-                             else do
-                               (eb, r) <- checkConstraints skol [] col_cvs act
-                               updTcRef ev_binds_ref ((last col_cvs, eb) :)
-                               pure r
+                   (_, _, (first_con, _)) : _ -> do
+                     bound_nested <- readTcRef bound_nested_ref
+                     let col_cvs = [cv | (c, (_, cv)) <- cvs, c == col, cv `notElem` bound_nested]
+                     if null col_cvs
+                       then act
+                       else let skol = PatSkol (RealDataCon first_con) (m_ctxt match)
+                            in setSrcSpanA match_loc $
+                               if col == fst (last cvs)
+                                 then do
+                                   (eb, r) <- withRetainedRowGivens skol col_cvs rt_plan arg_cos act
+                                   updTcRef ev_binds_ref ((col, (last col_cvs, eb)) :)
+                                   pure r
+                                 else do
+                                   (eb, r) <- checkConstraints skol [] col_cvs act
+                                   updTcRef ev_binds_ref ((col, (last col_cvs, eb)) :)
+                                   pure r
                    _ -> act
                  wrap_grhss_ev :: forall r. TcM r -> TcM r
                  wrap_grhss_ev act
@@ -3451,9 +3460,12 @@ checkRetainedRows (mb_motive_alias, capture_aliases) allow_linear allow_empty is
                       (L match_loc prepared)
                else pure (L match_loc prepared)
            ; L checked_loc checked <-
-               tcMatchWithColHookAndEnv col_hook wrap_grhss_ev check_body (invis_pat_tys ++ refined_args)
+               tcMatchWithColHookAndProofs col_hook wrap_grhss_ev
+                 (Just (nested_proof_env, bound_nested_ref))
+                 check_body (invis_pat_tys ++ refined_args)
                  (mkCheckExpType (pSnd (coercionKind result_co))) original clause
            ; ev_binds_map <- readTcRef ev_binds_ref
+           ; bound_nested <- readTcRef bound_nested_ref
            ; fb_ev_binds  <- readTcRef fb_binds_ref
            ; let Match { m_pats = L pats_loc checked_pats, m_grhss = grhss } = checked
                  -- A banged operand is forced at once by the inner dispatch.
@@ -3465,18 +3477,29 @@ checkRetainedRows (mb_motive_alias, capture_aliases) allow_linear allow_empty is
                  banged (L l (XPat (CoPat _ p _))) = isBangedLPat (L l p)
                  banged p                          = isBangedLPat p
                  -- Each retained column binds the evidence captured for the
-                 -- columns and body following it on its last proof pattern.
+                 -- columns and body following it on its last proof pattern, or
+                 -- after all fields of the outer constructor when a nested
+                 -- retained field already bound its proof during pattern checking.
                  -- Columns before the first retained proof emit evidence to the
                  -- enclosing scope so they remain in scope before matching.
-                 -- See Note [Nested retained constructor patterns].
-                 binds_for cv = fromMaybe emptyTcEvBinds (lookup cv ev_binds_map)
+                 -- See Note [Nested retained constructor patterns] and
+                 -- Note [Shared proofs for nested retained constructor fields].
                  wrap_column (column, argument, _) co (Scaled _ ty) pat@(L pat_loc inner)
                    | Just (index, cv) <- lookup column cvs
-                   , let nested = [ (field, (cv', binds_for cv'))
-                                  | (c, (field, cv')) <- cvs, c == column, field /= index ]
+                   , let col_nested_cvs = [cv' | (c, (field, cv')) <- cvs, c == column, field /= index]
+                         has_bound_nested = any (`elem` bound_nested) col_nested_cvs
+                         col_ev_binds = fromMaybe emptyTcEvBinds (snd <$> lookup column ev_binds_map)
+                         binds_for cv' = case lookup column ev_binds_map of
+                                           Just (owner, eb) | not has_bound_nested, owner == cv' -> eb
+                                           _ -> emptyTcEvBinds
+                         outer_binds | has_bound_nested = col_ev_binds
+                                     | otherwise        = binds_for cv
+                         nested = [ (field, (cv', binds_for cv'))
+                                  | (c, (field, cv')) <- cvs, c == column, field /= index
+                                  , cv' `notElem` bound_nested ]
                    = L pat_loc (AsPat noExtField (L (noAnnSrcSpan generatedSrcSpan) index)
                        (L pat_loc (addNestedRetainedProofs nested
-                                     (addRetainedConProof cv (binds_for cv) inner))))
+                                     (addRetainedConProof has_bound_nested cv outer_binds inner))))
                    | RetainedConValue <- argument
                    = generated (L pat_loc (XPat (CoPat (mkWpCastN co) inner ty)))
                    | otherwise = pat
@@ -3641,33 +3664,40 @@ addNestedRetainedProofs nested pat = go pat
     go (XPat (ExpansionPat orig p))      = XPat (ExpansionPat orig (go p))
     go (AsPat x a@(L _ v) (L l p))
       | Just (cv, binds) <- lookup v nested
-      = AsPat x a (L l (go (addRetainedConProof cv binds p)))
+      = AsPat x a (L l (go (addRetainedConProof False cv binds p)))
       | otherwise = AsPat x a (L l (go p))
     go p@(ConPat { pat_args = PrefixCon x args })
       = p { pat_args = PrefixCon x (map (fmap go) args) }
     go p = p
 
 -- | Bind checked nominal constructor evidence on its actual pattern fields.
-addRetainedConProof :: EvVar -> TcEvBinds -> Pat GhcTc -> Pat GhcTc
-addRetainedConProof cv binds (ParPat x (L loc pat))
-  = ParPat x (L loc (addRetainedConProof cv binds pat))
-addRetainedConProof cv binds (BangPat x (L loc pat))
-  = BangPat x (L loc (addRetainedConProof cv binds pat))
-addRetainedConProof cv binds (AsPat x a (L loc pat))
-  = AsPat x a (L loc (addRetainedConProof cv binds pat))
-addRetainedConProof cv binds (SigPat x (L loc pat) s)
-  = SigPat x (L loc (addRetainedConProof cv binds pat)) s
-addRetainedConProof cv binds (XPat (CoPat w pat ty))
-  = XPat (CoPat w (addRetainedConProof cv binds pat) ty)
-addRetainedConProof cv binds (XPat (ExpansionPat orig pat))
-  = XPat (ExpansionPat orig (addRetainedConProof cv binds pat))
-addRetainedConProof cv binds pat@(ConPat { pat_con_ext = ext })
+-- When @defer_binds@ is 'True', attach the solved bindings to
+-- 'cpt_ordered_binds' after all fields of the constructor instead of
+-- 'cpt_binds'. See Note [Shared proofs for nested retained constructor fields].
+addRetainedConProof :: Bool -> EvVar -> TcEvBinds -> Pat GhcTc -> Pat GhcTc
+addRetainedConProof defer cv binds (ParPat x (L loc pat))
+  = ParPat x (L loc (addRetainedConProof defer cv binds pat))
+addRetainedConProof defer cv binds (BangPat x (L loc pat))
+  = BangPat x (L loc (addRetainedConProof defer cv binds pat))
+addRetainedConProof defer cv binds (AsPat x a (L loc pat))
+  = AsPat x a (L loc (addRetainedConProof defer cv binds pat))
+addRetainedConProof defer cv binds (SigPat x (L loc pat) s)
+  = SigPat x (L loc (addRetainedConProof defer cv binds pat)) s
+addRetainedConProof defer cv binds (XPat (CoPat w pat ty))
+  = XPat (CoPat w (addRetainedConProof defer cv binds pat) ty)
+addRetainedConProof defer cv binds (XPat (ExpansionPat orig pat))
+  = XPat (ExpansionPat orig (addRetainedConProof defer cv binds pat))
+addRetainedConProof defer cv binds pat@(ConPat { pat_con = L _ con_like, pat_con_ext = ext })
   = assertPpr (null (cpt_dicts ext) && null (cpt_tvs ext) && empty_binds (cpt_binds ext)) (ppr pat) $
-    pat { pat_con_ext = ext { cpt_dicts = [cv], cpt_binds = binds } }
+    if defer && not (empty_binds binds)
+      then pat { pat_con_ext = ext
+                   { cpt_dicts = [cv]
+                   , cpt_ordered_binds = cpt_ordered_binds ext ++ [(conLikeArity con_like, binds)] } }
+      else pat { pat_con_ext = ext { cpt_dicts = [cv], cpt_binds = binds } }
   where
     empty_binds ev@EvBinds{} = isEmptyTcEvBinds ev
     empty_binds TcEvBinds{} = False
-addRetainedConProof _ _ pat = pprPanic "addRetainedConProof: not a data constructor" (ppr pat)
+addRetainedConProof _ _ _ pat = pprPanic "addRetainedConProof: not a data constructor" (ppr pat)
 
 {- Note [Retained constructor matrices]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -3734,6 +3764,48 @@ indices]. A dependent case uses the same checker. An indexed GADT case and
 the equations that 'desugarDepClauseTree' handles (multi-argument indexed GADT
 matches, and matrices that mix variables and constructors in the first
 column) still lower to case trees.
+-}
+
+{- Note [Shared proofs for nested retained constructor fields]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+A retained matrix row can match a constructor that itself has a retained field,
+and match that retained field with a nested constructor pattern:
+
+  data Exists (p :: b -> Type) where
+    MkExists :: foreach (y :: b) -> p y -> Exists p
+
+  f :: foreach (e1 :: Exists p) (e2 :: Exists p) -> Factor p r e2 -> Res p e1 e2
+  f (MkExists (MkPair x1 y1) w1) (MkExists (MkPair x2 y2) w2) (MkFactor rx) = MkRes
+
+'checkRetainedRows' allocates one nominal proof @cv_field :: field ~# 'MkPair x1 y1@
+for the nested constructor pattern and transports later column types with it.
+When 'tcDataConPatWithIndex' then checks @MkExists@, 'tc_rep_con_field' checks
+the nested pattern on the retained field @y@ and opens an implication for its
+nominal proof before checking @w1@ and the column hook.
+
+If 'tc_rep_con_field' allocated a second fresh proof @cv_dup@ on @MkPair@, then:
+  1. Evidence solved inside @tc_rep_con_field@ could refer to @cv_dup@.
+  2. 'addNestedRetainedProofs' would then overwrite @MkPair@'s 'cpt_dicts' and
+     'cpt_binds' with @cv_field@ and the column hook's bindings, dropping
+     @cv_dup@ from the desugared Core pattern and causing an out-of-scope
+     coercion variable in Core Lint.
+
+Instead, 'checkRetainedRows' passes the pre-allocated nested proofs in
+'pe_retained_proofs' together with a 'TcRef' of proofs already bound:
+  * 'tc_rep_con_field' looks up the field 'Name' in 'pe_retained_proofs'. When
+    the pre-allocated proof has the same nominal equality type, it reuses that
+    'EvVar', records it in the ref, and attaches it and its local bindings to
+    the inner @ConPat@ as usual.
+  * The column hook filters out proofs recorded in the ref so each nested proof
+    is introduced once.
+  * 'wrap_column' skips those proofs in 'addNestedRetainedProofs' so the inner
+    @ConPat@ keeps its 'cpt_dicts' and 'cpt_binds'.
+  * Because the column hook runs inside the inner implication, its solved
+    bindings can mention both the outer column proof and the nested field proof.
+    'addRetainedConProof' therefore attaches the column hook's bindings to the
+    outer constructor's 'cpt_ordered_binds' after all fields of that constructor,
+    so 'matchOneConLike' emits them in an 'EqnScope' after all nested field
+    patterns have bound their proofs.
 -}
 
 {- Note [Retained constructor matches]
@@ -5252,7 +5324,24 @@ tcMatchWithColHookAndEnv
   -> LMatch GhcRn (LocatedA (body GhcRn))
   -> TcM (LMatch GhcTc (LocatedA (body GhcTc)))
 tcMatchWithColHookAndEnv col_hook wrap_grhss =
-  tcMatchWithIndexAndEnv col_hook wrap_grhss Nothing
+  tcMatchWithIndexAndEnv col_hook wrap_grhss Nothing Nothing
+
+-- | Like 'tcMatchWithColHookAndEnv', also passing pre-allocated nominal proofs
+-- for nested retained constructor fields.
+-- See Note [Shared proofs for nested retained constructor fields].
+tcMatchWithColHookAndProofs
+  :: (AnnoBody body)
+  => (forall r. Int -> TcM r -> TcM r)
+  -> (forall r. TcM r -> TcM r)
+  -> Maybe (NameEnv EvVar, TcRef [EvVar])
+  -> TcMatchAltChecker body
+  -> [ExpPatType]
+  -> ExpRhoType
+  -> Match GhcRn (LocatedA (body GhcRn))
+  -> LMatch GhcRn (LocatedA (body GhcRn))
+  -> TcM (LMatch GhcTc (LocatedA (body GhcTc)))
+tcMatchWithColHookAndProofs col_hook wrap_grhss proofs =
+  tcMatchWithIndexAndEnv col_hook wrap_grhss proofs Nothing
 
 tcMatchWithIndex :: AnnoBody body
                  => Maybe ( Id
@@ -5264,11 +5353,12 @@ tcMatchWithIndex :: AnnoBody body
                  -> Match GhcRn (LocatedA (body GhcRn))
                  -> LMatch GhcRn (LocatedA (body GhcRn))
                  -> TcM (LMatch GhcTc (LocatedA (body GhcTc)))
-tcMatchWithIndex = tcMatchWithIndexAndEnv (\_ act -> act) id
+tcMatchWithIndex = tcMatchWithIndexAndEnv (\_ act -> act) id Nothing
 
 tcMatchWithIndexAndEnv :: AnnoBody body
                        => (forall r. Int -> TcM r -> TcM r)
                        -> (forall r. TcM r -> TcM r)
+                       -> Maybe (NameEnv EvVar, TcRef [EvVar])
                        -> Maybe ( Id
                                 , TcCoercion -> LocatedA (body GhcTc) -> LocatedA (body GhcTc)
                                 , EvVar -> GRHSs GhcRn (LocatedA (body GhcRn))
@@ -5278,7 +5368,7 @@ tcMatchWithIndexAndEnv :: AnnoBody body
                        -> Match GhcRn (LocatedA (body GhcRn))
                        -> LMatch GhcRn (LocatedA (body GhcRn))
                        -> TcM (LMatch GhcTc (LocatedA (body GhcTc)))
-tcMatchWithIndexAndEnv col_hook wrap_grhss index tc_body pat_tys rhs_ty source_match match
+tcMatchWithIndexAndEnv col_hook wrap_grhss proofs index tc_body pat_tys rhs_ty source_match match
   = do { (L loc r) <- wrapLocMA (tc_match pat_tys rhs_ty) match
        ; return (L loc r) }
   where
@@ -5286,7 +5376,7 @@ tcMatchWithIndexAndEnv col_hook wrap_grhss index tc_body pat_tys rhs_ty source_m
              (Match { m_ctxt = ctxt, m_pats = L l pats, m_grhss = grhss })
       = add_match_ctxt $
         do { (pats', grhss') <- case index of
-               Nothing -> tcMatchPatsWithColHook ctxt col_hook pats pat_tys (wrap_grhss (tcGRHSs ctxt tc_body grhss rhs_ty))
+               Nothing -> tcMatchPatsWithColHookAndProofs ctxt col_hook proofs pats pat_tys (wrap_grhss (tcGRHSs ctxt tc_body grhss rhs_ty))
                Just (scrutinee, wrap_rhs, wrap_proof) ->
                  tcMatchPatsWithIndex scrutinee ctxt pats pat_tys (wrap_grhss . check_grhss scrutinee wrap_rhs wrap_proof)
 
