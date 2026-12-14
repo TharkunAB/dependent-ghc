@@ -2309,7 +2309,7 @@ completeRetainedCaseRows domain alternatives
     row_constructor (L _ (Match { m_pats = L _ [pat]
                                 , m_grhss = GRHSs { grhssGRHSs = L _ (GRHS _ [] _) :| [] } }))
       | not (isNativeNewtypeDomain domain)
-      = case unLoc (retainedConPat pat) of
+      = case unLoc (stripParPat (retainedConPat pat)) of
           ConPat { pat_args = PrefixCon _ fields }
             | all isRetainedVarPat fields ->
                 fmap (\(dc, fs) -> RetainedConMatch [] dc fs) <$>
@@ -2321,7 +2321,7 @@ completeRetainedCaseRows domain alternatives
                Just rpm@(RetainedNewtypeBangMatch _ _) -> pure (Just rpm)
                Just rpm@(RetainedConMatch nts _ _)
                  | Just inner <- peelNewtypeLPat (length nts) (retainedConPat pat)
-                 , ConPat { pat_args = PrefixCon _ fields } <- unLoc (retainedConPat inner)
+                 , ConPat { pat_args = PrefixCon _ fields } <- unLoc (stripParPat (retainedConPat inner))
                  , all isRetainedVarPat fields -> pure (Just rpm)
                _ -> pure Nothing }
     row_constructor _ = pure Nothing
