@@ -1129,3 +1129,11 @@ test('NativeDepFunFnDomainEqO2',
       extra_files(['NativeDepFunFnDomainEq.hs']),
       use_specs({'stdout': 'NativeDepFunFnDomainEq.stdout'})],
      multimod_compile_and_run, ['NativeDepFunFnDomainEq', '-O2 -dcore-lint -dstg-lint'])
+
+test('NativeNestedRetainedLinear', normal, compile_and_run,
+     ['-O0 -dlinear-core-lint -dcore-lint -dstg-lint'])
+test('NativeNestedRetainedLinearO2',
+     [only_ways(['normal']),
+      extra_files(['NativeNestedRetainedLinear.hs']),
+      use_specs({'stdout': 'NativeNestedRetainedLinear.stdout'})],
+     multimod_compile_and_run, ['NativeNestedRetainedLinear', '-O2 -dcore-lint -dstg-lint'])
