@@ -1307,3 +1307,6 @@ test('NativeOpenEvalListCafO2',
      [only_ways(['normal']),
       extra_files(['NativeOpenEvalListCaf.hs'])],
      multimod_compile, ['NativeOpenEvalListCaf', '-v0 -O2 -dcore-lint -dstg-lint'])
+test('NativeOpenEvalBuildDepElem',
+     [only_ways(['normal'])],
+     compile, ['-O2 -dcore-lint -dstg-lint'])
