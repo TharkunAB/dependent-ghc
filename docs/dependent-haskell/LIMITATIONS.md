@@ -442,10 +442,15 @@ decisions. Entry E3 there (syntactic unification) also has status Partial.
     single-equation prefix. A result that needs a wrapper after the patterns
     is rejected
     (`RetainedResultWrapper`; not currently reproduced).
-  - A single row can use a nested retained pattern before a linear
-    argument (`NestedConRetainedArg`). With multiple rows, including
-    synthesized alternatives, this combination is rejected
-    (`NativeNestedRetainedLinearFail`).
+  - Single-row (`NestedConRetainedArg`) and multi-row
+    (`NativeNestedRetainedLinear`, `NativeNestedRetainedLinearO2`) nested
+    retained patterns before linear (`%1`) arguments are accepted when every
+    row matches plain algebraic constructors in the leading column with no
+    inner bangs and distinct constructor trees split cleanly left to right
+    (identical trees share one linear dispatch branch). Overlapping trees
+    (such as a variable paired with a constructor before any distinguishing
+    constructor), inner bangs, retained-field constructors, and synthesized
+    alternatives remain rejected (`NativeNestedRetainedLinearFail`).
   - A type-level `case` rejects nested patterns on constructors whose
     retained fields require post-field equality telescopes or are
     unpromotable (such as strict retained constructors).

@@ -3116,6 +3116,32 @@ tcRetainedLaterMatches (column, index) invis_pat_tys pat_tys plan rhs_ty
         [] -> setSrcSpanA match_loc $
           failWithTc (TcRnRetainedQuantificationError RetainedConstructorArguments)
 
+-- | Constructor tree of a single-column retained pattern, used to group and
+-- validate multi-row nested patterns before linear operands.
+-- See Note [Nested retained constructor patterns].
+data LinearPatTree
+  = LinearWild
+  | LinearCon DataCon [LinearPatTree]
+  deriving Eq
+
+-- | True when two constructor trees split cleanly in left-to-right pattern
+-- compilation without creating a shared failure continuation: at the first
+-- field where the trees differ, both must match distinct constructors.
+linearTreesDisjoint :: LinearPatTree -> LinearPatTree -> Bool
+linearTreesDisjoint t1 t2 = go t1 t2 == Just True
+  where
+    go LinearWild LinearWild = Nothing
+    go (LinearCon dc1 ps1) (LinearCon dc2 ps2)
+      | dc1 /= dc2 = Just True
+      | otherwise  = go_list ps1 ps2
+    go _ _ = Just False
+
+    go_list [] [] = Nothing
+    go_list (a : as) (b : bs) = case go a b of
+      Nothing -> go_list as bs
+      res     -> res
+    go_list _ _ = Just False
+
 -- | Check source and synthesized rows under their nominal constructor proofs.
 -- See Note [Retained constructor matrices] and Note [Retained constructor matches].
 checkRetainedRows
@@ -3139,7 +3165,8 @@ checkRetainedRows (mb_motive_alias, capture_aliases) allow_linear allow_empty is
            if allow_linear && any (not . isManyTy . scaledMult) (drop 1 arg_tys)
            then do { -- See Note [Nested retained constructor patterns].
                      let one_row = isSingleton written_rows && null synthesized
-                   ; when (not one_row && any (has_nested . fst) written_rows) argument_error
+                   ; when (not one_row && any (has_nested . fst) written_rows) $
+                       check_nested_linear_rows written_rows
                    ; group_linear_rows written_rows }
            else pure [(r, m, Nothing) | (r, m) <- written_rows]
        ; let all_rows = grouped_written ++ [(r, m, Just ([], [], [])) | (r, m) <- synthesized]
@@ -3170,6 +3197,47 @@ checkRetainedRows (mb_motive_alias, capture_aliases) allow_linear allow_empty is
     -- A nested entry has the column of its parent.
     has_nested row = let columns = [c | (c, _, _) <- row] in columns /= nub columns
 
+    row_tree :: [(Int, Id, (DataCon, [Id]))] -> Maybe (Int, LinearPatTree)
+    row_tree ((col0, _, (dc, fs)) : rest)
+      | all (\(c, _, _) -> c == col0) rest
+      = Just (col0, build dc fs)
+      where
+        sub_map = [(fld, (sdc, sfs)) | (_, fld, (sdc, sfs)) <- rest]
+        build con fields =
+          LinearCon con [maybe LinearWild (uncurry build) (lookup f sub_map) | f <- fields]
+    row_tree _ = Nothing
+
+    has_bang_pat :: LPat GhcRn -> Bool
+    has_bang_pat (L _ (BangPat _ _)) = True
+    has_bang_pat (L _ (ParPat _ p)) = has_bang_pat p
+    has_bang_pat (L _ (AsPat _ _ p)) = has_bang_pat p
+    has_bang_pat (L _ (SigPat _ p _)) = has_bang_pat p
+    has_bang_pat (L _ (ConPat { pat_args = details })) = any has_bang_pat (hsConPatArgs details)
+    has_bang_pat (L _ (TuplePat _ ps _)) = any has_bang_pat ps
+    has_bang_pat (L _ (ListPat _ ps)) = any has_bang_pat ps
+    has_bang_pat _ = False
+
+    -- Admit multi-row nested retained patterns before linear operands when
+    -- every row uses plain algebraic constructors in the leading column and
+    -- distinct constructor trees split cleanly left to right.
+    check_nested_linear_rows rows = do
+      unless (null synthesized) argument_error
+      trees <- forM rows $ \(row, L _ (Match { m_pats = L _ pats })) ->
+        case row_tree row of
+          Just (col0, tree)
+            | all (not . isRetainedRuntimeArg) (take col0 plan)
+            , all (\(_, _, (dc, _)) -> null (dataConRepArgBinders dc)
+                                       && not (dataConInStrictRetainedRecord dc)) row
+            , let erased_k = length (filter (not . isRetainedRuntimeArg) (take col0 plan))
+            , Just con_pat <- listToMaybe (drop erased_k (filter isVisArgLPat pats))
+            , not (has_bang_pat con_pat)
+            -> pure tree
+          _ -> argument_error
+      let unique_trees = nub trees
+          pairs [] = []
+          pairs (t : ts) = [(t, u) | u <- ts] ++ pairs ts
+      unless (all (uncurry linearTreesDisjoint) (pairs unique_trees)) argument_error
+
     argument_type (ExpFunPatTy _ ty)
       = do { Scaled mult t <- readScaledExpType ty
            ; unless (allow_linear || isManyTy mult) argument_error
@@ -3193,12 +3261,14 @@ checkRetainedRows (mb_motive_alias, capture_aliases) allow_linear allow_empty is
                              (Generated OtherExpansion SkipPmc) })
 
     group_linear_rows [] = pure []
-    group_linear_rows (cur@(row@[(col0, _, (dc, fields))], L row_loc first@Match { m_pats = L pats_loc pats }) : rest)
+    group_linear_rows (cur@(row@((col0, _, (_, fields)) : _), L row_loc first@Match { m_pats = L pats_loc pats }) : rest)
       | all (not . isRetainedRuntimeArg) (take col0 plan)
-      = do { let same_dc ([(_, _, (dc', _))], _) = dc' == dc
-                 same_dc _                       = False
-                 (same, others) = partition same_dc rest
+      , Just (_, tree) <- row_tree row
+      = do { let same_tree (r', _) = fmap snd (row_tree r') == Just tree
+                 (same, others) = partition same_tree rest
                  erased_k = length (filter (not . isRetainedRuntimeArg) (take col0 plan))
+                 nested_fields field = lookup field [(i, fs) | (_, i, (_, fs)) <- row]
+                 shared_fields = concat [fs | (_, _, (_, fs)) <- row]
            ; combined <- case same of
                [] -> pure (row, L row_loc first, Nothing)
                _ | (erased_ps, con_pat : args@(first_arg : _)) <- splitAt erased_k pats
@@ -3207,7 +3277,7 @@ checkRetainedRows (mb_motive_alias, capture_aliases) allow_linear allow_empty is
                  , args `equalLength` written_args
                  -> do { names <- mapM (const (newSysName (mkVarOcc "arg"))) args
                        ; let ctxt = case args of [_] -> CaseAlt; _ -> LamAlt LamCases
-                       ; (alts, alt_aliases) <- mapAndUnzipM (value_alt (erased_k + 1) fields ctxt) (cur : same)
+                       ; (alts, alt_aliases) <- mapAndUnzipM (value_alt (erased_k + 1) shared_fields ctxt) (cur : same)
                        ; let cases = group { mg_alts = L loc alts }
                              body = case names of
                                [n] -> L (getLoc first_arg) (HsCase CaseAlt (nlHsVar n) cases)
@@ -3222,16 +3292,18 @@ checkRetainedRows (mb_motive_alias, capture_aliases) allow_linear allow_empty is
                                | i == (0 :: Int), isRetainedConPat first_arg
                                = noLocA (BangPat noExtField (nlVarPat nm))
                                | otherwise = nlVarPat nm
-                             outer = first { m_pats  = L pats_loc (erased_ps ++ bindRetainedConFields fields con_pat : zipWith operand_pat [0..] names)
+                             outer = first { m_pats  = L pats_loc (erased_ps ++ bindRetainedConFieldsNested nested_fields fields con_pat : zipWith operand_pat [0..] names)
                                            , m_grhss = unguardedGRHSs (locA row_loc) body noAnn }
                        ; pure (row, L row_loc outer, Just (names, map (unLoc . snd) (cur : same), alt_aliases)) }
                _ -> setSrcSpanA row_loc argument_error
            ; (combined :) <$> group_linear_rows others }
     group_linear_rows ((row, m) : rest) = ((row, m, Nothing) :) <$> group_linear_rows rest
 
-    value_alt drop_k shared ctxt ([(_, _, (_, fields))], L row_loc source@Match { m_pats = L pats_loc pats })
+    value_alt drop_k shared ctxt (own_row, L row_loc source@Match { m_pats = L pats_loc pats })
       | length pats >= drop_k
-      = let names = [(idName own, idName common) | (own, common) <- zipEqual fields shared, own /= common]
+      , let own_fields = concat [fs | (_, _, (_, fs)) <- own_row]
+      , own_fields `equalLength` shared
+      = let names = [(idName own, idName common) | (own, common) <- zipEqual own_fields shared, own /= common]
         in pure (L row_loc (source { m_ctxt = ctxt, m_pats = L pats_loc (drop drop_k pats) }), names)
     value_alt _ _ _ (_, L row_loc _) = setSrcSpanA row_loc argument_error
 
@@ -3753,10 +3825,15 @@ The matrix checker types such a row in place:
 
 With one row and no synthesized alternatives, the checker keeps the nested
 patterns in that row. The ordinary usage check verifies the later linear
-operands. Several rows with later linear operands can need one shared
-constructor branch ('group_linear_rows'). The grouping supports only flat
-retained constructor patterns, so the checker rejects nested patterns in
-this case.
+operands. Several rows with later linear operands can also use nested retained
+constructor patterns when every row matches plain algebraic constructors in
+the leading column with no inner bangs: 'group_linear_rows' groups rows that
+share the exact same nested constructor tree ('LinearPatTree') into one
+branch that dispatches the linear operands once, and 'linearTreesDisjoint'
+checks that distinct trees split on distinct constructors at the first field
+where they differ so desugaring never creates a shared failure continuation
+that captures a linear operand. Overlapping trees (such as a variable paired
+with a constructor before any distinguishing constructor) remain rejected.
 
 The pattern-match checker then sees the rows as the program writes them, and
 decides their coverage. See Note [Refuting absurd foreach branches via GADT
