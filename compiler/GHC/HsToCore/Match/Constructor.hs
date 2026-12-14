@@ -525,10 +525,16 @@ matchOneConLike scrut vars ty (eqn1 :| eqns)   -- All eqns for a single construc
                                       , cpt_ordered_binds = ordered_binds }})
                     , eqn_rest = rest })
                 | not (null ordered_binds)
-                = dsHsWrapper pat_wrap $ \early_wrap ->
-                  dsTcEvBinds bind $ \early -> do
+                = dsTcEvBinds bind $ \early -> do
                     row <- scope_contexts 0 fields ordered_binds
-                    return (wrap . early_wrap . mkCoreLets early, row)
+                    case con1 of
+                      -- For PatSynCon, pat_wrap instantiates the matcher via
+                      -- alt_wrapper; only RealDataCon wraps the match body.
+                      RealDataCon _ ->
+                        dsHsWrapper pat_wrap $ \early_wrap ->
+                          return (wrap . early_wrap . mkCoreLets early, row)
+                      PatSynCon _ ->
+                        return (wrap . mkCoreLets early, row)
                 | RealDataCon con <- con1
                 , Just n <- if dataConHasLateEvidence con
                             then Just (dataConSourceArity con)
