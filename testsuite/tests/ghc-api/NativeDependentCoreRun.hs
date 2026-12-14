@@ -3733,13 +3733,13 @@ runNatContextSourceChecks = do
                 ]
             )
         ,
-            ( "NativeSourceQuantifiedRetainedContext"
+            ( "NativeSourceVisibleQuantifiedRetainedContext"
             , 83605
             , "forall"
             , ["{-# LANGUAGE QuantifiedConstraints, UndecidableInstances #-}"]
             ,
-                [ "badQuantified :: foreach (n :: Nat) -> (forall a. Show a => Show (Vec a n)) => Vec Int n -> String"
-                , "badQuantified n xs = show xs"
+                [ "badVisibleQuantified :: foreach (n :: Nat) -> (forall a -> Show (Vec a n)) => Vec Int n -> String"
+                , "badVisibleQuantified _ _ = \"\""
                 ]
             )
         ,
