@@ -475,17 +475,18 @@ checkValidTypeWithIndices indices ctxt ty
 
 checkValidMonoType :: Type -> TcM ()
 -- Assumes argument is fully zonked
-checkValidMonoType = check_valid_mono_type checkNoConstrainedFamilyApps Nothing
+checkValidMonoType = check_valid_mono_type emptyVarSet checkNoConstrainedFamilyApps Nothing
 
-check_valid_mono_type :: (Type -> TcM ())
+check_valid_mono_type :: VarSet
+                      -> (Type -> TcM ())
                       -> Maybe (Maybe TyCoVarSet, SkolemInfoAnon, CoercionN -> TcM ())
                       -> Type -> TcM ()
-check_valid_mono_type check_domains instance_pat ty
+check_valid_mono_type indices check_domains instance_pat ty
   = do { env <- liftZonkM $ tcInitOpenTidyEnv (tyCoVarsOfTypeList ty)
        ; expand <- initialExpandMode
        ; let ve = ValidityEnv{ ve_tidy_env = env, ve_ctxt = SigmaCtxt
                              , ve_rank = MustBeMonoType, ve_expand = expand
-                             , ve_indices = emptyVarSet, ve_imported_synonym = False
+                             , ve_indices = indices, ve_imported_synonym = False
                              , ve_partial_family_hint = isNothing instance_pat || isTyFamFree ty
                              , ve_instance_pat = instance_pat }
        ; check_type ve ty
@@ -2292,7 +2293,7 @@ check_pred_ty :: VarSet -> TidyEnv -> DynFlags -> UserTypeCtxt -> ExpandMode
 -- See Note [Validity checking for constraints]
 check_pred_ty indices env dflags ctxt expand pred
   = do { check_type ve pred
-       ; check_pred_help False env dflags ctxt pred }
+       ; check_pred_help indices False env dflags ctxt pred }
   where
     rank | xopt LangExt.QuantifiedConstraints dflags
          = ArbitraryRank
@@ -2313,20 +2314,21 @@ check_pred_ty indices env dflags ctxt expand pred
                         ForAllPred _ _ head_pred -> isTyFamFree head_pred
                         _ -> True }
 
-check_pred_help :: Bool    -- True <=> under a type synonym
+check_pred_help :: VarSet  -- In-scope retained indices
+                -> Bool    -- True <=> under a type synonym
                 -> TidyEnv
                 -> DynFlags -> UserTypeCtxt
                 -> PredType -> TcM ()
-check_pred_help under_syn env dflags ctxt pred
+check_pred_help indices under_syn env dflags ctxt pred
   | Just pred' <- coreView pred  -- Switch on under_syn when going under a
                                  -- synonym (#9838, yuk)
-  = check_pred_help True env dflags ctxt pred'
+  = check_pred_help indices True env dflags ctxt pred'
 
   | otherwise  -- A bit like classifyPredType, but not the same
                -- E.g. we treat (~) like (~#); and we look inside tuples
   = case classifyPredType pred of
       ClassPred cls tys
-        | isCTupleClass cls   -> check_tuple_pred under_syn env dflags ctxt pred tys
+        | isCTupleClass cls   -> check_tuple_pred indices under_syn env dflags ctxt pred tys
         | otherwise           -> check_class_pred env dflags ctxt pred cls tys
 
       EqPred _ _ _      -> pprPanic "check_pred_help" (ppr pred)
@@ -2338,19 +2340,19 @@ check_pred_help under_syn env dflags ctxt pred
               -- to box such constraints in GHC.Tc.Utils.TcType.pickQuantifiablePreds, as described
               -- in Note [Lift equality constraints when quantifying] in GHC.Tc.Solver
 
-      ForAllPred qtvs theta head -> check_quant_pred env dflags ctxt (map snd qtvs) pred theta head
+      ForAllPred qtvs theta head -> check_quant_pred indices env dflags ctxt (map snd qtvs) pred theta head
       _                          -> return ()
 
-check_quant_pred :: TidyEnv -> DynFlags -> UserTypeCtxt
+check_quant_pred :: VarSet -> TidyEnv -> DynFlags -> UserTypeCtxt
                  -> [TyCoVar] -> PredType -> ThetaType -> PredType -> TcM ()
-check_quant_pred env dflags ctxt qtvs pred theta head_pred
+check_quant_pred indices env dflags ctxt qtvs pred theta head_pred
   = addErrCtxt (QuantifiedCtCtxt pred) $
     do { -- Check the instance head
          case classifyPredType head_pred of
                                  -- SigmaCtxt tells checkValidInstHead that
                                  -- this is the head of a quantified constraint
-            ClassPred cls tys -> do { checkValidQuantPredHead (mkVarSet qtvs) cls tys
-                                    ; check_pred_help False env dflags ctxt head_pred }
+            ClassPred cls tys -> do { checkValidQuantPredHead indices (mkVarSet qtvs) cls tys
+                                    ; check_pred_help indices False env dflags ctxt head_pred }
                                -- need check_pred_help to do extra pred-only validity
                                -- checks, such as for (~). Otherwise, we get #17563
                                -- NB: checks for the context are covered by the check_type
@@ -2364,12 +2366,12 @@ check_quant_pred env dflags ctxt qtvs pred theta head_pred
          checkInstTermination theta head_pred
     }
 
-check_tuple_pred :: Bool -> TidyEnv -> DynFlags -> UserTypeCtxt -> PredType -> [PredType] -> TcM ()
-check_tuple_pred under_syn env dflags ctxt pred ts
+check_tuple_pred :: VarSet -> Bool -> TidyEnv -> DynFlags -> UserTypeCtxt -> PredType -> [PredType] -> TcM ()
+check_tuple_pred indices under_syn env dflags ctxt pred ts
   = do { -- See Note [ConstraintKinds in predicates]
          checkTcM (under_syn || xopt LangExt.ConstraintKinds dflags)
                   (env, TcRnIllegalTupleConstraint (tidyType env pred))
-       ; mapM_ (check_pred_help under_syn env dflags ctxt) ts }
+       ; mapM_ (check_pred_help indices under_syn env dflags ctxt) ts }
     -- This case will not normally be executed because without
     -- -XConstraintKinds tuple types are only kind-checked as *
 
@@ -2565,12 +2567,12 @@ We can also have instances for functions: @instance Foo (a -> b) ...@.
 checkValidInstHead :: UserTypeCtxt -> Class -> [Type] -> TcM ()
 checkValidInstHead = checkValidInstHeadWith (const (pure ()))
 
-checkValidQuantPredHead :: TyCoVarSet -> Class -> [Type] -> TcM ()
-checkValidQuantPredHead qtvs clas cls_args
+checkValidQuantPredHead :: VarSet -> TyCoVarSet -> Class -> [Type] -> TcM ()
+checkValidQuantPredHead indices qtvs clas cls_args
   = do { dflags  <- getDynFlags
        ; hsc_src <- tcHscSource
        ; check_special_inst_head dflags hsc_src SigmaCtxt clas cls_args
-       ; checkValidTypePatsWith (Just qtvs) (const (pure ())) (classTyCon clas) cls_args }
+       ; checkValidTypePatsWith indices (Just qtvs) (const (pure ())) (classTyCon clas) cls_args }
 
 checkValidInstHeadWith :: (CoercionN -> TcM ()) -> UserTypeCtxt -> Class -> [Type] -> TcM ()
 checkValidInstHeadWith record ctxt clas cls_args
@@ -3416,7 +3418,7 @@ checkTyFamEqnWithSelectors selectors fam_tc typats rhs
          --             type instance F Int              = forall a. a->a
          --             type instance F Int              = Int#
          -- See #9357
-       ; check_valid_mono_type (checkEquationFamilyDomains fam_tc typats) Nothing rhs
+       ; check_valid_mono_type emptyVarSet (checkEquationFamilyDomains fam_tc typats) Nothing rhs
 
          -- We have a decidable instance unless otherwise permitted
        ; undecidable_ok <- xoptM LangExt.UndecidableInstances
@@ -3958,10 +3960,10 @@ checkFamPatBinders fam_tc qtvs non_user_tvs pats rhs
 --    * No type-family applications
 --    * Matchable application heads
 checkValidTypePats :: (CoercionN -> TcM ()) -> TyCon -> [Type] -> TcM ()
-checkValidTypePats = checkValidTypePatsWith Nothing
+checkValidTypePats = checkValidTypePatsWith emptyVarSet Nothing
 
-checkValidTypePatsWith :: Maybe TyCoVarSet -> (CoercionN -> TcM ()) -> TyCon -> [Type] -> TcM ()
-checkValidTypePatsWith mb_qtvs record tc pat_ty_args
+checkValidTypePatsWith :: VarSet -> Maybe TyCoVarSet -> (CoercionN -> TcM ()) -> TyCon -> [Type] -> TcM ()
+checkValidTypePatsWith indices mb_qtvs record tc pat_ty_args
   = do { -- Check that each of pat_ty_args is a monotype.
          -- One could imagine generalising to allow
          --      instance C (forall a. a->a)
@@ -3969,7 +3971,7 @@ checkValidTypePatsWith mb_qtvs record tc pat_ty_args
          --
          -- Suppress the opt-in hint when the expanded pattern still
          -- contains a family application. The extension cannot make it legal.
-         traverse_ (check_valid_mono_type checkNoConstrainedFamilyApps (Just (mb_qtvs, skol_info, record))) pat_ty_args
+         traverse_ (check_valid_mono_type indices checkNoConstrainedFamilyApps (Just (mb_qtvs, skol_info, record))) pat_ty_args
 
        -- Ensure that no type family applications occur a type pattern
        ; case tcPatTyConAppTyFamInstsAndVis tc pat_ty_args of

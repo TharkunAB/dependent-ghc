@@ -1217,3 +1217,13 @@ test('DependentRecordMultiWitnessExtRunO2',
       use_specs({'stdout': 'DependentRecordMultiWitnessExtRun.stdout'})],
      multimod_compile_and_run,
      ['DependentRecordMultiWitnessExtRun', '-v0 -O2 -dcore-lint -dstg-lint ' + config.ghc_th_way_flags])
+test('NativeForEachQuantConstraintRun',
+     [extra_files(['NativeForEachQuantConstraintLib.hs'])],
+     multimod_compile_and_run,
+     ['NativeForEachQuantConstraintRun', '-v0 -O0 -dcore-lint -dstg-lint'])
+test('NativeForEachQuantConstraintRunO2',
+     [only_ways(['normal']),
+      extra_files(['NativeForEachQuantConstraintLib.hs', 'NativeForEachQuantConstraintRun.hs']),
+      use_specs({'stdout': 'NativeForEachQuantConstraintRun.stdout'})],
+     multimod_compile_and_run,
+     ['NativeForEachQuantConstraintRun', '-v0 -O2 -dcore-lint -dstg-lint'])
