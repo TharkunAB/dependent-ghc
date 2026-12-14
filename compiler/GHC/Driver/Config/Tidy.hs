@@ -68,6 +68,8 @@ initTidyOpts native scoped trusted_tcs plugin_mutated hsc_env guts = do
     , opt_plugin_mutated    = plugin_mutated
     , opt_check_imported_rule = checkImportedUserRule hsc_env (mg_module guts) (mg_binds guts)
     , opt_keep_auto_rules   = gopt Opt_KeepAutoRules dflags
+    , opt_keep_internal_prags = xopt LangExt.DependentTypes dflags
+                                && gopt Opt_WriteSourceEquations dflags
     }
 
 -- | Resolve an imported rule head in the loaded type environment and lint both sides.
