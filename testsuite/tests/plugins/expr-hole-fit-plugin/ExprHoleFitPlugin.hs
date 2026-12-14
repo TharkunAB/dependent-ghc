@@ -3,7 +3,7 @@ module ExprHoleFitPlugin (plugin) where
 import Data.List (find)
 import Data.Maybe (catMaybes)
 
-import GHC.Hs (GhcPs, GhcRn, HoleKind (..), HsExpr (..), LHsExpr, noExtField, noLocA)
+import GHC.Hs (GhcPs, GhcRn, HoleKind (..), HsExpr (..), LHsExpr, noAnn, noExtField, noLocA)
 import GHC.Hs.DocString (mkGeneratedHsDocStringGhc)
 import GHC.Plugins
 import GHC.Tc.Types (TcM, TcRef)
@@ -72,6 +72,14 @@ checkFits ref hole fits = do
       mbBad  <- tcCheckPsExprHoleFit hole badDup
       mbGood <- tcCheckPsExprHoleFit hole goodLin
       pure (map ExprHoleFit (catMaybes [mbBad, mbGood]) ++ fits)
+    Just "_dep_fail" -> do
+      let badArg  = noLocA (HsIf noAnn (psCon "True") (psCon "True") (psCon "False"))
+          badDep  = psApp (psApp (psVar "withPoly") (psHoleNamed "_a1"))
+                          (psApp (psVar "depFn") badArg)
+          goodDep = psVar "goodInt"
+      mbBad  <- tcCheckPsExprHoleFit hole badDep
+      mbGood <- tcCheckPsExprHoleFit hole goodDep
+      pure (map ExprHoleFit (catMaybes [mbBad, mbGood]) ++ fits)
     _ -> pure fits
 
 holeOccStr :: TypedHole -> Maybe String
@@ -87,8 +95,14 @@ rnApp f a = noLocA (HsApp noExtField f a)
 psVar :: String -> LHsExpr GhcPs
 psVar s = noLocA (HsVar noExtField (noLocA (mkRdrUnqual (mkVarOcc s))))
 
+psCon :: String -> LHsExpr GhcPs
+psCon s = noLocA (HsVar noExtField (noLocA (mkRdrUnqual (mkDataOcc s))))
+
 psApp :: LHsExpr GhcPs -> LHsExpr GhcPs -> LHsExpr GhcPs
 psApp f a = noLocA (HsApp noExtField f a)
 
 psHole :: LHsExpr GhcPs
-psHole = noLocA (HsHole (HoleVar (noLocA (mkRdrUnqual (mkVarOcc "_")))))
+psHole = psHoleNamed "_"
+
+psHoleNamed :: String -> LHsExpr GhcPs
+psHoleNamed s = noLocA (HsHole (HoleVar (noLocA (mkRdrUnqual (mkVarOcc s)))))

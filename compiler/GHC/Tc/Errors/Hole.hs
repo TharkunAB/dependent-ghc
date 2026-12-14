@@ -667,6 +667,8 @@ findValidHoleFits :: TidyEnv        -- ^ The tidy_env for zonking
 findValidHoleFits tidy_env implics simples h@(Hole { hole_sort = ExprHole _
                                                    , hole_loc  = ct_loc
                                                    , hole_ty   = raw_hole_ty }) =
+  -- See Note [Isolating speculative hole-fit constraints].
+  withIsolatedConstraints $
   do { rdr_env <- getGlobalRdrEnv
      ; lclBinds0 <- getLocalBindings tidy_env ct_loc
      ; maxVSubs <- maxValidHoleFits <$> getDynFlags
@@ -1201,7 +1203,9 @@ tcCheckHoleFit _ _ hole_ty cand_ty
   = return Nothing
   | hole_ty `eqType` cand_ty
   = return $ Just idHsWrapper
-tcCheckHoleFit ds_flag (TypedHole {..}) hole_ty cand_ty = discardErrs $
+tcCheckHoleFit ds_flag (TypedHole {..}) hole_ty cand_ty =
+  -- See Note [Isolating speculative hole-fit constraints].
+  withIsolatedConstraints $ discardErrs $
   tcExtendNameTyVarEnv (implicSigSkolPairs th_implics) $
   do { -- We wrap the subtype constraint in the implications to pass along the
        -- givens, and so we must ensure that any nested implications and skolems
@@ -1304,7 +1308,9 @@ Checking is strictly diagnostic:
      check every used non-'Many' local binder against its declared multiplicity
      via 'tcSubMult' so over-linear candidates are rejected while leaving
      unused binders allowed for partial contexts. Discard all messages via
-     'tryTc'.
+     'tryTc' and isolate the constraint reference via 'withIsolatedConstraints'
+     so failed checks never emit constraints into the outer module.
+     See Note [Isolating speculative hole-fit constraints].
   3. Collect and zonk all types in scope of the hole ('hole_ty',
      'th_relevant_cts', local binders from 'ctl_bndrs', 'hole_term_ids', and
      'ic_given'/'ic_skols' of 'th_implics') before 'withoutUnification' so
@@ -1327,10 +1333,41 @@ Checking is strictly diagnostic:
      'TidyEnv' in 'tidyHoleFits'.
 -}
 
--- | Run a speculative typechecker action while snapshotting and restoring all
--- mutable 'TcGblEnv' refs unconditionally (even on exception).
+{- Note [Isolating speculative hole-fit constraints]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+Hole-fit checks and hole-fit plugins run inside 'reportAllUnsolved', after
+top-level constraint solving has finished. At the end of typechecking,
+'initTc' panics with "initTc: unsolved constraints" if the module's
+'tcl_lie' is non-empty when the module succeeds (for example under
+@-fdefer-typed-holes@).
+
+Calling 'tryTc' or 'captureConstraints' alone does not isolate 'tcl_lie'.
+When a speculative check emits an implication or insoluble constraint and
+then fails with 'failM' (for example a rejected retained argument inside a
+nested application), 'captureConstraints' calls 'dropMisleading' and
+re-emits the surviving implications and insoluble constraints before
+re-failing. 'tryTc' calls 'attemptM', which emits those same constraints
+into the enclosing 'tcl_lie'.
+
+'withIsolatedConstraints' installs a fresh 'tcl_lie' reference with
+'setConstraintVar' for the duration of the check. Because the outer
+reference is never passed to the speculative action, no constraint can
+escape into the enclosing module even on 'failM' or exceptions.
+-}
+
+-- | Run a diagnostic hole-fit action with a fresh 'tcl_lie' reference so no
+-- speculative constraint can leak into the enclosing module.
+-- See Note [Isolating speculative hole-fit constraints].
+withIsolatedConstraints :: TcM a -> TcM a
+withIsolatedConstraints action = do
+  lie_var <- newTcRef emptyWC
+  setConstraintVar lie_var action
+
+-- | Run a speculative typechecker action while isolating 'tcl_lie' and
+-- snapshotting and restoring all mutable 'TcGblEnv' refs unconditionally
+-- (even on exception).
 withSpeculativeTcGblState :: TcM a -> TcM a
-withSpeculativeTcGblState action = do
+withSpeculativeTcGblState action = withIsolatedConstraints $ do
   gbl <- getGblEnv
   syn_st       <- readTcRef (tcg_synth_type_state gbl)
   sc_st        <- readTcRef (tcg_source_check gbl)
