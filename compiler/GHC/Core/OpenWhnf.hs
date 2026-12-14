@@ -673,7 +673,11 @@ evaluate local_families indexed limit obtain local record resolve_ty unsolved fi
       App fun@(App (Var build_id) (Type elem_ty)) arg@(Lam b_tv (Lam c_id (Lam n_id body)))
         | build_id `hasKey` buildIdKey
         , isNothing (lookupVarEnv env build_id)
-        , isTyVar b_tv, isId c_id, isId n_id, c_id /= n_id
+        , isTyVar b_tv
+        , isId c_id, not (isCoVar c_id)
+        , isId n_id, not (isCoVar n_id)
+        , c_id /= n_id
+        , not (indexed && anyFreeVarsOfType isId elem_ty)
         , isLiftedTypeKind (typeKind elem_ty)
         , Just elems <- matchBuildList elem_ty b_tv c_id n_id body -> do
             definition <- lift (lift (obtain build_id (Just elem_ty)))
@@ -870,7 +874,10 @@ to 'BoxedData (:)' (or '[]') in one step. Before taking the fast path, call
 'obtain build_id (Just elem_ty)' and verify that the returned definition is
 the standard 'build' unfolding ('\ @a g -> g @[a] ((:) @a) ([] @a)'). Calling
 'obtain' records 'build' in 'OpenTypeEval''s dependency set so any in-scope
-rewrite rule targeting 'build' still rejects the reduction soundly.
+rewrite rule targeting 'build' still rejects the reduction soundly. When
+'indexed' is True and 'elem_ty' mentions a runtime 'TermVarTy', skip the fast
+path so 'eval_app' resolves 'elem_ty' via 'resolve_ty' before instantiating
+'build'.
 -}
 
 -- | Match a pure @c e1 (c e2 ... n)@ list spine produced by 'dsExplicitList',

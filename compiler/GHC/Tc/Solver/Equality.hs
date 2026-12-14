@@ -1668,8 +1668,8 @@ tryMillerPatternUnify ev ty1 ty2 = do
     try_general_inversion swapped id_depths m_tv m_kind0 spine spine_vars rhs'
       | CtWanted (WantedCt { ctev_dest = dest, ctev_rewriters = rws, ctev_loc = loc }) <- ev
       , not (anyFreeVarsOfType (== m_tv) rhs')
-      = do { let dom_kinds = map varType spine_vars
-                 rhs_kind  = typeKind rhs'
+      = do { dom_kinds <- mapM (zonkTcType . varType) spine_vars
+           ; let rhs_kind  = typeKind rhs'
                  pre_spine_set = mkVarSet spine_vars
                  m_lvl0    = tcTyVarLevel m_tv
                  m_depth0  = metaTyVarTermDepth m_tv

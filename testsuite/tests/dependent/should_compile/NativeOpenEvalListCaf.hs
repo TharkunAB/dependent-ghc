@@ -52,3 +52,13 @@ wrapLists n = [[], [n], [n, S n]]
 
 checkWrapLists :: foreach (n :: Nat) -> wrapLists n :~: '[ '[], '[n], '[n, 'S n] ]
 checkWrapLists _ = Refl
+
+data Vec (n :: Nat) where
+  VNil  :: Vec 'Z
+  VCons :: Nat -> Vec n -> Vec ('S n)
+
+oneVecForall :: forall (n :: Nat). Vec n -> [Vec n]
+oneVecForall x = [x]
+
+checkOneVecForall :: oneVecForall 'VNil :~: '[ 'VNil ]
+checkOneVecForall = Refl
