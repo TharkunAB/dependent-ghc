@@ -5533,11 +5533,14 @@ tcTermAppInType mode rn_ty exp_kind
       isTypeLambdaOperand arg || isOpenTypeOperand mode arg
       || is_type_constructor_app arg || is_local_open_const env arg
 
+    -- Accept both scoped callbacks and closed constructor partial callbacks.
+    -- Closed partial callbacks reach the observer as opaque ground functions
+    -- (see Note [Ground type operands of local calls] in GHC.Tc.Gen.OpenTypeEval).
     is_open_callback domain arg
       | Just (FTF_T_T, ma, mult, _, _) <- splitFunTy_maybe domain
       , ma `tcEqType` unmatchableDataConTy, isManyTy mult
       , Just (_, _, _, operands) <- nestedClosedCall arg
-      = any (isOpenTypeOperand mode) operands
+      = any (isOpenTypeOperand mode) operands || all isClosedConTypeOperand operands
       | otherwise = False
 
     is_local_open_const env arg = case unLoc (ignoreParens arg) of

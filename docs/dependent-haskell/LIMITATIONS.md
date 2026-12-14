@@ -542,9 +542,10 @@ decisions. Entry E3 there (syntactic unification) also has status Partial.
     method call as a retained index that a later type must reduce, and an
     instance method of the same module as a retained index (compare L5);
   - a function-valued argument that captures a retained term variable or
-    needs lexical evidence. Open calls such as `app (kon y) Z :~: y`
-    work for an in-scope type skolem `y` when the callback elaborates to
-    a checked partial closed family at a closed, unrestricted,
+    needs lexical evidence. Calls such as `app (kon y) Z :~: y` and closed
+    imported partial calls such as `app (kon Z) (S Z) :~: Z` work for
+    in-scope type skolems or closed constructor operands when the callback
+    elaborates to a checked partial closed family at a closed, unrestricted,
     unmatchable arrow kind. A match on a neutral callback result still
     stays stuck (test `ScopedOpenCallback`);
   - a call of an imported library function through a synonym parameter,

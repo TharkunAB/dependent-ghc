@@ -42,7 +42,7 @@ import GHC.Core.TyCo.FVs (anyFreeVarsOfType, tyCoVarsOfType, tyCoVarsOfTypeList)
 import GHC.Core.TyCo.Rep (Coercion, Scaled(..), scaledThing, Type(AppTy, CastTy, TermAppTy, TermVarTy, TyVarTy))
 import GHC.Core.Type (Kind, PredType, Type, FunTyFlag(FTF_T_T), getTyVar_maybe, isLiftedDataOrNewTyCon, isLiftedTypeKind, isManyTy,
                       isNativeOpaqueValueId, mkTyConApp, mkTyVarTy, mkVisFunTyManyU,
-                      splitForAllForAllTyBinders, splitFunTy_maybe, splitTyConApp_maybe,
+                      splitForAllForAllTyBinders, splitForAllTyVars, splitFunTy_maybe, splitTyConApp_maybe,
                       substTyWith, tcIsLiftedTypeKind, typeKind)
 import GHC.Core.Utils (exprType, mkCast)
 import GHC.Core.TyCo.Subst (lookupTyVar, substTheta, substTy, zipTvSubst)
@@ -406,6 +406,10 @@ observeOpenTypeWith local_call indexed instantiated result_kind operands
              Nothing -> pure Nothing
            pure $ do
              fn <- mb_fn
+             let (tvs, _) = splitForAllTyVars (varType fn)
+             -- Do not pass value arguments of a partial source family as Core
+             -- Type arguments; only instantiate leading forall type binders.
+             guard (length ty_args <= length tvs)
              let expr = mkApps (Var fn) (map Type ty_args)
              expr <$ guard (exprType expr `tcEqType` typeKind ty)
       | otherwise = pure Nothing
