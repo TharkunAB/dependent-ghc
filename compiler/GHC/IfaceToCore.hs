@@ -1590,8 +1590,9 @@ tcIfaceDataCons tycon_name tycon parent if_cons
         valid_record
           | null fields = True
           | IfDataTyCon False (_ : _) <- if_cons
-          , Just _ : rest@(_ : _) <- binders
-          = all isNothing rest && (not wrapper || has_unpack || has_req_forall) && user_names == univ_names
+          , any isJust binders
+          , any isNothing binders
+          = (not wrapper || has_unpack || has_req_forall) && user_names == univ_names
             && null exs && null ctxt && null spec && fields `equalLength` args && hasNoDups fields
           | otherwise = False
         valid_result
@@ -3514,9 +3515,11 @@ tcIfaceAlt scrut scrut_index case_bndr (tycon, inst_tys) (DataAlt con, names, rh
            _ -> failIfM (text "Invalid indexed constructor proof endpoint:"
                          <+> ppr con <+> ppr (exprType scrut)) }
   | isStrictRetainedRecordDataAlt con names
-  = do { (field_names, proof_name) <- case splitAt (dataConRepArity con) names of
-           (fs, [p]) | hasNoDups names -> return (fs, p)
-           _ -> failIfM (text "Strict retained record interface alternative requires constructor fields followed by one proof, with distinct field and proof names:"
+  = do { let witness_slots = retainedRecordWitnessSlots con
+       ; (field_names, proof_names) <- case splitAt (dataConRepArity con) names of
+           (fs, ps) | not (null witness_slots) && ps `equalLength` witness_slots && hasNoDups names
+                    -> return (fs, ps)
+           _ -> failIfM (text "Strict retained record interface alternative requires constructor fields followed by one proof per witness, with distinct field and proof names:"
                          <+> ppr con <+> ppr names)
        ; index <- case scrut_index of
            Just i  -> return i
@@ -3526,22 +3529,22 @@ tcIfaceAlt scrut scrut_index case_bndr (tycon, inst_tys) (DataAlt con, names, rh
            Nothing   -> failIfM (text "Unsupported strict retained record constructor domain:" <+> ppr con <+> ppr (exprType scrut))
        ; uniqs <- getUniquesM
        ; let (ex, fields) = dataConRepFSInstPat (map ifLclNameFS field_names) uniqs mult con tys
-       ; witness <- case fields of
-           w : _ | null ex && isNativeOpaqueValueId w -> return w
-           _ -> failIfM (text "Invalid constructor fields in strict retained record interface evidence:" <+> ppr con <+> ppr fields)
-       ; fam <- case dataConFieldLabels con of
-           fl0 : _ -> do
-             thing <- tcIfaceGlobal (flSelector fl0)
-             case thing of
-               AnId sel_id
-                 | Just table <- sourceTableId_maybe sel_id
-                 , isValidRetainedRecordWitnessFamily table (dataConTyCon con)
-                 -> return table
-               _ -> failIfM (text "Missing witness source table for strict retained record:" <+> ppr con)
-           [] -> failIfM (text "Missing field labels for strict retained record:" <+> ppr con)
-       ; fresh <- newIfaceName (mkVarOccFS (ifLclNameFS proof_name))
-       ; let cv = mkCoVar fresh (mkNomEqPred (mkTyConApp fam (tys ++ [index])) (TermVarTy witness))
-             binders = fields ++ [cv]
+       ; unless (null ex) $
+           failIfM (text "Invalid constructor fields in strict retained record interface evidence:" <+> ppr con <+> ppr fields)
+       ; cvs <- forM (zip witness_slots proof_names) $ \((fl, _, rep_idx), proof_name) -> do
+           witness <- case drop rep_idx fields of
+             w : _ | isNativeOpaqueValueId w -> return w
+             _ -> failIfM (text "Invalid constructor fields in strict retained record interface evidence:" <+> ppr con <+> ppr fields)
+           thing <- tcIfaceGlobal (flSelector fl)
+           fam <- case thing of
+             AnId sel_id
+               | Just table <- sourceTableId_maybe sel_id
+               , isValidRetainedRecordWitnessFamily table (dataConTyCon con) (flLabel fl)
+               -> return table
+             _ -> failIfM (text "Missing witness source table for strict retained record:" <+> ppr con)
+           fresh <- newIfaceName (mkVarOccFS (ifLclNameFS proof_name))
+           return (mkCoVar fresh (mkNomEqPred (mkTyConApp fam (tys ++ [index])) (TermVarTy witness)))
+       ; let binders = fields ++ cvs
        ; rhs' <- extendIfaceIdEnv binders (decode_fields fields)
        ; return (Alt (DataAlt con) binders rhs') }
   | isNativeIndexDataAlt con names

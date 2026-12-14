@@ -3928,10 +3928,8 @@ directRetainedWitnessType ty =
     monomorphicRetainedWitnessType ty <|> do
       sig@(ConstructorCaseType _ tc args [domain] 0 result) <- constructorCaseType ty
       cons@(_ : _) <- pure (tyConDataCons tc)
-      let witness_matches con = case dataConOrigArgTys con of
-            witness : _ -> result `eqType` substTyWith (dataConUnivTyVars con) args (scaledThing witness)
-            []          -> False
-      guard (isJust (getTyVar_maybe result) && isRetainedCaseRoot domain tc && all witness_matches cons)
+      guard (isJust (getTyVar_maybe result) && isRetainedCaseRoot domain tc
+             && all (retainedWitnessFieldMatches cons args result) cons)
       pure (cons, sig)
 
 -- See Note [Specialized retained witness projections].
@@ -3961,14 +3959,30 @@ retainedWitnessType ty = do
     (domain, result) <- caseArrow body
     (tc, args) <- caseDatatype domain
     cons@(_ : _) <- pure (tyConDataCons tc)
-    let witness_matches con = case dataConOrigArgTys con of
-          witness : _ -> result `eqType` substTyWith (dataConUnivTyVars con) args (scaledThing witness)
-          []          -> False
     guard (all (isValidRetainedRecordParamKind . varType) (binderVars binders) &&
            eqTypes args (mkTyVarTys (binderVars binders)) &&
            (null binders || all (not . null . dataConFieldLabels) cons) &&
-           isRetainedCaseRoot domain tc && all witness_matches cons)
+           isRetainedCaseRoot domain tc &&
+           all (retainedWitnessFieldMatches cons args result) cons)
     pure (cons, ConstructorCaseType binders tc args [domain] 0 result)
+
+retainedWitnessFieldMatches :: [DataCon] -> [Type] -> Type -> DataCon -> Bool
+retainedWitnessFieldMatches all_cons args result con
+  | not (null (dataConFieldLabels con))
+  = any (\(fl, st) ->
+           flLabel fl `elem` witness_lbls
+           && result `eqType` substTyWith (dataConUnivTyVars con) args (scaledThing st))
+        (zip (dataConFieldLabels con) (dataConOrigArgTys con))
+  | otherwise
+  = any (\(mb, st) ->
+           isJust mb
+           && result `eqType` substTyWith (dataConUnivTyVars con) args (scaledThing st))
+        (zip (dataConRepArgBinders con) (dataConOrigArgTys con))
+  where
+    witness_lbls =
+      [ flLabel fl
+      | dc <- all_cons
+      , (fl, Just _) <- zip (dataConFieldLabels dc) (dataConRepArgBinders dc) ]
 
 ordinaryCaseBinder :: (Type, ForAllTyBinder) -> Maybe ForAllTyBinder
 ordinaryCaseBinder (ma, binder@(Bndr v (Invisible _))) | ma `eqType` unmatchableDataConTy, isTyVar v = Just binder
@@ -5043,12 +5057,26 @@ sourceCaseVisibleArity table
           Nothing
             | Just (expected_cons, ConstructorCaseType tele _ _ _ _ _) <- retainedWitnessType kind -> do
                 let arity = length tele
+                    witness_lbls =
+                      [ flLabel fl
+                      | dc <- expected_cons
+                      , (fl, Just _) <- zip (dataConFieldLabels dc) (dataConRepArgBinders dc) ]
+                    is_witness_slot con idx
+                      | not (null (dataConFieldLabels con))
+                      = case drop idx (dataConFieldLabels con) of
+                          fl : _ -> flLabel fl `elem` witness_lbls
+                          []     -> False
+                      | otherwise
+                      = case drop idx (dataConRepArgBinders con) of
+                          Just _ : _ -> True
+                          _          -> False
                     check_branch branch = do
-                      (con, witness : _) <- caseBranch tele branch
+                      (con, field_vars) <- caseBranch tele branch
                       ([pattern_ty], _) <- branchPatterns tele branch
                       (_, rest_args) <- splitPromotedDataConApp pattern_ty
                       guard (eqTypes (take arity rest_args) (mkTyVarTys (take arity (coAxBranchTyVars branch))) &&
-                             coAxBranchRHS branch `eqType` witness)
+                             any (\(idx, fv) -> is_witness_slot con idx && coAxBranchRHS branch `eqType` fv)
+                                 (zip [0..] field_vars))
                       pure con
                 matched_cons <- traverse check_branch branches
                 1 <$ guard (lengthIs branches (length expected_cons) &&
@@ -7024,23 +7052,32 @@ publishSpecializedWitness public owner original
           fmap (field :) <$> genericFields (piResultTy kind (mkTyVarTy field)) rest
       | otherwise = pure Nothing
 
-publishRetainedRecordWitness :: [DataCon] -> Id -> TcM TyCon
-publishRetainedRecordWitness cons owner
+publishRetainedRecordWitness :: [DataCon] -> FieldLabelString -> Id -> TcM TyCon
+publishRetainedRecordWitness cons witness_lbl owner
   | Just (expected, ConstructorCaseType tele _ args domains _ result) <- retainedWitnessType (varType owner)
   , cons == expected = do
-      rows <- forM cons $ \con -> case (dataConRepArgBinders con, dataConOrigArgTys con) of
-        (Just witness : _, _ : payloads) -> do
-          let instantiate = substTyWith (dataConUnivTyVars con) args
-              inst_witness = setIdType witness (instantiate (varType witness))
-              subst_witness = CoreSubst.substTy
-                (CoreSubst.extendSubst (CoreSubst.mkEmptySubst (mkInScopeSet (tyCoVarsOfTypes (result : domains))))
-                                       witness (Core.Type (TermVarTy inst_witness)))
-          fields <- mapM (mkSysLocalM (fsLit "field") ManyTy . subst_witness . instantiate . scaledThing) payloads
-          pure (CompiledCoreRow [PatCon con args (map PatVar (inst_witness : fields))] (RhsVar inst_witness))
-        ([], [field]) | isMixedRetainedRecordTyCon (dataConTyCon con) -> do
-          witness <- mkSysLocalM (fsLit "witness") ManyTy (scaledThing field)
-          pure (CompiledCoreRow [PatCon con args [PatVar witness]] (RhsVar witness))
-        _ -> pprPanic "publishRetainedRecordWitness: invalid constructor" (ppr con)
+      rows <- forM cons $ \con -> do
+        let fls = dataConFieldLabels con
+            orig_tys = dataConOrigArgTys con
+            rep_bndrs = case dataConRepArgBinders con of
+              [] -> replicate (length orig_tys) Nothing
+              bs -> bs
+            instantiate = substTyWith (dataConUnivTyVars con) args
+            mk_fields _ [] = pure []
+            mk_fields pairs ((mb_b, st) : rest) = do
+              let inst_fty = instRetainedFieldType pairs (instantiate (scaledThing st))
+              v <- case mb_b of
+                     Just w  -> pure (setIdType w inst_fty)
+                     Nothing -> mkSysLocalM (fsLit "field") ManyTy inst_fty
+              let pairs' = case mb_b of
+                             Just w  -> (w, TermVarTy v) : pairs
+                             Nothing -> pairs
+              (v :) <$> mk_fields pairs' rest
+        case elemIndex witness_lbl (map flLabel fls) of
+          Just idx | fls `equalLength` orig_tys -> do
+            fields <- mk_fields [] (zip rep_bndrs orig_tys)
+            pure (CompiledCoreRow [PatCon con args (map PatVar fields)] (RhsVar (fields !! idx)))
+          _ -> pprPanic "publishRetainedRecordWitness: invalid constructor" (ppr (con, witness_lbl))
       publishCompiledTable owner (CompiledCoreTable tele domains result rows False)
   | otherwise = pprPanic "publishRetainedRecordWitness: invalid selector" (ppr owner)
 

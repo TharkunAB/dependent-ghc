@@ -88,7 +88,7 @@ import GHC.Types.Unique.Map
 import GHC.Types.Unique.Set
 import GHC.Types.Var ( ExistsTyFlag(ImplicitExists), TerminationMode(LogicalMode), VarBndr(Bndr)
                      , forAllTermMode, mkTyVar )
-import GHC.Types.Var.Set (TyCoVarSet, elemVarSet, mkVarSet, sizeVarSet, unionVarSet)
+import GHC.Types.Var.Set (TyCoVarSet, elemVarSet, isEmptyVarSet, mkVarSet, sizeVarSet, unionVarSet)
 import GHC.Types.Id
 import GHC.Types.Id.Info
 import GHC.Types.Name
@@ -121,7 +121,7 @@ import GHC.Data.FastString (bytesFS, fastStringToShortText, fsLit, mkFastString)
 
 import Control.Monad
 import Data.Data (Data, cast, gmapQ)
-import Data.List (partition)
+import Data.List (find, nub, partition)
 import qualified Data.List.NonEmpty as NE
 
 import qualified GHC.LanguageExtensions as LangExt
@@ -1501,13 +1501,14 @@ tcExpr expr@(RecordCon { rcon_con = L loc qcon@(WithUserRdr _ con_name)
   where
     orig = OccurrenceOf con_name
 
-    -- Use the dependent application checker in declaration order. A
-    -- retained argument supplies the types of the fields that follow.
+    -- Use the dependent application checker in declaration order. Retained
+    -- arguments supply the types of the fields that follow them.
     tc_retained_record con = do
       let values = mkNameEnv
             [(unLoc (foLabel (unLoc (hfbLHS field))), hfbRHS field)
             | L _ field <- rec_flds rbinds]
           fields = dataConFieldLabels con
+          rep_binders = dataConRepArgBinders con
           supplied fld = lookupNameEnv values (flSelector fld)
           missing_witness field = setSrcSpanA loc $
             failWithTc (TcRnRetainedQuantificationError (RetainedRecordConstruction con_name field))
@@ -1515,20 +1516,23 @@ tcExpr expr@(RecordCon { rcon_con = L loc qcon@(WithUserRdr _ con_name)
         unless (any ((== name) . flSelector) fields) $
           failWithTc (badFieldConErr con_name
             (FieldLabelString (fastStringToShortText (occNameFS (nameOccName name)))))
-      case fields of
-        witness : payloads | Just value <- supplied witness -> do
+      let missing_ws = [ fld | (fld, Just _) <- zip fields rep_binders
+                             , isNothing (supplied fld) ]
+      case (fields, missing_ws) of
+        ([], _) -> missing_witness Nothing
+        (_, w_fld : _) -> missing_witness (Just (flLabel w_fld))
+        (_, []) | fields `equalLength` rep_binders -> do
           dflags <- getDynFlags
           site <- getSrcSpanM
           -- See Note [Desugaring record construction] in GHC.HsToCore.Expr.
           let missing fld = wrapGenSpan $ genHsApps (idName rEC_CON_ERROR_ID)
                 [genLHsLit (HsStringPrim NoSourceText (bytesFS (mkFastString message)))]
                 where message = showSDoc dflags (hcat [ppr site, vbar, ppr (flLabel fld)])
-              args = value : map (\fld -> fromMaybe (missing fld) (supplied fld)) payloads
+              args = map (\fld -> fromMaybe (missing fld) (supplied fld)) fields
           result <- tcExpr (genHsApps con_name args) res_ty
           checkMissingFields (RealDataCon con) rbinds (dataConOrigArgTys con)
           pure (mkExpandedExprTc expr result)
-        witness : _ -> missing_witness (Just (flLabel witness))
-        [] -> missing_witness Nothing
+        _ -> missing_witness Nothing
 
     tc_ordinary_record con_like
       = do { (res_ty', pack_wrap) <- peelCheckImplicitExists (exprCtOrigin expr) res_ty
@@ -3096,8 +3100,8 @@ expandRecordUpd record_expr@(L lspan _) possible_parents rbnds res_ty
              supplied = mkNameEnv (zip (map idName sel_ids) rbinds)
 
        ; case traverse (\c -> case c of { RealDataCon dc -> Just dc; _ -> Nothing }) relevant_cons of
-           Just dcons
-             | all retained_record relevant_cons
+           Just dcons@(con0 NE.:| _)
+             | all retained_record relevant_cons || isMixedRetainedRecordTyCon (dataConTyCon con0)
              -> expandRetainedRecordUpdate dcons (zip sel_ids rbinds) supplied record_expr res_ty
            _ | any retained_record relevant_cons
              -> failWithTc (TcRnRetainedQuantificationError RetainedRecordUpdate)
@@ -3266,49 +3270,86 @@ expandRetainedRecordUpdate
   -> ExpRhoType
   -> TcM (HsExpr GhcRn, TcType, HsCtxt)
 expandRetainedRecordUpdate cons_ne@(con0 NE.:| _) fields supplied record_expr res_ty
-  | Just all_infos@((witness0, _, witness_field, _, witness_orig_ty, _) : _)
-      <- traverse (retained_info con0) all_tc_cons
-  , all (\(_, _, w_fl, _, _, _) -> flSelector w_fl == flSelector witness_field) all_infos
-  , Just rel_infos <- traverse (retained_info con0) rel_cons
-  = case lookupNameEnv supplied (flSelector witness_field) of
-      Just witness_bind -> do
-        let payload_ty_env = mkNameEnv
-              [ (flSelector fld, ty)
-              | (_, p_tys, _, p_fls, _, _) <- rel_infos
-              , (fld, ty) <- zipEqual p_fls p_tys ]
-            supplied_payloads =
-              [ (sel, b) | (sel, b) <- fields, idName sel /= flSelector witness_field ]
-            dep_omitted = dedup_fields emptyNameEnv
-              [ (fld, ty)
-              | (_, p_tys, _, p_fls, _, _) <- rel_infos
-              , (fld, ty) <- zipEqual p_fls p_tys
-              , not (flSelector fld `elemNameEnv` supplied)
-              , anyFreeVarsOfType (== witness0) ty ]
-            missing = map (flLabel . fst) dep_omitted
+  | Just canon_ws <- canonical_witnesses
+  , Just rel_infos <- traverse (align_con_fields canon_ws) rel_cons
+  = let witness_sel_set = mkNameEnv [(flSelector w_fl, ()) | (w_fl, _, _) <- canon_ws]
+        written_ws =
+          [ (w_fl, w_id, w_orig_ty, w_bind)
+          | (w_fl, w_id, w_orig_ty) <- canon_ws
+          , Just w_bind <- [lookupNameEnv supplied (flSelector w_fl)] ]
+        kept_ws =
+          [ (w_fl, w_id, w_orig_ty)
+          | (w_fl, w_id, w_orig_ty) <- canon_ws
+          , not (flSelector w_fl `elemNameEnv` supplied) ]
+        non_witness_fields_rel = dedup_fields emptyNameEnv
+          [ (fld, ty)
+          | (_, f_infos) <- rel_infos
+          , (fld, ty, _) <- f_infos
+          , not (flSelector fld `elemNameEnv` witness_sel_set) ]
+        payload_ty_env = mkNameEnv
+          [ (flSelector fld, ty) | (fld, ty) <- non_witness_fields_rel ]
+    in case written_ws of
+      _ : _ -> do
+        let supplied_payloads =
+              [ (sel, b) | (sel, b) <- fields, not (idName sel `elemNameEnv` witness_sel_set) ]
+            omitted_payloads =
+              [ (fld, ty) | (fld, ty) <- non_witness_fields_rel
+                          , not (flSelector fld `elemNameEnv` supplied) ]
+        checked_written_ws <- forM written_ws $ \(w_fl, w_id, w_orig_ty, w_bind) -> do
+          let dep_for_w =
+                [ (fld, ty) | (fld, ty) <- omitted_payloads
+                            , anyFreeVarsOfType (== w_id) ty ]
+              written = hfbRHS (unLoc w_bind)
+          if null dep_for_w
+            then pure (w_fl, w_id, w_orig_ty, written, False)
+            else do
+              dom_ty <- if isEmptyVarSet (tyCoVarsOfType (idType w_id))
+                          then pure (idType w_id)
+                          else do { (sub, _) <- newMetaTyVars univ_tvs
+                                  ; pure (substTy sub (idType w_id)) }
+              mb_ok <- checkRetainedRecordWitness dom_ty w_fl record_expr written
+              ok_rhs <- maybe (setSrcSpanA (getLoc (hfbLHS (unLoc w_bind))) $
+                                 failWithTc (TcRnRetainedQuantificationError
+                                   (RetainedRecordUpdateWitness (dataConName con0) (flLabel w_fl)
+                                     (map (flLabel . fst) dep_for_w))))
+                              pure mb_ok
+              pure (w_fl, w_id, w_orig_ty, ok_rhs, True)
+        let written_w_ids = [w_id | (_, w_id, _, _, _) <- checked_written_ws]
+            dep_omitted =
+              [ (fld, ty) | (fld, ty) <- omitted_payloads
+                          , any (\w_id -> anyFreeVarsOfType (== w_id) ty) written_w_ids ]
             untouched_tys =
-              [ witness_orig_ty | not (null dep_omitted) ]
+              [ w_orig_ty | (_, _, w_orig_ty) <- kept_ws ]
+              ++ [ w_orig_ty | (_, _, w_orig_ty, _, True) <- checked_written_ws ]
               ++ [ scaledThing orig_t
-                 | (_, _, _, p_fls, _, p_orig_tys) <- rel_infos
-                 , (fld, orig_t) <- zipEqual p_fls p_orig_tys
+                 | (_, f_infos) <- rel_infos
+                 , (fld, _, orig_t) <- f_infos
+                 , not (flSelector fld `elemNameEnv` witness_sel_set)
                  , not (flSelector fld `elemNameEnv` supplied) ]
-            written = hfbRHS (unLoc witness_bind)
         (in_tvs, extra_out_tvs, out_subst, out_tys) <-
           instantiateRetainedRecordUnivs univ_tvs (closeUnivKinds univ_tvs (tyCoVarsOfTypes untouched_tys))
-        witness_val <- if null dep_omitted then pure written else do
-          mb_ok <- checkRetainedRecordWitness (idType witness0) witness_field record_expr written
-          maybe (setSrcSpanA (getLoc (hfbLHS (unLoc witness_bind))) $
-                   failWithTc (TcRnRetainedQuantificationError
-                     (RetainedRecordUpdateWitness (dataConName con0) (flLabel witness_field) missing)))
-                pure mb_ok
-        witness_nm <- newSysName (nameOccName (flSelector witness_field))
-        upd_names  <- mapM (newSysName . nameOccName . idName . fst) supplied_payloads
-        dep_names  <- mapM (newSysName . nameOccName . flSelector . fst) dep_omitted
+        kept_w_tables <- forM kept_ws $ \(w_fl, _, _) -> do
+          w_sel <- tcLookupId (flSelector w_fl)
+          maybe (failWithTc (TcRnRetainedQuantificationError RetainedRecordUpdate))
+                pure (sourceTableId_maybe w_sel)
+        receiver    <- mkSysLocalM (fsLit "record") ManyTy (mkTyConApp tc (mkTyVarTys in_tvs))
+        written_nms <- mapM (\(w_fl, _, _, _, _) -> newSysName (nameOccName (flSelector w_fl))) checked_written_ws
+        upd_names   <- mapM (newSysName . nameOccName . idName . fst) supplied_payloads
+        dep_names   <- mapM (newSysName . nameOccName . flSelector . fst) dep_omitted
         let in_rec_ty  = mkTyConApp tc (mkTyVarTys in_tvs)
             out_rec_ty = mkTyConApp tc out_tys
-            witness'   = setIdType witness0 (substTy out_subst (idType witness0))
-            inst_payload ty = substTy out_subst (instRetainedFieldType [(witness0, TermVarTy witness')] ty)
+            written_w_ids' =
+              [ setIdType w_id (substTy out_subst (idType w_id))
+              | (_, w_id, _, _, _) <- checked_written_ws ]
+            all_w_subst =
+              [ (w_id, TermVarTy w_id')
+              | ((_, w_id, _, _, _), w_id') <- zip checked_written_ws written_w_ids' ]
+              ++ [ (w_id, mkTyConApp w_tbl (mkTyVarTys in_tvs ++ [TermVarTy receiver]))
+                 | ((_, w_id, _), w_tbl) <- zip kept_ws kept_w_tables ]
+            inst_payload ty = substTy out_subst (instRetainedFieldType all_w_subst ty)
             param_env = mkNameEnv $
-              [ (idName sel, nm) | ((sel, _), nm) <- zip supplied_payloads upd_names ]
+              [ (flSelector w_fl, nm) | ((w_fl, _, _, _, _), nm) <- zip checked_written_ws written_nms ]
+              ++ [ (idName sel, nm) | ((sel, _), nm) <- zip supplied_payloads upd_names ]
               ++ [ (flSelector fld, nm) | ((fld, _), nm) <- zip dep_omitted dep_names ]
             param_pats =
               map genVarPat upd_names
@@ -3316,49 +3357,56 @@ expandRetainedRecordUpdate cons_ne@(con0 NE.:| _) fields supplied record_expr re
             param_args =
               [ hfbRHS (unLoc b) | (_, b) <- supplied_payloads ]
               ++ [ wrapGenSpan (genHsApps (flSelector fld) [record_expr]) | (fld, _) <- dep_omitted ]
+            written_vals = [ rhs | (_, _, _, rhs, _) <- checked_written_ws ]
         upd_tys <- maybe (failWithTc (TcRnRetainedQuantificationError RetainedRecordUpdate)) pure $
           traverse (\(sel, _) -> inst_payload <$> lookupNameEnv payload_ty_env (idName sel)) supplied_payloads
         let dep_tys = map (inst_payload . snd) dep_omitted
+            need_dep_receiver = any (anyFreeVarsOfType (== receiver)) (upd_tys ++ dep_tys)
             sig = mkSpecForAllTys (map (unmatchableDataConTy,) (in_tvs ++ extra_out_tvs)) $
-                    mkVisFunTyManyU in_rec_ty $
-                    mkDepFunTy witness' $
-                    mkVisFunTysManyU (upd_tys ++ dep_tys) out_rec_ty
-            mk_con_eqn (con, (_, _, _, p_fls, _, _)) = do
-              let mk_p fld = case lookupNameEnv param_env (flSelector fld) of
+                    (if need_dep_receiver then mkDepFunTy receiver else mkVisFunTyManyU in_rec_ty) $
+                    foldr mkDepFunTy
+                      (mkVisFunTysManyU (upd_tys ++ dep_tys) out_rec_ty)
+                      written_w_ids'
+            mk_con_eqn con = do
+              let mk_f fld = case lookupNameEnv param_env (flSelector fld) of
                     Just nm -> pure (genWildPat, genLHsVar nm)
                     Nothing -> (\nm -> (genVarPat nm, genLHsVar nm)) <$> newSysName (nameOccName (flSelector fld))
-              (p_pats, p_args) <- mapAndUnzipM mk_p p_fls
-              let con_pat = genSimpleConPat (dataConName con) (genWildPat : p_pats)
-                  con_rhs = genHsApps (dataConName con) (genLHsVar witness_nm : p_args)
-              pure (con_pat : genVarPat witness_nm : param_pats, con_rhs)
-        eqns <- mapM mk_con_eqn (zip rel_cons rel_infos)
+              (f_pats, f_args) <- mapAndUnzipM mk_f (dataConFieldLabels con)
+              let con_pat = genSimpleConPat (dataConName con) f_pats
+                  con_rhs = genHsApps (dataConName con) f_args
+              pure (con_pat : map genVarPat written_nms ++ param_pats, con_rhs)
+        eqns <- mapM mk_con_eqn rel_cons
         ds_res_ty <- retainedRecordUpdResTy tc univ_tvs res_ty
-        expanded  <- genRetainedRecordUpd sig eqns (record_expr : witness_val : param_args)
+        expanded  <- genRetainedRecordUpd sig eqns (record_expr : written_vals ++ param_args)
         pure (expanded, ds_res_ty, RecordUpdCtxt (fmap RealDataCon cons_ne) (map (idName . fst) fields) [])
 
-      Nothing | not (null fields) -> do
-        witness_sel   <- tcLookupId (flSelector witness_field)
-        witness_table <- maybe (failWithTc (TcRnRetainedQuantificationError RetainedRecordUpdate))
-                               pure (sourceTableId_maybe witness_sel)
-        let untouched_tys = witness_orig_ty :
-              [ scaledThing orig_t
-              | (_, _, _, p_fls, _, p_orig_tys) <- rel_infos
-              , (pf, orig_t) <- zipEqual p_fls p_orig_tys
-              , not (flSelector pf `elemNameEnv` supplied) ]
+      [] | not (null fields) -> do
+        witness_tables <- forM canon_ws $ \(w_fl, _, _) -> do
+          w_sel <- tcLookupId (flSelector w_fl)
+          maybe (failWithTc (TcRnRetainedQuantificationError RetainedRecordUpdate))
+                pure (sourceTableId_maybe w_sel)
+        let untouched_tys =
+              [ w_orig_ty | (_, _, w_orig_ty) <- canon_ws ]
+              ++ [ scaledThing orig_t
+                 | (_, f_infos) <- rel_infos
+                 , (fld, _, orig_t) <- f_infos
+                 , not (flSelector fld `elemNameEnv` witness_sel_set)
+                 , not (flSelector fld `elemNameEnv` supplied) ]
         (in_tvs, extra_out_tvs, out_subst, out_tys) <-
           instantiateRetainedRecordUnivs univ_tvs (closeUnivKinds univ_tvs (tyCoVarsOfTypes untouched_tys))
         receiver <- mkSysLocalM (fsLit "record") ManyTy (mkTyConApp tc (mkTyVarTys in_tvs))
-        let witness_idx  = mkTyConApp witness_table (mkTyVarTys in_tvs ++ [TermVarTy receiver])
+        let witness_pairs =
+              [ (w_id, mkTyConApp w_tbl (mkTyVarTys in_tvs ++ [TermVarTy receiver]))
+              | ((_, w_id, _), w_tbl) <- zip canon_ws witness_tables ]
             field_ty_env = mkNameEnv
-              [ (flSelector pf, substTy out_subst (instRetainedFieldType [(witness0, witness_idx)] b))
-              | (_, p_tys, _, p_fls, _, _) <- rel_infos
-              , (pf, b) <- zipEqual p_fls p_tys ]
+              [ (flSelector fld, substTy out_subst (instRetainedFieldType witness_pairs ty))
+              | (fld, ty) <- non_witness_fields_rel ]
         replacements <- maybe (failWithTc (TcRnRetainedQuantificationError RetainedRecordUpdate)) pure $
           traverse (\(sel, L _ f) -> (\t -> (idName sel, t, hfbRHS f)) <$> lookupNameEnv field_ty_env (idName sel)) fields
         ds_res_ty <- retainedRecordUpdResTy tc univ_tvs res_ty
         finish_keep_witness (in_tvs ++ extra_out_tvs) receiver (mkTyConApp tc out_tys) ds_res_ty replacements
 
-      Nothing -> failWithTc (TcRnRetainedQuantificationError RetainedRecordUpdate)
+      [] -> failWithTc (TcRnRetainedQuantificationError RetainedRecordUpdate)
 
   | (first_sel, _) : _ <- fields
   , DepFunTy DepFunVisible receiver _ <- coreFullView (idType first_sel)
@@ -3373,17 +3421,44 @@ expandRetainedRecordUpdate cons_ne@(con0 NE.:| _) fields supplied record_expr re
     rel_cons    = NE.toList cons_ne
     (univ_tvs, _, _, _, _, _) = dataConFullSig con0
 
-    retained_info base_con con = do
-      (w0, _)           <- retainedRecordWitnessPayloads base_con
-      (w, payloads)     <- retainedRecordWitnessPayloads con
-      w_fl : p_fls      <- pure (dataConFieldLabels con)
-      let (con_univs, _, _, _, con_orig_tys, _) = dataConFullSig con
-      Scaled _ w_orig_ty : p_orig_tys <- pure con_orig_tys
-      let align = if con == base_con then id else substTyWith con_univs (mkTyVarTys univ_tvs)
-          align_payload t
-            | con == base_con = t
-            | otherwise       = align (instRetainedFieldType [(w, TermVarTy w0)] t)
-      pure (w0, map align_payload payloads, w_fl, p_fls, align w_orig_ty, map (\(Scaled m t) -> Scaled m (align t)) p_orig_tys)
+    canonical_witnesses = do
+      let witness_lbls = nub
+            [ flLabel fl
+            | con <- all_tc_cons
+            , (fl, Just _) <- zip (dataConFieldLabels con) (dataConRepArgBinders con) ]
+          mixed_ok = isMixedRetainedRecordTyCon tc
+          con_ok con =
+            (isJust (promotedRetainedRecordFields con) || (mixed_ok && null (dataConRepArgBinders con)))
+            && let fls = map flLabel (dataConFieldLabels con)
+               in all (`elem` fls) witness_lbls
+      guard (not (null witness_lbls) && all con_ok all_tc_cons)
+      forM witness_lbls $ \w_lbl -> do
+        (w_con, w_fl, w_id) <- find (\(_, fl, _) -> flLabel fl == w_lbl)
+          [ (con, fl, w)
+          | con <- all_tc_cons
+          , (fl, Just w) <- zip (dataConFieldLabels con) (dataConRepArgBinders con) ]
+        let align = if w_con == con0
+                      then id
+                      else substTyWith (dataConUnivTyVars w_con) (mkTyVarTys univ_tvs)
+            w_ty  = align (varType w_id)
+        pure (w_fl, setIdType w_id w_ty, w_ty)
+
+    align_con_fields canon_ws con = do
+      let fls = dataConFieldLabels con
+          (con_univs, _, _, _, con_orig_tys, _) = dataConFullSig con
+          rep_bndrs = case dataConRepArgBinders con of
+            [] -> replicate (length con_orig_tys) Nothing
+            bs -> bs
+          align = if con == con0 then id else substTyWith con_univs (mkTyVarTys univ_tvs)
+          w_subst =
+            [ (w_local, TermVarTy canon_w)
+            | (fl, Just w_local) <- zip fls rep_bndrs
+            , (c_fl, canon_w, _) <- canon_ws
+            , flLabel fl == flLabel c_fl ]
+          align_ty t = align (instRetainedFieldType w_subst t)
+      guard (fls `equalLength` con_orig_tys)
+      pure (con, [ (fl, align_ty (scaledThing st), mapScaledType align st)
+                 | (fl, st) <- zip fls con_orig_tys ])
 
     dedup_fields _ [] = []
     dedup_fields seen (entry@(fld, _) : rest)
@@ -3408,8 +3483,10 @@ expandRetainedRecordUpdate cons_ne@(con0 NE.:| _) fields supplied record_expr re
             pure (genSimpleConPat (dataConName con) pats : map genVarPat names,
                   genHsApps (dataConName con) args)
       eqns <- mapM mk_con_eqn rel_cons
-      let sig = mkSpecForAllTys (map (unmatchableDataConTy,) qtvs) $
-                  mkDepFunTy receiver (mkVisFunTysManyU upd_tys out_rec_ty)
+      let need_dep_receiver = any (anyFreeVarsOfType (== receiver)) upd_tys
+          sig = mkSpecForAllTys (map (unmatchableDataConTy,) qtvs) $
+                  (if need_dep_receiver then mkDepFunTy receiver else mkVisFunTyManyU (idType receiver))
+                    (mkVisFunTysManyU upd_tys out_rec_ty)
       expanded <- genRetainedRecordUpd sig eqns (record_expr : values)
       pure (expanded, ds_res_ty, RecordUpdCtxt (fmap RealDataCon cons_ne) upd_fields [])
 

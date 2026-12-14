@@ -1874,11 +1874,22 @@ tcDataConPatWithIndex index (L con_span con_name) data_con pat_ty_scaled
           do { let supplied = [(unLoc (foLabel (unLoc (hfbLHS fld))), hfbRHS fld)
                               | L _ fld <- rec_flds fields]
                    by_name = mkNameEnv supplied
-             ; unless (map fst supplied == filter (`elemNameEnv` by_name) names) $
+             ; strict_ext <- xoptM LangExt.Strict
+             ; let in_order = map fst supplied == filter (`elemNameEnv` by_name) names
+                   all_irref = not strict_ext && all (is_lazy_var_pat . snd) supplied
+             ; unless (in_order || all_irref) $
                  failWithTc (TcRnRetainedQuantificationError RetainedRecordPatternOrder)
              ; let expanded = map (\nm -> fromMaybe genWildPat (lookupNameEnv by_name nm)) names
              ; check_con_pat_arity (RealDataCon data_con) (length expanded)
              ; pure ([], [], PrefixCon noExtField expanded, []) }
+      where
+        is_lazy_var_pat (L _ VarPat{})       = True
+        is_lazy_var_pat (L _ WildPat{})      = True
+        is_lazy_var_pat (L _ LazyPat{})      = True
+        is_lazy_var_pat (L _ (ParPat _ p))   = is_lazy_var_pat p
+        is_lazy_var_pat (L _ (AsPat _ _ p))  = is_lazy_var_pat p
+        is_lazy_var_pat (L _ (SigPat _ p _)) = is_lazy_var_pat p
+        is_lazy_var_pat _                    = False
     split_rep_args _ _ = bad_pkg_pat
 
     -- Line the patterns up with the fields. The type patterns of the
@@ -2230,7 +2241,7 @@ tcDataConPatWithIndex index (L con_span con_name) data_con pat_ty_scaled
         replace_under_newtypes _ replacement _ = replacement
         wrap_alias p = maybe p (\a -> L (getLoc inner_pat) (AsPat noExtField a p)) mb_alias
         finish_pat_proof rpm loc cv eb checked =
-          let p = addRetainedPatProof False rpm cv eb checked
+          let p = addRetainedPatProof False rpm [cv] eb checked
           in L loc $ maybe (AsPat noExtField (L (noAnnSrcSpan generatedSrcSpan) idx) (L loc p))
                            (const p) mb_alias
         has_nested_subpats p = case unLoc (retainedConPat (strip_con_wrappers p)) of
@@ -2662,16 +2673,21 @@ tcRetainedConScaled (Scaled scrut_mult domain) source_pat = do
 
     check_fields con args pats
       | dataConHasPromotedRetained con || dataConInStrictRetainedRecord con
-      , witness_pat : payload_pats <- pats
-      , Just template : _ <- dataConRepArgBinders con
-      , (univs, [], [], [], witness_ty : payload_tys, _) <- dataConFullSig con
-      , payload_pats `equalLength` payload_tys
-      = do { let subst = mkTvSubstPrs (zip univs args)
-           ; witness <- field witness_pat (mapScaledType (substTy subst) witness_ty)
-           ; let dep_subst = CoreSubst.extendIdSubst (extendSubstInScope subst witness)
-                                                  template (Var witness)
-           ; payloads <- zipWithM field payload_pats (map (mapScaledType (substTy dep_subst)) payload_tys)
-           ; return (Just (con, witness : payloads)) }
+      , let binders = dataConRepArgBinders con
+      , (univs, [], [], [], field_tys, _) <- dataConFullSig con
+      , binders `equalLength` field_tys
+      , pats `equalLength` field_tys
+      = do { let init_subst = mkTvSubstPrs (zip univs args)
+                 go _ [] = pure []
+                 go subst ((mb_template, pat, orig_ty) : rest) = do
+                   f_id <- field pat (mapScaledType (substTy subst) orig_ty)
+                   let subst' = case mb_template of
+                         Just template ->
+                           CoreSubst.extendIdSubst (extendSubstInScope subst f_id) template (Var f_id)
+                         Nothing -> subst
+                   (f_id :) <$> go subst' rest
+           ; fields <- go init_subst (zip3 binders pats field_tys)
+           ; return (Just (con, fields)) }
       | null (dataConRepArgBinders con)
       , let field_tys = dataConInstOrigArgTys con args
       , pats `equalLength` field_tys
@@ -2972,8 +2988,8 @@ bindRetainedPatFieldsNested nested rpm0 pat0 = go_outer rpm0 pat0
 -- after all fields of the constructor instead of 'cpt_binds'.
 -- See Note [Shared proofs for nested retained constructor fields] in
 -- GHC.Tc.Gen.Match.
-addRetainedPatProof :: Bool -> RetainedPatMatch -> EvVar -> TcEvBinds -> Pat GhcTc -> Pat GhcTc
-addRetainedPatProof defer rpm cv binds = descend skip_count
+addRetainedPatProof :: Bool -> RetainedPatMatch -> [EvVar] -> TcEvBinds -> Pat GhcTc -> Pat GhcTc
+addRetainedPatProof defer rpm cvs binds = descend skip_count
   where
     skip_count = case rpm of
       RetainedConMatch nts _ _       -> length nts
@@ -2995,9 +3011,9 @@ addRetainedPatProof defer rpm cv binds = descend skip_count
       = assertPpr (null (cpt_dicts ext) && null (cpt_tvs ext) && empty_binds (cpt_binds ext)) (ppr p) $
           if defer && not (empty_binds binds)
             then p { pat_con_ext = ext
-                       { cpt_dicts = [cv]
+                       { cpt_dicts = cvs
                        , cpt_ordered_binds = cpt_ordered_binds ext ++ [(conLikeArity con_like, binds)] } }
-            else p { pat_con_ext = ext { cpt_dicts = [cv], cpt_binds = binds } }
+            else p { pat_con_ext = ext { cpt_dicts = cvs, cpt_binds = binds } }
       where
         empty_binds ev@EvBinds{} = isEmptyTcEvBinds ev
         empty_binds TcEvBinds{}  = False

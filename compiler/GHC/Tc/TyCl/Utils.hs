@@ -80,6 +80,7 @@ import GHC.Types.TyThing
 import qualified GHC.LanguageExtensions as LangExt
 
 import Control.Monad
+import Data.List ( find, nub )
 
 {-
 ************************************************************************
@@ -1005,35 +1006,60 @@ mkRecSelBinds tycons = concat <$> mapM make_selectors tycons
   where
     make_selectors tc
       | cons@(con0 : _) <- tyConDataCons tc
-      , let retained_infos
-              | isMixedRetainedRecordTyCon tc = Just (mapMaybe retained_con_info cons)
-              | otherwise = traverse retained_con_info cons
-      , Just con_infos@((_, first0, _, _, _) : _) <- retained_infos
-      , all (\(_, first_fl, _, _, _) -> flLabel first_fl == flLabel first0) con_infos
+      , let all_retained = all (isJust . promotedRetainedRecordFields) cons
+            is_mixed     = isMixedRetainedRecordTyCon tc
+            witness_lbls = nub
+              [ flLabel fl
+              | con <- cons
+              , (fl, Just _) <- zip (dataConFieldLabels con) (dataConRepArgBinders con) ]
+      , not (null witness_lbls)
+      , all_retained || is_mixed
+      , all (\con -> let fls = map flLabel (dataConFieldLabels con)
+                     in all (`elem` fls) witness_lbls) cons
+      , Just witness_fls <- traverse (\lbl -> find ((== lbl) . flLabel) (dataConFieldLabels con0)) witness_lbls
       = do { let all_cons = map RealDataCon cons
                  parent   = RecSelData tc
-                 selector = fst (mkOneRecordSelector all_cons parent first0 FieldSelectors)
-           ; table <- publishRetainedRecordWitness cons selector
+           ; witness_pairs <- forM witness_fls $ \w_fl -> do
+               let sel0 = fst (mkOneRecordSelector all_cons parent w_fl FieldSelectors)
+               table <- publishRetainedRecordWitness cons (flLabel w_fl) sel0
+               let w_sel = mkRecordSelector (Just table) Nothing all_cons parent w_fl FieldSelectors
+               pure (flLabel w_fl, table, w_sel)
+           ; let first_sel_id = case witness_pairs of
+                   (_, _, (sid, _)) : _ -> sid
+                   [] -> panic "mkRecSelBinds: no witness selector"
+                 witness_tables = [(lbl, tbl) | (lbl, tbl, _) <- witness_pairs]
+                 witness_sels   = [sel | (_, _, sel) <- witness_pairs]
            ; record <- mkSysLocalM (fsLit "record") ManyTy (dataConOrigResTy con0)
-           ; let first_sel = mkRecordSelector (Just table) Nothing all_cons parent first0 FieldSelectors
-                 parameters = mkTyVarTys (dataConUnivTyVars con0)
-                 index = mkTyConApp table (parameters ++ [TermVarTy record])
-                 (telescope, _) = splitForAllForAllTyBinders (idType selector)
-                 payload_entries = collect_payloads emptyNameEnv
-                   [ (con, witness, fl, payload)
-                   | (con, _, rest_fls, witness, payloads) <- con_infos
-                   , (fl, payload) <- zipEqual rest_fls payloads ]
-                 payload_sel (owner_con, witness, fld, payload) =
+           ; let parameters = mkTyVarTys (dataConUnivTyVars con0)
+                 (telescope, _) = splitForAllForAllTyBinders (idType first_sel_id)
+                 other_entries = collect_fields emptyNameEnv
+                   [ (con, con_witnesses, fl, scaledThing arg_ty)
+                   | con <- cons
+                   , let fls = dataConFieldLabels con
+                         orig_tys = dataConOrigArgTys con
+                         rep_bndrs = case dataConRepArgBinders con of
+                           [] -> replicate (length orig_tys) Nothing
+                           bs -> bs
+                         con_witnesses =
+                           [ (flLabel w_fl, w_id)
+                           | (w_fl, Just w_id) <- zip fls rep_bndrs ]
+                   , (fl, arg_ty) <- zipEqual fls orig_tys
+                   , flLabel fl `notElem` witness_lbls ]
+                 other_sel (owner_con, owner_witnesses, fld, payload) =
                    let aligned = if owner_con == con0
                                    then payload
                                    else substTyWith (dataConUnivTyVars owner_con) parameters payload
-                       res_ty  = instRetainedFieldType [(witness, index)] aligned
+                       subst_pairs =
+                         [ (w_id, mkTyConApp tbl (parameters ++ [TermVarTy record]))
+                         | (w_lbl, w_id) <- owner_witnesses
+                         , Just tbl <- [lookup w_lbl witness_tables] ]
+                       res_ty  = instRetainedFieldType subst_pairs aligned
                    in if anyFreeVarsOfType (== record) res_ty
                         then mkRecordSelector Nothing
                                (Just (mkForAllTys telescope (mkDepFunTy record res_ty)))
                                all_cons parent fld FieldSelectors
                         else mkOneRecordSelector all_cons parent fld FieldSelectors
-           ; pure (first_sel : map payload_sel payload_entries) }
+           ; pure (witness_sels ++ map other_sel other_entries) }
       | [con] <- tyConDataCons tc
       , flds@(_ : _) <- dataConFieldLabels con
       = do { let cons   = [RealDataCon con]
@@ -1048,15 +1074,10 @@ mkRecSelBinds tycons = concat <$> mapM make_selectors tycons
                (zip [0..] flds) }
       | otherwise = pure (map (mkRecSelBind tc) (tyConFieldLabels tc))
       where
-        retained_con_info con = do
-          first_fl : rest_fls <- pure (dataConFieldLabels con)
-          (witness, payloads) <- retainedRecordWitnessPayloads con
-          pure (con, first_fl, rest_fls, witness, payloads)
-
-        collect_payloads _ [] = []
-        collect_payloads seen (entry@(_, _, fl, _) : rest)
-          | flSelector fl `elemNameEnv` seen = collect_payloads seen rest
-          | otherwise = entry : collect_payloads (extendNameEnv seen (flSelector fl) ()) rest
+        collect_fields _ [] = []
+        collect_fields seen (entry@(_, _, fl, _) : rest)
+          | flSelector fl `elemNameEnv` seen = collect_fields seen rest
+          | otherwise = entry : collect_fields (extendNameEnv seen (flSelector fl) ()) rest
 
 mkRecSelBind :: TyCon -> FieldLabel -> (Id, LHsBind GhcRn)
 mkRecSelBind tycon fl
@@ -1202,22 +1223,21 @@ mkRecordSelector source_table dependent_type all_cons idDetails fl has_sel
 
 {- Note [Selectors of retained records]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-Generate both kinds of selectors from the exact constructor. The first
-selector returns the witness. Its checked source equation describes the
-same case. Keep the equation with the selector's field metadata.
-Read the fields in constructor order. The datatype's label map is sorted.
-Keep the witness selector unrestricted. Its equation takes the parameters
-of the datatype and the record, with no extra multiplicity parameter.
+Generate selectors from the constructors in declaration order. The datatype's
+label map is sorted. Each shared witness field gets a total unrestricted
+selector whose checked source equation maps every constructor to that witness
+field, regardless of its position in each constructor. Keep the equation with
+the selector's field metadata.
 
-For a payload selector, substitute the first selector's checked family
-applied to a fresh record binder. Its result can depend on that same
-record value. The ordinary HasField solver already refuses a selector
-whose type fails isTauTy, including a retained arrow.
+For a non-witness field, substitute every earlier witness binder with the
+corresponding witness selector's checked family applied to a fresh record
+binder. If the resulting type mentions the record binder, emit a dependent
+selector; otherwise emit an ordinary selector. The ordinary HasField solver
+already refuses a selector whose type fails isTauTy, including a retained arrow.
 
-Generate positional matches so the retained pattern checker can relate
-the payload type to the input record. Source record patterns preserve
-their field order when expanded. See Note [Named retained record fields]
-in GHC.Rename.HsType.
+Generate positional matches for witness and dependent selectors so the retained
+pattern checker can relate each payload type to the input record. See
+Note [Named retained record fields] in GHC.Rename.HsType.
 -}
 
 {-

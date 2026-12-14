@@ -179,10 +179,10 @@ import GHC.Data.OrdList
 import Control.Applicative ( (<|>) )
 import Data.Data hiding (TyCon)
 import Data.Int
-import Data.List (unsnoc)
+import Data.List (elemIndex, unsnoc)
 import Data.List.NonEmpty (nonEmpty)
 import qualified Data.List.NonEmpty as NE
-import Data.Maybe (fromMaybe, isJust, isNothing)
+import Data.Maybe (fromMaybe, isJust, isNothing, listToMaybe)
 import Data.Word
 
 import Control.DeepSeq
@@ -4653,22 +4653,25 @@ isNativeIndexAlt (Alt (DataAlt con) args _) =
   || isStrictRetainedRecordDataAlt con args
 isNativeIndexAlt _ = False
 
--- | Recognize the trailing witness-projection proof slot on an alternative of
+-- | Recognize the trailing witness-projection proof slots on an alternative of
 -- a strict or unpacked retained record constructor.
 -- See Note [Unpacked ordinary fields in retained constructors] in GHC.Core.DataCon.
 isStrictRetainedRecordDataAlt :: DataCon -> [b] -> Bool
 isStrictRetainedRecordDataAlt con args
-  | length args == dataConRepArity con + 1
-  , dataConInStrictRetainedRecord con
+  | dataConInStrictRetainedRecord con
+  , let n_witnesses = count isJust (dataConRepArgBinders con)
+  , n_witnesses > 0
+  , length args == dataConRepArity con + n_witnesses
   = True
   | otherwise = False
 
--- | Validate that @fam@ is a closed witness-projection family for @tc@:
--- every constructor @con@ of @tc@ has a branch mapping
--- @fam ty_args ('con ty_args w _ ...) = w@.
+-- | Validate that @fam@ is a closed witness-projection family for witness
+-- field @witness_lbl@ of @tc@: every constructor @con@ of @tc@ has a branch
+-- mapping @fam ty_args ('con ty_args f_0 ... f_{m-1}) = f_idx@ where @idx@ is
+-- the source field position of @witness_lbl@ in @con@.
 -- See Note [Unpacked ordinary fields in retained constructors] in GHC.Core.DataCon.
-isValidRetainedRecordWitnessFamily :: TyCon -> TyCon -> Bool
-isValidRetainedRecordWitnessFamily fam tc
+isValidRetainedRecordWitnessFamily :: TyCon -> TyCon -> FieldLabelString -> Bool
+isValidRetainedRecordWitnessFamily fam tc witness_lbl
   | isStrictRetainedRecordTyCon tc
   , Just ax <- closedFamilyTyConCoAxiom_maybe fam
   , let branches = fromBranches (coAxiomBranches ax)
@@ -4694,9 +4697,10 @@ isValidRetainedRecordWitnessFamily fam tc
       , Just rest_args <- stripPromotedDataConMatchabilityArgs con prom_args
       , (con_params, field_pats) <- splitAt univ_arity rest_args
       , eqTypes con_params (mkTyVarTys param_tvs)
-      , w_tv : _ <- field_tvs
       , eqTypes field_pats (mkTyVarTys field_tvs)
       , length field_tvs == dataConSourceArity con
+      , Just src_idx <- elemIndex witness_lbl (map flLabel (dataConFieldLabels con))
+      , Just w_tv <- listToMaybe (drop src_idx field_tvs)
       , rhs `eqType` mkTyVarTy w_tv
       = Just con
       | otherwise = Nothing

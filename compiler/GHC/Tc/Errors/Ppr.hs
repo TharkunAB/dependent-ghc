@@ -4400,8 +4400,9 @@ pprRetainedQuantificationError reason = case reason of
   RetainedRecordConstruction con Nothing ->
     text "Supply positional arguments to constructor" <+> quotes (ppr con) <> dot
   RetainedRecordDeclaration ->
-    vcat [ text "A retained record must start with its only retained field."
-         , text "Later fields can mention it anywhere, but no other runtime value, and one of them must mention it." ]
+    vcat [ text "Invalid retained record declaration."
+         , text "Each witness field must have a closed index, lifted newtype, or type-variable domain, appear in every constructor, and be mentioned by a later field."
+         , text "Later fields can mention only earlier witness fields." ]
   RetainedRecordUnsupportedClause clause -> case clause of
     RetainedRecordDatatypeContext ->
       text "A dependent record declaration does not support a datatype context (-XDatatypeContexts)."

@@ -101,6 +101,7 @@ import GHC.Core.Coercion ( CoercionR, MCoercion(MRefl, MCo), mkCoVarCo, mkCoCast
                          , mkTransCo, mkNomReflCo, mkRepReflCo, mkDepFunCo, mkDepFunCoWithVis )
 import GHC.Core.TyCo.FVs ( tyCoVarsOfCoList )
 import GHC.Core.DataCon ( DataCon, dataConCannotMatch, dataConFieldLabels, dataConInStrictRetainedRecord
+                        , retainedRecordWitnessSlots
                         , dataConFullSig, dataConName, dataConOrigArgTys, dataConSourceArity, dataConTyCon, dataConUnivTyVars, dataConWorkId, dataConWrapId
                         , dataConRepArgBinders, dataConWrapId_maybe, isNativeOpaquePlainCon
                         , isNativeIndexedRetainedCon, isVanillaDataCon )
@@ -3481,24 +3482,28 @@ checkRetainedRows (mb_motive_alias, capture_aliases) allow_linear allow_empty is
     check_row strict operands row rt_plan_tys arg_tys result_ty (L match_loc source_match)
       = setSrcSpanA match_loc $
         tcExtendTermScopeBinders [f | (_, _, rpm) <- row, f <- retainedPatFields rpm] $
-        do { cvs <- forM row $ \(column, index, rpm) ->
+        do { row_cvs <- forM row $ \(column, index, rpm) ->
                case rpm of
                  RetainedConMatch [] con fields
                    | Just ty_args <- strictRetainedRecordDataConTyArgs (varType index) con
-                   , fl0 : _ <- dataConFieldLabels con
-                   , witness : _ <- fields -> do
-                       sel_id <- tcLookupId (flSelector fl0)
-                       case sourceTableId_maybe sel_id of
-                         Just fam -> do
-                           cv <- newEvVar (mkNomEqPred (mkTyConApp fam (ty_args ++ [TermVarTy index]))
+                   , witness_slots@(_ : _) <- retainedRecordWitnessSlots con -> do
+                       w_cvs <- forM witness_slots $ \(fl, src_idx, _) ->
+                         case drop src_idx fields of
+                           witness : _ -> do
+                             sel_id <- tcLookupId (flSelector fl)
+                             case sourceTableId_maybe sel_id of
+                               Just fam ->
+                                 newEvVar (mkNomEqPred (mkTyConApp fam (ty_args ++ [TermVarTy index]))
                                                        (TermVarTy witness))
-                           pure (column, (index, rpm, cv))
-                         Nothing -> pprPanic "check_row: missing strict retained record witness family" (ppr con)
+                               Nothing -> pprPanic "check_row: missing strict retained record witness family" (ppr con <+> ppr fl)
+                           [] -> pprPanic "check_row: missing strict retained record witness field" (ppr con <+> ppr fl)
+                       pure (column, (index, rpm, w_cvs))
                  _ -> do
                    cv <- newEvVar (retainedPatProofPred index rpm)
-                   pure (column, (index, rpm, cv))
+                   pure (column, (index, rpm, [cv]))
            ; ct_loc <- getCtLocM PatCheckOrigin Nothing
-           ; let rt_plan = [arg | (_, arg, _) <- rt_plan_tys]
+           ; let cvs = [(col, (idx, rpm, cv)) | (col, (idx, rpm, cs)) <- row_cvs, cv <- cs]
+                 rt_plan = [arg | (_, arg, _) <- rt_plan_tys]
                  reduce_fams co
                    | null cvs || isReflCo co = pure co
                    | let cur = pSnd (coercionKind co)
@@ -3635,8 +3640,8 @@ checkRetainedRows (mb_motive_alias, capture_aliases) allow_linear allow_empty is
                  -- See Note [Shared proofs for nested retained constructor fields].
                  nested_proof_env = mkNameEnv
                    [ (idName field, cv)
-                   | (col, (field, _, cv)) <- cvs
-                   , Just (root_idx, _, _) <- [lookup col cvs]
+                   | (col, (field, _, [cv])) <- row_cvs
+                   , Just (root_idx, _, _) <- [lookup col row_cvs]
                    , field /= root_idx ]
            ; bound_nested_ref <- newTcRef ([] :: [EvVar])
            ; ev_binds_ref <- newTcRef ([] :: [(Int, (EvVar, TcEvBinds))])
@@ -3697,21 +3702,24 @@ checkRetainedRows (mb_motive_alias, capture_aliases) allow_linear allow_empty is
                  -- See Note [Nested retained constructor patterns] and
                  -- Note [Shared proofs for nested retained constructor fields].
                  wrap_column (column, argument, _) co (Scaled _ ty) pat@(L pat_loc inner)
-                   | Just (index, rpm, cv) <- lookup column cvs
+                   | Just (index, rpm, proof_cvs) <- lookup column row_cvs
                    , let col_nested_cvs = [cv' | (c, (field, _, cv')) <- cvs, c == column, field /= index]
                          has_bound_nested = any (`elem` bound_nested) col_nested_cvs
                          col_ev_binds = fromMaybe emptyTcEvBinds (snd <$> lookup column ev_binds_map)
                          binds_for cv' = case lookup column ev_binds_map of
                                            Just (owner, eb) | not has_bound_nested, owner == cv' -> eb
                                            _ -> emptyTcEvBinds
-                         outer_binds | has_bound_nested = col_ev_binds
-                                     | otherwise        = binds_for cv
+                         outer_binds
+                           | has_bound_nested = col_ev_binds
+                           | otherwise = case lookup column ev_binds_map of
+                                           Just (owner, eb) | owner `elem` proof_cvs -> eb
+                                           _ -> emptyTcEvBinds
                          nested = [ (field, (sub_rpm, cv', binds_for cv'))
-                                  | (c, (field, sub_rpm, cv')) <- cvs, c == column, field /= index
+                                  | (c, (field, sub_rpm, [cv'])) <- row_cvs, c == column, field /= index
                                   , cv' `notElem` bound_nested ]
                    = L pat_loc (AsPat noExtField (L (noAnnSrcSpan generatedSrcSpan) index)
                        (L pat_loc (addNestedRetainedProofs nested
-                                     (addRetainedPatProof has_bound_nested rpm cv outer_binds inner))))
+                                     (addRetainedPatProof has_bound_nested rpm proof_cvs outer_binds inner))))
                    | RetainedConValue <- argument
                    = generated (L pat_loc (XPat (CoPat (mkWpCastN co) inner ty)))
                    | otherwise = pat
@@ -3890,7 +3898,7 @@ addNestedRetainedProofs nested pat = go pat
     go (XPat (ExpansionPat orig p))      = XPat (ExpansionPat orig (go p))
     go (AsPat x a@(L _ v) (L l p))
       | Just (rpm, cv, binds) <- lookup v nested
-      = AsPat x a (L l (go (addRetainedPatProof False rpm cv binds p)))
+      = AsPat x a (L l (go (addRetainedPatProof False rpm [cv] binds p)))
       | otherwise = AsPat x a (L l (go p))
     go p@(ConPat { pat_args = PrefixCon x args })
       = p { pat_args = PrefixCon x (map (fmap go) args) }

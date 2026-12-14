@@ -350,11 +350,21 @@ observeOpenTypeWith local_call indexed instantiated result_kind operands
       | indexed
       , Just (con, rest_args) <- splitPromotedDataConApp ty
       , let (univ_args, fields) = splitAt (length (dataConUnivTyVars con)) rest_args
-      , Just (witness_id, witness_kind, payload_tys) <- openRetainedDataCon con (typeKind ty) univ_args
-      , witness_arg : payload_args <- fields
-      , typeKind witness_arg `tcEqType` witness_kind
-      , let expected_payloads = map (instRetainedFieldType [(witness_id, witness_arg)]) payload_tys
-      , kindsMatch payload_args expected_payloads
+      , Just telescope <- openRetainedDataCon con (typeKind ty) univ_args
+      , length fields == length telescope
+      , let retainedKindsMatch _ [] [] = True
+            retainedKindsMatch pairs ((mb_w, raw_k) : rest_t) (arg : rest_a) =
+              let expected_k = instRetainedFieldType pairs raw_k
+                  arg_k      = typeKind arg
+                  ok         = arg_k `tcEqType` expected_k
+                               || reductionReducedType (openFamilyReduction arg_k)
+                                    `tcEqType` reductionReducedType (openFamilyReduction expected_k)
+                  pairs'     = case mb_w of
+                                 Just w  -> (w, arg) : pairs
+                                 Nothing -> pairs
+              in ok && retainedKindsMatch pairs' rest_t rest_a
+            retainedKindsMatch _ _ _ = False
+      , retainedKindsMatch [] telescope fields
       = OpenConstructor con (map Type univ_args) <$> traverse checkedOperand fields
       -- See Note [Type operands of open calls].
       | isLiftedTypeKind (typeKind ty)

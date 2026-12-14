@@ -2840,12 +2840,16 @@ nativeIndexTypeWith use_cache structural_fields root_ty =
       , substTyWith univs args res `eqType` domain
       , null (dataConStupidTheta con)
       , Nothing <- dataConWrapId_maybe con
-      , witness : payloads <- rep_args
+      , let binders = dataConRepArgBinders con
+      , binders `equalLength` rep_args
       = let field_type = substTyWith univs args . scaledThing
-            witness_opaque = is_parameter (scaledThing witness)
-                             || isNativeClosedNewtypeDomain (field_type witness)
-        in Just ((witness_opaque, field_type witness)
-                 : [(True, field_type payload) | payload <- payloads])
+            classify (Just _, arg) =
+              let ty = field_type arg
+                  opaque = is_parameter (scaledThing arg)
+                           || isNativeClosedNewtypeDomain ty
+              in (opaque, ty)
+            classify (Nothing, arg) = (True, field_type arg)
+        in Just (zipWith (curry classify) binders rep_args)
       | null (dataConRepArgBinders con)
       , (univs, [], [], [], orig_args, res) <- dataConFullSig con
       , univs `equalLength` args
@@ -3052,31 +3056,37 @@ isValidRetainedRecordParamKind k0
   where
     k = coreFullView k0
 
--- | Check a monomorphic record with a shared first witness field. Each
--- constructor is either a lazy retained record or an ordinary constructor
--- with only that field. See Note [Ordinary constructors in retained records].
+-- | Check a lazy record with shared witness fields where each constructor is
+-- either a lazy retained record or an ordinary constructor carrying every
+-- shared witness field. See Note [Ordinary constructors in retained records].
 isMixedRetainedRecordTyCon :: TyCon -> Bool
 isMixedRetainedRecordTyCon tc
   | isVanillaAlgTyCon tc, isLiftedDataOrNewTyCon tc, not (isNewTyCon tc)
-  , tyConArity tc == 0, null (tyConStupidTheta tc)
-  , cons@(con0 : _) <- tyConDataCons tc
-  , fld : _ <- dataConFieldLabels con0
-  = all (compatible (flLabel fld)) cons
+  , null (tyConStupidTheta tc)
+  , all (tcIsLiftedTypeKind . tyVarKind) (tyConTyVars tc)
+  , cons@(_ : _) <- tyConDataCons tc
+  , let witness_lbls =
+          [ flLabel fl
+          | con <- cons
+          , (fl, Just _) <- zip (dataConFieldLabels con) (dataConRepArgBinders con) ]
+  , not (null witness_lbls)
+  = all (compatible witness_lbls) cons
     && any dataConHasPromotedRetained cons
     && any (null . dataConRepArgBinders) cons
   | otherwise = False
   where
-    compatible label con
-      | fld : _ <- dataConFieldLabels con
-      , flLabel fld == label
+    compatible witness_lbls con
+      | let fls = map flLabel (dataConFieldLabels con)
+      , all (`elem` fls) witness_lbls
       , Nothing <- dataConWrapId_maybe con
       = dataConHasPromotedRetained con || ordinary con
       | otherwise = False
     ordinary con
       | null (dataConRepArgBinders con)
-      , ([], [], [], [], [Scaled mult _], res) <- dataConFullSig con
-      = (isOneTy mult || isManyTy mult) && null (dataConStupidTheta con)
-        && res `eqType` mkTyConTy tc
+      , (univs, [], [], [], fields@(_ : _), res) <- dataConFullSig con
+      = all (\(Scaled mult _) -> isOneTy mult || isManyTy mult) fields
+        && null (dataConStupidTheta con)
+        && res `eqType` mkTyConApp tc (mkTyVarTys univs)
       | otherwise = False
 
 {- Note [Ordinary constructors in retained records]

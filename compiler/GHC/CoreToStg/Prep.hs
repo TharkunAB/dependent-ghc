@@ -1718,15 +1718,20 @@ transportNativeCaseAlt :: Id -> CoercionN -> CoreAlt -> UniqSM CoreAlt
 transportNativeCaseAlt bndr scrut_co alt@(Alt con args rhs)
   | DataAlt dc <- con
   , isStrictRetainedRecordDataAlt dc args
-  , Just (fields, old_cv) <- snocView args
-  , Just (fam_tc, fam_args) <- splitTyConApp_maybe (coVarLType old_cv)
-  , Just (ty_args, _) <- snocView fam_args
-  = do { let lifted_scrut_co = mkTyConAppCo Nominal fam_tc (map mkNomReflCo ty_args ++ [scrut_co])
-             prepared_lhs    = mkTyConApp fam_tc (ty_args ++ [prepared_index])
-       ; cv <- mkSysLocalOrCoVarM (fsLit "native_case") ManyTy
-                 (mkNomEqPred prepared_lhs (coVarRType old_cv))
-       ; let old_co = mkTransCo (mkSymCo lifted_scrut_co) (mkCoVarCo cv)
-       ; return (Alt con (fields ++ [cv]) (replace_proof old_cv old_co rhs)) }
+  , let (fields, old_cvs) = splitAt (dataConRepArity dc) args
+  , not (null old_cvs)
+  = do { (new_cvs, subst_prs) <- fmap unzip $ forM old_cvs $ \old_cv ->
+           case splitTyConApp_maybe (coVarLType old_cv) of
+             Just (fam_tc, fam_args)
+               | Just (ty_args, _) <- snocView fam_args -> do
+                   let lifted_scrut_co = mkTyConAppCo Nominal fam_tc (map mkNomReflCo ty_args ++ [scrut_co])
+                       prepared_lhs    = mkTyConApp fam_tc (ty_args ++ [prepared_index])
+                   cv <- mkSysLocalOrCoVarM (fsLit "native_case") ManyTy
+                           (mkNomEqPred prepared_lhs (coVarRType old_cv))
+                   let old_co = mkTransCo (mkSymCo lifted_scrut_co) (mkCoVarCo cv)
+                   return (cv, (old_cv, old_co))
+             _ -> pprPanic "transportNativeCaseAlt: invalid strict retained record proof" (ppr old_cv)
+       ; return (Alt con (fields ++ new_cvs) (replace_proofs subst_prs rhs)) }
   | isNativeIndexAlt alt
   , Just (fields, old_cv) <- snocView args
   = do { cv <- mkSysLocalOrCoVarM (fsLit "native_case") ManyTy
@@ -1742,12 +1747,14 @@ transportNativeCaseAlt bndr scrut_co alt@(Alt con args rhs)
   where
     prepared_index = coercionLKind scrut_co
 
-    replace_proof old_cv co rhs
-      = assertPpr (coercionType co `eqType` varType old_cv) (ppr old_cv $$ ppr co) $
-        substExpr (extendCvSubst (mkEmptySubst in_scope) old_cv co) rhs
+    replace_proof old_cv co rhs = replace_proofs [(old_cv, co)] rhs
+
+    replace_proofs prs rhs
+      = assertPpr (all (\(old_cv, co) -> coercionType co `eqType` varType old_cv) prs) (ppr prs) $
+        substExpr (foldl' (\s (old_cv, co) -> extendCvSubst s old_cv co) (mkEmptySubst in_scope) prs) rhs
       where
         in_scope = mkInScopeSet
-          (extendVarSetList (exprFreeVars rhs `unionVarSet` tyCoVarsOfCo co) [bndr])
+          (extendVarSetList (exprFreeVars rhs `unionVarSet` tyCoVarsOfCos (map snd prs)) [bndr])
 
 {- Note [Naming fields of a dependent case scrutinee]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
