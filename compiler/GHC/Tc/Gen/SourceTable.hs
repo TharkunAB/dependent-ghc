@@ -69,6 +69,7 @@ import GHC.Core.Coercion.Axiom
   ( ClosedTyFam(..), CoAxBranch, CoAxiomRule(UnbranchedAxiom), coAxiomBranches, coAxiomName, coAxiomRole, coAxiomRuleBranch_maybe
   , coAxBranchCoVars, coAxBranchLHS, coAxBranchRHS, coAxBranchRoles, coAxBranchSpan, coAxBranchTyVars, fromBranches )
 import GHC.Core.ConLike (ConLike(..))
+import GHC.Core.PatSyn (patSynBuilder, patSynMatcher)
 import GHC.Core.DataCon
 import GHC.Core.Dependent (hasExistentialExpr, hasNativeDepFunType, hasNativeDependentExpr, hasNativeDependentExprRhs)
 import GHC.Core.Termination (logicalConstructorFnSig_maybe)
@@ -147,10 +148,10 @@ import GHC.Tc.Utils.Instantiate (freshenTyVarBndrs)
 import GHC.Tc.Utils.Monad
   ( TcM, addErr, attemptM, checkNoErrs, failM, failWithTc, getEps, getGblEnv, getGlobalRdrEnv, getLclEnv
   , getTcEvBindsMap, getTcEvBindsState, getThLevel, getTopEnv, goptM, initIfaceLcl, initIfaceTcRn, keepAlive, liftZonkM, newSysName
-  , newTcRef, newUnique, readTcRef, recordHomeRuleDependencies, setSrcSpan, setSrcSpanA, tryTcDiscardingErrs, updTcRef
+  , newTcRef, newUnique, readTcRef, recordHomeRuleDependencies, setSrcSpan, setSrcSpanA, tryTcDiscardingErrs, updGblEnv, updTcRef
   , updTopFlags, xoptM )
 import GHC.Tc.Utils.TcType (isMetaTyVar, isTyFamFree, tcEqType)
-import GHC.Tc.Zonk.TcType (zonkTcType, zonkTcTypes, zonkTyCoVarKind)
+import GHC.Tc.Zonk.TcType (zonkId, zonkTcType, zonkTcTypes, zonkTyCoVarKind)
 import GHC.Tc.Zonk.Type (withReadOnlyFinalZonk, zonkTopDecls)
 import GHC.Types.Literal (Literal(LitNumber), LitNumType(LitNumInt))
 import GHC.Types.Avail (availsToNameSet)
@@ -9238,9 +9239,28 @@ the compiler by 5-8%.
 -- | Desugar inside 'TcM' with pattern-match checking and warnings disabled.
 -- See Note [No pattern-match checks in certification].
 initDsTcNoPmCheck :: DsM a -> TcM (Messages DsMessage, Maybe a)
-initDsTcNoPmCheck action =
-  updTopFlags (\df -> foldl' wopt_unset df allPmCheckWarnings)
-    (initDsTc (updPmNablas NoPmc action))
+initDsTcNoPmCheck action = do
+  env <- getGblEnv
+  let patsyn_ids = mkNameSet
+        [ nm
+        | ps <- tcg_patsyns env
+        , let (m_nm, _, _) = patSynMatcher ps
+        , nm <- m_nm : [b_nm | Just (b_nm, _, _) <- [patSynBuilder ps]]
+        , isNothing (lookupTypeEnv (tcg_type_env env) nm) ]
+  extra_ids <- if isEmptyNameSet patsyn_ids
+    then pure []
+    else do
+      let raw_ids =
+            [ v
+            | b <- tcg_binds env
+            , v <- collectHsBindBinders CollNoDictBinders (unLoc b)
+            , idName v `elemNameSet` patsyn_ids ]
+      liftZonkM (mapM zonkId raw_ids)
+  let run = updTopFlags (\df -> foldl' wopt_unset df allPmCheckWarnings)
+              (initDsTc (updPmNablas NoPmc action))
+  if null extra_ids
+    then run
+    else updGblEnv (\g -> g { tcg_type_env = extendTypeEnvWithIds (tcg_type_env g) extra_ids }) run
 
 bindingCore :: LHsBind GhcTc -> Id -> TcM (Maybe Core.CoreExpr)
 bindingCore bind owner = do
