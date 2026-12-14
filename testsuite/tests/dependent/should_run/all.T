@@ -1163,3 +1163,10 @@ test('NativeNewtypeRefineRunO2',
      multimod_compile_and_run, ['NativeNewtypeRefineRun', '-v0 -O2 -dcore-lint -dstg-lint'])
 test('NativeNewtypeStrictRefineRun', normal, compile_and_run,
      ['-dcore-lint -dstg-lint'])
+test('NativeNewtypeRCInteractions', normal, compile_and_run,
+     ['-O0 -dlinear-core-lint -dcore-lint -dstg-lint'])
+test('NativeNewtypeRCInteractionsO2',
+     [only_ways(['normal']),
+      extra_files(['NativeNewtypeRCInteractions.hs']),
+      use_specs({'stdout': 'NativeNewtypeRCInteractions.stdout'})],
+     multimod_compile_and_run, ['NativeNewtypeRCInteractions', '-O2 -dcore-lint -dstg-lint'])

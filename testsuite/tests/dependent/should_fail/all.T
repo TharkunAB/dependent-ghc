@@ -1486,3 +1486,4 @@ test('NativeClosedUninterpGivenFail',
      multimod_compile_fail,
      ['NativeClosedUninterpGivenFail', '-v0 -O2 ' + config.ghc_th_way_flags])
 test('NativeClosedUninterpSafeFail', normal, compile_fail, [''])
+test('NativeNewtypeRCInteractionsFail', normal, compile_fail, ['-fmax-errors=20'])
