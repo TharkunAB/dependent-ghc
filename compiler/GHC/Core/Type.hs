@@ -2850,6 +2850,31 @@ nativeIndexTypeWith use_cache structural_fields root_ty =
               in (opaque, ty)
             classify (Nothing, arg) = (True, field_type arg)
         in Just (zipWith (curry classify) binders rep_args)
+      | package_root
+      , null (dataConRepArgBinders con)
+      , let tc = dataConTyCon con
+      , isMixedRetainedRecordTyCon tc
+      , (univs, [], [], [], orig_args, res) <- dataConFullSig con
+      , univs `equalLength` args
+      , all (tcIsLiftedTypeKind . tyVarKind) univs
+      , null (dataConStupidTheta con)
+      , subst_ty res `eqType` domain
+      , orig_args `equalLength` rep_args
+      , Nothing <- dataConWrapId_maybe con
+      , let fls = dataConFieldLabels con
+            witness_lbls =
+              [ flLabel fl
+              | dc <- tyConDataCons tc
+              , (fl, Just _) <- zip (dataConFieldLabels dc) (dataConRepArgBinders dc) ]
+            fields = zip (instantiate orig_args) (instantiate rep_args)
+      , fls `equalLength` orig_args
+      , all (uncurry same_field) fields
+      = let classify fl (Scaled _ orig) (Scaled _ ty)
+              | flLabel fl `elem` witness_lbls
+              = (is_parameter orig || isNativeClosedNewtypeDomain ty, ty)
+              | otherwise
+              = (True, ty)
+        in Just (zipWith3 classify fls orig_args (instantiate orig_args))
       | null (dataConRepArgBinders con)
       , (univs, [], [], [], orig_args, res) <- dataConFullSig con
       , univs `equalLength` args
@@ -3084,25 +3109,32 @@ isMixedRetainedRecordTyCon tc
     ordinary con
       | null (dataConRepArgBinders con)
       , (univs, [], [], [], fields@(_ : _), res) <- dataConFullSig con
-      = all (\(Scaled mult _) -> isOneTy mult || isManyTy mult) fields
+      = all (\(Scaled mult ty) ->
+               (isOneTy mult || isManyTy mult)
+               && tcIsLiftedTypeKind (typeKind ty)
+               && isTauTy ty) fields
         && null (dataConStupidTheta con)
         && res `eqType` mkTyConApp tc (mkTyVarTys univs)
       | otherwise = False
 
 {- Note [Ordinary constructors in retained records]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-A retained record can have an ordinary constructor when that constructor
-stores the shared witness in its only field. The witness selector stays
-total, so its closed family contains a constructor equation for every
-branch. The dependent payload selectors remain partial where appropriate.
-GHC.Tc.TyCl checks that the common field has the same type in all
-constructors. GHC.Tc.Gen.SourceTable checks the witness type of each
-constructor again when it validates the imported equations.
+A lazy retained record can include an ordinary constructor when that
+constructor carries every shared witness field and stores only lifted tau
+fields with multiplicity One or Many. Each witness selector stays total, so
+its closed family contains a constructor equation for every branch. The
+dependent payload selectors remain partial where appropriate. GHC.Tc.TyCl
+checks that each shared field has the same type in all constructors.
+GHC.Tc.Gen.SourceTable checks the witness type of each constructor again
+when it validates the imported equations.
 
-The structural index walk treats the retained constructors as root
-packages and the ordinary constructors as ordinary data. A closed index
-walk still refuses the retained constructors. Strict retained-record
-branch evidence continues to require the existing all-retained shape.
+In 'nativeIndexTypeWith', the structural index walk treats both the retained
+constructors and the ordinary sibling constructors of a mixed retained record
+as root packages: each shared witness field is walked as a witness domain (or
+accepted as opaque when it is a type parameter or closed newtype domain), and
+every non-witness field is checked as an opaque lifted value. A closed index
+walk still refuses the retained constructors. Strict retained-record branch
+evidence continues to require the existing all-retained shape.
 -}
 
 -- | Test whether a lifted algebraic type is a strict or unpacked retained
