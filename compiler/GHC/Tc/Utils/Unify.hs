@@ -4533,13 +4533,14 @@ tcRetainedCoercion index branch_co original_ty
 -- The proof must be oriented with the retained index on the left.
 isRetainedConstructorProof :: Id -> CoercionN -> Bool
 isRetainedConstructorProof index co
-  | isNativeIndexId index
+  | isNativeIndexId index || isNativeNewtypeId index
   , coercionRole co == Nominal
   , coercionLKind co `eqType` TermVarTy index
   , let ty = coercionRKind co
   , TyConApp tc _ <- coreFullView ty
   , Just con <- isPromotedDataCon_maybe tc
-  , Just _ <- nativeIndexDataConTyArgs (varType index) con
+  , isJust (nativeIndexDataConTyArgs (varType index) con)
+    || isJust (nativeNewtypeConTyArgs (varType index) con)
   = typeKind ty `eqType` varType index
   | otherwise = False
 

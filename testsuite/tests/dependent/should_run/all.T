@@ -1152,3 +1152,14 @@ test('NativeClosedUninterpGivenO2',
 test('NativeNewtypeRetainedRun',
      [extra_files(['NativeNewtypeRetainedRunProv.hs'])],
      multimod_compile_and_run, ['NativeNewtypeRetainedRun', '-v0 -dcore-lint -dstg-lint'])
+test('NativeNewtypeNestedRetained', normal, compile_and_run,
+     ['-dcore-lint -dstg-lint'])
+test('NativeNewtypeRefineRun',
+     [extra_files(['NativeNewtypeRefineRunProv.hs'])],
+     multimod_compile_and_run, ['NativeNewtypeRefineRun', '-v0 -dcore-lint -dstg-lint'])
+test('NativeNewtypeRefineRunO2',
+     [only_ways(['normal']),
+      extra_files(['NativeNewtypeRefineRunProv.hs', 'NativeNewtypeRefineRun.hs'])],
+     multimod_compile_and_run, ['NativeNewtypeRefineRun', '-v0 -O2 -dcore-lint -dstg-lint'])
+test('NativeNewtypeStrictRefineRun', normal, compile_and_run,
+     ['-dcore-lint -dstg-lint'])

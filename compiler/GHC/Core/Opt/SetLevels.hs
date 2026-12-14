@@ -544,7 +544,10 @@ lvlCase env scrut_fvs scrut' case_bndr ty alts
 
   | otherwise     -- Stays put
   = do { let (alts_env1, [case_bndr']) = substAndLvlBndrs NonRecursive env incd_lvl [case_bndr]
-             alts_env = extendCaseBndrEnv alts_env1 case_bndr scrut'
+             keep_case_bndr = floatCoreMode (le_switches env) == RetainedCore
+                              && any (isNativeIndexAliasAlt . deAnnAlt) alts
+             alts_env | keep_case_bndr = alts_env1
+                      | otherwise      = extendCaseBndrEnv alts_env1 case_bndr scrut'
        ; alts' <- mapM (lvl_alt alts_env) alts
        ; return (Case scrut' case_bndr' ty' alts') }
   where

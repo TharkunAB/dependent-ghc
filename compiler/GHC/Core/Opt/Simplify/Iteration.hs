@@ -16,7 +16,8 @@ import GHC.Driver.Flags
 
 import GHC.Core
 import GHC.Core.Opt.OccurAnal (SimplCoreMode(..))
-import GHC.Core.TyCo.Rep (Type(DepDictTy, DepFunTy, FunTy, TyConApp, ft_af))
+import GHC.Core.TyCo.Rep (Type(DepDictTy, DepFunTy, FunTy, TermVarTy, TyConApp, ft_af))
+import GHC.Core.Predicate ( getEqPredTys_maybe, mkNomEqPred )
 import GHC.Core.TyCon (tyConClass_maybe)
 import GHC.Core.Opt.Simplify.Monad
 import GHC.Core.Opt.ConstantFold
@@ -66,7 +67,7 @@ import GHC.Types.Unique ( hasKey )
 import GHC.Types.Basic
 import GHC.Types.Tickish
 import GHC.Types.Var    ( TerminationMode(LogicalMode), isNonCoVarId, isTyCoVar
-                        , varMultMaybe, varTermMode )
+                        , setVarType, varMultMaybe, varTermMode )
 import GHC.Types.Var.Set (VarSet, emptyVarSet, elemVarSet, unionVarSet)
 
 import GHC.Builtin.WiredIn.Prim( realWorldStatePrimTy )
@@ -1395,7 +1396,7 @@ simplExprF1 env (Cast body co) cont
   = do  { co1 <- {-#SCC "simplCast-simplCoercion" #-}
                  -- See Note [Simplifying casts on retained values].
                  if sm_core_mode (seMode env) == RetainedCore
-                 then mapNativeIndexCastCoM (simplCoercion env) co
+                 then mapRetainedCastCoM (simplCoercion env) co
                  else simplCoercion env co
         ; simplExprF env body (pushCast env co1 cont) }
 
@@ -4367,21 +4368,59 @@ simplAlt :: (SimplAltFlag, SimplEnv)
          -> InAlt
          -> SimplM OutAlt
 
-simplAlt (saf,env) _ _ _ _ cont' alt@(Alt con bndrs rhs)
+simplAlt (saf,env) mb_scrut' _ case_bndr' _ cont' alt@(Alt con bndrs rhs)
   -- See Note [Retained Core in the Gentle simplifier] in GHC.Driver.Main.Passes.
   | sm_core_mode (seMode env) == RetainedCore
   , retained_binders
   = do { (env', bndrs') <- case saf of
            SAF_In | reSimplifying env -> cloneRetainedAltBinders env bndrs
            _ -> simplAltBinders (saf,env) bndrs
-       ; rhs' <- simplAltExprC (saf,env') rhs cont'
-       ; return (Alt con bndrs' rhs') }
+       ; let (env'', bndrs'', rhs_in) =
+               peel_cancelled_nt_proof env' bndrs' rhs
+       ; rhs' <- simplAltExprC (saf,env'') rhs_in cont'
+       ; return (Alt con bndrs'' rhs') }
   where
     -- See Note [Inlining retained constructor alternatives].
     retained_binders = case con of
       DataAlt dc -> not (null (dataConRepArgBinders dc)) || isNativeIndexAlt alt
       DEFAULT    -> isNativeIndexAliasAlt alt
       LitAlt{}   -> False
+
+    -- When simplification cancels @Sym NTCo ; NTCo@ on the scrutinee of a
+    -- proof-bearing case, peel the matching promoted newtype constructors
+    -- from both sides of the branch proof and reconstruct the old proof via
+    -- 'liftPromotedNewtypeCo'.
+    -- See Note [Newtype domains for retained binders] in GHC.Core.
+    peel_cancelled_nt_proof env1 bndrs1 rhs1
+      | Just scrut' <- mb_scrut'
+      , let (out_ws, out_base) = peelNewtypeUnwrapCast scrut'
+      , Just out_idx <- exprToNativeCaseIndex out_base
+      , Just (_, orig_cv) <- snocView bndrs
+      , Just (fields1, cv1) <- snocView bndrs1
+      , isCoVar cv1
+      , Just (expected_l, expected_r) <- case con of
+          DEFAULT | null fields1 ->
+            Just (wrapPromotedNewtypes out_ws (TermVarTy case_bndr'), out_idx)
+          DataAlt dc | isNativeIndexDataAlt dc bndrs1
+                     , Just ty_args <- nativeIndexDataConTyArgs (idType case_bndr') dc ->
+            Just (out_idx,
+                  wrapPromotedNewtypes out_ws
+                    (mkPromotedDataConApp dc (ty_args ++ map TermVarTy fields1)))
+          _ -> Nothing
+      , Just (Nominal, actual_l, actual_r) <- getEqPredTys_maybe (varType cv1)
+      , Just cancelled@(_ : _) <- peelCancelledNewtypeEq expected_l expected_r actual_l actual_r
+      = let new_cv = setVarType cv1 (mkNomEqPred expected_l expected_r)
+            lifted = liftPromotedNewtypeCo cancelled (mkCoVarCo new_cv)
+            env_sc = addNewInScopeIds env1 [new_cv]
+        in case saf of
+             SAF_In ->
+               (extendCvSubst env_sc orig_cv lifted, fields1 ++ [new_cv], rhs1)
+             SAF_Out ->
+               let sub = CoreSubst.extendCvSubst
+                           (CoreSubst.mkEmptySubst (getInScope env_sc))
+                           cv1 lifted
+               in (env_sc, fields1 ++ [new_cv], CoreSubst.substExpr sub rhs1)
+      | otherwise = (env1, bndrs1, rhs1)
 
 simplAlt (saf,env) _scrut' imposs_deflt_cons case_bndr' bndr_swap' cont' (Alt DEFAULT bndrs rhs)
   = assert (null bndrs) $

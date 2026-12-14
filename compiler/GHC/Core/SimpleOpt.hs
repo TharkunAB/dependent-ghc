@@ -41,7 +41,7 @@ import GHC.Core.Dependent ( hasNativeDependentExpr )
 import GHC.Core.Coercion.Opt ( optCoercion, optTransCo, OptCoercionOpts (..) )
 import GHC.Core.Type hiding ( substTy, extendTvSubst, extendCvSubst, extendTvSubstList
                             , isInScope, substTyVarBndr, cloneTyVarBndr )
-import GHC.Core.Predicate( isCoVarType, getEqPredTys_maybe )
+import GHC.Core.Predicate( isCoVarType, getEqPredTys_maybe, mkNomEqPred )
 import GHC.Core.Coercion hiding ( substCo, substCoVarBndr )
 import GHC.Core.TyCo.Rep ( Coercion(SubCo), Type(TermVarTy) )
 import GHC.Core.TyCo.Compare ( eqType )
@@ -51,7 +51,7 @@ import GHC.Types.Id
 import GHC.Types.Name (isDefaultMethodOcc, nameOccName)
 import GHC.Types.Id.Info  ( realUnfoldingInfo, setUnfoldingInfo, setRuleInfo, IdInfo (..) )
 import GHC.Types.InlinePragma ( isAlwaysActive )
-import GHC.Types.Var      ( isNonCoVarId )
+import GHC.Types.Var      ( isNonCoVarId, setVarType )
 import GHC.Types.Var.Set
 import GHC.Types.Var.Env
 import GHC.Types.Unique.Set ( mkUniqSet, elementOfUniqSet )
@@ -68,7 +68,7 @@ import GHC.Utils.Outputable
 import GHC.Utils.Panic
 import GHC.Utils.Misc
 
-import GHC.Data.Maybe       ( orElse )
+import GHC.Data.Maybe       ( isJust, orElse )
 import GHC.Data.OrdList
 import GHC.Data.Graph.UnVar
 import Control.Monad (guard)
@@ -638,7 +638,7 @@ simple_opt_expr env expr = go expr
       | soe_native env
       , any isNativeIndexAliasAlt as
       -- See Note [Restricted dependent simplification].
-      = Case e' b' (substTyUnchecked subst ty) (map (go_alt env') as)
+      = Case e' b' (substTyUnchecked subst ty) (map (go_native_alt env') as)
 
       | soe_native env
       , Just body <- simple_native_known_con_case env e' b ty as
@@ -685,13 +685,55 @@ simple_opt_expr env expr = go expr
       where
         e' = go e
         (env', b') = subst_opt_bndr env b
-        raw_alts = map (go_alt env') as
+        (out_ws, out_base) = peelNewtypeUnwrapCast e'
+        mb_out_idx = if soe_native env then exprToNativeCaseIndex out_base else Nothing
+        has_native_proof = soe_native env
+                        && any (\a -> isNativeIndexAlt a || isNativeIndexAliasAlt a) as
+        raw_alts | has_native_proof = map (go_native_alt env') as
+                 | otherwise        = map (go_alt env') as
         alts'
           | soe_native env
-          , not (any (\a -> isNativeIndexAlt a || isNativeIndexAliasAlt a) as)
+          , not has_native_proof
           = prune_impossible_gadt_alts (idType b') raw_alts
           | otherwise
           = raw_alts
+
+        -- See Note [Newtype domains for retained binders] in GHC.Core.
+        go_native_alt env_a alt@(Alt DEFAULT [in_cv] rhs)
+          | isCoVar in_cv
+          , Just out_idx <- mb_out_idx
+          , let actual_ty = substTyUnchecked (soe_subst env_a) (varType in_cv)
+          , Just (Nominal, actual_l, actual_r) <- getEqPredTys_maybe actual_ty
+          , let expected_l = wrapPromotedNewtypes out_ws (TermVarTy b')
+          , Just cancelled@(_ : _) <- peelCancelledNewtypeEq expected_l out_idx actual_l actual_r
+          = let (env_cv, cv_fresh) = subst_opt_bndr env_a in_cv
+                new_cv = setVarType cv_fresh (mkNomEqPred expected_l out_idx)
+                lifted = liftPromotedNewtypeCo cancelled (mkCoVarCo new_cv)
+                env_rhs = env_cv { soe_subst = extendCvSubst
+                                     (extendSubstInScope (soe_subst env_cv) new_cv)
+                                     in_cv lifted }
+            in Alt DEFAULT [new_cv] (simple_opt_expr env_rhs rhs)
+          | otherwise = go_alt env_a alt
+        go_native_alt env_a alt@(Alt (DataAlt dc) bndrs rhs)
+          | isNativeIndexDataAlt dc bndrs
+          , Just (in_fields, in_cv) <- snocView bndrs
+          , Just out_idx <- mb_out_idx
+          , Just ty_args <- nativeIndexDataConTyArgs (idType b') dc
+          , let (env_fs, out_fields) = subst_opt_bndrs env_a in_fields
+                actual_ty = substTyUnchecked (soe_subst env_fs) (varType in_cv)
+          , Just (Nominal, actual_l, actual_r) <- getEqPredTys_maybe actual_ty
+          , let expected_r = wrapPromotedNewtypes out_ws
+                               (mkPromotedDataConApp dc (ty_args ++ map TermVarTy out_fields))
+          , Just cancelled@(_ : _) <- peelCancelledNewtypeEq out_idx expected_r actual_l actual_r
+          = let (env_cv, cv_fresh) = subst_opt_bndr env_fs in_cv
+                new_cv = setVarType cv_fresh (mkNomEqPred out_idx expected_r)
+                lifted = liftPromotedNewtypeCo cancelled (mkCoVarCo new_cv)
+                env_rhs = env_cv { soe_subst = extendCvSubst
+                                     (extendSubstInScope (soe_subst env_cv) new_cv)
+                                     in_cv lifted }
+            in Alt (DataAlt dc) (out_fields ++ [new_cv]) (simple_opt_expr env_rhs rhs)
+          | otherwise = go_alt env_a alt
+        go_native_alt env_a alt = go_alt env_a alt
 
         -- Remove type-impossible GADT branches and unreachable DEFAULT
         -- alternatives on ordinary (non-proof-bearing) cases.
@@ -715,7 +757,7 @@ simple_opt_expr env expr = go expr
           | otherwise = alts
 
     ----------------------
-    go_co co = mapNativeIndexCastCo (optCoercion (so_co_opts (soe_opts env)) subst) co
+    go_co co = mapRetainedCastCo (optCoercion (so_co_opts (soe_opts env)) subst) co
 
     ----------------------
     go_alt env (Alt con bndrs rhs)
@@ -796,8 +838,9 @@ simple_native_known_con_case env scrut case_bndr result_ty alts
                    | otherwise           = subst
         field_subst = extendIdSubstList base_subst (zip fields actuals)
   , Just (Nominal, left, right) <- getEqPredTys_maybe (substTyUnchecked field_subst (varType cv))
-  , eqType left index, eqType right index
-  = let proof_env = env { soe_subst = extendCvSubst field_subst cv (mkNomReflCo index) }
+  , eqType left right
+  , eqType left index || isJust (peelCancelledNewtypeEq index index left right)
+  = let proof_env = env { soe_subst = extendCvSubst field_subst cv (mkNomReflCo left) }
     in Just (simple_opt_expr proof_env rhs)
   | otherwise = Nothing
   where
@@ -1064,12 +1107,15 @@ add_cast env co1 as
   where
     opts     = so_co_opts (soe_opts env)
     in_scope = soeInScope env
-    opt_co1  = mapNativeIndexCastCo (optCoercion opts (soe_subst env)) co1
+    opt_co1  = mapRetainedCastCo (optCoercion opts (soe_subst env)) co1
     compose_cast first second
       | Just first_n <- nativeIndexCastCo_maybe first
       , Just second_n <- nativeIndexCastCo_maybe second
       = let delta' = optTransCo opts in_scope first_n second_n
         in if isReflCo delta' then mkSubCo delta' else SubCo delta'
+      | isJust (splitTrailingForwardNewtypeCo second)
+      , hasRetainedNominalCastPrefix first
+      = mapRetainedCastCo (optCoercion opts (mkEmptySubst in_scope)) (mkTransCo first second)
       | otherwise = optTransCo opts in_scope first second
 
 rebuild_app :: HasDebugCallStack

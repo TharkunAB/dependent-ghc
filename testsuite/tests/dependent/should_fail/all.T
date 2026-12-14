@@ -306,7 +306,7 @@ test('NativeIdentityRuleImportedO1',
      [extra_files(['NativeIdentityRuleO1Prov.hs'])],
      multimod_compile_fail, ['NativeIdentityRuleImportedO1', '-v0 -O1'])
 test('NativeNewtypeRetainedFieldMatch', normal, compile_fail, [''])
-test('NativeNewtypeNestedRetained', normal, compile_fail, [''])
+test('NativeNewtypeLazyRefineFail', normal, compile_fail, [''])
 test('NativeNewtypeCoerceFail', normal, compile_fail, [''])
 test('NativeNewtypeUnliftedFail', normal, compile_fail, [''])
 test('NativeNewtypeCyclicResultFail', normal, compile_fail, [''])

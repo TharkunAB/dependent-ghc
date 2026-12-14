@@ -2075,10 +2075,12 @@ lintCaseExpr scrut case_bndr alt_ty alts
            lintL (any is_default alts || covers_domain scrut_ty)
              (text "Native index proof alternatives must be exhaustive:" <+> ppr e)
 
+       ; let (nt_wrappers, scrut_base) = peelNewtypeUnwrapCast scrut
        ; scrut_index <- if any isNativeIndexAliasAlt alts
            then do { after_prep <- lf_after_core_prep <$> getLintFlags
                    ; let alias_scrut | after_prep = prepared_alias_scrut
                                      | otherwise  = scrut
+                         (_, alias_base) = peelNewtypeUnwrapCast alias_scrut
                    ; in_scope <- getInScope
                    ; lintL (isNativeIndexAliasBinder alias_scrut case_bndr
                              && not (case_bndr `elemInScopeSet` in_scope))
@@ -2091,9 +2093,9 @@ lintCaseExpr scrut case_bndr alt_ty alts
                              -> Just rhs
                            _ -> Nothing
                    ; return $ if after_prep
-                       then exprToPreparedNativeCaseIndex alias_rhs alias_scrut
-                       else exprToNativeCaseIndex alias_scrut }
-           else return (exprToNativeCaseIndex scrut)
+                       then exprToPreparedNativeCaseIndex alias_rhs alias_base
+                       else exprToNativeCaseIndex alias_base }
+           else return (exprToNativeCaseIndex scrut_base)
 
        -- Lint the case-binder. Must do this after linting the scrutinee
        -- because the case-binder isn't in scope in the scrutineex
@@ -2111,7 +2113,7 @@ lintCaseExpr scrut case_bndr alt_ty alts
              lint_alt alt =
                let observed = finiteCaseAlternative scrut_ty alt && closed_scrut
                    checked = withLogicalValue case_bndr (scrut_finite || observed) $
-                     lintCoreAlt scrut_index scrut_finite case_bndr scrut_ty scrut_mult alt_ty alt
+                     lintCoreAlt nt_wrappers scrut_index scrut_finite case_bndr scrut_ty scrut_mult alt_ty alt
                in case scrut of
                     Var v -> withLogicalValue v (observed || finite) checked
                     _     -> checked
@@ -2245,7 +2247,8 @@ lintAltExpr expr ann_ty
        ; return ue }
          -- See GHC.Core Note [Case expression invariants] item (6)
 
-lintCoreAlt :: Maybe Type -- Supported native index of the scrutinee
+lintCoreAlt :: [(DataCon, [Type])] -- Newtype unwrap layers peeled from scrutinee
+            -> Maybe Type -- Supported native index of the scrutinee
             -> Bool       -- Finite, closed structural scrutinee
             -> Id         -- Case binder
             -> Type       -- Type of scrutinee
@@ -2255,7 +2258,7 @@ lintCoreAlt :: Maybe Type -- Supported native index of the scrutinee
             -> LintM UsageEnv
 -- If you edit this function, you may need to update the GHC formalism
 -- See Note [GHC Formalism]
-lintCoreAlt scrut_index _ case_bndr scrut_ty scrut_mult alt_ty alt@(Alt DEFAULT args rhs)
+lintCoreAlt nt_wrappers scrut_index _ case_bndr _scrut_ty scrut_mult alt_ty alt@(Alt DEFAULT args rhs)
   | isNativeIndexAliasAlt alt
   = addLoc (CaseAlt alt) $ do
     { index <- case scrut_index of
@@ -2267,9 +2270,10 @@ lintCoreAlt scrut_index _ case_bndr scrut_ty scrut_mult alt_ty alt@(Alt DEFAULT 
     ; in_scope <- getInScope
     ; lintL (isLocalId cv && not (cv `elemInScopeSet` in_scope))
         (text "Native index alias evidence requires a fresh local CoVar:" <+> ppr cv)
-    ; ensureEqTys (typeKind index) scrut_ty
+    ; let wrapped_bndr = wrapPromotedNewtypes nt_wrappers (TermVarTy case_bndr)
+    ; ensureEqTys (typeKind index) (typeKind wrapped_bndr)
         (text "Native index alias endpoints must have the same domain")
-    ; let expected = mkNomEqPred (TermVarTy case_bndr) index
+    ; let expected = mkNomEqPred wrapped_bndr index
     ; ensureEqTys (varType cv) expected
         (text "Invalid nominal index alias evidence:" <+> ppr cv <+> dcolon <+> ppr (varType cv))
     ; lintBinder CasePatBind cv $ do
@@ -2281,7 +2285,7 @@ lintCoreAlt scrut_index _ case_bndr scrut_ty scrut_mult alt_ty alt@(Alt DEFAULT 
       ; return rhs_ue' }
     }
     -- See Note [Native index alias evidence].
-lintCoreAlt _ _ case_bndr _ scrut_mult alt_ty (Alt DEFAULT args rhs) =
+lintCoreAlt _ _ _ case_bndr _ scrut_mult alt_ty (Alt DEFAULT args rhs) =
   do { lintL (null args) (mkDefaultArgsMsg args)
      ; rhs_ue <- lintAltExpr rhs alt_ty
      ; let (case_bndr_usage, rhs_ue') = popUE rhs_ue case_bndr
@@ -2290,7 +2294,7 @@ lintCoreAlt _ _ case_bndr _ scrut_mult alt_ty (Alt DEFAULT args rhs) =
      ; ensureSubUsage case_bndr_usage scrut_mult err_msg
      ; return rhs_ue' }
 
-lintCoreAlt _ _ case_bndr scrut_ty _ alt_ty (Alt (LitAlt lit) args rhs)
+lintCoreAlt _ _ _ case_bndr scrut_ty _ alt_ty (Alt (LitAlt lit) args rhs)
   | litIsLifted lit
   = failWithL integerScrutinisedMsg
   | otherwise
@@ -2302,7 +2306,7 @@ lintCoreAlt _ _ case_bndr scrut_ty _ alt_ty (Alt (LitAlt lit) args rhs)
   where
     lit_ty = literalType lit
 
-lintCoreAlt scrut_index scrut_finite case_bndr scrut_ty _scrut_mult alt_ty alt@(Alt (DataAlt con) args rhs)
+lintCoreAlt nt_wrappers scrut_index scrut_finite case_bndr scrut_ty _scrut_mult alt_ty alt@(Alt (DataAlt con) args rhs)
   | isStrictRetainedRecordDataAlt con args
   = addLoc (CaseAlt alt) $ do
     { index <- case scrut_index of
@@ -2374,7 +2378,8 @@ lintCoreAlt scrut_index scrut_finite case_bndr scrut_ty _scrut_mult alt_ty alt@(
       { let indices = map TermVarTy fields
       ; lintL (nativeIndexArgKinds con ty_args indices)
           (text "Invalid field kinds in native index evidence:" <+> ppr fields)
-      ; let expected = mkNomEqPred index (mkPromotedDataConApp con (ty_args ++ indices))
+      ; let con_idx = wrapPromotedNewtypes nt_wrappers (mkPromotedDataConApp con (ty_args ++ indices))
+            expected = mkNomEqPred index con_idx
       ; ensureEqTys (varType cv) expected
           (text "Invalid nominal index branch evidence:" <+> ppr cv <+> dcolon <+> ppr (varType cv))
       ; let lint_rhs

@@ -1176,7 +1176,8 @@ can_eq_nc_depfun_match ev eq_rel ty1@(DepFunTy vis1 b1 _) ty2@(DepFunTy vis2 b2 
              , idMult b1' `tcEqType` idMult b2' ->
                  if varType b1' `tcEqType` varType b2'
                    then can_eq_nc_depfun ev eq_rel ty1' ty2' MRefl
-                   else if (isNativeIndexId b1' && isNativeIndexId b2')
+                   else if ((isNativeIndexId b1' || isNativeNewtypeId b1')
+                            && (isNativeIndexId b2' || isNativeNewtypeId b2'))
                            || (isNativeIndexFunctionId b1' && isNativeIndexFunctionId b2')
                      then do
                        mb_delta <- prove_retained_domain_eq loc (varType b1') (varType b2')
@@ -1249,7 +1250,8 @@ can_eq_nc_vacuous_depfun ev eq_rel swapped
          else do
            { mb_domain <- if b_ty `tcEqType` dom2'
                then return (Just MRefl)
-               else if (isNativeIndexType b_ty && isNativeIndexType dom2')
+               else if ((isNativeIndexType b_ty || isNativeNewtypeDomain b_ty)
+                        && (isNativeIndexType dom2' || isNativeNewtypeDomain dom2'))
                        || (isJust (nativeIndexFunctionTypeTys_maybe b_ty)
                            && isJust (nativeIndexFunctionTypeTys_maybe dom2'))
                  then fmap MCo <$> prove_retained_domain_eq loc b_ty dom2'

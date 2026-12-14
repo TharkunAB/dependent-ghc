@@ -64,7 +64,8 @@ module GHC.Core.Type (
         mkPiTy, mkPiTys, DepFunTyFlag(..), mkDepFunTy, mkDepFunTyWithVis, isBoolIndexId,
         mkPiTysM, mkPiTysU,
         isNativeIndexId, isNativeIndexType, isNativeClosedIndexType, nativeIndexDataConTyArgs,
-        isNativeNewtypeDomain, isNativeClosedNewtypeDomain, nativeNewtypeConTyArgs,
+        isNativeNewtypeId, isNativeNewtypeDomain, isNativeClosedNewtypeDomain,
+        unwrapNativeNewtypeAcyclic_maybe, nativeNewtypeConTyArgs,
         nativeMachineFieldRep_maybe, nativeLiftedNewtypeField_maybe,
         isNativeIndexGenericTyCon,
         isNativeIndexTyConUncached, isNativeClosedIndexTyConUncached,
@@ -2696,6 +2697,9 @@ nativeIndexTypeWith use_cache structural_fields root_ty =
       | not structural_fields, not is_root
       , Just (field, _) <- nativeLiftedNewtypeField_maybe ty
       = go False param_path seen field
+      | structural_fields, not is_root
+      , Just inner <- unwrapNativeNewtypeAcyclic_maybe ty
+      = go False param_path seen inner
       | TyConApp tc [] <- coreFullView ty
       , not is_root
       , tc `elementOfUniqSet` seen
@@ -2957,6 +2961,12 @@ nativeIndexDataConTyArgs domain con
   = Just args
   | otherwise = Nothing
 
+-- | Test whether an Id has a lifted vanilla newtype domain.
+-- See Note [Newtype domains for retained binders] in GHC.Core.
+isNativeNewtypeId :: Id -> Bool
+isNativeNewtypeId v
+  = isNativeOpaqueValueId v && isNativeNewtypeDomain (varType v)
+
 -- | Test whether a type is a lifted vanilla newtype domain eligible for
 -- retained fields and constructed newtype indices.
 -- See Note [Newtype domains for retained binders] in GHC.Core.
@@ -2974,16 +2984,16 @@ isNativeNewtypeDomain ty
   = True
   | otherwise = False
 
--- | Test whether a type is a closed, acyclic lifted newtype whose underlying
--- representation unwraps to a closed index type or opaque field type.
--- See Note [Newtype domains for retained binders] in GHC.Core.
-isNativeClosedNewtypeDomain :: Type -> Bool
-isNativeClosedNewtypeDomain ty
-  = noFreeVarsOfType ty && isTauTy ty && isNativeNewtypeDomain ty
-    && unwrap (16 :: Int) [] ty
+-- | Unwrap one or more acyclic lifted vanilla newtype layers, returning the
+-- underlying non-newtype representation. Returns 'Nothing' if the outer type
+-- is not a supported newtype or if unwrapping cycles.
+unwrapNativeNewtypeAcyclic_maybe :: Type -> Maybe Type
+unwrapNativeNewtypeAcyclic_maybe ty
+  | isNativeNewtypeDomain ty = unwrap (16 :: Int) [] ty
+  | otherwise = Nothing
   where
     unwrap !steps seen t
-      | steps <= 0 = False
+      | steps <= 0 = Nothing
       | TyConApp tc args <- coreFullView t
       , isVanillaAlgTyCon tc, isNewTyCon tc
       , not (isClassTyCon tc), not (isTypeDataTyCon tc)
@@ -2992,10 +3002,21 @@ isNativeClosedNewtypeDomain ty
       , isNativeOpaqueValueType t
       , isJust (newTyConCo_maybe tc)
       , isJust (tyConSingleDataCon_maybe tc)
-      , not (any (eqType t) seen)
-      = unwrap (steps - 1) (t : seen) (newTyConInstRhs tc args)
-      | otherwise
-      = isNativeClosedIndexType t || isNativeOpaqueFieldType t
+      , not (isTypeDataNewtype [] t)
+      = if any (eqType t) seen
+        then Nothing
+        else unwrap (steps - 1) (t : seen) (newTyConInstRhs tc args)
+      | otherwise = Just t
+
+-- | Test whether a type is a closed, acyclic lifted newtype whose underlying
+-- representation unwraps to a closed index type or opaque field type.
+-- See Note [Newtype domains for retained binders] in GHC.Core.
+isNativeClosedNewtypeDomain :: Type -> Bool
+isNativeClosedNewtypeDomain ty
+  | noFreeVarsOfType ty, isTauTy ty
+  , Just inner <- unwrapNativeNewtypeAcyclic_maybe ty
+  = isNativeClosedIndexType inner || isNativeOpaqueFieldType inner
+  | otherwise = False
 
 -- | Recover the universal type arguments of a lifted vanilla newtype
 -- constructor for constructed retained indices.
