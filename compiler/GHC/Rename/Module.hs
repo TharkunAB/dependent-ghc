@@ -1193,7 +1193,28 @@ splitLocalSourceTables use dus group@HsGroup{hs_valds = vals@(XValBindsLR (HsVBG
           guard (all (\(b, _, _, _, _, _, _) -> not (blocks_owner b combined_refs)) entries)
           pure [(b, scc_peers, combined_knds, combined_vals, combined_t, combined_ty, combined_refs)
                | (b, _, _, _, _, _, _) <- entries]
-        candidates = concat [ cands | (_, fbs) <- binds, Just cands <- [extract_fun_scc fbs] ]
+        extract_patsyn_scc [L _ psb@(PatSynBind _ PSB{psb_id = L _ b, psb_ext = ext, psb_args = args})] = do
+          guard (not (is_rec_pat_syn args))
+          guard (not (b `elemNameSet` specialised))
+          guard (not (has_rn_splice_or_hole psb))
+          sig_nms <- lookup_patsyn_sig b
+          let fvs       = psb_fvs ext
+              scc_peers = unitNameSet b
+              term_deps = (fvs `intersectNameSet` local_values) `delFromNameSet` b
+              tbl_deps  = rhs_tbl_vals fvs `delFromNameSet` b
+              values    = term_deps `unionNameSet` tbl_deps
+          (needed_tycons, closed_refs) <- candidate_types_raw scc_peers b sig_nms
+                            ((fvs `minusNameSet` local_values) `minusNameSet` rhs_tbl_names fvs)
+          guard (not (blocks_owner b closed_refs))
+          pure [(b, scc_peers, needed_tycons, values, term_deps, tbl_deps, closed_refs)]
+          where
+            is_rec_pat_syn RecCon{} = True
+            is_rec_pat_syn _        = False
+        extract_patsyn_scc _ = Nothing
+        candidates = concat [ cands | (_, fbs) <- binds
+                                    , Just cands <- [case extract_fun_scc fbs of
+                                                       Just c  -> Just c
+                                                       Nothing -> extract_patsyn_scc fbs] ]
         candidate_set = mkNameSet [ b | (b, _, _, _, _, _, _) <- candidates ]
         schedule (done, done_refs) (b, _, _, deps, _, _, own_refs)
           | isEmptyNameSet (deps `minusNameSet` done)
@@ -1219,6 +1240,7 @@ splitLocalSourceTables use dus group@HsGroup{hs_valds = vals@(XValBindsLR (HsVBG
         non_cand_sigs = [ s | s@(L _ sig) <- sigs, all (not . (`elemNameSet` candidate_set)) (sig_names sig) ]
         non_cand_binds = [ bs | (_, bs) <- binds
                               , not (any (\case L _ FunBind{fun_id = L _ b} -> b `elemNameSet` candidate_set
+                                                L _ (PatSynBind _ PSB{psb_id = L _ b}) -> b `elemNameSet` candidate_set
                                                 _ -> False) bs) ]
         external_term_uses = unionNameSets
           [ uses | (defs, uses) <- fromOL dus
@@ -1229,6 +1251,7 @@ splitLocalSourceTables use dus group@HsGroup{hs_valds = vals@(XValBindsLR (HsVBG
                            (mkNameSet (type_names_in (tycls, non_cand_sigs, non_cand_binds))
                             `unionNameSet` external_term_uses)
                  , nm `elemNameSet` candidate_set
+                 , mkSourceTableOcc (nameOccName nm) `elemOccSet` declared
                  , nm `elemNameSet` ready ]
           TableInTerm -> emptyNameSet
   , not (null wanted) || not (isEmptyNameSet t2t_seeds)
@@ -1252,6 +1275,7 @@ splitLocalSourceTables use dus group@HsGroup{hs_valds = vals@(XValBindsLR (HsVBG
         (first_binds, rest_binds) = partition early_bind binds
         early_bind (_, fbs) =
           not (null fbs) && all (\case L _ FunBind{fun_id = L _ b} -> b `elemNameSet` early_names
+                                       L _ (PatSynBind _ PSB{psb_id = L _ b}) -> b `elemNameSet` early_names
                                        _ -> False) fbs
         split_sig sig@(L loc (TypeSig ext mods owners tau)) (f_acc, r_acc) =
           case partition ((`elemNameSet` early_names) . unLoc) owners of
@@ -1260,6 +1284,13 @@ splitLocalSourceTables use dus group@HsGroup{hs_valds = vals@(XValBindsLR (HsVBG
             (before, after) ->
               (L loc (TypeSig ext mods before tau) : f_acc,
                L loc (TypeSig ext mods after tau) : r_acc)
+        split_sig sig@(L loc (PatSynSig ext owners tau)) (f_acc, r_acc) =
+          case partition ((`elemNameSet` early_names) . unLoc) owners of
+            ([], _) -> (f_acc, sig : r_acc)
+            (_, []) -> (sig : f_acc, r_acc)
+            (before, after) ->
+              (L loc (PatSynSig ext before tau) : f_acc,
+               L loc (PatSynSig ext after tau) : r_acc)
         split_sig sig@(L _ decl) (f_acc, r_acc)
           | any (`elemNameSet` early_names) (sig_names decl) = (sig : f_acc, r_acc)
           | otherwise = (f_acc, sig : r_acc)
@@ -1369,6 +1400,23 @@ splitLocalSourceTables use dus group@HsGroup{hs_valds = vals@(XValBindsLR (HsVBG
         add_sig env (L _ (TypeSig _ [] ns wc)) =
           foldl' (\e (L _ nm) -> extendNameEnv_C (++) e nm [wc]) env ns
         add_sig env _ = env
+
+    patsyn_sig_env :: NameEnv [LHsSigType GhcRn]
+    patsyn_sig_env = foldl' add_sig emptyNameEnv sigs
+      where
+        add_sig env (L _ (PatSynSig _ ns ty)) =
+          foldl' (\e (L _ nm) -> extendNameEnv_C (++) e nm [ty]) env ns
+        add_sig env _ = env
+
+    lookup_patsyn_sig :: Name -> Maybe [Name]
+    lookup_patsyn_sig target =
+      case lookupNameEnv patsyn_sig_env target of
+        Nothing -> Just []
+        Just [sig_ty@(L _ HsSig{sig_body = body})]
+          | hsTypeHasNoAnonWildcards body
+          , Just sig_nms <- sig_check_and_names (HsWC [] sig_ty)
+          -> Just sig_nms
+        _ -> Nothing
 
     lookup_single_sig :: Name -> Maybe (LHsSigWcType GhcRn, [Name])
     lookup_single_sig target =
@@ -1788,17 +1836,24 @@ splitLocalSourceTables use dus group@HsGroup{hs_valds = vals@(XValBindsLR (HsVBG
               go (i : seen) (deps ++ rest)
 
     candidate_types :: NameSet -> Name -> LHsSigWcType GhcRn -> [Name] -> NameSet -> Maybe (NameSet, NameSet)
-    candidate_types scc_peers owner sig_wc sig_nms non_val_fvs =
-      let peer_tbls = mkOccSet [mkSourceTableOcc (nameOccName p) | p <- nameSetElemsStable scc_peers]
-          bad_rhs_tbl nm = is_pending_local_table nm && not (nameOccName nm `elemOccSet` peer_tbls)
-          all_refs = mkNameSet sig_nms `unionNameSet` non_val_fvs
-      in case use of
+    candidate_types scc_peers owner sig_wc sig_nms non_val_fvs = do
+      case use of
         TableInTerm -> do
           let L _ HsSig{sig_bndrs = outer} = dropWildCards sig_wc
           case outer of
             HsOuterImplicit{} -> pure ()
             HsOuterExplicit{hso_matchability = Nothing} -> pure ()
             _ -> Nothing
+        TableInType{} -> pure ()
+      candidate_types_raw scc_peers owner sig_nms non_val_fvs
+
+    candidate_types_raw :: NameSet -> Name -> [Name] -> NameSet -> Maybe (NameSet, NameSet)
+    candidate_types_raw scc_peers owner sig_nms non_val_fvs =
+      let peer_tbls = mkOccSet [mkSourceTableOcc (nameOccName p) | p <- nameSetElemsStable scc_peers]
+          bad_rhs_tbl nm = is_pending_local_table nm && not (nameOccName nm `elemOccSet` peer_tbls)
+          all_refs = mkNameSet sig_nms `unionNameSet` non_val_fvs
+      in case use of
+        TableInTerm -> do
           guard (not (any (`elemNameSet` local_values) sig_nms))
           guard (not (any is_source_table_nm sig_nms))
           guard (not (nameSetAny bad_rhs_tbl non_val_fvs))
@@ -1890,6 +1945,7 @@ splitLocalSourceTables use dus group@HsGroup{hs_valds = vals@(XValBindsLR (HsVBG
 
     sig_names :: Sig GhcRn -> [Name]
     sig_names (TypeSig _ _ ns _) = map unLoc ns
+    sig_names (PatSynSig _ ns _) = map unLoc ns
     sig_names (InlineSig _ (L _ b) _) = [b]
     sig_names (SCCFunSig _ (L _ b) _) = [b]
     sig_names (TerminatingSig _ (L _ b)) = [b]

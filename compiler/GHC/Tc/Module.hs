@@ -4372,6 +4372,11 @@ tcLocalOpenGroupWith prev_deriv demands group@HsGroup
       , let group_edge = if owner == representative then members else unitNameSet representative ]
     functionBinding bind@(L _ FunBind{fun_id = L _ name, fun_ext = fvs}) =
       Just (name, bind, fvs)
+    functionBinding bind@(L _ (PatSynBind _ PSB{psb_id = L _ name, psb_ext = ext, psb_args = args}))
+      | not (is_rec_pat_syn args) = Just (name, bind, psb_fvs ext)
+      where
+        is_rec_pat_syn RecCon{} = True
+        is_rec_pat_syn _        = False
     functionBinding _ = Nothing
     signatures = signaturesByOwner sigs
 
@@ -4406,6 +4411,15 @@ tcLocalOpenGroupWith prev_deriv demands group@HsGroup
     signatureDeps lv name sig = case sig of
       TypeSig _ [] _ tau
         | not (isCompleteHsSig tau) ->
+            Left ("The signature of " ++ getOccString name ++ " contains a wildcard.")
+        | hasSplice tau ->
+            Left ("The signature of " ++ getOccString name ++ " contains a splice.")
+        | dep : _ <- lv tau ->
+            Left ("The signature of " ++ getOccString name ++ " requires the local function "
+                  ++ getOccString dep ++ " before it can be observed.")
+        | otherwise -> Right (mkNameSet (localUses group_names tau))
+      PatSynSig _ _ tau
+        | not (isCompleteHsSig (HsWC [] tau)) ->
             Left ("The signature of " ++ getOccString name ++ " contains a wildcard.")
         | hasSplice tau ->
             Left ("The signature of " ++ getOccString name ++ " contains a splice.")
@@ -4486,8 +4500,11 @@ change the class instance environment used to check an early producer.
 -}
 
 -- | Return the owners of signatures and pragmas relevant to scheduling.
+-- 'CompleteMatchSig' stays in the remaining group so a pragma mentioning a
+-- later constructor or pattern synonym does not move ahead of it.
 signatureOwners :: Sig GhcRn -> [Name]
 signatureOwners (TypeSig _ _ ns _) = map unLoc ns
+signatureOwners (PatSynSig _ ns _) = map unLoc ns
 signatureOwners (InlineSig _ (L _ n) _) = [n]
 signatureOwners (SCCFunSig _ (L _ n) _) = [n]
 signatureOwners (TerminatingSig _ (L _ n)) = [n]
@@ -4506,9 +4523,10 @@ signaturesByOwner = foldr add emptyNameEnv
     add (L _ sig) env =
       foldr (\owner acc -> extendNameEnv_C (++) acc owner [sig]) env (signatureOwners sig)
 
--- | Select the function bindings that belong to an early group.
+-- | Select the function and pattern-synonym bindings that belong to an early group.
 selectedBind :: NameSet -> LHsBind GhcRn -> Bool
 selectedBind names (L _ FunBind{fun_id = L _ b}) = b `elemNameSet` names
+selectedBind names (L _ (PatSynBind _ PSB{psb_id = L _ b})) = b `elemNameSet` names
 selectedBind _ _ = False
 
 -- | Keep each shared signature with its corresponding set of owners.
@@ -4522,6 +4540,13 @@ splitSignatures selected = foldr split ([], [])
         (before, after) ->
           (L loc (TypeSig ext mods before tau) : early,
            L loc (TypeSig ext mods after tau) : rest)
+    split sig@(L loc (PatSynSig ext owners tau)) (early, rest) =
+      case partition ((`elemNameSet` selected) . unLoc) owners of
+        ([], _) -> (early, sig : rest)
+        (_, []) -> (sig : early, rest)
+        (before, after) ->
+          (L loc (PatSynSig ext before tau) : early,
+           L loc (PatSynSig ext after tau) : rest)
     split sig@(L _ decl) (early, rest)
       | any (`elemNameSet` selected) (signatureOwners decl) = (sig : early, rest)
       | otherwise = (early, sig : rest)
@@ -4711,8 +4736,13 @@ localOpenReferences :: Data a => a -> [Name]
 localOpenReferences node = case cast node :: Maybe (HsExpr GhcTc) of
     Just (HsVar _ (L _ v)) -> [idName v]
     Just HsTypedSplice{} -> []
-    _ -> maybe [] (\v -> [idName (v :: Id)]) (cast node)
-      ++ concat (gmapQ localOpenReferences node)
+    _ -> case cast node :: Maybe PatSyn of
+           Just ps ->
+             let (matcher_nm, _, _) = patSynMatcher ps
+             in matcher_nm : [builder_nm | Just (builder_nm, _, _) <- [patSynBuilder ps]]
+           Nothing ->
+             maybe [] (\v -> [idName (v :: Id)]) (cast node)
+             ++ concat (gmapQ localOpenReferences node)
 
 -- | Confine the checked definitions to the current typechecking continuation.
 withLocalOpenDefinitions :: (NameEnv (Id, CoreExpr), NameEnv Id)
