@@ -1481,3 +1481,4 @@ test('MutualLargeElimStrictFail', normal, compile_fail, [''])
 test('MutualLargeElimWithheldClientFail',
      [extra_files(['../should_compile/MutualLargeElimProv.hs', 'MutualLargeElimUnexportedPeerProv.hs'])],
      multimod_compile_fail, ['MutualLargeElimWithheldClientFail', '-v0 -fmax-errors=20'])
+test('NativeDepFunFnDomainEqFail', normal, compile_fail, ['-fmax-errors=20'])

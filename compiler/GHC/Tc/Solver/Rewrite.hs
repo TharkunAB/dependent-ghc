@@ -10,7 +10,8 @@
 
 module GHC.Tc.Solver.Rewrite(
    rewrite, rewriteForErrors, rewriteArgsNom, rewriteWithSourceProofs,
-   rewriteType, rewriteFamilyAxioms, rewriteFamilyAxiomsWithSourceProofs,
+   rewriteType, rewriteFamilyAxioms, rewriteNominalGivens,
+   rewriteFamilyAxiomsWithSourceProofs,
    rewriteTyConAppArgsNom, expandedProofSynonyms, isReducedProofSynonym
  ) where
 
@@ -447,6 +448,18 @@ rewriteTyConAppArgsNom loc tc args
 -- See Note [Solving retained function equalities] in GHC.Tc.Solver.Equality.
 rewriteFamilyAxioms :: CtLoc -> TcType -> TcS Reduction
 rewriteFamilyAxioms loc ty = runFamilyAxioms loc (rewrite_one ty)
+
+-- | Reduce family axioms and inert nominal Givens without plugins, Wanteds,
+-- or coercion zapping. Used when retained function binder domains differ and
+-- contain free type variables that Givens may equate.
+-- See Note [Solving retained function equalities] in GHC.Tc.Solver.Equality.
+rewriteNominalGivens :: CtLoc -> TcType -> TcS Reduction
+rewriteNominalGivens loc ty = do
+  (result, rewriters) <- runRewrite False loc Given NomEq $
+    withRewriteEnv (\env -> env { re_coercion_policy = KeepRewriteCoercions
+                                , re_source_lets = emptyVarEnv }) (rewrite_one ty)
+  massert (isEmptyCoHoleSet rewriters)
+  return result
 
 -- | Also return source-table applications and checked branches selected by axiom-only reduction.
 rewriteFamilyAxiomsWithSourceProofs

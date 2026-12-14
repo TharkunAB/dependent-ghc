@@ -3405,12 +3405,12 @@ replaceTermVarInType target replacement ty0
     go_co c@HoleCo{} = c
 
 -- | Check nominal index-conversion endpoints without checking the evidence.
--- Eligible native function heads retain their complete fixed type.
--- See Note [Opaque runtime index values].
+-- Eligible native function heads convert only to other eligible native
+-- function heads. See Note [Opaque runtime index values].
 isNativeIndexDomainConversion :: Type -> Type -> Bool
 isNativeIndexDomainConversion source target
   = isNativeOpaqueValueType source && isNativeOpaqueValueType target
-    && (not (fixed_function source || fixed_function target) || source `eqType` target)
+    && (fixed_function source == fixed_function target)
   where
     fixed_function = isJust . nativeIndexFunctionTypeTys_maybe
 
@@ -3428,11 +3428,11 @@ still has the structural domain List a. Derive that distinction from the
 original constructor telescope. See Note [Algebraic runtime index domains].
 
 Opaque identity does not grant native call permission. Check the arrow and
-result in nativeIndexFunctionTypeTys_maybe. A nominal value
-conversion can change an opaque domain. If either endpoint has an eligible
-native function type, require the same complete type at both endpoints.
-Other function values can remain opaque fields. The conversion predicate
-checks endpoints only; its caller must retain nominal evidence and direction.
+result in nativeIndexFunctionTypeTys_maybe. A nominal value conversion can
+change an opaque domain. If either endpoint has an eligible native function
+type, require both endpoints to have eligible native function types. Other
+function values can remain opaque fields. The conversion predicate checks
+endpoints only; its caller must retain nominal evidence and direction.
 
 Core retained value binders and occurrences use the opaque Id judgment.
 Source foreach roots use isNativeRetainedBinder instead. See
@@ -3666,8 +3666,9 @@ actual arrow's input. The residual cast acts on the call result.
 TermAppCo uses AppCo over the cast head and keeps the argument proof nominal.
 Scoped selector receivers still require a bare variable.
 
-DepFunCo keeps eligible call-head domains unchanged. See Note
-[Retained dependent function coercions] in GHC.Core.TyCo.Rep.
+DepFunCo converts an eligible call-head domain only to another eligible
+call-head domain, using nominal evidence. See Note [Retained dependent
+function coercions] in GHC.Core.TyCo.Rep.
 
 The binder scopes over calls in the result and its proofs. Existing runtime
 binder renaming masks outer substitutions and avoids capture in both places.
