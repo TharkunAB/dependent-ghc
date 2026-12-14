@@ -81,7 +81,8 @@ import GHC.Core.Multiplicity
 import GHC.Core.UsageEnv
 import GHC.Core.TyCon
 import GHC.Core.Termination (isLogicalProofArrow, logicalProofSignature)
-import GHC.Core ( Expr(Var, App, Cast, Type), exprToNativeIndex, isNativeIndexedGadtCon )
+import GHC.Core ( Expr(Var, App, Cast, Type), exprToNativeIndex, isNativeIndexedGadtCon
+                , liftPromotedNewtypeCo )
 import GHC.Core.Dependent ( hasNativeDependentExpr, hasNativeDepFunType )
 import GHC.Core.TyCo.Rep ( Type(DepDictTy, DepFunTy, ExistsTy, ForAllTy, FunTy, ft_af, ft_res, TermVarTy, TyConApp)
                          , Coercion(SubCo) )
@@ -98,9 +99,10 @@ import GHC.Core.Type ( coreFullView, expandTypeSynonyms, isFamFreeTy, isManyTy, 
 import GHC.Core.Coercion ( CoercionR, MCoercion(MRefl, MCo), mkCoVarCo, mkCoCast, coercionType, isReflCo
                          , mkSymCo, mkSubCo, coercionKind, coercionLKind
                          , mkFunCo, mkFunResCo, mkHomoForAllCos
-                         , mkTransCo, mkNomReflCo, mkRepReflCo, mkDepFunCo, mkDepFunCoWithVis )
+                         , mkTransCo, mkTyConAppCo, mkNomReflCo, mkRepReflCo, mkDepFunCo, mkDepFunCoWithVis )
 import GHC.Core.TyCo.FVs ( tyCoVarsOfCoList )
 import GHC.Core.DataCon ( DataCon, dataConCannotMatch, dataConFieldLabels, dataConInStrictRetainedRecord
+                        , dataConInstOrigArgTys, promoteDataCon, promotedDataConMatchabilityArgs
                         , retainedRecordWitnessSlots
                         , dataConFullSig, dataConName, dataConOrigArgTys, dataConSourceArity, dataConTyCon, dataConUnivTyVars, dataConWorkId, dataConWrapId
                         , dataConRepArgBinders, dataConWrapId_maybe, isNativeOpaquePlainCon
@@ -130,9 +132,9 @@ import GHC.Types.Name.Set
 import GHC.Types.Unique (getUnique)
 import GHC.Types.Unique.Set (sizeUniqSet)
 import GHC.Types.Id
-import GHC.Types.Var ( binderFlag, EvVar, DepFunTyFlag(..), FunTyFlag(FTF_T_T), ExistsTyFlag(ImplicitExists), Specificity(SpecifiedSpec), VarBndr(Bndr), varType, tyVarKind, isCoVar, isTyVar, isVisibleFunArg, isInferredForAllTyFlag )
-import GHC.Types.Var.Env ( elemVarEnv, mkInScopeSetList, unitVarEnv )
-import GHC.Types.Var.Set ( mkVarSet )
+import GHC.Types.Var ( binderFlag, EvVar, DepFunTyFlag(..), FunTyFlag(FTF_T_T), ExistsTyFlag(ImplicitExists), Specificity(SpecifiedSpec), VarBndr(Bndr), varType, tyVarKind, isCoVar, isTyCoVar, isTyVar, isVisibleFunArg, isInferredForAllTyFlag )
+import GHC.Types.Var.Env ( elemVarEnv, emptyVarEnv, extendVarEnv, lookupVarEnv, mkInScopeSetList, unitVarEnv )
+import GHC.Types.Var.Set ( elemVarSet, emptyVarSet, extendVarSetList, mkVarSet )
 import GHC.Types.SrcLoc
 import GHC.Types.Basic( VisArity, RecFlag(NonRecursive), TypeOrKind(TypeLevel), Origin(Generated, FromSource), GenReason(OtherExpansion, DepClauseCoverage, DepClauseMissingOuter, DepClauseForce, DepClauseNewtype, CodataProducer), DoPmc(DoPmc, SkipPmc) )
 import GHC.Data.Bag ( Bag, emptyBag, isEmptyBag, listToBag, unionBags )
@@ -1765,7 +1767,7 @@ tcDependentCaseWithMotiveNorm spec (Check result_ty) matches@(MG { mg_alts = L l
             ct_loc <- getCtLocM PatCheckOrigin Nothing
             runTcSEqualities (rewriteFamilyAxioms ct_loc ty')
           -- See Note [Kind-dependent variables of a dependent case].
-          kind_dependent ty = any (\tv -> isTyVar tv && retainedCallOccurs call_ty (tyVarKind tv))
+          kind_dependent ty = any (\v -> isTyCoVar v && retainedCallOccurs call_ty (varType v))
                                   (tyCoVarsOfTypeList ty)
           depends ty
             | kind_dependent ty = pure False
@@ -2059,13 +2061,14 @@ tcDependentCaseWithMotiveNorm spec (Check result_ty) matches@(MG { mg_alts = L l
           in L mloc (m1 { m_ctxt = ctxt, m_pats = L ploc (subject_pats ++ extra) })
 tcDependentCaseWithMotiveNorm _ _ _ = pure Nothing
 
--- | Does the type mention a type variable whose kind mentions the index?
--- The free variables include the variables in kinds, so a variable whose kind
--- mentions such a variable also counts.
+-- | Does the type mention a type variable or coercion variable whose
+-- kind/type mentions the index?
+-- The free variables include the variables in kinds and coercion types, so a
+-- variable whose kind or type mentions such a variable also counts.
 -- See Note [Kind-dependent variables of a dependent case].
 mentionsKindDependentTyVar :: Id -> Type -> Bool
 mentionsKindDependentTyVar index ty
-  = any (\tv -> isTyVar tv && anyFreeVarsOfType (== index) (tyVarKind tv))
+  = any (\v -> isTyCoVar v && anyFreeVarsOfType (== index) (varType v))
         (tyCoVarsOfTypeList ty)
 
 {- Note [Logical fields of a retained case]
@@ -2094,9 +2097,13 @@ result type. The type variable t was bound before the case, so its kind Tag n
 still mentions n. The copy of q would get the ill-kinded type Q m t.
 
 Thus the motive does not abstract a value, a Given or a result type that
-mentions a type variable whose kind mentions n ('mentionsKindDependentTyVar';
-the free variables include the variables in kinds). Such a value keeps its
-type Q n t, and a branch refines it through a Given about n:
+mentions a type variable or coercion variable whose kind or type mentions n
+('mentionsKindDependentTyVar'; the free variables include the variables in
+kinds and coercion types). For example, an indexed GADT branch proof
+@m ~# ('Here |> sym (In co))@ mentions a coercion variable @co@ whose type
+mentions @n@; abstracting @n@ without abstracting @co@ would make the two
+sides of @~#@ disagree in kind. Such a value or Given keeps its original type
+over @n@, and a branch refines it through a Given about @n@:
 
 * When the case uses such a value or type variable, the motive is built,
   also if it captures nothing else. It gets the evidence eqv :: n ~# m as
@@ -3511,10 +3518,58 @@ checkRetainedRows (mb_motive_alias, capture_aliases) allow_linear allow_empty is
                    = do { Reduction fam_co _ <- runTcSEqualities (rewriteFamilyAxioms ct_loc cur)
                         ; pure (mkTransCo co fam_co) }
                    | otherwise = pure co
-                 transport ty = foldM apply (mkNomReflCo ty) cvs
-                 apply co (_, (index, rpm, cv)) =
+                 -- Compose ordinary nested algebraic and newtype proofs within
+                 -- each column into a single nominal coercion on the column
+                 -- root so 'transport' lifts dependent term-variable kinds in
+                 -- one step instead of embedding intermediate field coercions
+                 -- inside 'CastTy's.
+                 -- See Note [Nested retained constructor patterns].
+                 transport_steps = compose_transport_steps cvs
+                 compose_transport_steps entries =
+                   [ (idx, co)
+                   | (_, (idx, rpm, cv)) <- entries
+                   , not (cv `elemVarSet` absorbed_cvs)
+                   , let co = fromMaybe (retainedPatForwardCo rpm cv)
+                                        (lookupVarEnv composed_by_cv cv)
+                   ]
+                   where
+                     (_, composed_by_cv, absorbed_cvs) =
+                       foldr compose_one (emptyVarEnv, emptyVarEnv, emptyVarSet) entries
+                     unwrap_nt ty (nt_con, nt_tys)
+                       | [Scaled _ fty] <- dataConInstOrigArgTys nt_con nt_tys = fty
+                       | otherwise = ty
+                     compose_one (_, (idx, rpm, cv)) (child_env, by_cv, abs_cvs) =
+                       let base_co = retainedPatForwardCo rpm cv
+                       in case rpm of
+                         RetainedConMatch nts dc fields
+                           | not (dataConInStrictRetainedRecord dc) ->
+                               let (co', used_cvs)
+                                     | null (dataConRepArgBinders dc)
+                                     , let inner_dom = foldl' unwrap_nt (varType idx) nts
+                                     , Just ty_args <- nativeIndexDataConTyArgs inner_dom dc
+                                     , any (`elemVarEnv` child_env) fields
+                                     = let field_co f = maybe (mkNomReflCo (TermVarTy f)) snd
+                                                              (lookupVarEnv child_env f)
+                                           ma_cos = map mkNomReflCo (promotedDataConMatchabilityArgs dc)
+                                           con_co = mkTyConAppCo Nominal (promoteDataCon dc)
+                                                      (ma_cos ++ map mkNomReflCo ty_args ++ map field_co fields)
+                                           used = [c | f <- fields, Just (c, _) <- [lookupVarEnv child_env f]]
+                                       in (mkTransCo base_co (liftPromotedNewtypeCo nts con_co), used)
+                                     | otherwise = (base_co, [])
+                               in ( extendVarEnv child_env idx (cv, co')
+                                  , extendVarEnv by_cv cv co'
+                                  , extendVarSetList abs_cvs used_cvs )
+                         RetainedNewtypeBangMatch nts field ->
+                           let (co', used_cvs) = case lookupVarEnv child_env field of
+                                 Just (c, f_co) -> (mkTransCo base_co (liftPromotedNewtypeCo nts f_co), [c])
+                                 Nothing        -> (base_co, [])
+                           in ( extendVarEnv child_env idx (cv, co')
+                              , extendVarEnv by_cv cv co'
+                              , extendVarSetList abs_cvs used_cvs )
+                         _ -> (child_env, by_cv, abs_cvs)
+                 transport ty = foldM apply (mkNomReflCo ty) transport_steps
+                 apply co (index, branch_co) =
                    let cur = pSnd (coercionKind co)
-                       branch_co = retainedPatForwardCo rpm cv
                        lhs = coercionLKind branch_co
                    in case lhs of
                         TyConApp{}
@@ -3950,9 +4005,15 @@ The matrix checker types such a row in place:
     (f, K, fields) after the entry of the parent. The order is the matching
     order: a column, and then its nested patterns from left to right and
     depth first.
-  * Each entry gets the proof TermVarTy f ~# 'K fields. The transport of the
-    later argument types and of the result type applies the proofs in that
-    order. Thus the index 'Succ (TermVarTy f) of h becomes 'Succ 'Zero.
+  * Each entry gets the proof TermVarTy f ~# 'K fields. Before transporting
+    later argument types and the result type, 'compose_transport_steps'
+    composes ordinary algebraic and newtype nested proofs within each column
+    bottom-up into a single nominal coercion on the column root via
+    'mkTyConAppCo' and 'liftPromotedNewtypeCo'. Transporting dependent
+    term-variable kinds in one step avoids embedding intermediate field
+    coercions inside 'CastTy's that would block subsequent field refinement.
+    Non-composable children (under retained-field constructors or strict
+    retained records) keep their original sequential transport order.
   * 'bindRetainedConFieldsNested' binds the field f to its nested pattern as
     f@(K ...). 'addNestedRetainedProofs' attaches the proof to that
     constructor pattern. The branch bindings go on the pattern of the last

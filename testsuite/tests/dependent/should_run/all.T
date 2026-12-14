@@ -1247,3 +1247,13 @@ test('NativePatSynDupBinderRunO2',
       use_specs({'stdout': 'NativePatSynDupBinderRun.stdout'})],
      multimod_compile_and_run,
      ['NativePatSynDupBinderRun', '-v0 -O2 -dcore-lint -dstg-lint'])
+test('NativeNestedGadtIndexCaseRun',
+     normal,
+     compile_and_run,
+     ['-O0 -dcore-lint -dstg-lint'])
+test('NativeNestedGadtIndexCaseRunO2',
+     [only_ways(['normal']),
+      extra_files(['NativeNestedGadtIndexCaseRun.hs']),
+      use_specs({'stdout': 'NativeNestedGadtIndexCaseRun.stdout'})],
+     multimod_compile_and_run,
+     ['NativeNestedGadtIndexCaseRun', '-v0 -O2 -dcore-lint -dstg-lint'])
