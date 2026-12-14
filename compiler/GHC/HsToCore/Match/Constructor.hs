@@ -337,8 +337,18 @@ matchNewtypeCon var vars ty eqns
       Just (v', bs)
         | v' == v   -> Just (v, bs)
         | otherwise -> Just (v, NonRec v' (Var v) : bs)
-      Nothing -> Just (v, [])
+      Nothing | is_wild_bang p -> Just (v, [])
+              | otherwise      -> Nothing
     extract_bang_var _ = Nothing
+
+    is_wild_bang :: LPat GhcTc -> Bool
+    is_wild_bang (L _ (ParPat _ p))  = is_wild_bang p
+    is_wild_bang (L _ (BangPat _ p)) = is_wild_bang p
+    is_wild_bang (L _ (XPat (ExpansionPat _ p))) = is_wild_bang (noLocA p)
+    is_wild_bang (L _ (XPat (CoPat wrap p _)))
+      | isIdHsWrapper wrap = is_wild_bang (noLocA p)
+    is_wild_bang (L _ WildPat{}) = True
+    is_wild_bang _               = False
 
     -- Replace the constructor pattern with its inner field pattern.
     -- An unbanged newtype pattern does not introduce a retained constructor
