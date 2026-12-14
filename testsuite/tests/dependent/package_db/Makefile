@@ -5,7 +5,7 @@ SHELL = /bin/bash
 
 HC_BASE = '$(TEST_HC)' $(TEST_HC_OPTS) -package-env -
 
-.PHONY: DepInstalledBootIfaceDb DepHoleFitsPackageDb DepPackageFacadeDb DepInstalledProofRecomp
+.PHONY: DepInstalledBootIfaceDb DepHoleFitsPackageDb DepPackageFacadeDb DepInstalledProofRecomp DepInstalledProofIncremental
 
 # Cloned ghc-internal interface-only boot DB (built once for Upper, Not, and Pair).
 DepInstalledBootIfaceDb:
@@ -131,6 +131,72 @@ DepInstalledProofRecomp:
 	grep -Fo '[GHC-94237]' installed.log; \
 	sed 's/:~: True/:~: False/' installed_proof/Claim.hs > clean/Claim.hs; \
 	hc -package-id provider-0.1 -outputdir clean -c clean/Claim.hs
+
+# Incremental --make against a stale installed proof must report GHC-94237
+# rather than GHC-61689 for both direct and forwarded proofs at O0/O2 and
+# static/dynamic, while preserving unchanged skips and removed-import builds.
+# See Note [Do not cache stale proof interfaces] in GHC.Iface.Load.
+DepInstalledProofIncremental:
+	@set -euo pipefail; \
+	libdir="$$('$(TEST_HC)' --print-libdir)"; \
+	pkg() { '$(GHC_PKG)' --global-package-db "$$libdir/package.conf.d" --no-user-package-db "$$@"; }; \
+	base="$$(pkg field base id --simple-output)"; \
+	for opt in O0 O2; do \
+	  mkdir -p "$$opt"/{provider,proof,forwarding,original,changed}; \
+	  ( cd "$$opt" && \
+	    pkg init db && \
+	    register_unit() { \
+	      printf 'name: %s\nversion: 0.1\nid: %s-0.1\nkey: %s-0.1\nexposed: True\nexposed-modules: %s\nimport-dirs: "%s/%s"\ndepends: %s\n' \
+	        "$$1" "$$1" "$$1" "$$2" "$$PWD" "$$1" "$$3" | pkg --package-db db register - >/dev/null; \
+	    } && \
+	    hc() { $(HC_BASE) -v0 -"$$opt" -i -hide-all-packages -package-id "$$base" -package-db db -fdiagnostics-color=never "$$@"; } && \
+	    cp ../installed_proof/Provider.hs original/ && \
+	    sed 's/True _ = True/True _ = False/' original/Provider.hs > changed/Provider.hs && \
+	    for dir in original changed; do \
+	      hc -dynamic-too -this-unit-id provider-0.1 -fno-write-if-self-recomp \
+	        -fomit-interface-pragmas -fwrite-if-simplified-core -fno-write-source-equations \
+	        -outputdir "$$dir" -c "$$dir/Provider.hs" && \
+	      '$(TEST_HC)' --show-iface "$$dir/Provider.hi" | grep 'ABI hash:' > "$$dir/abi"; \
+	    done && \
+	    cmp original/abi changed/abi && \
+	    cp original/Provider.*hi provider/ && \
+	    register_unit provider Provider "$$base" && \
+	    hc -dynamic-too -package-id provider-0.1 -this-unit-id proof-0.1 -fno-write-if-self-recomp \
+	      -outputdir proof -c ../installed_proof/Claim.hs && \
+	    register_unit proof Claim "$$base provider-0.1" && \
+	    hc -dynamic-too -package-id proof-0.1 -this-unit-id forwarding-0.1 -fno-write-if-self-recomp \
+	      -outputdir forwarding -c ../installed_proof/Pass.hs && \
+	    register_unit forwarding Pass "$$base proof-0.1" && \
+	    for via in Claim Pass; do \
+	      uid=proof-0.1; if [ "$$via" = Pass ]; then uid=forwarding-0.1; fi; \
+	      for mode in static dynamic; do \
+	        here="$$via-$$mode"; \
+	        mkdir -p "$$here" "$$here/fresh" "$$here/empty_imp"; \
+	        sed -e 's/False :~: True/True :~: True/' -e "s/import Claim/import $$via/" \
+	          ../installed_proof/Client.hs > "$$here/Client.hs"; \
+	        cp original/Provider.*hi provider/; \
+	        hc -v2 -"$$mode" -package-id "$$uid" --make -no-link -outputdir "$$here" "$$here/Client.hs" > "$$here/orig.log" 2>&1; \
+	        hc -v2 -"$$mode" -package-id "$$uid" --make -no-link -outputdir "$$here" "$$here/Client.hs" > "$$here/skip.log" 2>&1; \
+	        grep -Eq 'Skipping +Client([[:space:]]|$$)' "$$here/skip.log"; \
+	        printf 'module Client where\nimport %s ()\nok :: Int\nok = 1\n' "$$via" > "$$here/empty_imp/Client.hs"; \
+	        hc -v2 -"$$mode" -package-id "$$uid" --make -no-link -outputdir "$$here/empty_imp" "$$here/empty_imp/Client.hs" > "$$here/empty_imp/orig.log" 2>&1; \
+	        cp changed/Provider.*hi provider/; \
+	        if hc -v2 -"$$mode" -package-id "$$uid" --make -no-link -outputdir "$$here" "$$here/Client.hs" > "$$here/after.log" 2>&1; then exit 1; fi; \
+	        grep -q 'Compiling Client' "$$here/after.log"; \
+	        grep -Fq '[GHC-94237]' "$$here/after.log"; \
+	        if grep -Fq '[GHC-61689]' "$$here/after.log"; then exit 1; fi; \
+	        grep -Fq "Rebuild ‘$$via’" "$$here/after.log"; \
+	        if hc -v2 -"$$mode" -package-id "$$uid" --make -no-link -outputdir "$$here/fresh" "$$here/Client.hs" > "$$here/fresh.log" 2>&1; then exit 1; fi; \
+	        grep -Fq '[GHC-94237]' "$$here/fresh.log"; \
+	        grep -Fq "Rebuild ‘$$via’" "$$here/fresh.log"; \
+	        if hc -v2 -"$$mode" -package-id "$$uid" --make -no-link -outputdir "$$here/empty_imp" "$$here/empty_imp/Client.hs" > "$$here/empty_imp/after.log" 2>&1; then exit 1; fi; \
+	        grep -Fq '[GHC-94237]' "$$here/empty_imp/after.log"; \
+	        printf 'module Client where\nok :: Int\nok = 42\n' > "$$here/Client.hs"; \
+	        hc -v2 -"$$mode" -package-id "$$uid" --make -no-link -outputdir "$$here" "$$here/Client.hs" > "$$here/removed.log" 2>&1; \
+	        grep -q 'Compiling Client' "$$here/removed.log"; \
+	      done; \
+	    done ); \
+	done
 
 # Installed package facade DB hiding internal retained vector representations.
 DepPackageFacadeDb:

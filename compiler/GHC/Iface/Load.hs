@@ -1012,9 +1012,12 @@ loadInterface doc_str mod from
                              liftIO $ computeInterface hsc_env doc_str hi_boot_file mod
         ; case read_result of {
             Failed err -> do
-                { let fake_iface = emptyFullModIface mod
-
-                ; updateEps_ $ \eps ->
+                { -- See Note [Do not cache stale proof interfaces].
+                  case err of
+                    StaleProofDependency {} -> pure ()
+                    _ -> do
+                      let fake_iface = emptyFullModIface mod
+                      updateEps_ $ \eps ->
                         eps { eps_PIT = extendModuleEnv (eps_PIT eps) (mi_module fake_iface) fake_iface }
                         -- Not found, so add an empty iface to
                         -- the EPS map so that we don't look again
@@ -1450,6 +1453,24 @@ findAndReadIface hsc_env doc_str mod wanted_mod hi_boot_file = do
     Succeeded (iface, loc) -> do
       checked <- checkInstalledProofDeps hsc_env iface
       pure ((,loc) <$> checked)
+
+{- Note [Do not cache stale proof interfaces]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+When loadInterface fails to read an interface, it normally caches an empty
+ModIface in eps_PIT to avoid repeated lookups. Do not cache an empty
+interface for StaleProofDependency.
+
+During incremental --make, GHC.Iface.Recomp checks old usages through
+loadInterface and treats a failure as a recompilation trigger because the
+updated source may have dropped the import. If loadInterface cached an empty
+interface in eps_PIT, a module that keeps the import would read that empty
+interface during renaming and report a missing export (GHC-61689) instead of
+StaleProofDependency (GHC-94237).
+
+Skipping the empty cache entry keeps both paths consistent: a client that
+dropped the import compiles, and a client that keeps the import fails with
+GHC-94237 on both incremental and fresh builds.
+-}
 
 -- | Validate an installed proof before admitting any of its declarations.
 -- See Note [Installed proof dependencies] in GHC.Iface.Make.
