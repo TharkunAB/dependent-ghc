@@ -433,6 +433,7 @@ data TidyOpts = TidyOpts
   , opt_plugin_mutated :: !NameSet
   , opt_check_imported_rule :: CoreRule -> IO (Maybe (Id, Bool))
   , opt_keep_auto_rules :: !Bool
+  , opt_keep_internal_prags :: !Bool
   }
 
 tidyProgram :: TidyOpts -> ModGuts -> IO (CgGuts, ModDetails)
@@ -525,7 +526,7 @@ tidyProgramWithLogicalRetry retry_body opts (ModGuts { mg_module           = mod
                    Rec prs      -> Rec [(mark_lr b, rhs) | (b, rhs) <- prs]
                | bind <- local_index_binds
                ]
-  (tidy_env, tidy_binds) <- tidyTopBinds unfold_env boot_exports tidy_occ_env certified_binds
+  (tidy_env, tidy_binds) <- tidyTopBinds (opt_keep_internal_prags opts) unfold_env boot_exports tidy_occ_env certified_binds
 
   -- See Note [Grand plan for static forms] in GHC.Iface.Tidy.StaticPtrTable.
   (spt_entries, mcstub, tidy_binds') <- case opt_static_ptr_opts opts of
@@ -1903,46 +1904,49 @@ GHC Proposal #378 (§4.6).
 --
 --   * subst_env: A Var->Var mapping that substitutes the new Var for the old
 
-tidyTopBinds :: UnfoldEnv
+tidyTopBinds :: Bool
+             -> UnfoldEnv
              -> NameSet
              -> TidyOccEnv
              -> CoreProgram
              -> IO (TidyEnv, CoreProgram)
 
-tidyTopBinds unfold_env boot_exports init_occ_env binds
+tidyTopBinds keep_int_prags unfold_env boot_exports init_occ_env binds
   = do let result = tidy init_env binds
        seqBinds (snd result) `seq` return result
        -- This seqBinds avoids a spike in space usage (see #13564)
   where
     init_env = (init_occ_env, emptyVarEnv)
 
-    tidy = mapAccumL (tidyTopBind unfold_env boot_exports)
+    tidy = mapAccumL (tidyTopBind keep_int_prags unfold_env boot_exports)
 
 ------------------------
-tidyTopBind  :: UnfoldEnv
+tidyTopBind  :: Bool
+             -> UnfoldEnv
              -> NameSet
              -> TidyEnv
              -> CoreBind
              -> (TidyEnv, CoreBind)
 
-tidyTopBind unfold_env boot_exports
+tidyTopBind keep_int_prags unfold_env boot_exports
             (occ_env,subst1) (NonRec bndr rhs)
   = (tidy_env2,  NonRec bndr' rhs')
   where
-    (bndr', rhs') = tidyTopPair unfold_env boot_exports tidy_env2 (bndr, rhs)
+    (bndr', rhs') = tidyTopPair keep_int_prags unfold_env boot_exports tidy_env2 (bndr, rhs)
     subst2        = extendVarEnv subst1 bndr bndr'
     tidy_env2     = (occ_env, subst2)
 
-tidyTopBind unfold_env boot_exports (occ_env, subst1) (Rec prs)
+tidyTopBind keep_int_prags unfold_env boot_exports (occ_env, subst1) (Rec prs)
   = (tidy_env2, Rec prs')
   where
-    prs'      = map (tidyTopPair unfold_env boot_exports tidy_env2) prs
+    prs'      = map (tidyTopPair keep_int_prags unfold_env boot_exports tidy_env2) prs
     subst2    = extendVarEnvList subst1 (map fst prs `zip` map fst prs')
     tidy_env2 = (occ_env, subst2)
     -- This is where we "tie the knot": tidy_env2 is fed into tidyTopPair
 
 -----------------------------------------------------------
-tidyTopPair :: UnfoldEnv
+tidyTopPair :: Bool
+            -> UnfoldEnv
             -> NameSet
             -> TidyEnv  -- The TidyEnv is used to tidy the IdInfo
                         -- It is knot-tied: don't look at it!
@@ -1954,7 +1958,7 @@ tidyTopPair :: UnfoldEnv
         -- group, a variable late in the group might be mentioned
         -- in the IdInfo of one early in the group
 
-tidyTopPair unfold_env boot_exports rhs_tidy_env (bndr, rhs)
+tidyTopPair keep_int_prags unfold_env boot_exports rhs_tidy_env (bndr, rhs)
   = -- pprTrace "tidyTop" (ppr name' <+> ppr details <+> ppr rhs) $
     (bndr1, rhs1)
 
@@ -1967,7 +1971,7 @@ tidyTopPair unfold_env boot_exports rhs_tidy_env (bndr, rhs)
     details  = idDetails cbv_bndr -- Preserve the IdDetails
     ty'      = tidyTopType (idType cbv_bndr)
     rhs1     = tidyExpr rhs_tidy_env rhs
-    idinfo'  = tidyTopIdInfo rhs_tidy_env name' ty'
+    idinfo'  = tidyTopIdInfo keep_int_prags rhs_tidy_env name' ty'
                              rhs rhs1 (idInfo cbv_bndr) show_unfold
 
 -- tidyTopIdInfo creates the final IdInfo for top-level
@@ -1977,9 +1981,9 @@ tidyTopPair unfold_env boot_exports rhs_tidy_env (bndr, rhs)
 --      Indeed, CorePrep must eta expand where necessary to make
 --      the manifest arity equal to the claimed arity.
 --
-tidyTopIdInfo :: TidyEnv -> Name -> Type
+tidyTopIdInfo :: Bool -> TidyEnv -> Name -> Type
               -> CoreExpr -> CoreExpr -> IdInfo -> Bool -> IdInfo
-tidyTopIdInfo rhs_tidy_env name rhs_ty orig_rhs tidy_rhs idinfo show_unfold
+tidyTopIdInfo keep_int_prags rhs_tidy_env name rhs_ty orig_rhs tidy_rhs idinfo show_unfold
   | not is_external     -- For internal Ids (not externally visible)
   = keep_internal_prag $
     vanillaIdInfo       -- we only need enough info for code generation
@@ -2008,10 +2012,12 @@ tidyTopIdInfo rhs_tidy_env name rhs_ty orig_rhs tidy_rhs idinfo show_unfold
   where
     is_external = isExternalName name
 
-    -- Retain OPAQUE and NOINLINE pragmas on internal top-level bindings so
-    -- mkTypeEvalBodies does not wrap them into interface bodies at -O0.
+    -- Retain OPAQUE and NOINLINE pragmas on internal top-level bindings when
+    -- writing dependent type-eval bodies, so mkTypeEvalBodies does not wrap
+    -- them into interface bodies at -O0.
     keep_internal_prag info
-      | let prag = inlinePragInfo idinfo
+      | keep_int_prags
+      , let prag = inlinePragInfo idinfo
       , isOpaquePragma prag || isNeverActive (inlinePragmaActivation prag)
       = info `setInlinePragInfo` prag
       | otherwise = info
