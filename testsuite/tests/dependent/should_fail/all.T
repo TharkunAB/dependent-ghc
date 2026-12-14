@@ -1482,3 +1482,9 @@ test('MutualLargeElimWithheldClientFail',
      [extra_files(['../should_compile/MutualLargeElimProv.hs', 'MutualLargeElimUnexportedPeerProv.hs'])],
      multimod_compile_fail, ['MutualLargeElimWithheldClientFail', '-v0 -fmax-errors=20'])
 test('NativeDepFunFnDomainEqFail', normal, compile_fail, ['-fmax-errors=20'])
+test('NativeClosedUninterpGivenFail',
+     [req_interp, req_rts_linker, only_ways(['normal']),
+      extra_files(['../should_run/NativeClosedUninterpGivenProv.hs'])],
+     multimod_compile_fail,
+     ['NativeClosedUninterpGivenFail', '-v0 -O2 ' + config.ghc_th_way_flags])
+test('NativeClosedUninterpSafeFail', normal, compile_fail, [''])

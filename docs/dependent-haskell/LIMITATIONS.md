@@ -564,17 +564,19 @@ decisions. Entry E3 there (syntactic unification) also has status Partial.
     elaborates to a checked partial closed family at a closed, unrestricted,
     unmatchable arrow kind. A match on a neutral callback result still
     stays stuck (test `ScopedOpenCallback`);
-  - a call of an imported library function through a synonym parameter,
-    for example `type Space (c :: Char) = isSpace c` with
-    `Space ' ' :~: True` (GHC-83865). The direct call `isSpace ' ' :~: True`
-    reduces;
   - a call of an imported function without a source table, such as
-    `Data.Char.toUpper`, `toLower`, `isDigit` or `isSpace`, when the
-    argument is not closed. A closed call reduces
-    (`toUpper 'a' :~: 'A'`). An open call with a Given does not reduce:
-    `(c ~ 'q') => toUpper c :~: 'Q'` reports GHC-05617. So a constraint
-    such as `(toUpper c ~ uc, KnownChar uc)` does not reduce for a known `c`
-    that arrives later;
+    `Data.Char.toUpper`, `toLower`, `isDigit`, or `isSpace`, when an argument
+    stays open (still mentions a free type variable or stuck type family).
+    A closed call reduces (`toUpper 'a' :~: 'A'`), and an open call through a
+    synonym parameter (`type Space (c :: Char) = isSpace c`,
+    `Space ' ' :~: True`) or under a Given equality
+    (`(c ~ 'q') => toUpper c :~: 'Q'`, `(toUpper c ~ uc, KnownChar uc)`)
+    also reduces once rewriting grounds every argument to a closed,
+    family-free value (tests `NativeClosedUninterpGiven`,
+    `NativeClosedUninterpGivenO2`). Calls whose body is withheld, blocked by
+    `-XSafe` or `-XExplicitLevelImports`, or exposed to an active untrusted
+    rewrite rule stay stuck (tests `NativeClosedUninterpGivenFail`,
+    `NativeClosedUninterpSafeFail`);
   - a synonym in a mutually recursive group that contains a class, when the
     synonym has no complete kind signature and its kind needs inference. For
     example, a group of `type S3 = Map (Either Dummy)`, a class `C` and
