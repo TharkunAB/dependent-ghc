@@ -1257,3 +1257,10 @@ test('NativeNestedGadtIndexCaseRunO2',
       use_specs({'stdout': 'NativeNestedGadtIndexCaseRun.stdout'})],
      multimod_compile_and_run,
      ['NativeNestedGadtIndexCaseRun', '-v0 -O2 -dcore-lint -dstg-lint'])
+test('HoleFitPluginCandOrder',
+     [req_host_target_ghc, extra_run_opts(f'"{config.libdir}"'), only_ways(['normal']),
+      extra_files(['HoleFitPluginCandOrderProv.hs',
+                   'HoleFitPluginCandOrderDep.hs',
+                   'HoleFitPluginCandOrderDepRigid.hs',
+                   'HoleFitPluginCandOrderRigid.hs'])],
+     compile_and_run, ['-package ghc'])

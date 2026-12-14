@@ -68,7 +68,7 @@ import GHC.Builtin.Modules ( gHC_INTERNAL_ERR, gHC_INTERNAL_UNSAFE_COERCE )
 import GHC.Builtin.WiredIn.Types ( tupleDataConName, unboxedSumDataConName )
 import GHC.Types.Id
 import GHC.Types.Name.Env ( NameEnv, emptyNameEnv, extendNameEnv, lookupNameEnv, elemNameEnv, isEmptyNameEnv )
-import GHC.Types.Name.Set ( extendNameSet, NameSet, emptyNameSet )
+import GHC.Types.Name.Set ( extendNameSet, NameSet, emptyNameSet, mkNameSet, elemNameSet )
 import GHC.Unit.External ( eps_PTE )
 import GHC.Unit.Module ( moduleUnit, moduleName, moduleNameString )
 import GHC.Unit.Types ( unitString )
@@ -477,10 +477,21 @@ We currently use the following shortcuts.
       If 'hole_ty' is an immutable type variable (i.e. a skolem type variable),
       then the only possible (useful) atomic fits are fits of exactly that type,
       which can only come from locally bound variables for which that skolem is
-      in scope. Candidate plugins still receive the full 'locals ++ syntax ++ globals'
-      list so proof-search plugins can synthesize compound terms from global
-      constructors, while GHC's built-in atomic check filters down to local
-      candidates afterwards.
+      in scope.
+
+      Without '-XDependentTypes', pass only local identifiers to candidate
+      plugins and apply no post-plugin filter, so every plugin-supplied
+      candidate is kept.
+
+      With '-XDependentTypes', if no candidate plugins are active, omit
+      non-local globals on skolem holes and omit built-in syntax on skolem and
+      GADT proof holes before the atomic check. If candidate plugins are
+      active, pass the full 'locals ++ syntax ++ globals' list to those plugins
+      so proof-search plugins can observe global constructors and synthesize
+      compound fits, then filter out only GHC's own injected built-in syntax
+      (on skolem and GADT proof holes) and GHC's own injected non-local globals
+      (on skolem holes) afterwards. Plugin-supplied 'NameHFCand' entries and
+      non-builtin 'GreHFCand' entries are preserved.
 
       This speeds things up quite a bit when we don't know anything about the type
       of the hole, and helps with degenerate fits like (`id (_ :: a)` and `head (_ :: [a])`)
@@ -775,27 +786,36 @@ findValidHoleFits tidy_env implics simples h@(Hole { hole_sort = ExprHole _
            locals = removeBindingShadowing $
                       map IdHFCand lclBinds ++ map GreHFCand lcl
            globals = map GreHFCand gbl
-           syntax = map NameHFCand (builtIns exts)
+           builtin_syntax = builtIns exts
+           syntax = map NameHFCand builtin_syntax
 
            -- If the hole is a rigid type variable, then we only check the
            -- locals, since only they can match the type (in a meaningful way).
            -- See (FastHoles1) in Note [Speeding up valid hole-fits].
            only_locals = any isImmutableTyVar $ getTyVar_maybe hole_ty
            gadt_proof_hole = dep_exts && isGadtHoleTy hole_ty
-           all_cands = locals ++ syntax ++ globals
-           keep_builtin_cand cand
-             | only_locals = case cand of
-                 IdHFCand{}    -> True
-                 GreHFCand gre -> gre_lcl gre
-                 NameHFCand{}  -> False
-             | gadt_proof_hole = case cand of
-                 NameHFCand{}  -> False
-                 _             -> True
-             | otherwise = True
+           builtin_cands
+             | only_locals     = locals
+             | gadt_proof_hole = locals ++ globals
+             | otherwise       = locals ++ syntax ++ globals
+           plugin_input_cands
+             | dep_exts  = locals ++ syntax ++ globals
+             | otherwise = builtin_cands
+           builtin_syntax_names = mkNameSet builtin_syntax
+           builtin_global_names = mkNameSet (map greName gbl)
+           keep_after_plugins cand = case cand of
+             IdHFCand{} -> True
+             NameHFCand nm ->
+               not ((only_locals || gadt_proof_hole) && nm `elemNameSet` builtin_syntax_names)
+             GreHFCand gre ->
+               not only_locals || gre_lcl gre || not (greName gre `elemNameSet` builtin_global_names)
      ; raw_cands <- if null candidatePlugins
-                    then pure all_cands
-                    else foldM (flip ($)) all_cands candidatePlugins
-     ; let is_invis_pat (L _ InvisPat{}) = True
+                    then pure builtin_cands
+                    else foldM (flip ($)) plugin_input_cands candidatePlugins
+     ; let cands
+             | null candidatePlugins || not dep_exts = raw_cands
+             | otherwise = filter keep_after_plugins raw_cands
+           is_invis_pat (L _ InvisPat{}) = True
            is_invis_pat _                = False
            mb_self_loop_fun
              | dep_exts
@@ -809,7 +829,6 @@ findValidHoleFits tidy_env implics simples h@(Hole { hole_sort = ExprHole _
            is_self_cand fn c =
              let nm = getName c
              in nm == fn || (isInternalName nm && nameOccName nm == nameOccName fn)
-           cands  = filter keep_builtin_cand raw_cands
            cands0 = maybe cands (\fn -> filter (not . is_self_cand fn) cands) mb_self_loop_fun
      ; lookup_fn <- mkCachedCandLookup gadt_proof_hole
      ; traceTc "numPlugins are:" $ ppr (length candidatePlugins)
