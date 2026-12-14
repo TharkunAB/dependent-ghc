@@ -566,6 +566,9 @@ test('TotalityPositivityHolesFail',
 test('TotalityHigherOrderPositivityFail',
      [grep_errmsg(r'(Datatype .(?:BadNegCont|BadSelfApp|BadApplyEq|BadWrappedCompound|BadRiskyTheta|BadHigherKindList). is not strictly positive)', [1])],
      compile_fail, ['-Werror=non-positive-datatypes'])
+test('TotalityKindPolyIndexNegFail',
+     [grep_errmsg(r'(Datatype .(?:RPoly|RecBadBox|RecBadAny|BadC|RecBadC|BadHK|BadNegUse|BadEx|RecBadDict|RecSwap|RecHide|RecSmuggle|REquiv|REquivC|RDirectEquiv|RecTripleNeg|RecFunRes|RecSwapBB|RecSmuggleBB). is not strictly positive)', [1])],
+     compile_fail, ['-Werror=non-positive-datatypes'])
 test('TotalitySoundnessHolesFail',
      [grep_errmsg(r'(Binding .(?:defaultPartialBypass|aliasBypass|addrPrimBypass|ruleClassOpBypass|largeElimCallBypass). has a TOTAL pragma, but could not be verified as total)', [1])],
      compile_fail, ['-O1'])

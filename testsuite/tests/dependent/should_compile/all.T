@@ -1310,3 +1310,10 @@ test('NativeOpenEvalListCafO2',
 test('NativeOpenEvalBuildDepElem',
      [only_ways(['normal'])],
      compile, ['-O2 -dcore-lint -dstg-lint'])
+test('TotalityKindPolyIndexNegPos',
+     normal,
+     compile, ['-O0 -Werror=non-total -fwrite-totality -ftotality-scope=all -dcore-lint -dstg-lint'])
+test('TotalityKindPolyIndexNegPosO2',
+     [only_ways(['normal']),
+      extra_files(['TotalityKindPolyIndexNegPos.hs'])],
+     multimod_compile, ['TotalityKindPolyIndexNegPos', '-v0 -O2 -Werror=non-total -fwrite-totality -ftotality-scope=all -dcore-lint -dstg-lint'])
