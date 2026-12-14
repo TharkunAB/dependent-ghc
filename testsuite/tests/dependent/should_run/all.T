@@ -1227,3 +1227,13 @@ test('NativeForEachQuantConstraintRunO2',
       use_specs({'stdout': 'NativeForEachQuantConstraintRun.stdout'})],
      multimod_compile_and_run,
      ['NativeForEachQuantConstraintRun', '-v0 -O2 -dcore-lint -dstg-lint'])
+test('NativePatSynSourceRun',
+     [extra_files(['NativePatSynSourceLib.hs'])],
+     multimod_compile_and_run,
+     ['NativePatSynSourceRun', '-v0 -O0 -dcore-lint -dstg-lint'])
+test('NativePatSynSourceRunO2',
+     [only_ways(['normal']),
+      extra_files(['NativePatSynSourceLib.hs', 'NativePatSynSourceRun.hs']),
+      use_specs({'stdout': 'NativePatSynSourceRun.stdout'})],
+     multimod_compile_and_run,
+     ['NativePatSynSourceRun', '-v0 -O2 -dcore-lint -dstg-lint'])

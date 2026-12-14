@@ -69,7 +69,7 @@ import GHC.Core.Coercion.Axiom
   ( ClosedTyFam(..), CoAxBranch, CoAxiomRule(UnbranchedAxiom), coAxiomBranches, coAxiomName, coAxiomRole, coAxiomRuleBranch_maybe
   , coAxBranchCoVars, coAxBranchLHS, coAxBranchRHS, coAxBranchRoles, coAxBranchSpan, coAxBranchTyVars, fromBranches )
 import GHC.Core.ConLike (ConLike(..))
-import GHC.Core.PatSyn (patSynBuilder, patSynMatcher)
+import GHC.Core.PatSyn (PatSyn, patSynBuilder, patSynMatcher, patSynSig)
 import GHC.Core.DataCon
 import GHC.Core.Dependent (hasExistentialExpr, hasNativeDepFunType, hasNativeDependentExpr, hasNativeDependentExprRhs)
 import GHC.Core.Termination (logicalConstructorFnSig_maybe)
@@ -99,7 +99,7 @@ import GHC.Core.TyCon
 import GHC.Core.Type
 import GHC.Core.TyCo.Subst (lookupCoVar)
 import GHC.Core.Unify (BindFlag(..), UnifyResultM(..), alwaysBindTv, tcMatchTy, tcMatchTys, tcUnifyTys, tcUnifyTysFG, typesAreApart)
-import GHC.Core.Utils (exprIsTrivial, exprType, findAlt, mergeAlts, stripTicksE, stripTicksTopE)
+import GHC.Core.Utils (exprIsTrivial, exprType, exprWeightExceeds, findAlt, mergeAlts, stripTicksE, stripTicksTopE)
 import GHC.Data.Bag (emptyBag, isEmptyBag)
 import GHC.Data.FastString (fsLit)
 import GHC.Data.Graph.Directed (Node(..), SCC(..), stronglyConnCompFromEdgedVerticesUniq)
@@ -143,7 +143,7 @@ import GHC.Tc.Types.ErrCtxt (FunAppCtxtFunArg(..), HsCtxt(..))
 import GHC.Tc.Types.Evidence ((<.>), EvBind(..), EvBindsState(..), EvTerm(..), HsWrapper(..), TcEvBinds(..), collectHsWrapBinders, evBindMapBinds, mkWpEvApps, mkWpEvLams, mkWpTyApps, mkWpTyLams)
 import GHC.Tc.Types.LclEnv (getLclEnvBinderStack, getLclEnvErrCtxt, getLclEnvTypeEnv)
 import GHC.Tc.Types.TH (ThLevel(Comp))
-import GHC.Tc.Utils.Env (tcGetInstEnvs, tcLookupId, tcLookupIdMaybe, tcLookupLcl_maybe)
+import GHC.Tc.Utils.Env (tcGetInstEnvs, tcLookupGlobal, tcLookupId, tcLookupIdMaybe, tcLookupLcl_maybe)
 import GHC.Tc.Utils.Instantiate (freshenTyVarBndrs)
 import GHC.Tc.Utils.Monad
   ( TcM, addErr, attemptM, checkNoErrs, failM, failWithTc, getEps, getGblEnv, getGlobalRdrEnv, getLclEnv
@@ -168,7 +168,7 @@ import GHC.Types.Id.Make (mkDictSelRhs)
 import GHC.Types.InlinePragma (ActivationX(ActiveAfter, ActiveBefore), PhaseNum, isDefaultInlinePragma, isNeverActive, isOpaquePragma)
 import GHC.Types.Name
   ( Name, OccName, SourceProofArg(..), SourceProofArgs, SourceProofRule, isExternalName, isFieldOcc, isVarOcc
-  , isDerivedOccName, mkInstTyCoOcc, nameIsLocalOrFrom, mkSourceFstOcc, mkSourceSndOcc, mkSourceTableOcc, mkTcOcc, mkTyVarOcc, mkVarOcc, nameModule, nameModule_maybe
+  , isDerivedOccName, mkDataOcc, mkInstTyCoOcc, nameIsLocalOrFrom, mkSourceFstOcc, mkSourceSndOcc, mkSourceTableOcc, mkTcOcc, mkTyVarOcc, mkVarOcc, nameModule, nameModule_maybe
   , nameOccName, nameSrcSpan, nameStableString, occNameString, setOccNameSpace, sourceTableTermOcc, stableNameCmp, tidyNameOcc, tvName )
 import GHC.Types.Name.Env (NameEnv, delFromNameEnv, elemNameEnv, emptyNameEnv, extendNameEnv, extendNameEnv_C, isEmptyNameEnv, lookupNameEnv, mkNameEnv, nonDetNameEnvElts, plusNameEnv, plusNameEnv_C)
 import GHC.Types.Name.Reader (GlobalRdrElt, GlobalRdrEnv, gre_imp, isLocalGRE, is_decl, is_isboot, lookupGRE_Name)
@@ -206,6 +206,7 @@ import GHC.Utils.Panic (panic, pprPanic)
 import Control.Applicative ((<|>))
 import Control.Monad (filterM, foldM, forM, forM_, guard, unless, when, zipWithM, zipWithM_)
 import Control.Monad.IO.Class (liftIO)
+import Data.Char (isUpper)
 import Data.Data (Data, cast, gmapQ)
 import Data.Functor.Const (Const(..))
 import Data.Functor.Identity (Identity(..))
@@ -609,7 +610,8 @@ tcLookupSourceTableIdAt' first actual0 = do
                 let is_early_closure = maybe False (isJust . stripPrefix "D:early:" . occNameString . nameOccName . coAxiomName)
                                              (closedFamilyTyConCoAxiom_maybe table)
                     direct_aliases = case idDetails fun of
-                      CheckedClosureSourceTableId _ _ hs | not is_early_closure -> mkNameSet hs
+                      CheckedClosureSourceTableId _ _ hs | not is_early_closure ->
+                        mkNameSet (filter (not . isPatSynHelperOcc . nameOccName) hs)
                       _ -> emptyNameSet
                     callee_first v
                       | idName v `elemNameSet` direct_aliases
@@ -668,6 +670,7 @@ sourceTableOwner table
   where
     isNominalSourceOwner v = case idDetails v of
       SourceTableId _ _ NominalSourceTable -> True
+      CheckedClosureSourceTableId {}       -> True
       _                                    -> False
 
 sourceEquationOwnerOcc :: OccName -> Maybe OccName
@@ -954,17 +957,26 @@ isImportedTableWithoutEquations this_mod table
 
 sourceTableDependencies :: TyCon -> TcM (Maybe [Id])
 sourceTableDependencies root = do
+    env <- getGblEnv
+    let lookup_helper h
+          | nameModule_maybe h == Just (tcg_semantic_mod env) =
+              case lookupTypeEnv (tcg_type_env env) h of
+                Just (AnId v) -> pure (Just v)
+                _ -> pure $ find (\i -> idName i == h)
+                              [ bndr | b <- tcg_binds env
+                                     , bndr <- collectHsBindBinders CollNoDictBinders (unLoc b) ]
+          | otherwise = tryTcDiscardingErrs (pure Nothing) (tcLookupIdMaybe h)
     owner <- sourceTableOwner root
     case idDetails <$> owner of
       Just (CheckedClosureSourceTableId _ _ helpers)
         | not (null helpers) -> do
-            ids <- traverse tcLookupIdMaybe helpers
-            maybe (pure Nothing) (\checked -> walk (unitNameSet (tyConName root)) (reverse checked) [root]) (sequence ids)
+            ids <- traverse lookup_helper helpers
+            maybe (pure Nothing) (\checked -> walk lookup_helper (unitNameSet (tyConName root)) (reverse checked) [root]) (sequence ids)
         | otherwise -> pure Nothing
-      _ -> walk (unitNameSet (tyConName root)) [] [root]
+      _ -> walk lookup_helper (unitNameSet (tyConName root)) [] [root]
   where
-    walk _ owners [] = pure (Just (nubBy (\a b -> idName a == idName b) (reverse owners)))
-    walk seen owners (table : rest)
+    walk _ _ owners [] = pure (Just (nubBy (\a b -> idName a == idName b) (reverse owners)))
+    walk lookup_helper seen owners (table : rest)
       | Just referenced <- sourceTableCallees table = do
           let wanted = [tc | tc <- referenced, not (tyConName tc `elemNameSet` seen)]
           found <- traverse sourceTableOwner wanted
@@ -976,10 +988,10 @@ sourceTableDependencies root = do
                                               isWitnessCompanionFor root called
                   new_owners = [fun | (called, fun) <- zip wanted callees, separate called fun]
                   closure_hs = [h | fun <- new_owners, CheckedClosureSourceTableId _ _ hs <- [idDetails fun], h <- hs]
-              mb_chs <- traverse tcLookupIdMaybe closure_hs
+              mb_chs <- traverse lookup_helper closure_hs
               case sequence mb_chs of
                 Nothing -> pure Nothing
-                Just chs -> walk (extendNameSetList seen (map tyConName wanted))
+                Just chs -> walk lookup_helper (extendNameSetList seen (map tyConName wanted))
                                  (reverse chs ++ reverse new_owners ++ owners) (wanted ++ rest)
       | otherwise = pure Nothing
 
@@ -3798,6 +3810,8 @@ sourceRuleOwnersWith zonk arg rules = unionNameSets <$> sequence
     , not (isNeverActive act) ]
   where
     headOf (HsVar _ (L _ f)) = Just (varName f, Nothing)
+    headOf (XExpr (ConLikeTc (PatSynCon ps)))
+      | Just (builder, _, _) <- patSynBuilder ps = Just (builder, Nothing)
     headOf (XExpr (HsRecSelTc (FieldOcc _ (L _ f)))) = Just (varName f, Nothing)
     headOf (HsApp _ f _) = headOf (unLoc f)
     headOf (HsAppType ty f _) = (\(fn, inner) -> (fn, inner <|> Just ty)) <$> headOf (unLoc f)
@@ -5345,6 +5359,15 @@ compileCoreEquations spec owner original_rhs = do
                       = st { bs_joins = (j, (j_params, Core.mkLams extra_params all_j_body)) : bs_joins st }
                       | otherwise = st
               in descend st' rest
+            -- Desugaring a multi-branch pattern synonym can bind a non-join
+            -- continuation of type @(# #) -> res@ for shared failure branches.
+            -- Inline it through @bs_joins@ because @(# #)@ has one value.
+            Core.Let (Core.NonRec j j_rhs) rest
+              | isNonCoVarId j, not (isJoinId j)
+              , Core.Lam v j_body <- stripTicksE isSourceBreakpoint j_rhs
+              , isNonCoVarId v, varType v `eqType` unboxedUnitTy
+              , not (j `elemVarSet` exprsFreeVars [j_body]) ->
+                  descend (st { bs_joins = (j, ([v], j_body)) : bs_joins st }) rest
             Core.Let (Core.NonRec b (Core.Var target)) rest
               | isId b, isId target, b /= target, not (isJoinId b), not (scoped b)
               , isNothing (lookup b (bs_aliases st)), varType b `eqType` varType target
@@ -5399,9 +5422,9 @@ compileCoreEquations spec owner original_rhs = do
                   guard (completeCase tc dcs)
                   pure (concat row_lists, or build_flags)
 
-            Core.Case test g_binder case_res [Core.Alt (Core.DataAlt no_dc) [] no_e, Core.Alt (Core.DataAlt yes_dc) [] yes_e]
+            Core.Case test g_binder case_res guard_alts
               | ccs_allow_guard spec, not (bs_root st) || ccs_allow_zero_cases spec
-              , no_dc == falseDataCon, yes_dc == trueDataCon
+              , Just (no_e, yes_e) <- matchBoolGuardAlts guard_alts
               , case_res `eqType` eff_result, varType g_binder `eqType` boolTy
               , null (bs_susps st), null (bs_projs st) -> do
                   guard_spec <- matchGuardSpec st test
@@ -5458,6 +5481,14 @@ compileCoreEquations spec owner original_rhs = do
               _ -> pure (dc, [], False)
             else (\(rows, b) -> (dc, rows, b)) <$> sub_res
         checkAlt _ _ _ _ _ _ = Nothing
+
+        matchBoolGuardAlts [Core.Alt (Core.DataAlt no_dc) [] no_e, Core.Alt (Core.DataAlt yes_dc) [] yes_e]
+          | no_dc == falseDataCon, yes_dc == trueDataCon = Just (no_e, yes_e)
+        matchBoolGuardAlts [Core.Alt Core.DEFAULT [] no_e, Core.Alt (Core.DataAlt yes_dc) [] yes_e]
+          | yes_dc == trueDataCon = Just (no_e, yes_e)
+        matchBoolGuardAlts [Core.Alt Core.DEFAULT [] yes_e, Core.Alt (Core.DataAlt no_dc) [] no_e]
+          | no_dc == falseDataCon = Just (no_e, yes_e)
+        matchBoolGuardAlts _ = Nothing
 
         matchGuardSpec st test = matchCallback <|> matchPred
           where
@@ -9494,7 +9525,17 @@ nominalBindPrecheck codata_module binding = do
       XPat (CoPat WpHole inner _) -> checkPat (noLocA inner)
       ConPat (ConPatTc _ [] [] cevs WpHole []) (L _ (RealDataCon _)) details ->
         (cevs :) . concat <$> traverse checkPat (hsConPatArgs details)
+      -- See Note [Expanding pattern synonyms in source tables].
+      ConPat (ConPatTc _ [] [] cevs cwrap []) (L _ (PatSynCon ps)) details
+        | let (_, req, exs, prov, _, _) = patSynSig ps
+        , null req, null exs, null prov
+        , isPureTyAppWrap cwrap ->
+            (cevs :) . concat <$> traverse checkPat (hsConPatArgs details)
       _ -> Nothing
+    isPureTyAppWrap WpHole          = True
+    isPureTyAppWrap (WpTyApp _)     = True
+    isPureTyAppWrap (WpCompose a b) = isPureTyAppWrap a && isPureTyAppWrap b
+    isPureTyAppWrap _               = False
 
 {- Note [The TERMINATING pragma]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -9551,6 +9592,49 @@ optimisations (such as worker/wrapper or inlining a mutually recursive
 helper) do not cause post-Simplifier shape matching to withdraw the table.
 -}
 
+{- Note [Expanding pattern synonyms in source tables]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+A function whose equations match or construct a pattern synonym @P@ desugars
+to calls of the matcher @$mP@ and the builder @$bP@. Before
+@compileCoreEquations@ runs, @sourceTableTyCons@ expands calls of eligible
+@$mP@ and @$bP@ helpers directly from their Core definitions:
+
+* Eligibility: @P@ must be a constraint-free, non-existential 'PatSyn'
+  (no required theta, no existential type variables, and no provided theta).
+  Matchers and builders marked @OPAQUE@, @NOINLINE@ (never active), or
+  withheld stay unexpanded, so the caller stays opaque.
+* Same-module vs. imported Core: same-module @$mP@ and @$bP@ bindings come
+  from @tcg_binds@ (zonked read-only during early rounds); imported helpers
+  come from @realIdUnfolding@ (at @-O1@/@-O2@) or from the
+  @ghc.type-eval-bodies.v1@ interface field via @readRuleIfaceUnfolding@
+  (at @-O0@; see Note [Type-level evaluation bodies in interfaces] in
+  GHC.Iface.Make). Every expanded Core template must satisfy
+  @sameTemplateType@.
+* Soundness: expansion is bounded (at most 8 rounds and 4000 Core nodes),
+  simplifies each step with @safeSimpleOptExpr@ and @pruneDeadNonRecLets@,
+  and runs before @compileCoreEquations@ and @checkNominalCoreShapeWithSct@.
+  Partial matchers leave @patError@, strict builders leave explicit @Case@
+  expressions, and uncertified view functions fail @matchGuardSpec@, so the
+  existing nominal certifier rejects all unsound shapes automatically.
+* Rewrite rules and interface retention: every expanded @$mP@ and @$bP@
+  helper is recorded in 'CheckedClosureSourceTableId'. @installSourceTables@
+  and @sourceTableDependencies@ check active rewrite rules on every helper
+  (rejecting rules with GHC-83605) and keep local helpers alive in @mi_decls@
+  for downstream importers.
+-}
+
+isPatSynHelperOcc :: OccName -> Bool
+isPatSynHelperOcc = isJust . patSynHelperTargetOcc
+
+patSynHelperTargetOcc :: OccName -> Maybe OccName
+patSynHelperTargetOcc occ
+  | isVarOcc occ
+  , '$' : tag : rest@(c : _) <- occNameString occ
+  , tag == 'm' || tag == 'b'
+  , isUpper c || c == ':'
+  = Just (mkDataOcc rest)
+  | otherwise = Nothing
+
 -- | Return the certified owner tables, the Maybe SCC owners, and any staged
 -- Maybe SCC owners that did not pass the final check. The sets use family names.
 sourceTableTyCons :: Bool -> Bool -> LHsBinds GhcTc -> TcM ([(Id, TyCon)], NameSet, NameSet)
@@ -9591,6 +9675,157 @@ sourceTableTyCons local final_exports raw_binds = do
         isBuiltin v | Just m <- nameModule_maybe (idName v), moduleUnitId m == ghcInternalUnitId =
                         occNameString (nameOccName (idName v)) `elem` ["build", "absurd"]
                     | otherwise = False
+        calleeClean c = not (idName c `elemNameSet` local_rules) &&
+          (if finalCoreMapperOwner c
+             then maybe True (\vis -> isNothing (finalCoreRuleConflict units vis unloaded_rules local_rules c)) visible_rules
+             else not (idName c `elemNameSet` unloaded_rules) && not (maybe False (`hasSourceMethodRule` c) visible_rules))
+        -- See Note [Expanding pattern synonyms in source tables].
+        local_ps_binds = mkNameEnv
+          [ (idName bndr, (bndr, b))
+          | b <- tcg_binds env
+          , bndr <- collectHsBindBinders CollNoDictBinders (unLoc b)
+          , isPatSynHelperOcc (nameOccName (idName bndr)) ]
+        ps_is_eligible ps =
+          let (_, req, exs, prov, _, _) = patSynSig ps
+          in null req && null exs && null prov
+        ps_owns_helper ps nm =
+          let (m, _, _) = patSynMatcher ps
+          in m == nm || maybe False (\(b, _, _) -> b == nm) (patSynBuilder ps)
+        is_ps_withheld_or_opaque v =
+          isOpaquePragma (idInlinePragma v)
+          || isNeverActive (idInlineActivation v)
+          || case idDetails v of
+               WithheldBodyId           -> True
+               UninterpTableId _ _ True -> True
+               _                        -> False
+        lookupEligiblePatSynHelper v
+          | not (isNonCoVarId v) || not (isExternalName (idName v)) = pure Nothing
+          | Just ps_occ <- patSynHelperTargetOcc (nameOccName (idName v))
+          , Just mod <- nameModule_maybe (idName v) =
+              if mod == tcg_semantic_mod env
+                then pure $ find (\ps -> ps_owns_helper ps (idName v) && ps_is_eligible ps) (tcg_patsyns env)
+                else do
+                  ps_name <- lookupOrig mod ps_occ
+                  mb_thing <- tryTcDiscardingErrs (pure Nothing) (Just <$> tcLookupGlobal ps_name)
+                  pure $ case mb_thing of
+                    Just (AConLike (PatSynCon ps))
+                      | ps_owns_helper ps (idName v) && ps_is_eligible ps -> Just ps
+                    _ -> Nothing
+          | otherwise = pure Nothing
+    ps_cache_ref <- newTcRef emptyNameEnv
+    let fetchPatSynHelperCore v = do
+          cache <- readTcRef ps_cache_ref
+          case lookupNameEnv cache (idName v) of
+            Just res -> pure res
+            Nothing -> do
+              res <- load_core
+              updTcRef ps_cache_ref (\m -> extendNameEnv m (idName v) res)
+              pure res
+          where
+            load_core = do
+              mb_ps <- lookupEligiblePatSynHelper v
+              case mb_ps of
+                Nothing -> pure Nothing
+                Just _
+                  | nameModule_maybe (idName v) == Just (tcg_semantic_mod env) ->
+                      case lookupNameEnv local_ps_binds (idName v) of
+                        Nothing -> pure Nothing
+                        Just (bndr_id, b)
+                          | hasPendingTypedSplice b || hasExprHole b -> pure Nothing
+                          | otherwise -> do
+                              let v_cur = case lookupTypeEnv (tcg_type_env env) (idName v) of
+                                            Just (AnId actual) -> actual
+                                            _                  -> bndr_id
+                              if is_ps_withheld_or_opaque v_cur || is_ps_withheld_or_opaque bndr_id
+                                 || (rules && not (calleeClean v_cur))
+                                then pure Nothing
+                                else tryTcDiscardingErrs (pure Nothing) $ do
+                                  zb <- if final_exports then pure b else do
+                                    (_, _, [zb'], _, _, _, _) <- withReadOnlyFinalZonk $
+                                      zonkTopDecls emptyBag [b] [] [] [] []
+                                    pure zb'
+                                  mb_body <- bindingCore zb v_cur
+                                  pure $ case mb_body of
+                                    Just body | sameTemplateType (exprType body) (idType v_cur) -> Just body
+                                    _ -> Nothing
+                  | otherwise -> do
+                      v_cur <- currentImportedId env v
+                      if is_ps_withheld_or_opaque v_cur || (rules && not (calleeClean v_cur))
+                        then pure Nothing
+                        else case maybeUnfoldingTemplate (realIdUnfolding v_cur) of
+                          Just body | sameTemplateType (exprType body) (idType v_cur) -> pure (Just body)
+                          _ -> readRuleIfaceUnfolding v_cur
+        find_ps_helpers = exprSomeFreeVarsList
+          (\v -> isNonCoVarId v && isExternalName (idName v) && isPatSynHelperOcc (nameOccName (idName v)))
+        -- Top-level pattern-synonym matchers and builders have closed Core
+        -- bodies and may be GlobalIds (imported) or LocalIds (same-module).
+        -- CoreSubst.substExpr skips GlobalIds, so replace by external Name
+        -- and let 'prepare' freshen binders during simplification.
+        subst_ps_helpers :: NameEnv Core.CoreExpr -> Core.CoreExpr -> Core.CoreExpr
+        subst_ps_helpers rep_env = go_e
+          where
+            go_e e = case e of
+              Core.Var v
+                | isExternalName (idName v)
+                , Just body <- lookupNameEnv rep_env (idName v) -> body
+              Core.App f a                    -> Core.App (go_e f) (go_e a)
+              Core.Lam b body                 -> Core.Lam b (go_e body)
+              Core.Let (Core.NonRec b r) body -> Core.Let (Core.NonRec b (go_e r)) (go_e body)
+              Core.Let (Core.Rec prs) body    -> Core.Let (Core.Rec [(b, go_e r) | (b, r) <- prs]) (go_e body)
+              Core.Case s b ty alts           -> Core.Case (go_e s) b ty [Core.Alt con bs (go_e r) | Core.Alt con bs r <- alts]
+              Core.Cast x co                  -> Core.Cast (go_e x) co
+              Core.Tick t x                   -> Core.Tick t (go_e x)
+              Core.Pack p w x                 -> Core.Pack p w (go_e x)
+              Core.Unpack w p s b             -> Core.Unpack w p (go_e s) (go_e b)
+              _                               -> e
+        float_bool_case :: Core.CoreExpr -> Core.CoreExpr
+        float_bool_case = go_e
+          where
+            go_e e = case e of
+              Core.Case (Core.Case s b1 ty1 alts1) b2 ty2 alts2
+                | ty1 `eqType` boolTy
+                , let outer_fvs = exprsFreeVars [r | Core.Alt _ _ r <- alts2]
+                , not (b2 `elemVarSet` outer_fvs)
+                , Just alts' <- traverse (match_arm outer_fvs alts2) alts1
+                -> Core.Case (go_e s) b1 ty2 alts'
+              Core.App f a                    -> Core.App (go_e f) (go_e a)
+              Core.Lam b body                 -> Core.Lam b (go_e body)
+              Core.Let (Core.NonRec b r) body -> Core.Let (Core.NonRec b (go_e r)) (go_e body)
+              Core.Let (Core.Rec prs) body    -> Core.Let (Core.Rec [(b, go_e r) | (b, r) <- prs]) (go_e body)
+              Core.Case s b ty alts           -> Core.Case (go_e s) b ty [Core.Alt con bs (go_e r) | Core.Alt con bs r <- alts]
+              Core.Cast x co                  -> Core.Cast (go_e x) co
+              Core.Tick t x                   -> Core.Tick t (go_e x)
+              Core.Pack p w x                 -> Core.Pack p w (go_e x)
+              Core.Unpack w p s b             -> Core.Unpack w p (go_e s) (go_e b)
+              _                               -> e
+            match_arm outer_fvs alts2 (Core.Alt con bs rhs1)
+              | not (any (`elemVarSet` outer_fvs) bs)
+              , Core.Var dc_id <- stripTicksE isSourceBreakpoint rhs1
+              , Just dc <- isDataConId_maybe dc_id
+              , dc == trueDataCon || dc == falseDataCon
+              , Just (Core.Alt _ [] rhs2) <- findAlt (Core.DataAlt dc) alts2
+              = Just (Core.Alt con bs (go_e rhs2))
+              | otherwise = Nothing
+        expandPatSynCalls :: Core.CoreExpr -> TcM (Maybe (Core.CoreExpr, [Name]))
+        expandPatSynCalls = go (8 :: Int) emptyNameSet
+          where
+            go 0 acc expr
+              | null (find_ps_helpers expr) = pure (Just (expr, nameSetElemsStable acc))
+              | otherwise                   = pure Nothing
+            go !n acc expr
+              | exprWeightExceeds 4000 (const 1) expr = pure Nothing
+              | otherwise = case find_ps_helpers expr of
+                  [] -> pure (Just (expr, nameSetElemsStable acc))
+                  hs -> do
+                    mb_pairs <- forM hs $ \h -> fmap (h,) <$> fetchPatSynHelperCore h
+                    case sequence mb_pairs of
+                      Nothing -> pure Nothing
+                      Just pairs -> do
+                        let rep_env = mkNameEnv [(idName h, stripTicksE isSourceBreakpoint body) | (h, body) <- pairs]
+                            clean_e = stripTicksE isSourceBreakpoint expr
+                            stepped = pruneDeadNonRecLets (prepare (float_bool_case (prepare (subst_ps_helpers rep_env clean_e))))
+                            acc'    = extendNameSetList acc (map (idName . fst) pairs)
+                        go (n - 1) acc' stepped
 
     prepared <- fmap catMaybes $ forM binds $ \bind -> case readEmbSpec (unLoc bind) of
       Just emb@(EmbSpec fun _ _ _ _ emb_tys call_ids) -> do
@@ -9629,22 +9864,26 @@ sourceTableTyCons local final_exports raw_binds = do
               case mb_rhs of
                 Nothing -> pure Nothing
                 Just rhs -> do
-                  rewritten <- rewriteCertifiedDictCalls env (prepare rhs)
-                  let opt_rhs = prepare rewritten
-                      -- A constructor wrapper is not a callee. 'conAppFields'
-                      -- checks its application. See Note [Constructors with
-                      -- an equality specification in tables] and Note
-                      -- [Retained constructors in character case results]
-                      -- in GHC.Core.CharCase.
-                      callees = exprSomeFreeVarsList
-                        (\v -> isId v && isExternalName (idName v) && idName v /= idName owner &&
-                               not (v `hasKey` patErrorIdKey) && isNothing (isDataConId_maybe v) && not (isBuiltin v))
-                        opt_rhs
-                  pure (Just (owner, Right (rhs, opt_rhs, callees), callees))
+                  mb_expanded <- expandPatSynCalls (prepare rhs)
+                  case mb_expanded of
+                    Nothing -> pure Nothing
+                    Just (expanded_rhs, ps_helpers) -> do
+                      rewritten <- rewriteCertifiedDictCalls env expanded_rhs
+                      let opt_rhs = prepare rewritten
+                          -- A constructor wrapper is not a callee. 'conAppFields'
+                          -- checks its application. See Note [Constructors with
+                          -- an equality specification in tables] and Note
+                          -- [Retained constructors in character case results]
+                          -- in GHC.Core.CharCase.
+                          callees = exprSomeFreeVarsList
+                            (\v -> isId v && isExternalName (idName v) && idName v /= idName owner &&
+                                   not (v `hasKey` patErrorIdKey) && isNothing (isDataConId_maybe v) && not (isBuiltin v))
+                            opt_rhs
+                      pure (Just (owner, Right (rhs, opt_rhs, callees, ps_helpers), callees))
 
     structural <- if local && not strict
       then fmap catMaybes $ forM prepared $ \(owner, payload, _) -> case payload of
-        Right (_, opt_rhs, []) -> do
+        Right (_, opt_rhs, [], []) -> do
           let tryRev = do
                 sig <- constructorCaseType (varType owner); guard (isBinaryListCase sig)
                 cct <- compileCoreEquations ((defaultCoreSpec (const True))
@@ -9673,10 +9912,6 @@ sourceTableTyCons local final_exports raw_binds = do
         stagedMaybeOwner owner = not (isEmptyNameSet installed_maybe_tables) && fromMaybe False (do
           table <- sourceTableOccurrence env owner >>= sourceTableId_maybe
           pure (tyConName table `elemNameSet` installed_maybe_tables))
-        calleeClean c = not (idName c `elemNameSet` local_rules) &&
-          (if finalCoreMapperOwner c
-             then maybe True (\vis -> isNothing (finalCoreRuleConflict units vis unloaded_rules local_rules c)) visible_rules
-             else not (idName c `elemNameSet` unloaded_rules) && not (maybe False (`hasSourceMethodRule` c) visible_rules))
         -- See Note [Certifying imported callees during source-table construction].
         lookupCallee checked actual = do
           let current = case lookupTypeEnv (tcg_type_env env) (idName actual) of
@@ -9692,7 +9927,13 @@ sourceTableTyCons local final_exports raw_binds = do
           -- See Note [Certifying imported record selectors].
           ty <- liftZonkM (zonkTcType (fst (recordSelectorTypeAtMany actual')))
           pure (table >>= \fam -> (actual', fam) <$ guard (matchesSourceFamilyKind ty fam && tyConArity fam > 0))
-        certifyNominal callee_pairs owner raw_rhs opt_rhs = do
+        attachCheckedHelpers owner table ps_hs used_build =
+          let extra_hs = nameSetElemsStable $ mkNameSet $
+                ps_hs ++ [bn | Just bn <- [mb_build_name], rules && used_build]
+          in if null extra_hs
+               then owner
+               else setIdDetails owner (CheckedClosureSourceTableId (idName owner) table extra_hs)
+        certifyNominal callee_pairs owner raw_rhs opt_rhs ps_hs = do
           let owner_clean = isDefaultInlinePragma (idInlinePragma owner) && calleeClean owner && all (calleeClean . fst) callee_pairs
               -- See Note [List literals in nominal source tables].
               allow_build = not rules || (checks_final_core && build_clean && owner_clean)
@@ -9713,18 +9954,16 @@ sourceTableTyCons local final_exports raw_binds = do
                 Just (table, _)
                   | final_exports && not (publicTableTypes env table) -> pure Nothing
                   | otherwise ->
-                      pure $ Just (case mb_build_name of
-                                     Just bn | rules && cct_used_build cct ->
-                                       setIdDetails owner (CheckedClosureSourceTableId (idName owner) table [bn])
-                                     _ -> owner, table)
+                      pure $ Just (attachCheckedHelpers owner table ps_hs (cct_used_build cct), table)
             Nothing
               | null callee_pairs, isJust (charCaseResultType (varType owner)) -> do
-                  mb_ch <- publishCertifiedCharacter owner raw_rhs
+                  mb_ch <- if null ps_hs then publishCertifiedCharacter owner raw_rhs else pure Nothing
                   mb_ch' <- case mb_ch of
                     Just _  -> pure mb_ch
                     Nothing -> publishCertifiedCharacter owner opt_rhs
                   case mb_ch' of
-                    Just (o, tbl) | not final_exports || publicTableTypes env tbl -> pure (Just (o, tbl))
+                    Just (o, tbl) | not final_exports || publicTableTypes env tbl ->
+                      pure (Just (attachCheckedHelpers o tbl ps_hs False, tbl))
                     _ -> pure Nothing
               | otherwise -> pure Nothing
         mkPlaceholderFamily owner = case splitCoreSignature (varType owner) of
@@ -9743,25 +9982,25 @@ sourceTableTyCons local final_exports raw_binds = do
         certifyMutualScc checked group
           | strict || not dep_types = pure ([], False)
           | otherwise = do
-              let extract_mem (o, Right (raw_r, opt_r, cs), _) = Just (o, raw_r, opt_r, cs)
-                  extract_mem _                                = Nothing
-                  extract_emb (o, Left (emb, cs), _)           = Just (o, emb, cs)
-                  extract_emb _                                = Nothing
+              let extract_mem (o, Right (raw_r, opt_r, cs, ps_hs), _) = Just (o, raw_r, opt_r, cs, ps_hs)
+                  extract_mem _                                       = Nothing
+                  extract_emb (o, Left (emb, cs), _)                  = Just (o, emb, cs)
+                  extract_emb _                                       = Nothing
               case traverse extract_mem group of
                 Nothing -> case traverse extract_emb group of
                   Just emb_members -> certifyMutualEmbScc checked emb_members
                   Nothing          -> pure ([], False)
                 Just members -> do
-                  let group_set = mkNameSet [idName o | (o, _, _, _) <- members]
+                  let group_set = mkNameSet [idName o | (o, _, _, _, _) <- members]
                       ext_callees = nubBy (\a b -> idName a == idName b)
-                                      [c | (_, _, _, cs) <- members, c <- cs, not (idName c `elemNameSet` group_set)]
+                                      [c | (_, _, _, cs, _) <- members, c <- cs, not (idName c `elemNameSet` group_set)]
                   resolved_ext <- traverse (lookupCallee checked) ext_callees
-                  mb_phs <- traverse (\(o, _, _, _) -> mkPlaceholderFamily o) members
+                  mb_phs <- traverse (\(o, _, _, _, _) -> mkPlaceholderFamily o) members
                   case (sequence resolved_ext, sequence mb_phs) of
                     (Just ext_pairs, Just ph_tcs) -> do
-                      let peer_pairs = [(o, ph) | ((o, _, _, _), ph) <- zip members ph_tcs]
+                      let peer_pairs = [(o, ph) | ((o, _, _, _, _), ph) <- zip members ph_tcs]
                           all_helpers = peer_pairs ++ ext_pairs
-                          owners_clean = all (\(o, _, _, _) -> isDefaultInlinePragma (idInlinePragma o) && calleeClean o) members &&
+                          owners_clean = all (\(o, _, _, _, _) -> isDefaultInlinePragma (idInlinePragma o) && calleeClean o) members &&
                                          all (calleeClean . fst) ext_pairs
                           allow_build = not rules || (checks_final_core && build_clean && owners_clean)
                           spec = (defaultCoreSpec (const True))
@@ -9771,12 +10010,12 @@ sourceTableTyCons local final_exports raw_binds = do
                             , ccs_allow_top_apply = True, ccs_allow_guard = False
                             , ccs_allow_call_self = True, ccs_check_kind_public = False }
                           mb_ccts = [ compileCoreEquations spec o opt_r >>= checkNominalCoreShapeWithSct False False
-                                    | (o, _, opt_r, _) <- members ]
-                      let staged_maybe = any (\(o, _, _, _) -> stagedMaybeOwner o) members
+                                    | (o, _, opt_r, _, _) <- members ]
+                      let staged_maybe = any (\(o, _, _, _, _) -> stagedMaybeOwner o) members
                       case if staged_maybe then Nothing else sequence mb_ccts of
-                        Just ccts | all (\(o, _, _, _) -> asserted o) members
+                        Just ccts | all (\(o, _, _, _, _) -> asserted o) members
                                     || checkMutualSizeChangeTermination (zip ph_tcs ccts) -> do
-                          mb_raw_pubs <- zipWithM (\(o, _, _, _) cct ->
+                          mb_raw_pubs <- zipWithM (\(o, _, _, _, _) cct ->
                             case if final_exports then sourceTableOccurrence env o >>= sourceTableId_maybe else Nothing of
                               Just existing -> pure (Just (existing, []))
                               Nothing       -> publishCompiledWithGuard o cct) members ccts
@@ -9788,13 +10027,13 @@ sourceTableTyCons local final_exports raw_binds = do
                                   tied_tcs  = map (rebuildSourceFamilyWith subst_tc) raw_tcs
                               if final_exports && not (all (publicTableTypes env) tied_tcs)
                                 then pure ([], False)
-                                else pure ([ (case mb_build_name of
-                                               Just bn | rules && cct_used_build cct ->
-                                                 setIdDetails o (CheckedClosureSourceTableId (idName o) tbl [bn])
-                                               _ -> o, tbl)
-                                          | ((o, _, _, _), cct, tbl) <- zip3 members ccts tied_tcs ], False)
+                                else pure ([ (attachCheckedHelpers o tbl ps_hs (cct_used_build cct), tbl)
+                                           | ((o, _, _, _, ps_hs), cct, tbl) <- zip3 members ccts tied_tcs ], False)
                             _ -> pure ([], False)
-                        Nothing -> (, True) <$> certifyMaybeScc ext_pairs [(o, rhs) | (o, _, rhs, _) <- members]
+                        Nothing
+                          | all (\(_, _, _, _, ps_hs) -> null ps_hs) members ->
+                              (, True) <$> certifyMaybeScc ext_pairs [(o, rhs) | (o, _, rhs, _, _) <- members]
+                          | otherwise -> pure ([], False)
                         _ -> pure ([], False)
                     _ -> pure ([], False)
         -- See Note [Mutually recursive large eliminations].
@@ -9889,9 +10128,9 @@ sourceTableTyCons local final_exports raw_binds = do
                 Left (emb, emb_calls) -> do
                   fam_envs <- tcGetFamInstEnvs
                   certifyEmbSpec fam_envs strict final_exports env (fmap (fmap snd) . lookupCallee checked) emb_calls emb
-                Right (raw_rhs, opt_rhs, callees) -> do
+                Right (raw_rhs, opt_rhs, callees, ps_hs) -> do
                   resolved <- traverse (lookupCallee checked) callees
-                  maybe (pure Nothing) (\pairs -> certifyNominal pairs owner raw_rhs opt_rhs) (sequence resolved)
+                  maybe (pure Nothing) (\pairs -> certifyNominal pairs owner raw_rhs opt_rhs ps_hs) (sequence resolved)
               pure $ case mb_tbl of
                 Nothing        -> (available, checked, maybe_names)
                 Just e@(fn, _) -> (extendNameSet available (idName fn), checked ++ [e], maybe_names)
