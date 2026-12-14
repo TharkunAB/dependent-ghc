@@ -2778,7 +2778,8 @@ isUnbangedNestedNewtypePat = isUnbangedNewtypePatWith False
 isUnbangedNewtypePatWith :: Bool -> Type -> LPat GhcRn -> TcM Bool
 isUnbangedNewtypePatWith allow_xstrict domain pat
   | isNativeNewtypeDomain domain
-  = do { mb <- tcRetainedPatScaledWith allow_xstrict (Scaled ManyTy domain) pat
+  = do { mb <- tryTcDiscardingErrs (pure Nothing)
+                 (tcRetainedPatScaledWith allow_xstrict (Scaled ManyTy domain) pat)
        ; case mb of
            Just _  -> pure False
            Nothing -> check_con domain pat }
