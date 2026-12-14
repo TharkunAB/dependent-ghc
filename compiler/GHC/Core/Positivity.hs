@@ -55,10 +55,15 @@ import GHC.Core.DataCon
 import GHC.Core.FamInstEnv (FamInstEnvs, normaliseTypeWithFuel)
 import GHC.Core.Multiplicity (Scaled (..), scaledThing)
 import GHC.Core.Reduction (reductionReducedType)
-import GHC.Core.TyCo.Compare (eqType)
+import GHC.Core.TyCo.Compare (eqType, eqTypes)
 import GHC.Core.TyCo.FVs (tyCoVarsOfType, tyCoVarsOfTypes, tyConsOfType, tyConsOfTypes)
 import GHC.Core.TyCo.Rep (Kind, Type (..))
-import GHC.Core.TyCo.Subst (extendSubstInScopeSetFromSource)
+import GHC.Core.TyCo.Subst
+  ( extendSubstInScopeSetFromSource
+  , extendTvSubst
+  , mkEmptySubst
+  , substTyVarBndr
+  )
 import GHC.Core.TyCon
   ( Role (Nominal)
   , TyCon
@@ -114,8 +119,8 @@ import GHC.Types.Name
   , uninterpretedTermOcc
   )
 import GHC.Types.Name.Env
-  ( NameEnv, elemNameEnv, emptyNameEnv, extendNameEnvList, isEmptyNameEnv
-  , lookupNameEnv, mkNameEnv, nonDetNameEnvElts )
+  ( NameEnv, elemNameEnv, emptyNameEnv, extendNameEnv, extendNameEnvList
+  , isEmptyNameEnv, lookupNameEnv, mkNameEnv, nonDetNameEnvElts )
 import GHC.Types.Name.Set
   ( NameSet, elemNameSet, emptyNameSet, extendNameSet, extendNameSetList
   , mkNameSet, unitNameSet )
@@ -125,6 +130,7 @@ import GHC.Types.Unique.Set
   ( UniqSet, emptyUniqSet, minusUniqSet, mkUniqSet, nonDetEltsUniqSet
   , unionManyUniqSets, unionUniqSets )
 import GHC.Types.Var (Var, binderType, binderVar, tyVarKind, varType)
+import GHC.Types.Var.Env (mkInScopeSet)
 import GHC.Types.Var.Set
   ( VarSet
   , delVarSet
@@ -144,7 +150,7 @@ import GHC.Unit.Module (Module, moduleUnit)
 import GHC.Utils.Misc (equalLength)
 
 import Data.List (isPrefixOf, sortBy)
-import Data.Maybe (fromMaybe, isJust)
+import Data.Maybe (fromMaybe, isJust, isNothing)
 
 -- | Module-local family resolution and opacity policy for positivity checking.
 -- See Note [Equationless closed and uninterpreted families in positivity] in GHC.Tc.Gen.Totality.
@@ -1393,14 +1399,120 @@ strictlyPositiveInSetWith is_node pos_env fam_cache fam_envs scc_eq_specs_clean 
                     in all (no_occ rec_tcs outer_pos . expandTypeSynonyms) (dataConEqSpecPreds dc))
             (tyConDataCons tc)
 
+    -- See Note [Index-only negative arguments in positivity].
+    negArgSafe rec_tcs pos_tvs risky_tvs ty
+      | no_risk rec_tcs pos_tvs risky_tvs ty = True
+      | no_occ rec_tcs pos_tvs ty
+      = let ty' = if hasFamily ty then normaliseField fam_envs ty else ty
+        in no_occ rec_tcs pos_tvs ty'
+             && isIndexOnlyNegArg rec_tcs pos_tvs 8 emptyNameEnv emptyNameEnv risky_tvs ty'
+      | otherwise = False
+
+    isIndexOnlyNegArg rec_tcs pos_tvs fuel abs_seen conc_seen risky_tvs ty0
+      | no_risk rec_tcs pos_tvs risky_tvs ty0 = True
+      | fuel <= (0 :: Int) = False
+      | otherwise = case coreFullView (expandTypeSynonyms ty0) of
+          TyConApp tc args
+            | isAlgDataTyCon tc
+            , not (isCoinductiveTyCon tc)
+            , not (isAssumedTrustedTyCon tc)
+            , not (tyConName tc `elemNameSet` rec_tcs)
+            , let tc_tvs = tyConTyVars tc
+            , equalLength args tc_tvs
+            , not (any hasFamily args)
+            -> let tc_nm = tyConName tc
+                   kept_tvs = keptKindClosure tc_tvs
+                   kept_args = [ arg | (tv, arg) <- zip tc_tvs args
+                                     , tv `elemVarSet` kept_tvs ]
+                   has_seen env key =
+                     maybe False (any (eqTypes key)) (lookupNameEnv env tc_nm)
+                   add_seen env key =
+                     extendNameEnv env tc_nm (key : fromMaybe [] (lookupNameEnv env tc_nm))
+               in if has_seen abs_seen kept_args || has_seen conc_seen args
+                    then True
+                    else let (abs_args, abs_tvs) =
+                               abstractNonKeptArgs kept_tvs risky_tvs pos_tvs tc_tvs args
+                             abs_risky = risky_tvs `unionVarSet` mkVarSet abs_tvs
+                             abs_seen' = add_seen abs_seen kept_args
+                             parametric_ok =
+                               not (null abs_tvs)
+                                 && all (check_index_con abs_seen' emptyNameEnv abs_risky abs_args)
+                                        (tyConDataCons tc)
+                             conc_seen' = add_seen conc_seen args
+                             concrete_ok =
+                               all (check_index_con abs_seen conc_seen' risky_tvs args)
+                                   (tyConDataCons tc)
+                         in parametric_ok || concrete_ok
+          _ -> False
+      where
+        -- Collect higher-kinded parameters of @tc@ together with all earlier
+        -- parameters free in their kinds so partial abstraction stays well-kinded.
+        keptKindClosure tc_tvs =
+          let step tv acc
+                | hasHigherKinded (tyVarKind tv) || tv `elemVarSet` acc
+                = extendVarSet (acc `unionVarSet` tyCoVarsOfType (tyVarKind tv)) tv
+                | otherwise = acc
+          in foldr step emptyVarSet tc_tvs
+
+        -- Keep concrete arguments for @kept_tvs@ and replace all other
+        -- parameters with fresh opaque 'TyVar's whose kinds are substituted
+        -- under the prefix telescope.
+        abstractNonKeptArgs kept_tvs risky pos tc_tvs args =
+          let in_scope = mkInScopeSet
+                (tyCoVarsOfTypes (args ++ map varType tc_tvs)
+                   `unionVarSet` mkVarSet tc_tvs
+                   `unionVarSet` risky
+                   `unionVarSet` pos)
+              go_step (sub, acc_args, acc_tvs) (tv, arg)
+                | tv `elemVarSet` kept_tvs
+                = (extendTvSubst sub tv arg, arg : acc_args, acc_tvs)
+                | otherwise
+                = let (sub', tv') = substTyVarBndr sub tv
+                  in (sub', mkTyVarTy tv' : acc_args, tv' : acc_tvs)
+              (_, rev_args, rev_tvs) =
+                foldl' go_step (mkEmptySubst in_scope, [], []) (zip tc_tvs args)
+          in (reverse rev_args, reverse rev_tvs)
+
+        check_index_con abs_s conc_s cur_risky cur_args dc
+          | not (equalLength univ_tvs cur_args) = False
+          | not (all isNothing (dataConRepArgBinders dc)) = False
+          | otherwise =
+              let eq_rhss_dc = [ rhs | spec <- eq_spec, let (_, rhs) = eqSpecPair spec ]
+                  raw_mults  = [ m | Scaled m _ <- orig_args ]
+                  raw_fields = map scaledThing orig_args
+                  src_fvs = tyCoVarsOfTypes
+                              (map varType ex_tvs ++ eq_rhss_dc ++ theta ++ raw_mults ++ raw_fields)
+                              `unionVarSet` cur_risky
+                              `unionVarSet` pos_tvs
+                  subst0 = extendSubstInScopeSetFromSource
+                             (mkTvSubstPrs (zip univ_tvs cur_args)) src_fvs
+                  (subst1, ex_tvs') = substVarBndrs subst0 ex_tvs
+                  -- Mark every existential variable of @dc@ as risky so a
+                  -- constructor cannot smuggle a risky value through an
+                  -- equality witness or constraint.
+                  risky_tvs' = cur_risky `unionVarSet` mkVarSet ex_tvs'
+                  eq_rhss' = map (substTy subst1) eq_rhss_dc
+                  theta'   = map (substTy subst1) theta
+                  mults'   = map (substTy subst1) raw_mults
+                  fields'  = map (substTy subst1) raw_fields
+              in all (no_occ rec_tcs pos_tvs . varType) ex_tvs'
+                   && all (no_occ rec_tcs pos_tvs) eq_rhss'
+                   && all (no_risk rec_tcs pos_tvs risky_tvs') theta'
+                   && all (no_risk rec_tcs pos_tvs risky_tvs') mults'
+                   && all (\f_ty -> no_occ rec_tcs pos_tvs f_ty
+                                      && isIndexOnlyNegArg rec_tcs pos_tvs (fuel - 1) abs_s conc_s risky_tvs' f_ty)
+                          fields'
+          where
+            (univ_tvs, ex_tvs, eq_spec, theta, orig_args, _) = dataConFullSig dc
+
     go same_rec rec_tcs pos_tvs risky_tvs eq_rhss ty0
       | no_risk rec_tcs pos_tvs risky_tvs ty0 = True
       | otherwise = case coreFullView ty0 of
           TyVarTy _ -> True
           FunTy _ _ _ a b ->
-            no_risk rec_tcs pos_tvs risky_tvs a && go same_rec rec_tcs pos_tvs risky_tvs eq_rhss b
+            negArgSafe rec_tcs pos_tvs risky_tvs a && go same_rec rec_tcs pos_tvs risky_tvs eq_rhss b
           DepFunTy _ bndr b ->
-            no_risk rec_tcs pos_tvs risky_tvs (varType bndr)
+            negArgSafe rec_tcs pos_tvs risky_tvs (varType bndr)
               && no_risk rec_tcs pos_tvs risky_tvs (idMult bndr)
               && go same_rec rec_tcs pos_tvs risky_tvs eq_rhss b
           ForAllTy _ bndr b ->
@@ -1502,3 +1614,52 @@ strictlyPositiveInSetWith is_node pos_env fam_cache fam_envs scc_eq_specs_clean 
                       in (isEmptyVarSet active_pos && isEmptyVarSet active_risky) ||
                          all check_dc (tyConDataCons tc)
           _ -> False
+
+{- Note [Index-only negative arguments in positivity]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+A kind-polymorphic GADT can bind an existential index @y :: t@ whose kind
+variable @t :: Type@ could be instantiated to @Type@ or a type-holding data
+kind. For example:
+
+  data Mem (y :: t) (ys :: [t]) where
+    MemHere  :: Mem y (y : ys)
+    MemThere :: Mem y ys -> Mem y (z : ys)
+
+  data Distinct (ys :: [t]) where
+    DistinctNil  :: Distinct '[]
+    DistinctCons :: (Mem y ys -> Void) -> Distinct ys -> Distinct (y : ys)
+
+Because 'kindHoldsTypes' returns 'True' for @t@, @y@ and @ys@ enter
+@risky_tvs@. We cannot allow @y@ in an arbitrary negative position merely
+because @y@ appears inside @y : ys@ in @eq_spec@: if @t@ is instantiated to
+@data Box = MkBox ([Box] -> Type)@ and a negative container unpacks @y@ into
+a value field @c '[MkBox c]@, then @w x@(Cons f _) = f (MkUnpack x)@ loops
+without recursion.
+
+Instead, 'negArgSafe' accepts a negative domain @a@ that is free of @rec_tcs@
+and @pos_tvs@ when 'isIndexOnlyNegArg' proves that @a@ is built solely from
+inductive, non-trusted algebraic datatypes whose constructors hold no runtime
+payloads, multiplicities, retained binders, or class constraints mentioning
+@risky_tvs@ or any existential variable bound by those constructors.
+
+Cycle cutoffs must not ignore first-order parameters while checking concrete
+arguments: polymorphic recursion can swap parameters, change a flag that
+selects a type-family branch, or replace a safe @Type@ argument with a
+value-carrying one on a second visit. 'isIndexOnlyNegArg' therefore uses two
+scoped memo environments:
+
+  1. Parametric abstraction (@abs_seen@): keep concrete arguments only for
+     higher-kinded parameters and their kind dependencies (@kept_tvs@), and
+     replace all other parameters with fresh opaque risky 'TyVar's. A visit
+     that matches @abs_seen@ on @(tc, kept_args)@ is sound by parametricity,
+     because the abstracted parameters were verified for arbitrary values
+     (covering recursive witnesses such as @Mem@ and @Any ((:~:) y) ys@).
+  2. Exact concrete fallback (@conc_seen@): if parametric abstraction fails
+     (for example on @(Mem y '[y], Int)@), check the constructors at the
+     concrete arguments with the original @abs_seen@, cutting off only when
+     @conc_seen@ already records @tc@ at the exact same @args@ (bounded by
+     fuel).
+
+Because no value of a recursive or risky-dependent type can be placed inside
+@a@, the negative field preserves strict positivity.
+-}
