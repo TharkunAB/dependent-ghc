@@ -1176,17 +1176,36 @@ can_eq_nc_depfun_match ev eq_rel ty1@(DepFunTy vis1 b1 _) ty2@(DepFunTy vis2 b2 
              , idMult b1' `tcEqType` idMult b2' ->
                  if varType b1' `tcEqType` varType b2'
                    then can_eq_nc_depfun ev eq_rel ty1' ty2' MRefl
-                   else if isNativeIndexId b1' && isNativeIndexId b2'
+                   else if (isNativeIndexId b1' && isNativeIndexId b2')
+                           || (isNativeIndexFunctionId b1' && isNativeIndexFunctionId b2')
                      then do
-                       Reduction co1 normal1 <- rewriteFamilyAxioms loc (varType b1')
-                       Reduction co2 normal2 <- rewriteFamilyAxioms loc (varType b2')
-                       if normal1 `tcEqType` normal2
-                         then can_eq_nc_depfun ev eq_rel ty1' ty2' (MCo (co1 `mkTransCo` mkSymCo co2))
-                         else canEqSoftFailure IrredShapeReason ev ty1' ty2'
+                       mb_delta <- prove_retained_domain_eq loc (varType b1') (varType b2')
+                       case mb_delta of
+                         Just delta -> can_eq_nc_depfun ev eq_rel ty1' ty2' (MCo delta)
+                         Nothing    -> canEqSoftFailure IrredShapeReason ev ty1' ty2'
                      else canEqSoftFailure IrredShapeReason ev ty1' ty2'
            _ -> canEqSoftFailure IrredShapeReason ev ty1' ty2' }
 can_eq_nc_depfun_match _ _ ty1 ty2
   = pprPanic "can_eq_nc_depfun_match" (ppr ty1 $$ ppr ty2)
+
+-- | Prove nominal equality between two retained binder domains without
+-- consulting Wanted equalities or plugins. Tries family axioms first and
+-- falls back to inert nominal Givens when either normal form still has free
+-- variables. See Note [Solving retained function equalities].
+prove_retained_domain_eq :: CtLoc -> Type -> Type -> TcS (Maybe CoercionN)
+prove_retained_domain_eq loc dom1 dom2 = do
+  Reduction co1 normal1 <- rewriteFamilyAxioms loc dom1
+  Reduction co2 normal2 <- rewriteFamilyAxioms loc dom2
+  if normal1 `tcEqType` normal2
+    then return (Just (co1 `mkTransCo` mkSymCo co2))
+    else if noFreeVarsOfType normal1 && noFreeVarsOfType normal2
+      then return Nothing
+      else do
+        Reduction gco1 gnorm1 <- rewriteNominalGivens loc dom1
+        Reduction gco2 gnorm2 <- rewriteNominalGivens loc dom2
+        return $ if gnorm1 `tcEqType` gnorm2
+          then Just (gco1 `mkTransCo` mkSymCo gco2)
+          else Nothing
 
 -- | Compare a visible retained function against an unmatchable ordinary arrow
 -- via vacuous-Pi collapse (`mkDepFunCoWithVis` collapses to `FunTy` on the
@@ -1230,13 +1249,10 @@ can_eq_nc_vacuous_depfun ev eq_rel swapped
          else do
            { mb_domain <- if b_ty `tcEqType` dom2'
                then return (Just MRefl)
-               else if isNativeIndexType b_ty && isNativeIndexType dom2'
-                 then do
-                   Reduction co1 normal1 <- rewriteFamilyAxioms loc b_ty
-                   Reduction co2 normal2 <- rewriteFamilyAxioms loc dom2'
-                   return $ if normal1 `tcEqType` normal2
-                     then Just (MCo (co1 `mkTransCo` mkSymCo co2))
-                     else Nothing
+               else if (isNativeIndexType b_ty && isNativeIndexType dom2')
+                       || (isJust (nativeIndexFunctionTypeTys_maybe b_ty)
+                           && isJust (nativeIndexFunctionTypeTys_maybe dom2'))
+                 then fmap MCo <$> prove_retained_domain_eq loc b_ty dom2'
                  else return Nothing
            ; case mb_domain of
                Nothing -> canEqSoftFailure IrredShapeReason ev orig_lhs orig_rhs
@@ -1353,18 +1369,22 @@ the occurrence's domain against the fresh binder's domain.
 Substitute the same fresh bare variable into both bodies. A function head must remain a Var; a reflexive
 cast around that variable is not a supported native call head.
 
-For unequal closed scalar domains, normalize them outside the runtime binder.
-The resulting proof delta has kind A ~N B. Use a fresh x :: A in both bodies.
-Replace the target binder by x cast through delta. The body proof then has the
-scope that DepFunCo needs.
+For unequal scalar or eligible function-valued domains, normalize them outside
+the runtime binder. The resulting nominal proof delta has kind A ~N B. Use a
+fresh x :: A in both bodies. Replace the target binder by x cast through delta
+(using Cast (Var x) (SubCo delta)). For a function-valued binder, mkAppTy
+decomposes the cast across calls. The body proof then has the scope that
+DepFunCo needs.
 See Note [Retained dependent function coercions] in GHC.Core.TyCo.Rep.
 
-Use reflexivity when the domains already agree. Otherwise use rewriteFamilyAxioms
-to reduce nominal family axioms with the solver reduction-depth limit. Do not
-use the pure normaliseType here: whole-Pi rewriting does not traverse the binder
-domain, and a recursive family in that domain can make normaliseType diverge.
-Disable inert evidence, plugins, caches and coercion zapping during this reduction.
-The domain proof must not introduce holes that the body solve does not track.
+Use reflexivity when the domains already agree. Otherwise use
+rewriteFamilyAxioms to reduce nominal family axioms with the solver
+reduction-depth limit, falling back to rewriteNominalGivens when free variables
+remain. Do not use the pure normaliseType here: whole-Pi rewriting does not
+traverse the binder domain, and a recursive family in that domain can make
+normaliseType diverge. Disable Wanted evidence, plugins, and coercion zapping
+during this reduction. The domain proof must not introduce holes that the body
+solve does not track.
 
 Follow can_eq_nc_forall for ordinary body unification. Generate Wanteds at a
 deeper level and solve them synchronously in private inerts and a private work
@@ -1378,8 +1398,8 @@ Ordinary body unification can assign payload metavariables.
 
 The body proof is nominal even for a representational Wanted. Downgrade the
 complete nominal proof only after constructing DepFunCo. A representational
-equality between phantom domain parameters cannot supply nominal transport.
-Function-valued domain changes and opaque Pi projection remain unsupported.
+equality between phantom domain parameters or newtypes cannot supply nominal
+transport. Opaque Pi projection remains unsupported.
 When a visible retained function meets an unmatchable ordinary arrow,
 can_eq_nc_vacuous_depfun unifies their domains and multiplicities and solves
 the retained body against the non-dependent codomain under a fresh binder;

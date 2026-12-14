@@ -397,13 +397,14 @@ decisions. Entry E3 there (syntactic unification) also has status Partial.
     in a `data instance` (GHC-45510). A parameter of kind `Type -> Type` is
     supported along with `Type` and lifted data kinds.
   Some impredicative instantiations at retained types are also rejected.
-  An equality between retained function types is rejected when the
-  function-valued domains differ and the body uses the binder. For example,
-  with `type family Id a = a`, a function of type
-  `(foreach (g :: Nat -> Id Nat) -> Proxy' g -> Int) -> (foreach (g :: Nat -> Nat) -> Proxy' g -> Int)`
-  is rejected with GHC-83865. The same function without `Proxy' g` in the
-  body is accepted.
 - **Resolved positions:**
+  - Equalities between retained function types whose eligible function-valued
+    domains agree nominally (via type family axioms or in-scope Givens),
+    including when the body uses or applies the binder (for example,
+    `(foreach (g :: Nat -> Id Nat) -> Proxy' g -> Int) -> (foreach (g :: Nat -> Nat) -> Proxy' g -> Int)`
+    and `Proxy' (g Z)`), are accepted (`NativeDepFunFnDomainEq`,
+    `NativeDepFunFnDomainEqO2`), while unequal or representational-only
+    newtype domains remain rejected (`NativeDepFunFnDomainEqFail`).
   - Complete expression type signatures with `foreach` (including
     function-valued retained domains) are accepted (`NativeForEachExprSigRun`,
     `NativeForEachExprSigRunO1`); partial `foreach` signatures remain

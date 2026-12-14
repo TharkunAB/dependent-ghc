@@ -3265,9 +3265,18 @@ nativeFunctionArgIndex read_var arg = TermVarTy <$> read_var arg
 nativeIndexFunctionArgIndex :: CoreExpr -> Maybe Type
 nativeIndexFunctionArgIndex (Tick tick body)
   | isTransparentNativeTick tick = nativeIndexFunctionArgIndex body
+nativeIndexFunctionArgIndex (Cast body co) = do
+  delta <- nativeIndexCastCo_maybe co
+  let source = coercionLKind delta
+      target = coercionRKind delta
+  guard (not (source `eqType` target))
+  _ <- nativeIndexFunctionTypeTys_maybe target
+  index <- nativeIndexFunctionArgIndex body
+  guard (typeKind index `eqType` source)
+  return (mkCastTy index delta)
 nativeIndexFunctionArgIndex arg
   | Just index <- nativeSourceFunctionArgIndex arg = Just index
-  | Just local <- nativeFunctionArgIndex nativeIndexFunctionVar_maybe arg = Just local
+  | Just fun <- nativeIndexFunctionVar_maybe arg = Just (TermVarTy fun)
   | Var fun <- arg
   , isNativeNamedOpaqueFunctionId fun
   = Just (TermVarTy fun)

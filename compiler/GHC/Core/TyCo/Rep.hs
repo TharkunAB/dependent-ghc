@@ -361,10 +361,11 @@ DepFunCo visL visR b domain co binds one unrestricted runtime binder throughout 
 The optional domain proof is outside that binder. MRefl keeps its complete
 lifted domain A unchanged. MCo delta requires nominal evidence A ~ B between
 lifted value types. The type of b is A. Both body endpoints have kind Type.
-If either domain is an eligible native-call function type, require identical
-complete types. Other opaque function-value domains can be transported with
-nominal evidence; that transport grants no native call permission. See
-Note [Opaque runtime index values] in GHC.Core.Type.
+If either domain is an eligible native-call function type, require both
+endpoints to be eligible native-call function types with nominal evidence.
+Other opaque function-value domains can be transported with nominal evidence;
+that transport grants no native call permission. See Note [Opaque runtime
+index values] in GHC.Core.Type.
 
 If co relates S and T at role r, the left endpoint binds b at A in S.
 The right endpoint binds a fresh Id at type B and substitutes its backward

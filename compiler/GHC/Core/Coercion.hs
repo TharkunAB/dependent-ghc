@@ -2126,11 +2126,11 @@ ty_co_subst !lc role ty
     go Phantom ty           = lift_phantom ty
     go r (TyVarTy tv)       = expectJust $
                               liftCoSubstTyVar lc r tv
-    go r ty@(TermAppTy _ arg)
+    go r ty@(TermAppTy f arg)
       = case (substTy (lcSubstLeft lc) ty, substTy (lcSubstRight lc) ty) of
-          (TermAppTy f _, TermAppTy g _) | f == g
-            -> downgradeRole r Nominal (mkTermAppCo f (go Nominal arg))
-          _ -> pprPanic "ty_co_subst: native function head changed" (ppr ty)
+          (TermAppTy f' _, TermAppTy g' _) | f' == g'
+            -> downgradeRole r Nominal (mkTermAppCo f' (go Nominal arg))
+          _ -> downgradeRole r Nominal (mkAppCo (liftCoSubstNative lc Nominal f) (go Nominal arg))
     go r (TermVarTy v) = liftCoSubstNative lc r v
     -- See Note [Lifting under an erased existential].
     go r ty@(ExistsTy flag v body)

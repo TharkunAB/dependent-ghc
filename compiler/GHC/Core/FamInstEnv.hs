@@ -1852,8 +1852,16 @@ normalise_type ty
                  -> do { Reduction co arg' <- withRole Nominal $ go arg
                        ; return $ downgradeRedn role Nominal $
                            mkReduction (mkTermAppCo f' co) (TermAppTy f' arg') }
-               _ -> pprPanic "normalise_type: native call head changed by lifting context"
-                      (ppr ty $$ ppr left $$ ppr right) }
+               _ -> do { Reduction arg_co _ <- withRole Nominal $ go arg
+                       ; let head_co = liftCoSubstNative lc Nominal f
+                       ; case nativeIndexFunctionTypeTys_maybe (typeKind (coercionRKind head_co)) of
+                           Just (dom_r, _)
+                             | typeKind (coercionRKind arg_co) `eqType` dom_r
+                             -> let co = mkAppCo head_co arg_co
+                                in return $ downgradeRedn role Nominal $
+                                     mkReduction co (coercionRKind co)
+                           _ -> pprPanic "normalise_type: native call head changed by lifting context"
+                                  (ppr ty $$ ppr left $$ ppr right) } }
       | otherwise
       = pprPanic "normalise_type: invalid native call" (ppr ty)
     go (TermVarTy v)
