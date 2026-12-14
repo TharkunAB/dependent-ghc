@@ -4108,11 +4108,10 @@ checkTypeEqNoUnification ev eq_rel lhs rhs =
 finishCanWithIrred :: CtIrredReason -> CtEvidence
                    -> TcS (StopOrContinue (Either IrredCt a))
 finishCanWithIrred reason ev
-  = do { -- Abort fast if we have any insoluble Wanted constraints,
-         -- and the TcS abort-if-insoluble flag is on.
-         when (isInsolubleReason reason) tryEarlyAbortTcS
-
-       ; continueWith $ Left $ IrredCt { ir_ev = ev, ir_reason = reason } }
+  = -- Early abort on unsolved insoluble Wanteds happens in 'solveIrred'
+    -- after 'tryQCsIrredEqCt' and 'tryInertIrreds' have had a chance to
+    -- discharge the constraint from a matching Given (for example T20189).
+    continueWith $ Left $ IrredCt { ir_ev = ev, ir_reason = reason }
 
 -----------------------
 -- | Recognize the shape of a saturated source-table application.

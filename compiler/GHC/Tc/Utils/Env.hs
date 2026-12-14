@@ -937,15 +937,25 @@ tcExtendRecIds pairs thing_inside
 tcExtendSigIds :: TopLevelFlag -> [TcId] -> TcM a -> TcM a
 -- Used for binding the Ids that have a complete user type signature
 --   within a single recursive group.
--- Does not extend the TcBinderStack
+-- Does not extend the TcBinderStack. For local bindings, record the signature
+-- Ids in 'tcl_sig_ids' with the current binder-stack depth so valid hole fits
+-- and expression hole-fit checks see their polymorphic types in lexical order.
+-- See Note [Polymorphic recursion in valid hole fits] in GHC.Tc.Errors.Hole.
 tcExtendSigIds top_lvl sig_ids thing_inside
-  = tc_extend_local_env top_lvl
+  = extend_sig_ids $
+    tc_extend_local_env top_lvl
           [ (idName id, ATcId { tct_id   = id
                               , tct_info = info })
           | id <- sig_ids
           , let closed = isTypeClosedLetBndr id
                 info   = LetBound closed ]
      thing_inside
+  where
+    extend_sig_ids
+      | isTopLevel top_lvl || null sig_ids = id
+      | otherwise = updLclCtxt $ \env ->
+          let !depth = length (tcl_bndrs env)
+          in env { tcl_sig_ids = [(depth, sid) | sid <- sig_ids] ++ tcl_sig_ids env }
 
 
 tcExtendLetEnv :: TopLevelFlag -> TcSigFun -> ClosedTypeId

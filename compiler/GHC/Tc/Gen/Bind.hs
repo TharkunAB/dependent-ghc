@@ -35,7 +35,7 @@ import GHC.Tc.Gen.Sig
 import GHC.Tc.Gen.SourceTable ( certifyLocalSourceTable, lookupLocalSourceCaptures )
 import GHC.Tc.Utils.Concrete ( hasFixedRuntimeRep_syntactic )
 import GHC.Tc.Utils.Monad
-import GHC.Tc.Types.LclEnv ( TcLclCtxt(tcl_funext_host), getLclEnvDotLetRhss )
+import GHC.Tc.Types.LclEnv ( TcLclCtxt(tcl_funext_host, tcl_poly_sig_ids), getLclEnvDotLetRhss )
 import GHC.Tc.Types.Origin
 import GHC.Tc.Types.ErrCtxt( ReportRedundantConstraints(..) )
 import GHC.Tc.Utils.Env
@@ -786,8 +786,20 @@ tcPolyCheck prag_fn
              <- withFunExtHost name $
                 tcSkolemiseCompleteSig sig $ \invis_pat_tys rho_ty ->
 
-                let mono_id = mkLocalId mono_name (idMult poly_id) rho_ty in
+                let mono_id = mkLocalId mono_name (idMult poly_id) rho_ty
+                    -- Record poly_id in tcl_poly_sig_ids when idName poly_id
+                    -- matches the source binder name, keeping synthetic method
+                    -- bindings ($cfmap, $dm...) monomorphic.
+                    -- See Note [Polymorphic recursion in valid hole fits]
+                    -- in GHC.Tc.Errors.Hole.
+                    extend_poly_sig
+                      | idName poly_id == name
+                      = updLclCtxt (\env -> env { tcl_poly_sig_ids =
+                          extendNameEnv (tcl_poly_sig_ids env) mono_name poly_id })
+                      | otherwise
+                      = id in
                 tcExtendBinderStack [TcIdBndr mono_id NotTopLevel] $
+                extend_poly_sig $
                 -- Why mono_id in the BinderStack?
                 -- See Note [Relevant bindings and the binder stack]
 

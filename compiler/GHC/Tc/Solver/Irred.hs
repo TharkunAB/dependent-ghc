@@ -49,7 +49,7 @@ import GHC.Data.Bag
 import GHC.Data.TrieMap ( alterTM )
 
 import Control.Applicative ( (<|>) )
-import Control.Monad ( unless, zipWithM )
+import Control.Monad ( unless, when, zipWithM )
 import Data.Maybe ( fromMaybe, isJust, listToMaybe, mapMaybe )
 import Data.Void( Void )
 
@@ -67,6 +67,8 @@ solveIrred irred
        ; trySizeSolver irred
        ; tryQCsIrredCt irred
        ; simpleStage (kickOutForIndexGiven irred)
+       ; simpleStage $ when (isWanted (ir_ev irred) && isInsolubleReason (ir_reason irred))
+                            tryEarlyAbortTcS
        ; simpleStage (updInertIrreds irred)
        ; stopWithStage (irredCtEvidence irred) "Kept inert IrredCt" }
 

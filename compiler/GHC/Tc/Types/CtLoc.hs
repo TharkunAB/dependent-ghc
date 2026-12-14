@@ -42,6 +42,7 @@ import GHC.Types.Var.Env ( VarEnv, extendVarEnv )
 
 import GHC.Types.Basic( IntWithInf, mkIntWithInf, subWithInf, TypeOrKind(..) )
 import GHC.Types.SrcLoc
+import GHC.Types.Name.Env ( NameEnv )
 import GHC.Types.Name.Reader
 import GHC.Types.Unique.Map ( UniqMap, emptyUniqMap, plusUniqMap_C, unitUniqMap, isNullUniqMap )
 import GHC.Types.Unique.Set ( UniqSet, emptyUniqSet, unionUniqSets, unitUniqSet, isEmptyUniqSet )
@@ -450,6 +451,8 @@ pprCtLoc (CtLoc { ctl_origin = o, ctl_env = lcl})
 data CtLocEnv = CtLocEnv { ctl_ctxt :: !ErrCtxtStack
                          , ctl_loc :: !RealSrcSpan
                          , ctl_bndrs :: !TcBinderStack
+                         , ctl_poly_sig_ids :: !(NameEnv TcId)
+                         , ctl_sig_ids :: ![(Int, TcId)]
                          , ctl_tclvl :: !TcLevel
                          , ctl_term_depth :: !TermScopeDepth
                          , ctl_id_depths :: !(VarEnv TermScopeDepth)
