@@ -501,7 +501,9 @@ decisions. Entry E3 there (syntactic unification) also has status Partial.
     source table (late indexed source tables take desugared rows and preserve
     aliases; see test `DesugaredRowsCse`);
   - a mutually recursive group in which one function needs a result-case
-    continuation, and mutually recursive large eliminations;
+    continuation (mutually recursive Type-valued large eliminations that pass
+    size-change termination now certify, including indexed GADT domains and
+    groups mutual with datatype declarations; see `MutualLargeElim`);
   - a recursive local function that captures non-logical runtime variables,
     has free type variables, sits under enclosing givens, or is called on an
     open rigid argument in its own lexical scope (`LargeElimLocalsRecFail`,

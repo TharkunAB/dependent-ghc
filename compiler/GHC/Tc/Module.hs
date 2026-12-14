@@ -3554,7 +3554,8 @@ each type declaration. Those signatures, the declaration headers and the
 value signatures must be checkable before any selected table. Use only
 the renamed declarations of this splice group.
 Each table body can use its own table under the existing certification
-rules. Direct uses of another pending table remain ineligible.
+rules, or another eligible pending table in the same stage (which
+certifyMutualEmbScc checks for mutual size-change termination).
 
 First, check any prerequisite TyClGroups (such as Val). Then check
 each explicit value signature and build an abstract family placeholder
@@ -3609,10 +3610,25 @@ splitMutualLargeElim group_names env needed group@HsGroup
           | S.member i seen = seen
           | otherwise = foldl' visit (S.insert i seen) (M.findWithDefault [] i tg_deps)
 
+    demanded_terms = mkNameSet
+      [ term | (term, fam) <- needed, not (fam `elemNameEnv` tcg_type_env env) ]
+    declared_tables = mkOccEnv
+      [ (nameOccName f, f)
+      | f <- nameSetElemsStable (duDefs (tcg_dus env))
+      , isJust (sourceTableTermOcc (nameOccName f))
+      , nameModule_maybe f == Just (tcg_semantic_mod env) ]
+    all_candidates = needed ++
+      [ (term, fam)
+      | term <- nameSetElemsStable value_names
+      , not (term `elemNameSet` demanded_terms)
+      , Just fam <- [lookupOccEnv declared_tables (mkSourceTableOcc (nameOccName term))]
+      , not (fam `elemNameEnv` tcg_type_env env) ]
     pending_tables = mkNameSet
-      [ fam | (_, fam) <- needed, not (fam `elemNameEnv` tcg_type_env env) ]
+      [ fam | (_, fam) <- all_candidates, not (fam `elemNameEnv` tcg_type_env env) ]
+    needed_terms = mkNameSet
+      [ term | (term, fam) <- all_candidates, fam `elemNameSet` pending_tables ]
     table_uses = M.map (group_uses pending_tables) tg_map
-    indexed_owners = zip [0 :: Int ..] (mapMaybe eligible_owner needed)
+    indexed_owners = zip [0 :: Int ..] (mapMaybe eligible_owner all_candidates)
 
     eligible_owner :: (Name, Name) -> Maybe LargeElimOwner
     eligible_owner (term, fam_name) = do
@@ -3622,8 +3638,9 @@ splitMutualLargeElim group_names env needed group@HsGroup
       guard (not (hasSplice fb) && not (hasRnExprHole fb) && all is_emb_ty_match alts)
       (sig_loc, sig_wc) <- find_large_elim_sig term
       let other_values = value_names `delFromNameSet` term
-      guard (isEmptyNameSet (fvs `intersectNameSet` other_values))
-      guard (all (\n -> n == fam_name || n `elemNameEnv` tcg_type_env env)
+          disallowed_values = value_names `minusNameSet` needed_terms
+      guard (isEmptyNameSet (fvs `intersectNameSet` disallowed_values))
+      guard (all (\n -> n `elemNameSet` pending_tables || n `elemNameEnv` tcg_type_env env)
                  [ n | n <- nameSetElemsStable fvs
                      , isJust (sourceTableTermOcc (nameOccName n))
                      , nameModule_maybe n == nameModule_maybe term ])
@@ -3639,6 +3656,9 @@ splitMutualLargeElim group_names env needed group@HsGroup
 
     owner_by_index = M.fromList indexed_owners
     family_to_owner = mkNameEnv [(leo_family owner, i) | (i, owner) <- indexed_owners]
+    owner_ref_to_index = mkNameEnv
+      ([(leo_family owner, i) | (i, owner) <- indexed_owners] ++
+       [(leo_term owner, i) | (i, owner) <- indexed_owners])
 
     -- Preserve the one-table stage order. Prefer those stages to any
     -- component that needs several tables.
@@ -3654,11 +3674,16 @@ splitMutualLargeElim group_names env needed group@HsGroup
         in DigraphNode node node (map Left deps ++ map Right table_deps)
       | (i, deps) <- M.toList tg_deps ]
     body_nodes =
-      [ DigraphNode (Right i) (Right i) (map Left (body_roots owner))
+      [ let peer_deps =
+              [ j | n <- nameSetElemsStable (leo_uses owner)
+                  , Just j <- [lookupNameEnv owner_ref_to_index n]
+                  , j /= i ]
+        in DigraphNode (Right i) (Right i) (map Left (body_roots owner) ++ map Right peer_deps)
       | (i, owner) <- indexed_owners ]
 
     build_component (indices, mutual_set) = do
       cycle_owners <- traverse (`M.lookup` owner_by_index) indices
+      guard (any ((`elemNameSet` demanded_terms) . leo_term) cycle_owners)
       let sig_tgs = close_tgs S.empty (concatMap sig_roots cycle_owners)
           all_tgs = close_tgs sig_tgs (S.toList mutual_set ++ concatMap body_roots cycle_owners)
           pre_set = all_tgs `S.difference` mutual_set
@@ -3680,13 +3705,15 @@ splitMutualLargeElim group_names env needed group@HsGroup
           unfinished = (value_names `minusNameSet` selected_terms) `unionNameSet` other_tables
       guard (all (valid_pre_tg (unfinished `unionNameSet` selected_families)) (S.toList pre_set))
       guard (all (valid_mutual_tg unfinished selected_families) (S.toList mutual_set))
+      guard (all (\o -> isEmptyNameSet (leo_uses o `intersectNameSet` unfinished)) selected_owners)
       let pre_tycls    = [ tg | (idx, tg) <- indexed_tgs, S.member idx pre_set ]
           mutual_tycls = [ tg | (idx, tg) <- indexed_tgs, S.member idx mutual_set ]
           moved_set    = S.union pre_set mutual_set
           rest_tycls   = mapMaybe (keep_rest_tg moved_set) (zip [0 :: Int ..] tycls)
           (m_binds, r_binds) = partition (any (selectedBind selected_terms) . snd) binds
           (m_sigs, r_sigs)   = splitSignatures selected_terms sigs
-          rest_group = group { hs_valds = XValBindsLR (HsVBG r_binds r_sigs)
+      guard (all (\(_, bs) -> all (selectedBind selected_terms) bs) m_binds)
+      let rest_group = group { hs_valds = XValBindsLR (HsVBG r_binds r_sigs)
                              , hs_tyclds = rest_tycls }
       pure MutualLargeElimStage
         { mles_owners       = selected_owners
@@ -3698,7 +3725,7 @@ splitMutualLargeElim group_names env needed group@HsGroup
         }
 
     owner_binds = mkNameEnv
-      [(b, fb) | (_, [L _ fb@FunBind{fun_id = L _ b}]) <- binds]
+      [(b, fb) | (_, grp_binds) <- binds, L _ fb@FunBind{fun_id = L _ b} <- grp_binds]
     type_sigs = extendNameEnvList_C (++) emptyNameEnv
       [(unLoc n, [(loc, wc)]) | L loc (TypeSig _ [] ns wc) <- sigs, n <- ns]
 
@@ -3850,7 +3877,9 @@ tcMutualLargeElimStageCont group_names early_fam_deps has_open_demands prev_deri
             captureTopConstraints $
             fixM $ \ ~(rec_ty_env, _, _, _) -> do
               let rec_types = tcg_type_env rec_ty_env
+                  fam_subst = mkNameEnv (zip (map tyConName tables_A) fams_B)
                   subst_tc tc
+                    | Just fam' <- lookupNameEnv fam_subst (tyConName tc) = fam'
                     | tyConName tc `elemNameSet` mutual_tc_names =
                         case lookupTypeEnv rec_types (tyConName tc) of
                           Just (ATyCon tc') -> tc'
