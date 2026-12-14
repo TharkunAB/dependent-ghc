@@ -135,6 +135,7 @@ import GHC.Data.FastString.Env
 
 import Control.DeepSeq
 import qualified Data.ByteString as BS
+import qualified Data.ByteString.Short as SBS
 import Data.Char
 import Data.Data
 import qualified Data.Semigroup as S
@@ -1088,11 +1089,11 @@ mkSourceSndOcc = mk_simple_deriv tcName "P2:"
 uninterpretedTermOcc :: OccName -> Maybe OccName
 uninterpretedTermOcc occ
   | isTcOcc occ
-  , let bs = bytesFS (occNameFS occ)
-  , BS.length bs > 2
-  , BS.index bs 0 == 85 -- 'U'
-  , BS.index bs 1 == 58 -- ':'
-  = Just (mkVarOccFS (mkFastStringByteString (BS.drop 2 bs)))
+  , let sbs = fastStringToShortByteString (occNameFS occ)
+  , SBS.length sbs > 2
+  , SBS.index sbs 0 == 85 -- 'U'
+  , SBS.index sbs 1 == 58 -- ':'
+  = Just (mkVarOccFS (mkFastStringShortByteString (SBS.drop 2 sbs)))
   | otherwise = Nothing
 
 -- | Recover the source function's spelling from its family occurrence.

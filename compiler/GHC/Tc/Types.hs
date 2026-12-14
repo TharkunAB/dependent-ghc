@@ -34,7 +34,7 @@ module GHC.Tc.Types(
         tcVisibleOrphanMods,
         RewriteEnv(..), RewriteCoercionPolicy(..), TypeEvalEvents(..),
         noTypeEvalEvents, re_zap_coercions, re_type_eval_plugins,
-        disableZapAndTypeEval,
+        re_closed_eval_ref, disableZapAndTypeEval,
 
         -- Frontend types (shouldn't really be here)
         FrontendResult(..),
@@ -367,22 +367,26 @@ instance ContainsModule gbl => ContainsModule (Env gbl lcl) where
 ************************************************************************
 -}
 
--- | Per-rewrite counters and cached Given scope for type-evaluation plugins.
--- See Note [Type-evaluation plugins and rewrite caching] in GHC.Tc.Solver.Rewrite.
+-- | Per-rewrite counters and cached Given scope for type-evaluation plugins
+-- and ground uninterpreted term-family evaluation.
+-- See Note [Type-evaluation plugins and rewrite caching] and
+-- Note [Ground evaluation of uninterpreted term families] in GHC.Tc.Solver.Rewrite.
 data TypeEvalEvents = TypeEvalEvents
   { tee_stuck       :: !Int
   , tee_accepted    :: !Int
+  , tee_closed_eval :: !Int
   , tee_given_scope :: !(Maybe VarSet)
   }
 
 -- | Initial empty 'TypeEvalEvents' value.
 noTypeEvalEvents :: TypeEvalEvents
-noTypeEvalEvents = TypeEvalEvents 0 0 Nothing
+noTypeEvalEvents = TypeEvalEvents 0 0 0 Nothing
 
 -- | Store the evidence policy in the ordinary rewrite environment slot.
 data RewriteCoercionPolicy
   = ZapRewriteCoercions
   | KeepRewriteCoercions
+  | TrackDependentRewrite !Bool !(TcRef TypeEvalEvents)
   | TrackTypeEvalEvidence !Bool ![TypeEvalStep] !(TcRef TypeEvalEvents)
 
 -- | Can this rewrite discard the derivation of its coercion when no
@@ -390,6 +394,7 @@ data RewriteCoercionPolicy
 re_zap_coercions :: RewriteEnv -> Bool
 re_zap_coercions env = case re_coercion_policy env of
   ZapRewriteCoercions                -> True
+  TrackDependentRewrite zap_flag _   -> zap_flag
   TrackTypeEvalEvidence zap_flag _ _ -> zap_flag
   KeepRewriteCoercions               -> False
 
@@ -399,8 +404,17 @@ re_type_eval_plugins env = case re_coercion_policy env of
   TrackTypeEvalEvidence _ steps _ -> steps
   _                               -> []
 
--- | Disable zapping and plugin dispatch while keeping stuck-family tracking.
+-- | The per-rewrite event counter reference when @-XDependentTypes@ is enabled.
+re_closed_eval_ref :: RewriteEnv -> Maybe (TcRef TypeEvalEvents)
+re_closed_eval_ref env = case re_coercion_policy env of
+  TrackDependentRewrite _ ref   -> Just ref
+  TrackTypeEvalEvidence _ _ ref -> Just ref
+  _                             -> Nothing
+
+-- | Disable zapping and plugin dispatch while keeping stuck-family and
+-- closed-evaluation tracking.
 disableZapAndTypeEval :: RewriteCoercionPolicy -> RewriteCoercionPolicy
+disableZapAndTypeEval (TrackDependentRewrite _ ref)   = TrackDependentRewrite False ref
 disableZapAndTypeEval (TrackTypeEvalEvidence _ _ ref) = TrackTypeEvalEvidence False [] ref
 disableZapAndTypeEval _                               = KeepRewriteCoercions
 
@@ -481,13 +495,6 @@ data RewriteEnv
        , re_class_givens :: !(TcRef (Maybe ([Id], [Id])))
           -- ^ Lazy per-rewrite cache of zonked inert CDictCan Givens
           -- @(all_given_ids, direct_given_ids)@ for 'ClassAppTy' rewriting.
-
-       , re_closed_eval_count :: !(TcRef Int)
-          -- ^ Monotonic count of ground uninterpreted term-family reductions
-          -- ('tryClosedUninterpFam') during this rewrite, used to keep
-          -- enclosing family applications out of 'inert_famapp_cache'.
-          -- See Note [Ground evaluation of uninterpreted term families]
-          -- in GHC.Tc.Solver.Rewrite.
        }
 -- RewriteEnv is mostly used in @GHC.Tc.Solver.Rewrite@, but it is defined
 -- here so that it can also be passed to rewriting plugins.
