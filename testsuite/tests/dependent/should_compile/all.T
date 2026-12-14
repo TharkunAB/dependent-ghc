@@ -1302,3 +1302,8 @@ test('NativeNewtypeRetainedFieldCase', normal, compile, ['-dcore-lint -dstg-lint
 test('NativeNewtypeRetainedFieldIface',
      [extra_files(['NativeNewtypeRetainedFieldIfaceProv.hs'])],
      multimod_compile, ['NativeNewtypeRetainedFieldIface', '-v0 -dcore-lint -dstg-lint'])
+test('NativeOpenEvalListCaf', normal, compile, ['-O0 -dcore-lint -dstg-lint'])
+test('NativeOpenEvalListCafO2',
+     [only_ways(['normal']),
+      extra_files(['NativeOpenEvalListCaf.hs'])],
+     multimod_compile, ['NativeOpenEvalListCaf', '-v0 -O2 -dcore-lint -dstg-lint'])

@@ -28,14 +28,16 @@ import Control.Monad.Trans.State.Strict (StateT, evalStateT, get, mapStateT, put
 import Data.IntMap.Strict (IntMap)
 import qualified Data.IntMap.Strict as IntMap
 import Data.Maybe (isJust, isNothing)
+import GHC.Builtin.KnownKeys (buildIdKey, hasKey)
 import GHC.Builtin.PrimOps (PrimOp(..))
 import GHC.Builtin.WiredIn.Prim
   ( charPrimTy, doublePrimTy, floatPrimTy, intPrimTy, wordPrimTy
   , int8PrimTy, int16PrimTy, int32PrimTy, int64PrimTy
   , word8PrimTy, word16PrimTy, word32PrimTy, word64PrimTy )
 import GHC.Builtin.WiredIn.Types
-  (charDataCon, charTy, doubleDataCon, floatDataCon, mkCharPrimLitTy, mkPromotedPairTy,
-   pairTyCon, tupleDataCon, unboxedUnitDataCon, unboxedUnitTy, unmatchableDataConTy)
+  (charDataCon, charTy, consDataCon, doubleDataCon, floatDataCon, listTyCon, mkCharPrimLitTy,
+   mkPromotedPairTy, nilDataCon, pairTyCon, tupleDataCon, unboxedUnitDataCon, unboxedUnitTy,
+   unmatchableDataConTy)
 import GHC.Core.Coercion (coercionLKind, coercionRKind, coercionType, isReflCo, mkNomReflCo, mkSymCo, mkTransCo)
 import GHC.Core.FamInstEnv (emptyFamInstEnvs, reduceTyFamApp_maybe)
 import GHC.Core.Coercion.Axiom (CoAxiomRule(UnbranchedAxiom), Role(Nominal), coAxiomTyCon)
@@ -87,7 +89,8 @@ import GHC.Types.Literal.Floating (litFloatingToHostDouble, litFloatingToHostFlo
 import GHC.Types.Var (Id, PiTyBinder(Named), Var, VarBndr(..), eqForAllVis, isCoVar, isId, isTyVar, varType)
 import GHC.Types.Var.Env (VarEnv, delVarEnv, emptyVarEnv, extendVarEnv, extendVarEnvList, lookupVarEnv,
                           mkInScopeSet)
-import GHC.Types.Var.Set (VarSet, delVarSet, emptyVarSet, elemVarSet, extendVarSet, extendVarSetList, unionVarSet)
+import GHC.Types.Var.Set (VarSet, delVarSet, disjointVarSet, emptyVarSet, elemVarSet,
+                          extendVarSet, extendVarSetList, mkVarSet, unionVarSet)
 
 -- | A bounded observation could not produce weak head form.
 data EvalFailure
@@ -666,40 +669,27 @@ evaluate local_families indexed limit obtain local record resolve_ty unsolved fi
         , isLiftedTypeKind (typeKind a), isLiftedTypeKind (typeKind b)
         , exprType x `eqType` a, exprType y `eqType` b ->
             pure (BoxedPair (mkSuspension env x) (mkSuspension env y))
-      App fun arg -> do
-        let head_type = case arg of
-              Type ty -> Just ty
-              _ -> Nothing
-        headValue <- recurHead head_type (mkSuspension env fun)
-        case headValue of
-          Lambda binder (Suspension closure body _)
-            | Type argTy <- arg, isTyVar binder -> do
-                argTy' <- if indexed then resolve_ty env argTy else pure argTy
-                let inScope = mkInScopeSet (exprFreeVars body `unionVarSet` tyCoVarsOfType argTy')
-                    subst = extendTvSubst (mkEmptySubst inScope) binder argTy'
-                recur (mkSuspension closure (substExpr subst body))
-            | liftedOrJoinBinder binder ->
-                recur (mkSuspension (extendVarEnv closure binder (mkSuspension env arg)) body)
-            | isId binder
-            , varType binder `eqType` unboxedUnitTy
-            , Var worker <- arg
-            , worker == dataConWorkId unboxedUnitDataCon
-            , not (binder `elemVarSet` exprFreeVars body) -> do
-                -- See Note [Observing open Core].
-                lift (lift (record ContinueWithUnit))
-                recur (mkSuspension closure body)
-          PrimDataToTag op lev scrut_ty
-            | not (isTyCoArg arg) -> do
-                val_whnf <- recur (mkSuspension env arg)
-                case val_whnf of
-                  Neutral n -> pure (Neutral (PrimBlocked op [lev, scrut_ty] [Left n] n))
-                  BoxedData dc _ _ -> pure (Literal (mkLitIntUnchecked (toInteger (dataConTagZ dc))))
-                  IndexedData dc _ _ _ _ -> pure (Literal (mkLitIntUnchecked (toInteger (dataConTagZ dc))))
-                  RetainedData dc _ _ -> pure (Literal (mkLitIntUnchecked (toInteger (dataConTagZ dc))))
-                  BoxedPair _ _ -> pure (Literal (mkLitIntUnchecked 0))
-                  _ -> lift (throwE UnsupportedCore)
-          Neutral neutral -> pure (Neutral (Applied neutral (mkSuspension env arg)))
-          _ -> lift (throwE UnsupportedCore)
+      -- See Note [Fast path for literal build lists in open evaluation].
+      App fun@(App (Var build_id) (Type elem_ty)) arg@(Lam b_tv (Lam c_id (Lam n_id body)))
+        | build_id `hasKey` buildIdKey
+        , isNothing (lookupVarEnv env build_id)
+        , isTyVar b_tv, isId c_id, isId n_id, c_id /= n_id
+        , isLiftedTypeKind (typeKind elem_ty)
+        , Just elems <- matchBuildList elem_ty b_tv c_id n_id body -> do
+            definition <- lift (lift (obtain build_id (Just elem_ty)))
+            case definition of
+              Just rhs | isStandardBuildRhs rhs ->
+                case elems of
+                  [] -> pure (BoxedData nilDataCon [elem_ty] [])
+                  e1 : es ->
+                    let tail_expr = foldr
+                          (\e acc -> mkApps (Var (dataConWorkId consDataCon)) [Type elem_ty, e, acc])
+                          (App (Var (dataConWorkId nilDataCon)) (Type elem_ty))
+                          es
+                    in pure (BoxedData consDataCon [elem_ty]
+                                       [mkSuspension env e1, mkSuspension env tail_expr])
+              _ -> eval_app fun arg
+      App fun arg -> eval_app fun arg
       Let (NonRec binder rhs) body
         | liftedOrJoinBinder binder -> do
             EvalState s n m r <- get
@@ -782,6 +772,42 @@ evaluate local_families indexed limit obtain local record resolve_ty unsolved fi
                 recur (mkSuspension (extendVarEnv env binder suspended) body)
           _ -> lift (throwE UnsupportedCore)
       _ -> lift (throwE UnsupportedCore)
+
+    eval_app fun arg = do
+      let head_type = case arg of
+            Type ty -> Just ty
+            _ -> Nothing
+      headValue <- recurHead head_type (mkSuspension env fun)
+      case headValue of
+        Lambda binder (Suspension closure body _)
+          | Type argTy <- arg, isTyVar binder -> do
+              argTy' <- if indexed then resolve_ty env argTy else pure argTy
+              let inScope = mkInScopeSet (exprFreeVars body `unionVarSet` tyCoVarsOfType argTy')
+                  subst = extendTvSubst (mkEmptySubst inScope) binder argTy'
+              recur (mkSuspension closure (substExpr subst body))
+          | liftedOrJoinBinder binder ->
+              recur (mkSuspension (extendVarEnv closure binder (mkSuspension env arg)) body)
+          | isId binder
+          , varType binder `eqType` unboxedUnitTy
+          , Var worker <- arg
+          , worker == dataConWorkId unboxedUnitDataCon
+          , not (binder `elemVarSet` exprFreeVars body) -> do
+              -- See Note [Observing open Core].
+              lift (lift (record ContinueWithUnit))
+              recur (mkSuspension closure body)
+        PrimDataToTag op lev scrut_ty
+          | not (isTyCoArg arg) -> do
+              val_whnf <- recur (mkSuspension env arg)
+              case val_whnf of
+                Neutral n -> pure (Neutral (PrimBlocked op [lev, scrut_ty] [Left n] n))
+                BoxedData dc _ _ -> pure (Literal (mkLitIntUnchecked (toInteger (dataConTagZ dc))))
+                IndexedData dc _ _ _ _ -> pure (Literal (mkLitIntUnchecked (toInteger (dataConTagZ dc))))
+                RetainedData dc _ _ -> pure (Literal (mkLitIntUnchecked (toInteger (dataConTagZ dc))))
+                BoxedPair _ _ -> pure (Literal (mkLitIntUnchecked 0))
+                _ -> lift (throwE UnsupportedCore)
+        Neutral neutral -> pure (Neutral (Applied neutral (mkSuspension env arg)))
+        _ -> lift (throwE UnsupportedCore)
+
     recurHead = evaluate local_families indexed limit obtain local record resolve_ty unsolved
     recur = recurHead Nothing
     pairCon = tupleDataCon Boxed 2
@@ -824,6 +850,62 @@ evaluate local_families indexed limit obtain local record resolve_ty unsolved fi
     intCmpPrimOp IntGtOp = Just (>)
     intCmpPrimOp IntGeOp = Just (>=)
     intCmpPrimOp _       = Nothing
+
+{- Note [Fast path for literal build lists in open evaluation]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+With -fenable-rewrite-rules (enabled at -O1 and -O2), 'dsExplicitList'
+desugars each non-empty list literal of length at most 32 into:
+
+  GHC.Internal.Base.build @a (\ @b (c :: a -> b -> b) (n :: b) ->
+    c e1 (c e2 (... n)))
+
+'tcg_local_open_defs' stores unsimplified Core before the Simplifier inlines
+'build'. Evaluating that church-encoded spine directly in 'evaluate' unfolds
+'build', beta-reduces each lambda, and eta-expands '(:)' at every element,
+which consumes roughly 30 steps per small list literal and can trip the
+default -freduction-depth budget on top-level CAFs with nested list literals.
+
+Recognize this exact 'build' list shape directly in 'evaluate' and reduce it
+to 'BoxedData (:)' (or '[]') in one step. Before taking the fast path, call
+'obtain build_id (Just elem_ty)' and verify that the returned definition is
+the standard 'build' unfolding ('\ @a g -> g @[a] ((:) @a) ([] @a)'). Calling
+'obtain' records 'build' in 'OpenTypeEval''s dependency set so any in-scope
+rewrite rule targeting 'build' still rejects the reduction soundly.
+-}
+
+-- | Match a pure @c e1 (c e2 ... n)@ list spine produced by 'dsExplicitList',
+-- ensuring that none of @b_tv@, @c_id@, or @n_id@ occur free in any element.
+-- See Note [Fast path for literal build lists in open evaluation].
+matchBuildList :: Type -> Var -> Id -> Id -> CoreExpr -> Maybe [CoreExpr]
+matchBuildList elem_ty b_tv c_id n_id = go
+  where
+    bound = mkVarSet [b_tv, c_id, n_id]
+    go (Var v) | v == n_id = Just []
+    go (App (App (Var c) elem_expr) rest)
+      | c == c_id
+      , not (isTyCoArg elem_expr)
+      , exprType elem_expr `eqType` elem_ty
+      , disjointVarSet (exprFreeVars elem_expr) bound
+      = (elem_expr :) <$> go rest
+    go _ = Nothing
+
+-- | Verify that the definition provided for 'build' is the standard
+-- @\ @a g -> g @[a] ((:) @a) ([] @a)@ unfolding.
+-- See Note [Fast path for literal build lists in open evaluation].
+isStandardBuildRhs :: CoreExpr -> Bool
+isStandardBuildRhs (Lam a_tv (Lam g_id body))
+  | isTyVar a_tv, isId g_id
+  , App (App (App (Var g) (Type list_ty)) (App (Var cons_id) (Type a1))) (App (Var nil_id) (Type a2)) <- body
+  , g == g_id
+  , Just (tc, [a0]) <- splitTyConApp_maybe list_ty
+  , tc == listTyCon
+  , a0 `eqType` mkTyVarTy a_tv
+  , a1 `eqType` mkTyVarTy a_tv
+  , a2 `eqType` mkTyVarTy a_tv
+  , isDataConWorkId_maybe cons_id == Just consDataCon
+  , isDataConWorkId_maybe nil_id == Just nilDataCon
+  = True
+isStandardBuildRhs _ = False
 
 -- | Check a compiler-generated weakening of an otherwise unchanged arrow.
 -- See Note [Observing indexed constructor cases].
