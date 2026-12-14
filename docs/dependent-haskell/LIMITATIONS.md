@@ -25,7 +25,7 @@ decisions. Entry E3 there (syntactic unification) also has status Partial.
 | L8 | Unlifted kinds and primitive results | Implemented |
 | L9 | Items deferred to upstream GHC or separate work | Deferred |
 | L10 | Promotion of a retained constructor: remaining shapes | Open |
-| L11 | Domains of retained binders | Open |
+| L11 | Domains of retained binders | Partial |
 | L12 | Positions that do not accept `foreach` | Open |
 | L13 | Pattern matching on retained values | Open |
 | L14 | Calls in types that do not reduce | Open |
@@ -355,19 +355,35 @@ decisions. Entry E3 there (syntactic unification) also has status Partial.
 
 ## L11. Domains of retained binders
 
-- **Limit:** a `foreach` binder or a retained field cannot have a newtype
-  domain or an unboxed domain (GHC-83605). Example:
-  `newtype N = MkN Int; f :: foreach (n :: N) -> Int`. A binder with domain
-  `Type` works only in a complete value signature. A strictness or `UNPACK`
-  annotation in a binder domain, such as `foreach (n :: !Nat)`, is a type
-  error. A retained field that a later field type mentions stays boxed;
-  see `Note [Unpacked ordinary fields in retained constructors]` in
+- **Resolution (lifted newtypes):** Lifted newtype domains work in `foreach`
+  binders, retained constructor fields, dependent records, retained-result
+  GADTs, constructed retained arguments, and fields of structural datatypes.
+  An unbanged newtype pattern (`MkN x`, `~(MkN x)`) stays lazy and does not
+  refine the index. Matching an inner algebraic constructor (`MkN Zero`,
+  `MkN (Succ k)`) or adding a strict bang (`!(MkN x)`, `MkN !x`, or `-XStrict`)
+  forces the value to WHNF and introduces the nominal branch proof
+  (`w ~# 'MkN k` or `w ~# 'MkN 'Zero`). Representational `coerce` remains
+  distinct from nominal index equality and cannot forge index proofs. Cyclic
+  newtypes cannot refine or unwrap into structural fields.
+  See `Note [Newtype domains for retained binders]` in `GHC.Core`.
+- **Remaining limit:** a `foreach` binder or a retained field cannot have an
+  unboxed domain (GHC-83605). A binder with domain `Type` works only in a
+  complete value signature. A strictness or `UNPACK` annotation in a binder
+  domain, such as `foreach (n :: !Nat)`, is a type error. A retained field that
+  a later field type mentions stays boxed; see
+  `Note [Unpacked ordinary fields in retained constructors]` in
   `GHC.Core.DataCon`.
-- **Reason:** Proposal #378 does not require the newtype restriction. See
-  `Note [No newtype domains for retained binders]` in `GHC.Core`.
-- **Workaround:** retain the field of the newtype. Use `TypeRep a` for a
-  `Type` domain outside a value signature.
-- **Status:** Open.
+- **Workaround:** box an unboxed domain in a lifted datatype or newtype. Use
+  `TypeRep a` for a `Type` domain outside a value signature.
+- **Status:** Partial — lifted newtype domains implemented (tests
+  `NativeNewtypeRetainedSig`, `NativeNewtypeRetainedFieldCase`,
+  `NativeNewtypeRetainedFieldIface`, `NativeNewtypeRetainedRun`,
+  `NativeNewtypeNestedRetained`, `NativeNewtypeRefineRun`,
+  `NativeNewtypeStrictRefineRun`, `NativeNewtypeLazyRefineFail`,
+  `NativeNewtypeRetainedFieldMatch`, `NativeNewtypeCoerceFail`,
+  `NativeNewtypeUnliftedFail`, and `NativeNewtypeCyclicResultFail`). Unboxed
+  domains, `Type` outside complete value signatures, and binder strictness
+  annotations remain open.
 
 ## L12. Positions that do not accept `foreach`
 

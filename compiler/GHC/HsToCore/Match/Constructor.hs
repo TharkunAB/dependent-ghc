@@ -21,7 +21,7 @@ import {-# SOURCE #-} GHC.HsToCore.Match ( match )
 import GHC.Hs
 import GHC.HsToCore.Binds
 import GHC.Core.ConLike
-import GHC.Core.Coercion ( MCoercion(..), coercionLKind, mkUnbranchedAxInstCo )
+import GHC.Core.Coercion ( MCoercion(..), coercionLKind, mkCoVarCo, mkUnbranchedAxInstCo )
 import GHC.Core.DataCon ( DataCon, dataConTyCon, dataConTag
                        , dataConRepArgBinders, dataConRepArity, dataConContextFieldCount
                        , dataConHasLateEvidence, dataConSourceArity
@@ -41,7 +41,8 @@ import GHC.Core.Multiplicity
 import GHC.HsToCore.Monad
 import GHC.HsToCore.Errors.Types (DsMessage(DsLinearRetainedPackageRows))
 import GHC.HsToCore.Utils
-import GHC.Core ( CoreExpr, Expr(Var), splitNativeIndexedPatternEvidence )
+import GHC.Core ( Alt(..), AltCon(..), Bind(..), CoreBind, CoreExpr
+                , Expr(Case, Var), splitNativeIndexedPatternEvidence )
 import GHC.Core.TyCo.Rep ( Type(DepFunTy, ForAllTy, FunTy, ft_mult, ft_af, ft_res) )
 import GHC.Core.Utils ( applyTypeToArgs )
 import GHC.Core.Make ( mkCoreLets )
@@ -255,12 +256,8 @@ matchNewtypeCon
 matchNewtypeCon var vars ty eqns
   = assertPpr (matchIdType var `eqType` coercionLKind nt_co)
               (ppr var $$ ppr nt_co) $
-
-    -- Push the newtype coercion into the 'MatchId' and continue with
-    -- the inner pattern, scoping any branch evidence immediately after the
-    -- inner field pattern.
-    do { eqns' <- traverse field_pat eqns
-       ; match (var `castMatchId` MCo nt_co : vars) ty (NE.toList eqns') }
+    do { results <- traverse match_run runs
+       ; return (foldr1 combineMatchResults results) }
   where
     ConPat { pat_con = L _ con1
            , pat_con_ext = ConPatTc { cpt_arg_tys = arg_tys } }
@@ -274,6 +271,74 @@ matchNewtypeCon var vars ty eqns
     nt_co = mkUnbranchedAxInstCo Representational
               (newTyConCo (dataConTyCon dc)) arg_tys []
       -- nt_co :: N arg_tys ~R# fld_ty
+
+    cast_var = var `castMatchId` MCo nt_co
+
+    has_nt_proof (EqnMatch { eqn_pat = L _ ConPat { pat_con_ext = ConPatTc { cpt_dicts = dicts } } })
+      = not (null dicts)
+    has_nt_proof _ = False
+
+    runs :: NonEmpty (NonEmpty EquationInfoNE)
+    runs = case NE.groupBy (\a b -> has_nt_proof a == has_nt_proof b) (NE.toList eqns) of
+      r : rs -> r :| rs
+      []     -> pprPanic "matchNewtypeCon: empty runs" (ppr eqns)
+
+    match_run :: NonEmpty EquationInfoNE -> DsM (MatchResult CoreExpr)
+    match_run run@(first_eqn :| _)
+      | has_nt_proof first_eqn = match_banged_proof_run run
+      | otherwise = do
+          eqns' <- traverse field_pat run
+          match (cast_var : vars) ty (NE.toList eqns')
+
+    -- Emit a strict DEFAULT-with-proof case for a banged newtype pattern run.
+    -- See Note [Newtype domains for retained binders] in GHC.Core.
+    match_banged_proof_run :: NonEmpty EquationInfoNE -> DsM (MatchResult CoreExpr)
+    match_banged_proof_run (eqn1 :| later) = do
+      (field1, cv1, rest1) <- unpack_proof_eqn Nothing eqn1
+      later_rests <- mapM (fmap (\(_, _, r) -> r) . unpack_proof_eqn (Just (field1, cv1))) later
+      body_mr <- match vars ty (rest1 : later_rests)
+      let case_bndr = mkCaseBndrFromLetBndr field1
+      return (fmap (\body -> Case (matchIdExpr cast_var) case_bndr ty [Alt DEFAULT [cv1] body]) body_mr)
+
+    unpack_proof_eqn :: Maybe (Id, Id) -> EquationInfoNE -> DsM (Id, Id, EquationInfo)
+    unpack_proof_eqn mb_shared (EqnMatch { eqn_pat = L _ p, eqn_rest = rest })
+      | ConPat
+        { pat_con_ext = ConPatTc _arg_tys tvs [cv] binds wrap ordered_binds
+        , pat_args    = args
+        } <- p
+      , [arg_pat] <- conArgPats fld_tys args
+      , Just (field_id, extra_bs) <- extract_bang_var arg_pat
+      = assertPpr (null tvs && isIdHsWrapper wrap && null ordered_binds && isCoVar cv)
+                  (ppr con1 $$ ppr cv) $
+        dsTcEvBinds binds $ \ds_binds -> do
+          let all_bs = extra_bs ++ ds_binds
+              scoped | null all_bs = rest
+                     | otherwise   = EqnScope all_bs rest
+          case mb_shared of
+            Nothing -> return (field_id, cv, scoped)
+            Just (shared_field, shared_cv) ->
+              let subst0 = Subst.mkEmptySubst (mkInScopeSetList [shared_field, shared_cv])
+                  subst1 | field_id == shared_field = subst0
+                         | otherwise = Subst.extendIdSubst subst0 field_id (Var shared_field)
+                  subst2 | cv == shared_cv = subst1
+                         | otherwise = Subst.extendCvSubst subst1 cv (mkCoVarCo shared_cv)
+              in return (shared_field, shared_cv, renameEquation subst2 scoped)
+    unpack_proof_eqn _ eqn = pprPanic "matchNewtypeCon: malformed banged newtype proof" (ppr eqn)
+
+    extract_bang_var :: LPat GhcTc -> Maybe (Id, [CoreBind])
+    extract_bang_var (L _ (ParPat _ p))    = extract_bang_var p
+    extract_bang_var (L _ (BangPat _ p))   = extract_bang_var p
+    extract_bang_var (L _ (SigPat _ p _))  = extract_bang_var p
+    extract_bang_var (L _ (XPat (ExpansionPat _ p))) = extract_bang_var (noLocA p)
+    extract_bang_var (L _ (XPat (CoPat wrap p _)))
+      | isIdHsWrapper wrap = extract_bang_var (noLocA p)
+    extract_bang_var (L _ (VarPat _ (L _ v))) = Just (v, [])
+    extract_bang_var (L _ (AsPat _ (L _ v) p)) = case extract_bang_var p of
+      Just (v', bs)
+        | v' == v   -> Just (v, bs)
+        | otherwise -> Just (v, NonRec v' (Var v) : bs)
+      Nothing -> Just (v, [])
+    extract_bang_var _ = Nothing
 
     -- Replace the constructor pattern with its inner field pattern.
     -- An unbanged newtype pattern does not introduce a retained constructor

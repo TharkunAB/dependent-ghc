@@ -1154,7 +1154,8 @@ tcExpr expr@(HsCase ctxt scrut matches) res_ty
                 then dot_case scrut' scrut_ty mult expected
                 else case unLoc (stripParensLHsExpr scrut') of
                   HsVar _ (L _ index)
-                    | not dependent || isNativeIndexId index || isStrictRetainedRecordId index ->
+                    | not dependent || isNativeIndexId index || isStrictRetainedRecordId index
+                      || isNativeNewtypeId index ->
                     tcRetainedCase dependent mult index matches expected
                   HsVar _ (L _ index)
                     | dependent, isNativeOpaqueValueId index -> do

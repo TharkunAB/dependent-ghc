@@ -167,7 +167,7 @@ Dependent Core distinguishes two predicates in `GHC.Core.Type`:
   - Function domains (`a -> b` and `DepFunTy` callbacks) for higher-order retained parameters (`isNativeIndexFunctionId` and `isNativeDepFunctionId`).
   - Runtime `Type` witnesses (`foreach (a :: Type) ->`), backed by `Typeable` evidence.
   - Explicit primitive field types inside algebraic containers (`Int#`, `Word#`, `Char#`, `Float#`, `Double#`, `ByteArray#`, unboxed tuples `(# a, b #)`).
-  - Newtypes and bare unboxed types are rejected as structural `foreach` pattern-refinement domains.
+  - Acyclic lifted newtypes (`isNativeNewtypeDomain`) work as `foreach` domains, retained constructor fields, dependent-record witnesses, and fields of structural datatypes (`isNativeIndexType` unwraps non-root acyclic lifted newtype fields while keeping `isNativeClosedIndexType` non-newtype). Unbanged newtype patterns stay lazy and non-refining; matching an inner algebraic constructor or an explicit bang (`!(MkN x)`, `MkN !x`, or `-XStrict`) emits a strict `Case` on the forward newtype unwrap cast (`peelNewtypeUnwrapCast`) with a nominal proof whose promoted newtype wrappers are reconstructed by `wrapPromotedNewtypes`. Bare unboxed types remain rejected as `foreach` domains.
   - For imported declarations, `NativeDomainShape` (`GHC.Core.TyCon`) runs a lazy precheck during interface loading to reject alias-only type-synonym cycles and validate domain shapes before allocating local `Id`s.
 
 ### 3.4 Retained Constructor Telescopes (`DataCon`)

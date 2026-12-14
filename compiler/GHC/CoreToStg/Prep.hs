@@ -1614,6 +1614,12 @@ prepareNativeCaseScrutinee do_lint platform ty scrut
   = Just $ do { (inner', inner_co, wrap) <- prepare_inner
               ; return (Tick tick inner', inner_co, wrap) }
   | Cast inner co <- scrut
+  , Just (mb_prefix, _, _, tail_co) <- splitTrailingForwardNewtypeCo co
+  , let inner_scrut = maybe inner (Cast inner) mb_prefix
+  , Just prepare_inner <- prepareNativeCaseScrutinee do_lint platform ty inner_scrut
+  = Just $ do { (inner', inner_co, wrap) <- prepare_inner
+              ; return (Cast inner' tail_co, inner_co, wrap) }
+  | Cast inner co <- scrut
   , coercionRole co == Representational
   , Just nominal <- setNominalRole_maybe Representational co
   , coercionRole nominal == Nominal
@@ -1658,6 +1664,13 @@ prepareNativeCaseScrutinee do_lint platform ty scrut
   , Just index <- exprToNativeCaseIndex scrut
   , not (isBoxedLiteralIndex index)
   = Just (nameNativeRetainedConFields do_lint platform ty con tys body_args mb_worker)
+  | Just (con, tys, build, field) <- splitNativeNewtypeConApp scrut
+  , needs_field_name field
+  , Just index <- exprToNativeCaseIndex scrut
+  , not (isBoxedLiteralIndex index)
+  = Just $ do { (atom, field_co, wrap) <- nameNativeIndexArg do_lint platform ty field
+              ; let co = liftPromotedNewtypeCo [(con, tys)] field_co
+              ; return (build atom, co, wrap) }
   | Just (con, tys, build, fields) <- nativeConFields_maybe scrut
   , any needs_field_name fields
   , Just index <- exprToNativeCaseIndex scrut
@@ -1722,7 +1735,7 @@ transportNativeCaseAlt bndr scrut_co alt@(Alt con args rhs)
        ; return (Alt con (fields ++ [cv]) (replace_proof old_cv old_co rhs)) }
   | isNativeIndexAliasAlt alt, [old_cv] <- args
   = do { cv <- mkSysLocalOrCoVarM (fsLit "native_case_alias") ManyTy
-                 (mkNomEqPred (TermVarTy bndr) prepared_index)
+                 (mkNomEqPred (coVarLType old_cv) prepared_index)
        ; let old_co = mkTransCo (mkCoVarCo cv) scrut_co
        ; return (Alt con [cv] (replace_proof old_cv old_co rhs)) }
   | otherwise = return alt

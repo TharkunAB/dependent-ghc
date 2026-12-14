@@ -3076,11 +3076,12 @@ tcIfaceExpr (IfaceCase scrut case_bndr alts)  = do
         is_proof_alt _                                                   = False
     -- See Note [Refreshing table-owning Ids in interface expressions].
     scrut' <- if (tagged_literal || not (null tagged_operand) || has_proof_alt)
-                 && isNothing (exprToNativeCaseIndex scrut0)
+                 && isNothing (exprToNativeCaseIndex (snd (peelNewtypeUnwrapCast scrut0)))
               then refreshIfaceTableOperand scrut0
               else pure scrut0
     -- Resolve each constructor once, before inspecting its representation arity.
-    let scrut_index = exprToNativeCaseIndex scrut'
+    let (_, scrut_base) = peelNewtypeUnwrapCast scrut'
+        scrut_index = exprToNativeCaseIndex scrut_base
         constructed = maybe False isNativeConstructedGadtIndex scrut_index
         is_indexed IfaceDataFamilyCon = False
         is_indexed _ = True
@@ -3479,10 +3480,12 @@ tcIfaceAlt _ _ _ _ (DEFAULT, [], rhs) =
   Alt DEFAULT [] <$> tcIfaceExpr rhs
 tcIfaceAlt scrut _ case_bndr _ (DEFAULT, [proof], rhs)
   | isNativeIndexAliasBinder scrut case_bndr
-  , Just index <- exprToNativeCaseIndex scrut
-  , eqType (idType case_bndr) (typeKind index)
+  , let (nt_wrappers, scrut_base) = peelNewtypeUnwrapCast scrut
+  , Just index <- exprToNativeCaseIndex scrut_base
+  , let wrapped_bndr = wrapPromotedNewtypes nt_wrappers (TermVarTy case_bndr)
+  , eqType (typeKind wrapped_bndr) (typeKind index)
   = do { name <- newIfaceName (mkVarOccFS (ifLclNameFS proof))
-       ; let cv = mkCoVar name (mkNomEqPred (TermVarTy case_bndr) index)
+       ; let cv = mkCoVar name (mkNomEqPred wrapped_bndr index)
        ; Alt DEFAULT [cv] <$> extendIfaceIdEnv [cv] (tcIfaceExpr rhs) }
 tcIfaceAlt scrut _ _ _ (DEFAULT, _, _) =
   failIfM (text "Unsupported scrutinee for native index alias interface evidence:" <+> ppr scrut)
@@ -3558,7 +3561,9 @@ tcIfaceAlt scrut scrut_index case_bndr (tycon, inst_tys) (DataAlt con, names, rh
        ; unless (null ex && all isNativeOpaqueValueId fields && nativeIndexArgKinds con tys indices) $
            failIfM (text "Invalid constructor fields in native index interface evidence:" <+> ppr con <+> ppr fields)
        ; fresh <- newIfaceName (mkVarOccFS (ifLclNameFS proof_name))
-       ; let cv = mkCoVar fresh (mkNomEqPred index (mkPromotedDataConApp con (tys ++ indices)))
+       ; let (nt_wrappers, _) = peelNewtypeUnwrapCast scrut
+             con_idx = wrapPromotedNewtypes nt_wrappers (mkPromotedDataConApp con (tys ++ indices))
+             cv = mkCoVar fresh (mkNomEqPred index con_idx)
              binders = fields ++ [cv]
        ; let decode_rhs
                | isEnumerationTyCon tycon = withIfaceLogicalGiven cv (decode_fields fields)

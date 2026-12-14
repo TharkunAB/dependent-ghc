@@ -579,12 +579,18 @@ form, without ``let``, to use it in types.
 Dependent definitions require an explicit value signature. Signatures allow
 outer and inner erased ``forall`` binders, visible and invisible ``foreach``
 binders, unannotated and wildcard ``foreach`` binders, ``Type`` domains,
-function domains, and lifted algebraic or indexed GADT domains. GHC rejects
-newtype and unboxed ``foreach`` domains, both in signatures and in retained
-constructor fields, with ``GHC-83605``. In a signature, a newtype instance of a
-data family is allowed. A retained constructor field can also have a closed
-ordinary data type such as ``Int`` as its domain, for example ``MkT :: foreach
-(b :: Int) -> Proxy b -> T``. Such a field is an opaque value:
+function domains, lifted algebraic or indexed GADT domains, and lifted newtype
+domains. GHC accepts lifted newtypes in ``foreach`` binders, retained
+constructor fields, dependent records, and fields of structural datatypes. An
+unbanged newtype pattern such as ``MkN x`` or ``~(MkN x)`` stays lazy and does
+not refine the index. Matching an inner algebraic constructor (such as
+``MkN Zero`` or ``MkN (Succ k)``) or adding a strict bang (``!(MkN x)``,
+``MkN !x``, or ``-XStrict``) forces the value to WHNF and refines the index.
+Representational ``coerce`` does not produce nominal index equalities. GHC
+rejects unboxed ``foreach`` domains, both in signatures and in retained
+constructor fields, with ``GHC-83605``. A retained constructor field can also
+have a closed ordinary data type such as ``Int`` as its domain, for example
+``MkT :: foreach (b :: Int) -> Proxy b -> T``. Such a field is an opaque value:
 its index is the local runtime variable, and an equation can bind it only with
 a variable or a wildcard. Retained GADT constructors support
 existential ``forall`` binders, class and equality constraints, and visible or

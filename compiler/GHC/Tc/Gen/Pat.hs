@@ -18,7 +18,14 @@ module GHC.Tc.Gen.Pat
    , tcMatchPatsWithIndex
    , implicitPayloadType, matchesImplicitPayloadPat, matchImplicitPayloadPatM
    , bindRetainedConFields, bindRetainedConFieldsNested, isRetainedVarPat
-   , tcRetainedCon, tcRetainedConScaled, retainedConPat, expandRetainedPat
+   , RetainedPatMatch(..)
+   , tcRetainedCon, tcRetainedConScaled, tcRetainedPat, tcRetainedPatScaled
+   , tcRetainedNestedPatScaled
+   , retainedPatIndex, retainedPatFields, retainedPatCon
+   , retainedPatProofPred, retainedPatForwardCo
+   , bindRetainedPatFields, bindRetainedPatFieldsNested, addRetainedPatProof
+   , peelNewtypeLPat, isUnbangedNewtypePat, isUnbangedNestedNewtypePat
+   , retainedConPat, expandRetainedPat
    , retainedConIndex, bindRetainedWildcard
    , tyPatToRetainedPat
    , plainTypePatBinder
@@ -52,7 +59,8 @@ import GHC.Types.Name.Env
 import GHC.Types.Name.Reader
 import GHC.Core.Multiplicity
 import GHC.Core (Expr(Var), isDataFamInstCoercion, isNativeIndexedGadtCon,
-                 isNativeIndexedGadtFieldDomain, nativeIndexedCon_maybe)
+                 isNativeIndexedGadtFieldDomain, nativeIndexedCon_maybe,
+                 wrapPromotedNewtypes)
 import qualified GHC.Core.Subst as CoreSubst
 import GHC.Tc.Utils.Concrete ( hasFixedRuntimeRep_kind )
 import GHC.Tc.Utils.Env
@@ -1327,6 +1335,7 @@ bindRetainedPatSigVars binders sig_ty (Check expected)
       | Just tv <- getTyVar_maybe sig
       , tv `elemVarSet` binders
       , isNativeIndexId index || isStrictRetainedRecordId index
+        || isNativeNewtypeId index
       = do { active <- tcLookupLcl_maybe (idName index)
            ; case active of
                Just (ATcId { tct_id = actual }) | actual == index -> do
@@ -2040,14 +2049,26 @@ tcDataConPatWithIndex index (L con_span con_name) data_con pat_ty_scaled
            ; case mb_field of
                Just (_, field) -> check_ordinary field
                Nothing | not (isNativeIndexId idx) ->
-                 do { ordinary <- is_opaque_gadt_pat (varType idx) (maybe pat snd as_pat)
-                    ; unless ordinary $
-                        failWithTc (TcRnRetainedQuantificationError RetainedVariablePattern)
-                    ; let named_pat = case as_pat of
-                            Just (alias, inner) -> L (getLoc pat) (AsPat noExtField alias inner)
-                            Nothing -> L (getLoc pat) (AsPat noExtField
-                                         (L (noAnnSrcSpan generatedSrcSpan) name) pat)
-                    ; check_ordinary named_pat }
+                 do { mb_rpm <- if isNativeNewtypeId idx
+                                then tcRetainedNestedPatScaled (Scaled ManyTy (varType idx)) (maybe pat snd as_pat)
+                                else pure Nothing
+                    ; case mb_rpm of
+                        Just _ ->
+                          do { (pat', (pats', r)) <-
+                                 tc_rep_con_field mc (RealDataCon data_con) pos (fst <$> as_pat)
+                                   idx (maybe pat snd as_pat) $ \new_refs ->
+                                     tcExtendIdEnv [idx] $
+                                     tc_rep_fields rep_mult end tps mc subst' (refs ++ new_refs) (pos + 1) args pats
+                             ; pure (pat' : pats', r) }
+                        Nothing ->
+                          do { ordinary <- is_opaque_gadt_pat (varType idx) (maybe pat snd as_pat)
+                             ; unless ordinary $
+                                 failWithTc (TcRnRetainedQuantificationError RetainedVariablePattern)
+                             ; let named_pat = case as_pat of
+                                     Just (alias, inner) -> L (getLoc pat) (AsPat noExtField alias inner)
+                                     Nothing -> L (getLoc pat) (AsPat noExtField
+                                                  (L (noAnnSrcSpan generatedSrcSpan) name) pat)
+                             ; check_ordinary named_pat } }
                Nothing ->
                  do { (pat', (pats', r)) <-
                         tc_rep_con_field mc (RealDataCon data_con) pos (fst <$> as_pat)
@@ -2084,16 +2105,45 @@ tcDataConPatWithIndex index (L con_span con_name) data_con pat_ty_scaled
       :: HsMatchContextRn -> ConLike -> Int -> Maybe (LocatedN Name) -> Id -> LPat GhcRn
       -> ([(Id, TcCoercionN, Bool)] -> TcM r) -> TcM (LPat GhcTc, r)
     tc_rep_con_field mc parent_con pos mb_alias idx inner_pat cont
+      | isNativeNewtypeId idx
+      = do { mb_rpm <- tcRetainedNestedPatScaled (Scaled ManyTy (varType idx)) inner_pat
+           ; case mb_rpm of
+               Just rpm@(RetainedNewtypeBangMatch _ _) ->
+                 do { let src_pat = wrap_alias (bindRetainedPatFields rpm inner_pat)
+                    ; cv <- new_or_shared_cv idx (retainedPatProofPred idx rpm)
+                    ; (ev_binds, (L loc checked, r)) <-
+                        checkConstraints (PatSkol (RealDataCon (retainedPatCon rpm)) mc) [] [cv] $
+                          tcConArg parent_con penv (pos, src_pat, Scaled ManyTy (varType idx)) $
+                            cont [(idx, retainedPatForwardCo rpm cv, isJust mb_alias)]
+                    ; pure (finish_pat_proof rpm loc cv ev_binds checked, r) }
+               Just rpm@(RetainedConMatch nts index_con _)
+                 | Just peeled <- peelNewtypeLPat (length nts) inner_pat ->
+                   if not (has_nested_subpats peeled)
+                   then do { let src_pat = wrap_alias (bindRetainedPatFields rpm inner_pat)
+                           ; cv <- new_or_shared_cv idx (retainedPatProofPred idx rpm)
+                           ; (ev_binds, (L loc checked, r)) <-
+                               checkConstraints (PatSkol (RealDataCon index_con) mc) [] [cv] $
+                                 tcConArg parent_con penv (pos, src_pat, Scaled ManyTy (varType idx)) $
+                                   cont [(idx, retainedPatForwardCo rpm cv, isJust mb_alias)]
+                           ; pure (finish_pat_proof rpm loc cv ev_binds checked, r) }
+                   else check_nested_under_newtypes nts index_con peeled
+               _ -> do { ordinary <- is_opaque_gadt_pat (varType idx) inner_pat
+                       ; unless ordinary bad_pkg_pat
+                       ; let named_pat = case mb_alias of
+                               Just alias -> L (getLoc inner_pat) (AsPat noExtField alias inner_pat)
+                               Nothing    -> L (getLoc inner_pat) (AsPat noExtField
+                                               (L (noAnnSrcSpan generatedSrcSpan) (idName idx)) inner_pat)
+                       ; tcConArg parent_con penv (pos, named_pat, Scaled ManyTy (varType idx)) (cont []) } }
       | not (has_nested_subpats inner_pat)
       = do { (index_con, fields) <- maybe bad_pkg_pat pure =<< tcRetainedCon (varType idx) inner_pat
-           ; let con_idx = retainedConIndex (varType idx) index_con fields
-                 src_pat = wrap_alias (bindRetainedConFields fields inner_pat)
-           ; cv <- new_or_shared_cv idx con_idx
+           ; let rpm     = RetainedConMatch [] index_con fields
+                 src_pat = wrap_alias (bindRetainedPatFields rpm inner_pat)
+           ; cv <- new_or_shared_cv idx (retainedPatProofPred idx rpm)
            ; (ev_binds, (L loc checked, r)) <-
                checkConstraints (PatSkol (RealDataCon index_con) mc) [] [cv] $
                  tcConArg parent_con penv (pos, src_pat, Scaled ManyTy (varType idx)) $
                    cont [(idx, mkCoVarCo cv, isJust mb_alias)]
-           ; pure (finish_idx_pat loc cv ev_binds checked, r) }
+           ; pure (finish_pat_proof rpm loc cv ev_binds checked, r) }
       | ConPat { pat_con = L _ cname, pat_args = PrefixCon x raw_subs }
           <- unLoc (retainedConPat (strip_con_wrappers inner_pat))
       = do { cl <- tcLookupConLike cname
@@ -2109,8 +2159,8 @@ tcDataConPatWithIndex index (L con_span con_name) data_con pat_ty_scaled
                             tasks   = [(i, sub_as, fid, sub_in)
                                       | (i, (fid, _, Just (sub_as, sub_in))) <- zip [0 :: Int ..] prepped]
                             src_pat = wrap_alias (rebuild_par_con inner_pat cname x shallow)
-                            con_idx = retainedConIndex (varType idx) index_con fields
-                      ; cv <- new_or_shared_cv idx con_idx
+                            rpm     = RetainedConMatch [] index_con fields
+                      ; cv <- new_or_shared_cv idx (retainedPatProofPred idx rpm)
                       ; let run_tasks [] acc = ([],) <$> cont acc
                             run_tasks ((slot, sub_as, fid, sub_in) : more) acc =
                               do { (sub_tc, (rest_tc, r)) <-
@@ -2121,7 +2171,7 @@ tcDataConPatWithIndex index (L con_span con_name) data_con pat_ty_scaled
                           checkConstraints (PatSkol (RealDataCon index_con) mc) [] [cv] $
                             tcConArg parent_con penv (pos, src_pat, Scaled ManyTy (varType idx)) $
                               run_tasks tasks [(idx, mkCoVarCo cv, isJust mb_alias)]
-                      ; pure (finish_idx_pat loc cv ev_binds (splice_nested nested_tc checked0), r) }
+                      ; pure (finish_pat_proof rpm loc cv ev_binds (splice_nested 0 nested_tc checked0), r) }
                _ -> bad_pkg_pat }
       | otherwise = bad_pkg_pat
       where
@@ -2129,8 +2179,7 @@ tcDataConPatWithIndex index (L con_span con_name) data_con pat_ty_scaled
         -- matrix already allocated one for this field and constructor.
         -- See Note [Shared proofs for nested retained constructor fields]
         -- in GHC.Tc.Gen.Match.
-        new_or_shared_cv field_id con_idx = do
-          let pred_ty = mkNomEqPred (TermVarTy field_id) con_idx
+        new_or_shared_cv field_id pred_ty =
           case pe_retained_proofs penv of
             Just (proof_env, bound_ref)
               | Just existing <- lookupNameEnv proof_env (idName field_id)
@@ -2138,9 +2187,49 @@ tcDataConPatWithIndex index (L con_span con_name) data_con pat_ty_scaled
                   updTcRef bound_ref (existing :)
                   pure existing
             _ -> newEvVar pred_ty
+
+        check_nested_under_newtypes nts index_con peeled
+          | ConPat { pat_con = L _ cname, pat_args = PrefixCon x raw_subs }
+              <- unLoc (retainedConPat (strip_con_wrappers peeled))
+          , null (dataConRepArgBinders index_con)
+          , Just inner_dom <- unwrapNativeNewtypeAcyclic_maybe (varType idx)
+          , Just ty_args <- nativeIndexDataConTyArgs inner_dom index_con
+          , let sub_tys = dataConInstOrigArgTys index_con ty_args
+          , raw_subs `equalLength` sub_tys
+          = do { prepped <- zipWithM prep_sub raw_subs sub_tys
+               ; let fields  = [fid | (fid, _, _) <- prepped]
+                     shallow = [sp  | (_, sp, _)  <- prepped]
+                     tasks   = [(i, sub_as, fid, sub_in)
+                               | (i, (fid, _, Just (sub_as, sub_in))) <- zip [0 :: Int ..] prepped]
+                     rebuilt_inner = rebuild_par_con peeled cname x shallow
+                     src_pat = wrap_alias (replace_under_newtypes (length nts) rebuilt_inner inner_pat)
+                     rpm     = RetainedConMatch nts index_con fields
+               ; cv <- new_or_shared_cv idx (retainedPatProofPred idx rpm)
+               ; let run_tasks [] acc = ([],) <$> cont acc
+                     run_tasks ((slot, sub_as, fid, sub_in) : more) acc =
+                       do { (sub_tc, (rest_tc, r)) <-
+                              tc_rep_con_field mc (RealDataCon index_con) (slot + 1)
+                                sub_as fid sub_in (\sr -> run_tasks more (acc ++ sr))
+                          ; pure ((slot, sub_tc) : rest_tc, r) }
+               ; (ev_binds, (L loc checked0, (nested_tc, r))) <-
+                   checkConstraints (PatSkol (RealDataCon index_con) mc) [] [cv] $
+                     tcConArg parent_con penv (pos, src_pat, Scaled ManyTy (varType idx)) $
+                       run_tasks tasks [(idx, mkCoVarCo cv, isJust mb_alias)]
+               ; pure (finish_pat_proof rpm loc cv ev_binds (splice_nested (length nts) nested_tc checked0), r) }
+          | otherwise = bad_pkg_pat
+
+        replace_under_newtypes 0 replacement _ = replacement
+        replace_under_newtypes n replacement (L l (ParPat px inp))   = L l (ParPat px (replace_under_newtypes n replacement inp))
+        replace_under_newtypes n replacement (L l (BangPat bx inp))  = L l (BangPat bx (replace_under_newtypes n replacement inp))
+        replace_under_newtypes n replacement (L l (SigPat sx inp s)) = L l (SigPat sx (replace_under_newtypes n replacement inp) s)
+        replace_under_newtypes n replacement (L l p@(ConPat { pat_args = PrefixCon x [arg] }))
+          = L l (p { pat_args = PrefixCon x [replace_under_newtypes (n - 1) replacement arg] })
+        replace_under_newtypes n replacement (L l p@(ConPat { pat_args = RecCon x rf@(HsRecFields { rec_flds = [L lf fld] }) }))
+          = L l (p { pat_args = RecCon x (rf { rec_flds = [L lf (fld { hfbRHS = replace_under_newtypes (n - 1) replacement (hfbRHS fld) })] }) })
+        replace_under_newtypes _ replacement _ = replacement
         wrap_alias p = maybe p (\a -> L (getLoc inner_pat) (AsPat noExtField a p)) mb_alias
-        finish_idx_pat loc cv eb checked =
-          let p = add_idx_proof cv eb checked
+        finish_pat_proof rpm loc cv eb checked =
+          let p = addRetainedPatProof False rpm cv eb checked
           in L loc $ maybe (AsPat noExtField (L (noAnnSrcSpan generatedSrcSpan) idx) (L loc p))
                            (const p) mb_alias
         has_nested_subpats p = case unLoc (retainedConPat (strip_con_wrappers p)) of
@@ -2151,23 +2240,42 @@ tcDataConPatWithIndex index (L con_span con_name) data_con pat_ty_scaled
              ; case mb_leaf of
                  Just (nm, bp) -> pure (mkLocalId nm ManyTy sub_ty, bp, Nothing)
                  Nothing ->
-                   do { unless (isNativeIndexType sub_ty) $
-                          setSrcSpanA (getLoc sub_p) $
-                            failWithTc (TcRnRetainedQuantificationError RetainedConstructorArguments)
-                      ; let sub_as = split_alias sub_p
-                      ; nm <- maybe (newSysName (mkVarOcc "retained_sub")) (pure . unLoc . fst) sub_as
-                      ; pure ( mkLocalId nm ManyTy sub_ty
-                             , L (getLoc sub_p) (VarPat noExtField (noLocA nm))
-                             , Just (fst <$> sub_as, maybe sub_p snd sub_as) ) } }
+                   do { is_lazy_nt <- if isNativeNewtypeDomain sub_ty
+                                      then isUnbangedNestedNewtypePat sub_ty sub_p
+                                      else pure False
+                      ; if is_lazy_nt
+                          then do { let sub_as = split_alias sub_p
+                                  ; nm <- maybe (newSysName (mkVarOcc "retained_sub")) (pure . unLoc . fst) sub_as
+                                  ; let named = case sub_as of
+                                          Just (al, inner) -> L (getLoc sub_p) (AsPat noExtField al inner)
+                                          Nothing          -> bindRetainedWildcard nm sub_p
+                                  ; pure (mkLocalId nm ManyTy sub_ty, named, Nothing) }
+                          else do { unless (isNativeIndexType sub_ty || isNativeNewtypeDomain sub_ty) $
+                                      setSrcSpanA (getLoc sub_p) $
+                                        failWithTc (TcRnRetainedQuantificationError RetainedConstructorArguments)
+                                  ; let sub_as = split_alias sub_p
+                                  ; nm <- maybe (newSysName (mkVarOcc "retained_sub")) (pure . unLoc . fst) sub_as
+                                  ; pure ( mkLocalId nm ManyTy sub_ty
+                                         , L (getLoc sub_p) (VarPat noExtField (noLocA nm))
+                                         , Just (fst <$> sub_as, maybe sub_p snd sub_as) ) } } }
         rebuild_par_con (L l (ParPat px inp)) cn x subs = L l (ParPat px (rebuild_par_con inp cn x subs))
         rebuild_par_con (L l (BangPat bx inp)) cn x subs = L l (BangPat bx (rebuild_par_con inp cn x subs))
         rebuild_par_con (L l (SigPat sx inp sig)) cn x subs = L l (SigPat sx (rebuild_par_con inp cn x subs) sig)
         rebuild_par_con (L l _) cn x subs = L l (ConPat noExtField (noLocA cn) (PrefixCon x subs))
-        splice_nested prs = under_checked_wrappers splice
+        splice_nested skip prs = descend skip
           where
-            splice p@(ConPat { pat_args = PrefixCon x subs }) =
+            descend !n (ParPat x (L l p))    = ParPat x (L l (descend n p))
+            descend !n (BangPat x (L l p))   = BangPat x (L l (descend n p))
+            descend !n (AsPat x a (L l p))   = AsPat x a (L l (descend n p))
+            descend !n (SigPat x (L l p) s)  = SigPat x (L l (descend n p)) s
+            descend !n (XPat (CoPat w p ty)) = XPat (CoPat w (descend n p) ty)
+            descend !n p@(ConPat { pat_args = PrefixCon x [L l arg] })
+              | n > 0 = p { pat_args = PrefixCon x [L l (descend (n - 1) arg)] }
+            descend !n p@(ConPat { pat_args = RecCon x rf@(HsRecFields { rec_flds = [L lf fld] }) })
+              | n > 0 = p { pat_args = RecCon x (rf { rec_flds = [L lf (fld { hfbRHS = fmap (descend (n - 1)) (hfbRHS fld) })] }) }
+            descend 0 p@(ConPat { pat_args = PrefixCon x subs }) =
               p { pat_args = PrefixCon x [fromMaybe s (lookup i prs) | (i, s) <- zip [0 :: Int ..] subs] }
-            splice p = p
+            descend _ p = p
 
     -- Look through the wrappers of a constructor pattern.
     -- See Note [Wrappers of retained constructor patterns].
@@ -2183,18 +2291,6 @@ tcDataConPatWithIndex index (L con_span con_name) data_con pat_ty_scaled
     split_alias (L l (SigPat x p s)) = fmap (\q -> L l (SigPat x q s)) <$> split_alias p
     split_alias (L _ (AsPat _ a p))  = Just (a, p)
     split_alias _                    = Nothing
-
-    -- Apply a change to the checked constructor pattern under its wrappers.
-    -- See Note [Wrappers of retained constructor patterns].
-    under_checked_wrappers :: (Pat GhcTc -> Pat GhcTc) -> Pat GhcTc -> Pat GhcTc
-    under_checked_wrappers f = go
-      where
-        go (ParPat x (L l p))    = ParPat x (L l (go p))
-        go (BangPat x (L l p))   = BangPat x (L l (go p))
-        go (AsPat x a (L l p))   = AsPat x a (L l (go p))
-        go (SigPat x (L l p) s)  = SigPat x (L l (go p)) s
-        go (XPat (CoPat w p ty)) = XPat (CoPat w (go p) ty)
-        go p                     = f p
 
     bind_rep_leaf wrap (L l (ParPat x inp))  = bind_rep_leaf (wrap . L l . ParPat x) inp
     bind_rep_leaf wrap (L l (BangPat x inp)) = bind_rep_leaf (wrap . L l . BangPat x) inp
@@ -2213,15 +2309,6 @@ tcDataConPatWithIndex index (L con_span con_name) data_con pat_ty_scaled
       | otherwise = do { co <- tcRetainedCoercion idx bco ty
                        ; later <- refine_rep_type keep_idx rest (pSnd (coercionKind co))
                        ; pure (mkTransCo co later) }
-
-    add_idx_proof cv eb = under_checked_wrappers attach
-      where
-        attach p@(ConPat { pat_con_ext = ext })
-          = assertPpr (null (cpt_dicts ext) && null (cpt_tvs ext) && empty_ev (cpt_binds ext)) (ppr p) $
-              p { pat_con_ext = ext { cpt_dicts = [cv], cpt_binds = eb } }
-        attach p = pprPanic "tcDataConPatWithIndex: not an index constructor" (ppr p)
-        empty_ev ev@EvBinds{} = isEmptyTcEvBinds ev
-        empty_ev TcEvBinds{}  = False
 
 {- Note [Wildcards in indexed GADT cases]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -2413,8 +2500,17 @@ bindRetainedWildcard name (L loc (BangPat x p))
   = L loc (BangPat x (bindRetainedWildcard name p))
 bindRetainedWildcard name (L loc (LazyPat x p))
   = L loc (LazyPat x (bindRetainedWildcard name p))
-bindRetainedWildcard name (L loc (SigPat x p s))
-  = L loc (SigPat x (bindRetainedWildcard name p) s)
+bindRetainedWildcard name pat@(L loc (SigPat x p s))
+  | is_con_leaf p = L loc (AsPat noExtField (L (noAnnSrcSpan generatedSrcSpan) name) pat)
+  | otherwise     = L loc (SigPat x (bindRetainedWildcard name p) s)
+  where
+    is_con_leaf (L _ (ParPat _ q))   = is_con_leaf q
+    is_con_leaf (L _ (LazyPat _ q))  = is_con_leaf q
+    is_con_leaf (L _ (SigPat _ q _)) = is_con_leaf q
+    is_con_leaf (L _ ConPat{})       = True
+    is_con_leaf _                    = False
+bindRetainedWildcard name pat@(L loc ConPat{})
+  = L loc (AsPat noExtField (L (noAnnSrcSpan generatedSrcSpan) name) pat)
 bindRetainedWildcard _ pat = pat
 
 -- | Convert a renamed @\@pat@ ('HsTyPat') into the corresponding runtime pattern
@@ -2596,6 +2692,290 @@ tcRetainedConScaled (Scaled scrut_mult domain) source_pat = do
     field (L loc _) _
       = setSrcSpanA loc $
         failWithTc (TcRnRetainedQuantificationError RetainedConstructorArguments)
+
+-- | A resolved refining pattern on a retained index binder.
+-- Either an inner algebraic or strict retained-record constructor (optionally
+-- wrapped in one or more lifted newtype constructors), or a strictly banged
+-- variable pattern wrapped in one or more lifted newtype constructors.
+-- See Note [Newtype domains for retained binders] in GHC.Core.
+data RetainedPatMatch
+  = RetainedConMatch
+      { rpm_newtypes :: ![(DataCon, [Type])]
+      , rpm_con      :: !DataCon
+      , rpm_fields   :: ![Id]
+      }
+  | RetainedNewtypeBangMatch
+      { rpm_newtypes :: ![(DataCon, [Type])]
+      , rpm_field    :: !Id
+      }
+
+-- | Return the runtime field 'Id's bound by a 'RetainedPatMatch'.
+retainedPatFields :: RetainedPatMatch -> [Id]
+retainedPatFields (RetainedConMatch _ _ fs)     = fs
+retainedPatFields (RetainedNewtypeBangMatch _ f) = [f]
+
+-- | Return the primary constructor associated with a 'RetainedPatMatch'
+-- (for skolem info and coverage checks).
+retainedPatCon :: RetainedPatMatch -> DataCon
+retainedPatCon (RetainedConMatch _ dc _)      = dc
+retainedPatCon (RetainedNewtypeBangMatch nts _) = fst (last nts)
+
+-- | Form the promoted index type for a 'RetainedPatMatch'.
+retainedPatIndex :: Type -> RetainedPatMatch -> Type
+retainedPatIndex domain (RetainedConMatch nts dc fields)
+  = wrapPromotedNewtypes nts (retainedConIndex inner_dom dc fields)
+  where
+    inner_dom = foldl' step domain nts
+    step ty (con, tys)
+      | [Scaled _ field_ty] <- dataConInstOrigArgTys con tys = field_ty
+      | otherwise = ty
+retainedPatIndex _ (RetainedNewtypeBangMatch nts field)
+  = wrapPromotedNewtypes nts (TermVarTy field)
+
+-- | Build the nominal equality predicate for the proof 'CoVar' of a
+-- 'RetainedPatMatch'.
+retainedPatProofPred :: Id -> RetainedPatMatch -> Type
+retainedPatProofPred idx rpm@(RetainedConMatch _ _ _)
+  = mkNomEqPred (TermVarTy idx) (retainedPatIndex (varType idx) rpm)
+retainedPatProofPred idx rpm@(RetainedNewtypeBangMatch _ _)
+  = mkNomEqPred (retainedPatIndex (varType idx) rpm) (TermVarTy idx)
+
+-- | Obtain the forward coercion @TermVarTy idx ~# rhs@ from the branch proof.
+retainedPatForwardCo :: RetainedPatMatch -> EvVar -> TcCoercionN
+retainedPatForwardCo (RetainedConMatch _ _ _) cv       = mkCoVarCo cv
+retainedPatForwardCo (RetainedNewtypeBangMatch _ _) cv = mkSymCo (mkCoVarCo cv)
+
+-- | Peel @n@ outer newtype constructor layers from a renamed pattern.
+peelNewtypeLPat :: Int -> LPat GhcRn -> Maybe (LPat GhcRn)
+peelNewtypeLPat 0 p = Just p
+peelNewtypeLPat n (L _ (ParPat _ p))   = peelNewtypeLPat n p
+peelNewtypeLPat n (L _ (BangPat _ p))  = peelNewtypeLPat n p
+peelNewtypeLPat n (L _ (AsPat _ _ p))  = peelNewtypeLPat n p
+peelNewtypeLPat n (L _ (SigPat _ p _)) = peelNewtypeLPat n p
+peelNewtypeLPat n (L _ (ConPat { pat_args = PrefixCon _ [arg] }))
+  = peelNewtypeLPat (n - 1) arg
+peelNewtypeLPat n (L _ (ConPat { pat_args = RecCon _ (HsRecFields { rec_flds = [L _ (HsFieldBind { hfbRHS = arg })] }) }))
+  = peelNewtypeLPat (n - 1) arg
+peelNewtypeLPat _ _ = Nothing
+
+-- | Test whether a top-level pattern is a lazy (unbanged) newtype constructor
+-- pattern on a lifted newtype domain.
+isUnbangedNewtypePat :: Type -> LPat GhcRn -> TcM Bool
+isUnbangedNewtypePat = isUnbangedNewtypePatWith True
+
+-- | Test whether a nested sub-pattern inside a constructor is a lazy
+-- (unbanged) newtype constructor pattern on a lifted newtype domain.
+-- Unlike top-level patterns, @-XStrict@ does not add an implicit bang to
+-- nested constructor fields.
+isUnbangedNestedNewtypePat :: Type -> LPat GhcRn -> TcM Bool
+isUnbangedNestedNewtypePat = isUnbangedNewtypePatWith False
+
+isUnbangedNewtypePatWith :: Bool -> Type -> LPat GhcRn -> TcM Bool
+isUnbangedNewtypePatWith allow_xstrict domain pat
+  | isNativeNewtypeDomain domain
+  = do { mb <- tcRetainedPatScaledWith allow_xstrict (Scaled ManyTy domain) pat
+       ; case mb of
+           Just _  -> pure False
+           Nothing -> check_con domain pat }
+  | otherwise = pure False
+  where
+    check_con ty p
+      | Just (tc, _) <- tcSplitTyConApp_maybe (coreFullView ty)
+      , ConPat { pat_con = L _ name } <- unLoc (strip p)
+      = do { cl <- tcLookupConLike name
+           ; pure $ case cl of
+               RealDataCon dc -> dataConTyCon dc == tc
+               _ -> False }
+      | otherwise = pure False
+    strip (L _ (ParPat _ p))   = strip p
+    strip (L _ (LazyPat _ p))  = strip p
+    strip (L _ (AsPat _ _ p))  = strip p
+    strip (L _ (SigPat _ p _)) = strip p
+    strip p                    = p
+
+-- | Resolve a refining constructor or banged newtype pattern at top level.
+tcRetainedPat :: Type -> LPat GhcRn -> TcM (Maybe RetainedPatMatch)
+tcRetainedPat domain = tcRetainedPatScaled (Scaled ManyTy domain)
+
+-- | Like 'tcRetainedPat', scaling field multiplicities by the scrutinee
+-- multiplicity.
+-- See Note [Newtype domains for retained binders] in GHC.Core.
+tcRetainedPatScaled :: Scaled Type -> LPat GhcRn -> TcM (Maybe RetainedPatMatch)
+tcRetainedPatScaled = tcRetainedPatScaledWith True
+
+-- | Like 'tcRetainedPatScaled', for a nested sub-pattern inside a constructor
+-- where @-XStrict@ does not supply an implicit outer bang.
+tcRetainedNestedPatScaled :: Scaled Type -> LPat GhcRn -> TcM (Maybe RetainedPatMatch)
+tcRetainedNestedPatScaled = tcRetainedPatScaledWith False
+
+tcRetainedPatScaledWith :: Bool -> Scaled Type -> LPat GhcRn -> TcM (Maybe RetainedPatMatch)
+tcRetainedPatScaledWith allow_xstrict (Scaled scrut_mult domain) source_pat
+  | isNativeNewtypeDomain domain
+  = do { strict0 <- if allow_xstrict then xoptM LangExt.Strict else pure False
+       ; expanded <- expandRetainedPat source_pat
+       ; peel strict0 scrut_mult domain [] expanded }
+  | otherwise
+  = fmap (\(dc, fs) -> RetainedConMatch [] dc fs) <$>
+      tcRetainedConScaled (Scaled scrut_mult domain) source_pat
+  where
+    peel !seen_bang cur_mult cur_dom acc_nts pat = case unLoc pat of
+      ParPat _ p    -> peel seen_bang cur_mult cur_dom acc_nts p
+      SigPat _ p _  -> peel seen_bang cur_mult cur_dom acc_nts p
+      AsPat _ _ p   -> peel seen_bang cur_mult cur_dom acc_nts p
+      BangPat _ p   -> peel True cur_mult cur_dom acc_nts p
+      LazyPat _ _   -> pure Nothing
+      ConPat { pat_con = L _ name, pat_args = con_args }
+        | isNativeNewtypeDomain cur_dom
+        , Just sub <- single_nt_arg con_args
+        -> do { cl <- tcLookupConLike name
+              ; case cl of
+                  RealDataCon con
+                    | Just tys <- nativeNewtypeConTyArgs cur_dom con
+                    , length acc_nts < 16
+                    , isJust (unwrapNativeNewtypeAcyclic_maybe cur_dom)
+                    , [Scaled fmult field_ty] <- dataConInstOrigArgTys con tys
+                    -> peel seen_bang (mkMultMul cur_mult fmult) field_ty
+                            ((con, tys) : acc_nts) sub
+                  _ -> pure Nothing }
+        | not (null acc_nts)
+        , isNativeIndexType cur_dom
+        -> fmap (\(dc, fs) -> RetainedConMatch (reverse acc_nts) dc fs) <$>
+             tcRetainedConScaled (Scaled cur_mult cur_dom) pat
+      _ | not (null acc_nts)
+        , seen_bang
+        , isManyTy scrut_mult
+        , isManyTy cur_mult
+        , isNativeOpaqueValueType cur_dom
+        , isRetainedVarPat pat
+        -> do { fid <- bind_leaf_id pat cur_dom
+              ; pure (Just (RetainedNewtypeBangMatch (reverse acc_nts) fid)) }
+        | otherwise -> pure Nothing
+
+    single_nt_arg (PrefixCon _ [arg]) = Just arg
+    single_nt_arg (RecCon _ (HsRecFields { rec_flds = [L _ (HsFieldBind { hfbRHS = arg })] }))
+      = Just arg
+    single_nt_arg _ = Nothing
+
+    bind_leaf_id (L _ (ParPat _ p)) ty   = bind_leaf_id p ty
+    bind_leaf_id (L _ (BangPat _ p)) ty  = bind_leaf_id p ty
+    bind_leaf_id (L _ (SigPat _ p _)) ty = bind_leaf_id p ty
+    bind_leaf_id (L loc (AsPat _ (L _ name) _)) ty
+      = setSrcSpanA loc $ pure (mkLocalId name ManyTy ty)
+    bind_leaf_id (L _ (XPat (HsPatExpanded _ rpat))) ty = bind_leaf_id (noLocA rpat) ty
+    bind_leaf_id (L loc (VarPat _ (L _ name))) ty
+      = setSrcSpanA loc $ pure (mkLocalId name ManyTy ty)
+    bind_leaf_id (L _ WildPat{}) ty
+      = newSysLocalId (fsLit "_") ManyTy ty
+    bind_leaf_id pat _ = pprPanic "tcRetainedPatScaled: unexpected leaf" (ppr pat)
+
+-- | Bind anonymous fields for a 'RetainedPatMatch'.
+bindRetainedPatFields :: RetainedPatMatch -> LPat GhcRn -> LPat GhcRn
+bindRetainedPatFields = bindRetainedPatFieldsNested (const Nothing)
+
+-- | Like 'bindRetainedPatFields', also binding nested retained subpatterns.
+bindRetainedPatFieldsNested :: (Id -> Maybe RetainedPatMatch) -> RetainedPatMatch
+                            -> LPat GhcRn -> LPat GhcRn
+bindRetainedPatFieldsNested nested rpm0 pat0 = go_outer rpm0 pat0
+  where
+    go_outer (RetainedConMatch [] _ fields) p
+      = bind_con_fields fields (retainedConPat p)
+    go_outer rpm p
+      = descend_nt (length (rpm_newtypes rpm)) rpm (retainedConPat p)
+
+    descend_nt :: Int -> RetainedPatMatch -> LPat GhcRn -> LPat GhcRn
+    descend_nt 0 (RetainedConMatch _ _ fields) p
+      = bind_con_fields fields (retainedConPat p)
+    descend_nt 0 (RetainedNewtypeBangMatch _ fid) p
+      = bind_leaf fid p
+    descend_nt n rpm (L loc (ParPat x inner))
+      = L loc (ParPat x (descend_nt n rpm inner))
+    descend_nt n rpm (L loc (BangPat x inner))
+      = L loc (BangPat x (descend_nt n rpm inner))
+    descend_nt n rpm (L _ (AsPat _ _ inner))
+      = descend_nt n rpm inner
+    descend_nt n rpm (L loc (SigPat x inner s))
+      = L loc (SigPat x (descend_nt n rpm inner) s)
+    descend_nt n rpm (L loc con@(ConPat { pat_args = PrefixCon x [arg] }))
+      = L loc (con { pat_args = PrefixCon x [descend_nt (n - 1) rpm arg] })
+    descend_nt n rpm (L loc con@(ConPat { pat_args = RecCon x rf@(HsRecFields { rec_flds = [L lf fld] }) }))
+      = L loc (con { pat_args = RecCon x (rf { rec_flds = [L lf (fld { hfbRHS = descend_nt (n - 1) rpm (hfbRHS fld) })] }) })
+    descend_nt _ _ p = pprPanic "bindRetainedPatFields: not a checked newtype" (ppr p)
+
+    bind_con_fields fields = go
+      where
+        go (L loc (ParPat x inner))   = L loc (ParPat x (go inner))
+        go (L loc (BangPat x inner))  = L loc (BangPat x (go inner))
+        go (L _   (AsPat _ _ inner))  = go inner
+        go (L loc (SigPat x inner s)) = L loc (SigPat x (go inner) s)
+        go (L loc con@(ConPat { pat_args = PrefixCon x pats }))
+          = L loc (con { pat_args = PrefixCon x (zipWithEqual bind_field fields pats) })
+        go p = pprPanic "bindRetainedPatFields: not a checked constructor" (ppr p)
+
+    bind_field fid (L loc (AsPat x vl p))
+      | isRetainedVarPat p
+      = if is_wild_leaf p
+          then bindRetainedWildcard (idName fid) p
+          else L loc (AsPat x (L (getLoc vl) (idName fid)) p)
+    bind_field fid p@(L loc _)
+      | Just sub <- nested fid
+      = L loc (AsPat noExtField (L (noAnnSrcSpan generatedSrcSpan) (idName fid))
+                 (go_outer sub p))
+    bind_field fid p = bind_leaf fid p
+
+    bind_leaf fid (L loc (AsPat x vl p))
+      | isRetainedVarPat p
+      = if is_wild_leaf p
+          then bindRetainedWildcard (idName fid) p
+          else L loc (AsPat x (L (getLoc vl) (idName fid)) p)
+    bind_leaf fid (L loc (ParPat x p))   = L loc (ParPat x (bind_leaf fid p))
+    bind_leaf fid (L loc (BangPat x p))  = L loc (BangPat x (bind_leaf fid p))
+    bind_leaf fid (L loc (SigPat x p s)) = L loc (SigPat x (bind_leaf fid p) s)
+    bind_leaf fid p = bindRetainedWildcard (idName fid) p
+
+    is_wild_leaf (L _ (ParPat _ inner))   = is_wild_leaf inner
+    is_wild_leaf (L _ (BangPat _ inner))  = is_wild_leaf inner
+    is_wild_leaf (L _ (SigPat _ inner _)) = is_wild_leaf inner
+    is_wild_leaf (L _ WildPat{})          = True
+    is_wild_leaf _                        = False
+
+-- | Attach a nominal branch proof to the constructor pattern selected by a
+-- 'RetainedPatMatch'. For an inner algebraic constructor under newtypes, walk
+-- through the outer newtype 'ConPat' layers to the inner constructor; for a
+-- banged newtype match, attach to the innermost newtype 'ConPat'.
+-- When @defer@ is 'True', attach the solved bindings to 'cpt_ordered_binds'
+-- after all fields of the constructor instead of 'cpt_binds'.
+-- See Note [Shared proofs for nested retained constructor fields] in
+-- GHC.Tc.Gen.Match.
+addRetainedPatProof :: Bool -> RetainedPatMatch -> EvVar -> TcEvBinds -> Pat GhcTc -> Pat GhcTc
+addRetainedPatProof defer rpm cv binds = descend skip_count
+  where
+    skip_count = case rpm of
+      RetainedConMatch nts _ _       -> length nts
+      RetainedNewtypeBangMatch nts _ -> length nts - 1
+
+    descend !n (ParPat x (L loc p))         = ParPat x (L loc (descend n p))
+    descend !n (BangPat x (L loc p))        = BangPat x (L loc (descend n p))
+    descend !n (AsPat x a (L loc p))        = AsPat x a (L loc (descend n p))
+    descend !n (SigPat x (L loc p) s)       = SigPat x (L loc (descend n p)) s
+    descend !n (XPat (CoPat w p ty))        = XPat (CoPat w (descend n p) ty)
+    descend !n (XPat (ExpansionPat orig p)) = XPat (ExpansionPat orig (descend n p))
+    descend !n p@(ConPat { pat_args = PrefixCon x [L loc arg] })
+      | n > 0
+      = p { pat_args = PrefixCon x [L loc (descend (n - 1) arg)] }
+    descend !n p@(ConPat { pat_args = RecCon x rf@(HsRecFields { rec_flds = [L lf fld] }) })
+      | n > 0
+      = p { pat_args = RecCon x (rf { rec_flds = [L lf (fld { hfbRHS = fmap (descend (n - 1)) (hfbRHS fld) })] }) }
+    descend 0 p@(ConPat { pat_con = L _ con_like, pat_con_ext = ext })
+      = assertPpr (null (cpt_dicts ext) && null (cpt_tvs ext) && empty_binds (cpt_binds ext)) (ppr p) $
+          if defer && not (empty_binds binds)
+            then p { pat_con_ext = ext
+                       { cpt_dicts = [cv]
+                       , cpt_ordered_binds = cpt_ordered_binds ext ++ [(conLikeArity con_like, binds)] } }
+            else p { pat_con_ext = ext { cpt_dicts = [cv], cpt_binds = binds } }
+      where
+        empty_binds ev@EvBinds{} = isEmptyTcEvBinds ev
+        empty_binds TcEvBinds{}  = False
+    descend _ p = pprPanic "addRetainedPatProof: not a checked constructor" (ppr p)
 
 {- Note [Parameterized retained constructor patterns]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~

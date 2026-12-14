@@ -46,6 +46,9 @@ module GHC.Core (
         nativeIndexedConArgs,
         nativeIndexedOperandSignature_maybe,
         splitNativeIndexedConApp, splitNativeRetainedConApp, splitNativeNewtypeConApp,
+        splitTrailingForwardNewtypeCo, peelNewtypeUnwrapCast,
+        hasRetainedNominalCastPrefix, mapRetainedCastCo, mapRetainedCastCoM,
+        wrapPromotedNewtypes, liftPromotedNewtypeCo, peelCancelledNewtypeEq,
         isNativeConstructedGadtIndex,
         nativeFamilyConHead_maybe, nativeFamilyPromotedCon_maybe, isDataFamInstCoercion,
         containsIndexedConOperand, containsGeneralIndexedConOperand, containsRetainedCharLiteral,
@@ -3397,11 +3400,15 @@ exprToNativeCaseIndexWith read_head (Cast inner fam_co)
   , Just index <- exprToNativeCaseIndexWith read_head inner
   , typeKind index `eqType` coercionLKind fam_co
   = Just index
-exprToNativeCaseIndexWith _ expr
+exprToNativeCaseIndexWith read_head expr
+  | Just (con, tys, _, field) <- splitNativeNewtypeConApp expr
+  , Just field_idx <- nativeSourceCallIndex field <|> exprToNativeCaseIndexWith read_head field
+  , nativeIndexArgKinds con tys [field_idx]
+  = Just (mkPromotedDataConApp con (tys ++ [field_idx]))
   | Just index <- exprToNativeIndex expr
                   <|> (guard (hasTransparentNativeTick expr) >> (snd <$> computedIndexExpr expr))
   , isNativeIndexType (typeKind index) || isNativeCaseValueIndex index
-    || isBoxedLiteralIndex index
+    || isBoxedLiteralIndex index || isNativeNewtypeDomain (typeKind index)
   = Just index
   | Just index <- uncast_datafam_con_index expr
   = Just index
@@ -3926,6 +3933,126 @@ splitNativeNewtypeConApp expr = do
   guard (coercionLKind sym_nt_co `eqType` dom
          && coercionRKind sym_nt_co `eqType` mkTyConApp tc tys)
   return (con, tys, (`Cast` sym_nt_co), field)
+
+-- | Peel a trailing forward unbranched newtype axiom from a possibly merged
+-- 'TransCo' chain. Rejects symmetric axioms, 'UnivCo', and non-newtypes.
+-- See Note [Newtype domains for retained binders].
+splitTrailingForwardNewtypeCo
+  :: Coercion -> Maybe (Maybe Coercion, DataCon, [Type], Coercion)
+splitTrailingForwardNewtypeCo co
+  | Just (nt_ax, tys) <- unbranched_axiom co
+  = do let tc = coAxiomTyCon nt_ax
+       guard (Just nt_ax == newTyConCo_maybe tc)
+       con <- tyConSingleDataCon_maybe tc
+       _ <- nativeNewtypeConTyArgs (mkTyConApp tc tys) con
+       [Scaled _ dom] <- pure (dataConInstOrigArgTys con tys)
+       guard (coercionRole co == Representational
+              && coercionLKind co `eqType` mkTyConApp tc tys
+              && coercionRKind co `eqType` dom)
+       return (Nothing, con, tys, co)
+  | SymCo (SymCo inner) <- co
+  = splitTrailingForwardNewtypeCo inner
+  | SymCo (TransCo co1 co2) <- co
+  = splitTrailingForwardNewtypeCo (mkTransCo (mkSymCo co2) (mkSymCo co1))
+  | TransCo co1 co2 <- co
+  = do (mb_mid, con, tys, tail_co) <- splitTrailingForwardNewtypeCo co2
+       let prefix = maybe co1 (mkTransCo co1) mb_mid
+       return (Just prefix, con, tys, tail_co)
+  | otherwise = Nothing
+
+-- | Peel a chain of forward lifted vanilla newtype unwrap casts from a case
+-- scrutinee. Returns @(wrappers, inner)@ with @wrappers@ ordered outermost
+-- first, so @wrapPromotedNewtypes wrappers inner_idx@ has the kind of @inner@.
+-- See Note [Newtype domains for retained binders].
+peelNewtypeUnwrapCast :: CoreExpr -> ([(DataCon, [Type])], CoreExpr)
+peelNewtypeUnwrapCast = go []
+  where
+    go acc (Cast body co)
+      | Just (mb_prefix, con, tys, _) <- splitTrailingForwardNewtypeCo co
+      = let next = maybe body (Cast body) mb_prefix
+        in go ((con, tys) : acc) next
+    go acc expr = (acc, expr)
+
+-- | Check whether a cast coercion is a nominal native index cast, or a chain
+-- of trailing forward lifted newtype unwrap casts preceded by one.
+-- See Note [Newtype domains for retained binders].
+hasRetainedNominalCastPrefix :: CoercionR -> Bool
+hasRetainedNominalCastPrefix co
+  | isJust (nativeIndexCastCo_maybe co) = True
+  | Just (Just prefix, _, _, _) <- splitTrailingForwardNewtypeCo co
+  = hasRetainedNominalCastPrefix prefix
+  | otherwise = False
+
+-- | Rewrite a retained cast coercion while preserving nominal index casts
+-- ('SubCo') and keeping them separate from trailing forward lifted newtype
+-- unwrap casts so coercion optimisation does not fuse them into a
+-- representational newtype axiom application.
+-- See Note [Newtype domains for retained binders].
+mapRetainedCastCo :: (Coercion -> Coercion) -> CoercionR -> CoercionR
+mapRetainedCastCo rewrite co
+  | Just (Just prefix, _, _, tail_nt) <- splitTrailingForwardNewtypeCo co
+  , hasRetainedNominalCastPrefix prefix
+  = let prefix'  = mapRetainedCastCo rewrite prefix
+        tail_nt' = rewrite tail_nt
+    in if isReflCo prefix' then tail_nt' else mkTransCo prefix' tail_nt'
+  | otherwise
+  = mapNativeIndexCastCo rewrite co
+
+-- | Monadic version of 'mapRetainedCastCo'.
+-- See Note [Newtype domains for retained binders].
+mapRetainedCastCoM :: Monad m
+                   => (Coercion -> m Coercion)
+                   -> CoercionR -> m CoercionR
+mapRetainedCastCoM rewrite co
+  | Just (Just prefix, _, _, tail_nt) <- splitTrailingForwardNewtypeCo co
+  , hasRetainedNominalCastPrefix prefix
+  = do { prefix'  <- mapRetainedCastCoM rewrite prefix
+       ; tail_nt' <- rewrite tail_nt
+       ; pure (if isReflCo prefix' then tail_nt' else mkTransCo prefix' tail_nt') }
+  | otherwise
+  = mapNativeIndexCastCoM rewrite co
+
+-- | Wrap a promoted index in a sequence of promoted newtype constructors
+-- (outermost first).
+wrapPromotedNewtypes :: [(DataCon, [Type])] -> Type -> Type
+wrapPromotedNewtypes wrappers inner
+  = foldr (\(con, tys) acc -> mkPromotedDataConApp con (tys ++ [acc])) inner wrappers
+
+-- | Lift a nominal equality coercion through a sequence of promoted newtype
+-- constructors (outermost first).
+liftPromotedNewtypeCo :: [(DataCon, [Type])] -> CoercionN -> CoercionN
+liftPromotedNewtypeCo wrappers co
+  = foldr lift_one co wrappers
+  where
+    lift_one (con, tys) acc =
+      let ma_cos = replicate (promotedDataConMatchabilityArity con)
+                             (mkNomReflCo unmatchableDataConTy)
+      in mkTyConAppCo Nominal (promoteDataCon con)
+           (ma_cos ++ map mkNomReflCo tys ++ [acc])
+
+-- | Peel matching outer promoted newtype constructors from both sides of a
+-- nominal branch equality until it matches the expected endpoints.
+-- Used when the simplifier cancels @Sym NTCo ; NTCo@ on a proof-bearing case.
+peelCancelledNewtypeEq :: Type -> Type -> Type -> Type -> Maybe [(DataCon, [Type])]
+peelCancelledNewtypeEq expected_l expected_r = go []
+  where
+    go acc l r
+      | l `eqType` expected_l && r `eqType` expected_r
+      = Just (reverse acc)
+      | TyConApp tc_l args_l <- coreFullView l
+      , TyConApp tc_r args_r <- coreFullView r
+      , tc_l == tc_r
+      , Just con <- isPromotedDataCon_maybe tc_l
+      , isNewTyCon (dataConTyCon con)
+      , Just rest_l <- stripPromotedDataConMatchabilityArgs con args_l
+      , Just rest_r <- stripPromotedDataConMatchabilityArgs con args_r
+      , let n_univ = length (dataConUnivTyVars con)
+      , (tys_l, [inner_l]) <- splitAt n_univ rest_l
+      , (tys_r, [inner_r]) <- splitAt n_univ rest_r
+      , eqTypes tys_l tys_r
+      , isJust (nativeNewtypeConTyArgs (mkTyConApp (dataConTyCon con) tys_l) con)
+      = go ((con, tys_l) : acc) inner_l inner_r
+      | otherwise = Nothing
 
 -- | Read the public wrapper of an ordinary lazy data family constructor.
 nativeFamilyConHead_maybe :: DataCon -> [Type] -> Maybe CoreExpr
@@ -4649,15 +4776,34 @@ Key invariants preserve soundness and laziness:
   unwrapping (@NTCo@) and cross-newtype @coerce@ are rejected by
   'splitNativeNewtypeConApp' and by source retained-argument checking.
 
-* Laziness: a Haskell newtype pattern @MkWrap n@ is irrefutable and does not
-  evaluate the scrutinee. Unbanged @MkWrap n@ therefore does not introduce a
-  nominal equality @w ~# 'MkWrap n@.
+* Laziness and strict pattern refinement: a Haskell newtype pattern @MkWrap n@
+  is irrefutable and does not evaluate the scrutinee. Unbanged @MkWrap n@
+  therefore does not introduce a nominal equality @w ~# 'MkWrap n@. Two strict
+  pattern forms refine the index while preserving Haskell evaluation order:
+  1. Matching an inner algebraic constructor under one or more newtypes, such
+     as @MkWrap Zero@ or @MkWrap (Succ k)@. The proof attaches to the inner
+     @DataAlt@ inside @Case (Cast scrut NTCo)@, giving @w ~# 'MkWrap ('Succ k)@.
+  2. Matching a single variable under an explicit bang or @-XStrict@, such as
+     @!(MkWrap n)@ or @MkWrap !n@. 'matchNewtypeCon' emits a strict
+     @Case (Cast scrut NTCo) n [Alt DEFAULT [cv] rhs]@ with
+     @cv :: 'MkWrap n ~# w@.
+  Core Lint and interface loading reconstruct both proof forms by peeling the
+  forward @NTCo@ chain with 'peelNewtypeUnwrapCast', requiring no @.hi@ format
+  changes. 'mapRetainedCastCo' and 'mapRetainedCastCoM' keep a preceding nominal
+  index cast ('SubCo') separate from trailing forward @NTCo@ casts during
+  coercion optimisation so @optCoercion@ does not fuse @SubCo ; NTCo@ into a
+  representational newtype axiom application. When simplification cancels
+  @Sym NTCo ; NTCo@ on a proof-bearing case scrutinee, 'peelCancelledNewtypeEq'
+  and 'liftPromotedNewtypeCo' rewrite the branch proof to the unwrapped
+  scrutinee.
 
 * Structural index separation: 'isNativeClosedIndexType' stays restricted to
   boxed data types so logical induction (%L) and proof generation keep their
-  'DataAlt' invariant. Newtypes use the dedicated predicates
-  'isNativeNewtypeDomain', 'isNativeClosedNewtypeDomain', and
-  'nativeNewtypeConTyArgs'.
+  'DataAlt' invariant. Non-root acyclic lifted newtype fields are admitted in
+  structural mode ('nativeIndexTypeWith' with @structural_fields = True@) so
+  datatypes such as @data Pair = MkPair Wrap Nat@ support nested refinement.
+  Root newtypes use 'isNativeNewtypeDomain', 'isNativeClosedNewtypeDomain',
+  and 'nativeNewtypeConTyArgs'.
 -}
 
 -- | Identify the ordinary siblings that need the indexed proof representation.
@@ -4876,10 +5022,11 @@ isNativeIndexAliasBinder :: CoreExpr -> Id -> Bool
 isNativeIndexAliasBinder expr binder =
   isManyTy (idMult binder)
     && (isNativeIndexId binder
-        || (isNativeOpaqueValueId binder &&
-            maybe False boxed_index (exprToNativeCaseIndex expr)))
-  where
-    boxed_index index = isNativeConstructedGadtIndex index || isBoxedLiteralIndex index
+        || isNativeNewtypeId binder
+        || (isNativeOpaqueValueId binder
+            && (isJust (exprToNativeCaseIndex expr)
+                || let (wrappers, inner) = peelNewtypeUnwrapCast expr
+                   in not (null wrappers) && isJust (exprToNativeCaseIndex inner))))
 
 -- | Convert a Boolean argument through the restricted frontend index language.
 exprToBoolIndex :: CoreExpr -> Maybe Type

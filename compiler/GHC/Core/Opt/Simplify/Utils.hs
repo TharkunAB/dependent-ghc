@@ -963,6 +963,8 @@ optOutCoercion :: SimplEnvIS -> OutCoercion -> Bool -> OutCoercion
 -- See Note [Avoid re-simplifying coercions]
 optOutCoercion env co already_optimised
   | already_optimised = co  -- Ditto
+  | sm_core_mode (seMode env) == RetainedCore
+  = mapRetainedCastCo (optCoercion opts empty_subst) co
   | otherwise         = optCoercion opts empty_subst co
   where
     empty_subst = mkEmptySubst (seInScope env)

@@ -1,6 +1,0 @@
-NativeNewtypeNestedRetained.hs:23:10: error: [GHC-83605]
-    • The retained argument currently requires a bare variable pattern or a wildcard.
-    • In the pattern: MkBox (MkPair (MkWrap (Succ _)) _) _
-      In an equation for ‘g’:
-          g (MkBox (MkPair (MkWrap (Succ _)) _) _) = 1
-
