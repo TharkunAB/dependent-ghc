@@ -1474,3 +1474,4 @@ test('NativeLetAliasCoverageFail',
 test('LocalWorkerWrapperFail',
      [extra_files(['../should_compile/LocalWorkerWrapperProv.hs'])],
      multimod_compile_fail, ['LocalWorkerWrapperFail', '-v0 -fmax-errors=20'])
+test('LocalRecClosureFail', normal, compile_fail, ['-fmax-errors=20 -dcore-lint -dstg-lint'])

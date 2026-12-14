@@ -502,10 +502,18 @@ decisions. Entry E3 there (syntactic unification) also has status Partial.
     aliases; see test `DesugaredRowsCse`);
   - a mutually recursive group in which one function needs a result-case
     continuation, and mutually recursive large eliminations;
-  - a recursive local function, for example `sz n = go n where go (S m) = S (go m)`
-    with the open call `sz (S n) :~: S (sz n)` (GHC-83865). The closed call
-    reduces. A non-recursive local function that applies a constructor
-    reduces (test `LocalConstructorFunction`);
+  - a recursive local function that captures non-logical runtime variables,
+    has free type variables, sits under enclosing givens, or is called on an
+    open rigid argument in its own lexical scope (`LargeElimLocalsRecFail`,
+    `LocalRecClosureFail`). Top-level worker-wrapper functions with a local
+    recursive `where` or `let` helper (such as
+    `sz n = go n where go Z = Z; go (S m) = S (go m)` with open
+    `sz (S n) :~: S (sz n)`) certify when no supplied outer parameter is
+    captured or duplicated (`LocalWorkerWrapper`, `LocalWorkerWrapperFail`).
+    Closed and logical-index-capturing monomorphic recursive local functions
+    reduce on concrete arguments in their lexical scope (`LargeElimLocalsRec`,
+    `LocalRecClosure`), and non-recursive local constructor wrappers reduce
+    on open arguments (`LocalConstructorFunction`);
   - a large elimination that a GHCi `let` defines (a declaration works);
   - a local function in a module with `-XStrict` (including structural
     recursive functions such as `plus`), or a non-structural local function

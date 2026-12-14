@@ -278,24 +278,26 @@ out of scope until we check their groups. Like tcNativeLet in
 GHC.Tc.Gen.Expr, keep the original signature type and source location.
 
 Require a complete signature, no free type variables and no surrounding
-givens. A recursive function may refer to itself but cannot capture any
-other local name. The checked clauses use
-the same source-table compiler as a top-level binding. It checks that a
-recursive call uses a field of the matched argument. The table is
-available only while checking the later bindings and the body. The local
-term Id still has its ordinary binding. Follow recursive calls at the head
-or under promoted constructors. Follow only one field at each constructor,
-within the same reduction depth. Keep a reduced result only if it does not
+givens. The checked clauses use the same source-table compiler as a
+top-level binding. It checks size-change termination on recursive calls
+(or direct structural decrease for local large eliminations). The table
+is available only while checking the later bindings and the body. The
+local term Id still has its ordinary binding. Follow recursive calls at
+the head and under type constructors, applications, and arrows within
+the reduction depth limit. Keep a reduced result only if it does not
 mention the local table. No local table or axiom enters the interface.
 
-A nonrecursive, monomorphic function can also capture local logical
-indices. For example, choose True = x and choose False = y can refer to
-two pattern binders from the enclosing equation. Abstract the indices as
-leading parameters of the checked Core body. Each has a closed type, so
-no parameter can depend on another. Check that the Core body has no
+A monomorphic function (recursive or non-recursive) can also capture
+local logical indices. For example, choose True = x and choose False = y
+can refer to two pattern binders from the enclosing equation, and a
+recursive helper can capture an outer logical index k and pass it
+unchanged across recursive calls. Abstract the indices as leading
+parameters of the checked Core body and rewrite each recursive self-call
+to apply those leading parameters. Each captured index has a closed type,
+so no parameter can depend on another. Check that the Core body has no
 other free local variables. In particular, desugaring must not add a
 dependency on local evidence. The ordinary equation checker must validate
-the body for all inputs.
+the body and its termination for all inputs.
 
 Store the Names in parameter order in CheckedClosureSourceTableId. Its
 internal owner identifies a lexical table. At each call, look up the same
@@ -488,10 +490,8 @@ withLocalSourceTable NotTopLevel sig_fn (L _ FunBind{fun_id = L _ name, fun_ext 
       partial <- getPartialSigPredicates
       if enabled && not strict && null given && null partial
         then case filter (\fv -> fv /= name && not (isExternalName fv)) (nameSetElemsStable fvs) of
-          [] -> certify []
-          names | not (name `elemNameSet` fvs) ->
-            lookupLocalSourceCaptures names >>= maybe inside certify
-          _ -> inside
+          []    -> certify []
+          names -> lookupLocalSourceCaptures names >>= maybe inside certify
         else inside
   where
     certify captures = do

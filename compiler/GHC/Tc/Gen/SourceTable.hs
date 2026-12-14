@@ -8081,7 +8081,8 @@ certifyLocalSourceTable captures located@(L _ binding)
                    _ -> pure Nothing
                  let spec = (defaultCoreSpec (const True))
                        { ccs_check_kind_public = False, ccs_allow_top_apply = True
-                       , ccs_allow_tail_self = True
+                       , ccs_allow_tail_self = True, ccs_allow_sct_self = True
+                       , ccs_allow_call_self = True
                        , ccs_helper = \callee -> sourceTableOccurrence env callee >>= sourceTableId_maybe }
                      compile (owner, rhs) = (owner,) <$> (
                        compileCoreEquations spec owner (safeSimpleOptExpr (initSimpleOpts dflags) rhs)
@@ -8093,16 +8094,21 @@ certifyLocalSourceTable captures located@(L _ binding)
                      , let indices = mkVarSet captures
                      -- A top-level function in this module can still be a
                      -- LocalId. Leave such calls to the helper check above.
-                     , let allowed v = v `elemVarSet` indices
+                     , let allowed v = v == fun
+                                    || v `elemVarSet` indices
                                     || (isNonCoVarId v && isExternalName (idName v))
                      , indices `subVarSet` free, allVarSet allowed free -> do
                          args <- forM captures $ \index -> do
                            name <- newSysName (mkVarOcc "$local_index")
                            pure (mkLocalId name ManyTy (varType index))
-                         let scope = mkInScopeSet (extendVarSetList free args)
-                             subst = CoreSubst.mkOpenSubst scope (zip captures (map Core.Var args))
+                         let owner_ty = mkVisFunTysManyU (map varType args) (varType fun)
+                             owner = setIdType fun owner_ty
+                             self_call = Core.mkApps (Core.Var owner) (map Core.Var args)
+                             scope = mkInScopeSet (extendVarSetList (extendVarSet free owner) args)
+                             subst = CoreSubst.mkOpenSubst scope
+                                       ((fun, self_call) : zip captures (map Core.Var args))
                              abstracted = Core.mkLams args (CoreSubst.substExpr subst rhs)
-                         pure (Just (setIdType fun (exprType abstracted), abstracted))
+                         pure (Just (owner, abstracted))
                    _ -> pure Nothing
                  case worker >>= compile of
                    Just (owner, cct) -> do
@@ -8686,11 +8692,17 @@ certifyEmbSpec fam_envs strict final_exports env lookup_callee emb_callees (EmbS
         peel_emb_carry fields_scope (ForAllTy _ (Bndr tv (Invisible InferredSpec)) inner)
           | let s = occNameString (nameOccName (varName tv))
           , Just occ <- if take 11 s == "$emb_carry:" then Just (drop 11 s) else Nothing
-          = do
-              (_, target_tv) <- find (\(mb_v, _) -> maybe False (\v -> occNameString (nameOccName (idName v)) == occ) mb_v) fields_scope
-              (rest_pairs, body) <- peel_emb_carry fields_scope inner
-              pure ((tv, target_tv) : rest_pairs, body)
-        peel_emb_carry _ ty = pure ([], ty)
+          = case find (\(mb_v, _) -> maybe False (\v -> occNameString (nameOccName (idName v)) == occ) mb_v) fields_scope of
+              Just (_, target_tv) -> do
+                (rest_pairs, rest_selfs, body) <- peel_emb_carry fields_scope inner
+                pure ((tv, target_tv) : rest_pairs, rest_selfs, body)
+              Nothing | not (isExternalName owner_name)
+                      , occ == occNameString (nameOccName owner_name)
+                      , tyVarKind tv `eqType` varType fun -> do
+                (rest_pairs, rest_selfs, body) <- peel_emb_carry fields_scope inner
+                pure (rest_pairs, tv : rest_selfs, body)
+              Nothing -> Nothing
+        peel_emb_carry _ ty = pure ([], [], ty)
 
         check_app_kinds :: Kind -> [Type] -> Bool
         check_app_kinds _ [] = True
@@ -8700,8 +8712,31 @@ certifyEmbSpec fam_envs strict final_exports env lookup_callee emb_callees (EmbS
 
         rewriteEmb rec_col fam row_subst binders inst fam_args fields_scope scopes as_prs root_rhs = do
           let bndr_set = mkVarSet binders
-              is_self t = nameModule_maybe (tyConName t) == nameModule_maybe owner_name &&
-                          nameOccName (tyConName t) == mkSourceTableOcc (nameOccName owner_name)
+              is_self t = tyConName t == tyConName placeholder_fam ||
+                          (nameModule_maybe (tyConName t) == nameModule_maybe owner_name &&
+                           nameOccName (tyConName t) == mkSourceTableOcc (nameOccName owner_name))
+              -- Lift local recursive self-applications (`TermVarTy go args` or
+              -- carried `TyVarTy $emb_carry:go args`) inside embedded types
+              -- (such as `Maybe (go n)`) to `placeholder_fam` so
+              -- `check_self_args` validates them.
+              lift_local_self self_tvs ty
+                | not (isExternalName owner_name)
+                , (hd, args@(_ : _)) <- splitAppTys ty
+                , case hd of
+                    TermVarTy v -> idName v == owner_name
+                    TyVarTy tv  -> tv `elem` self_tvs
+                    _           -> False
+                = mkTyConApp placeholder_fam (map (lift_local_self self_tvs) args)
+              lift_local_self self_tvs (TyConApp tc args) = TyConApp tc (map (lift_local_self self_tvs) args)
+              lift_local_self self_tvs (AppTy f a) = AppTy (lift_local_self self_tvs f) (lift_local_self self_tvs a)
+              lift_local_self self_tvs (FunTy af ma m a r) =
+                FunTy af (lift_local_self self_tvs ma) (lift_local_self self_tvs m) (lift_local_self self_tvs a) (lift_local_self self_tvs r)
+              lift_local_self self_tvs (ForAllTy ma (Bndr tv fl) b) =
+                ForAllTy (lift_local_self self_tvs ma) (Bndr (setVarType tv (lift_local_self self_tvs (varType tv))) fl) (lift_local_self self_tvs b)
+              lift_local_self self_tvs (ExistsTy fl tv b) =
+                ExistsTy fl (setVarType tv (lift_local_self self_tvs (varType tv))) (lift_local_self self_tvs b)
+              lift_local_self self_tvs (CastTy t co) = CastTy (lift_local_self self_tvs t) co
+              lift_local_self _ other = other
               is_pending t | Just (ClosedTypeFamilyTyCon CTF_Abstract) <- famTyConFlav_maybe t =
                                isJust (sourceTableTermOcc (nameOccName (tyConName t)))
                            | otherwise = False
@@ -8759,8 +8794,8 @@ certifyEmbSpec fam_envs strict final_exports env lookup_callee emb_callees (EmbS
                       , tcm_tcapp_co = \_ role tc cos -> mkTyConAppCo role tc cos <$ guard (not (is_self tc) && not (is_pending tc)) }
                 in map_ty
               go_rhs (EmbTypeRhs raw_ty) = do
-                (carry_pairs, inner_ty) <- peel_emb_carry fields_scope raw_ty
-                map_with carry_pairs inner_ty
+                (carry_pairs, self_tvs, inner_ty) <- peel_emb_carry fields_scope raw_ty
+                map_with carry_pairs (lift_local_self self_tvs inner_ty)
               go_rhs (EmbApplyRhs v arg_rhss) = do
                 tv <- lookup (Just v) fields_scope
                 guard (scopedKind inst fields_scope v `eqType` tyVarKind tv)
