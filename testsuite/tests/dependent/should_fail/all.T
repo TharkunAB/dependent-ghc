@@ -1507,3 +1507,6 @@ test('DependentRecordMultiWitnessStrictFail', normal, compile_fail, [''])
 test('DependentRecordMultiWitnessUpdFail',
      [extra_files(['../should_run/DependentRecordMultiWitnessProv.hs'])],
      multimod_compile_fail, ['DependentRecordMultiWitnessUpdFail', '-v0 -fmax-errors=20'])
+test('NativeForEachQuantConstraintFail', normal, compile_fail, ['-fmax-errors=20'])
+test('NativeForEachQuantConstraintSigFail', normal, compile_fail, [''])
+test('NativeForEachQuantConstraintConFail', normal, compile_fail, [''])

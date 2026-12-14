@@ -1649,11 +1649,10 @@ tcCheckRetainedConType callback_params validate_domain allow_result allow_contex
 
     field_predicate mode pred@(L loc _)
       = do { pred_ty <- tc_lhs_pred mode pred
-           ; case getClassPredTys_maybe pred_ty of
-               Just (cls, _) | not (cls `hasKey` ipClassKey)
-                 -> return pred_ty
-               _ -> setSrcSpanA loc $ failWithTc $
-                      TcRnRetainedQuantificationError (RetainedConContextPredicate pred_ty) }
+           ; if isValidRetainedConPred pred_ty
+             then return pred_ty
+             else setSrcSpanA loc $ failWithTc $
+                    TcRnRetainedQuantificationError (RetainedConContextPredicate pred_ty) }
 
     retained_result late_names mode ty
       | Just (_, args) <- tcSplitTyConApp_maybe ty
@@ -3108,9 +3107,19 @@ tcHsType mode ty@HsForEachTy{} exp_kind
   | otherwise
   = failWithTc TcRnRetainedQuantificationNotImplemented
 
-tcHsType mode HsForAllTy{} _
+tcHsType mode (HsForAllTy { hst_tele = tele, hst_body = ty }) exp_kind
   | not (isEmptyNameEnv (mode_indices mode))
-  = failWithTc $ TcRnRetainedQuantificationError RetainedPolymorphicSignature
+  = case (tele, exp_kind) of
+      -- Allow an invisible forall in constraint position (a quantified
+      -- constraint) under retained binders. Type-level polytypes such as
+      -- BadPolyResult (forall a. a -> a) n stay rejected.
+      (HsForAllInvis{}, Check kind)
+        | isConstraintLikeKind kind
+        -> tcExtendIdEnv (nonDetNameEnvElts (mode_indices mode)) $
+           do { (tv_bndrs, ty') <- tcTKTelescope mode tele
+                  (tcLHsType (mode { mode_under_forall = True }) ty exp_kind)
+              ; return (mkForAllTys tv_bndrs ty') }
+      _ -> failWithTc $ TcRnRetainedQuantificationError RetainedPolymorphicSignature
 
 tcHsType mode t@(HsForAllTy { hst_tele = tele, hst_body = ty }) exp_kind
   | HsForAllInvis{} <- tele
@@ -11894,24 +11903,36 @@ tc_lhs_pred mode pred@(L loc _)
         then return reduced
         else failWithTc $ TcRnRetainedQuantificationError (RetainedConstraintType ty)
 
-    -- Check native components hidden by constraint-tuple synonyms too.
+    -- Check native components hidden by constraint-tuple synonyms and
+    -- quantified constraints too. Avoid 'isPredTy' because unzonked meta-kinds
+    -- can appear during datatype kind inference.
     supported_predicate :: PredType -> Bool
     supported_predicate ty
       | not (hasNativeDependentExpr (Core.Type ty)) = True
       | Just (cls, args) <- getClassPredTys_maybe ty
       = not (isCTupleClass cls) || all supported_predicate args
+      | (tvs, rho) <- splitForAllTyCoVars ty
+      , (theta, head_pred) <- split_pred_args rho
+      , not (null tvs && null theta)
+      = all supported_predicate theta && supported_predicate head_pred
       | otherwise = False
+      where
+        split_pred_args t
+          | Just (af, _, _, arg, res) <- splitFunTy_maybe t
+          , isInvisibleFunArg af
+          = let (args, body) = split_pred_args res in (arg : args, body)
+          | otherwise = ([], t)
 
 {- Note [Retained source constraints]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 Check each predicate in the registered runtime-index environment. Ordinary
-class and equality predicates introduce Given dictionaries below the runtime
-binders. Use the bounded family-only rewrite when the predicate has a family
-head. The axiom must expose a supported class predicate at the symbolic
-index. This test uses no local Given or plugin evidence, so the checked
-signature records the class predicate directly. Native quantified or
-irreducible predicates remain gated at their source span (GHC Proposal
-#378; see Note [Retained application evidence] in "GHC.Tc.Gen.App").
+class, equality, and quantified predicates introduce Given dictionaries below
+the runtime binders. Use the bounded family-only rewrite when the predicate
+has a family head. The axiom must expose a supported class predicate at the
+symbolic index. This test uses no local Given or plugin evidence, so the
+checked signature records the class predicate directly. Irreducible native
+predicates remain gated at their source span (GHC Proposal #378; see
+Note [Retained application evidence] in "GHC.Tc.Gen.App").
 -}
 
 tcTyVar :: TcTyMode -> Name -> TcM (TcType, TcKind)

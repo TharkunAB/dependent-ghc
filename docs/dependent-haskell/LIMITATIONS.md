@@ -414,8 +414,6 @@ decisions. Entry E3 there (syntactic unification) also has status Partial.
     while another such binder remains. For a partial application, all free
     names in the RHS must be imported. Inferred type variables follow the
     usual visibility rules (`NativeProposal378Quantifiers`);
-  - a higher-rank `forall` under a `foreach` binder in a quantified
-    constraint;
   - a type family constraint on a `foreach` index if the family does not
     reduce to a supported class predicate at that index, and a constrained
     family whose class domain cannot be abstracted over the index;
@@ -451,6 +449,16 @@ decisions. Entry E3 there (syntactic unification) also has status Partial.
     as `MkD :: foreach (n :: Nat) -> (forall a. a -> Vec n a) -> D`, are
     accepted and excluded from constructor promotion
     (`NativeHigherRankConFieldRun`, `NativeHigherRankConFieldRunO1`).
+  - Quantified constraints under `foreach` binders in function signatures
+    and retained data constructors, such as
+    `foreach (n :: Nat) -> (forall a. Eq a => Eq (Vec n a)) => ...` and
+    `MkQCBox :: foreach (n :: Nat) -> (forall a. Eq a => Eq (Vec n a)) => Vec n Int -> Vec n Int -> QCBox`,
+    are accepted and serialize across interfaces without changing the
+    interface format (`NativeForEachQuantConstraintRun`,
+    `NativeForEachQuantConstraintRunO2`,
+    `NativeForEachQuantConstraintFail`). Type-level polytypes such as
+    `BadPolyResult (forall a. a -> a) n` remain rejected
+    (`RetainedConResultIndexBad`).
   - Dependent records with lifted non-`Type` data-kinded parameters, such as
     `data M (m :: Nat) = MkM { len :: Nat, vec :: Vec len Int }`, are
     accepted for lazy and strict records (`NativeNonTypeParamRecordRun`,

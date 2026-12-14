@@ -16,7 +16,8 @@ module GHC.Core.DataCon (
 
         -- ** Equality specs
         EqSpec, mkEqSpec, eqSpecTyVar, eqSpecType,
-        ConTeleBndr(..), validConTeleBndrs, interleaveAt, interleaveConTele, mkConTeleTys,
+        ConTeleBndr(..), validConTeleBndrs, isValidRetainedConPred,
+        interleaveAt, interleaveConTele, mkConTeleTys,
         eqSpecPair, eqSpecPreds, dataConEqSpecPreds, buildGadtProofs_maybe, dataConGadtProof_maybe,
         dataConGadtSourceCoercions_maybe,
 
@@ -976,10 +977,10 @@ data ConTeleBndr = ConTeleBndr
   }
 
 -- | Check the binders that follow the fields of a retained constructor.
--- Each binder is a nominal equality coercion, a class dictionary, or a type
--- variable. The positions do not decrease. The type or kind of a binder can
--- mention the prefix type variables, the retained fields before it, and the
--- earlier type binders.
+-- Each binder is a nominal equality coercion, a class or quantified
+-- dictionary, or a type variable. The positions do not decrease. The type or
+-- kind of a binder can mention the prefix type variables, the retained fields
+-- before it, and the earlier type binders.
 -- See Note [Constructor telescope after the fields].
 validConTeleBndrs :: [TyVar] -> [Maybe Id] -> [ConTeleBndr] -> Bool
 validConTeleBndrs prefix_tvs arg_binders bndrs
@@ -1008,9 +1009,28 @@ validConTeleBndrs prefix_tvs arg_binders bndrs
                           Just (Nominal, _, _) -> True
                           _                    -> False
                    else isId var && isManyTy (idMult var)
-                        && case getClassPredTys_maybe (varType var) of
-                             Just (cls, _) -> not (isIPClass cls)
-                             Nothing       -> False
+                        && isValidRetainedConPred (varType var)
+
+-- | Test whether a post-field predicate of a retained constructor is a class
+-- constraint or a quantified constraint with no implicit parameter.
+-- Inspects syntax directly without calling 'isPredTy' so unzonked meta-kinds
+-- during datatype kind inference do not trigger 'typeOrConstraint'.
+isValidRetainedConPred :: PredType -> Bool
+isValidRetainedConPred pred_ty
+  | Just (cls, args) <- getClassPredTys_maybe pred_ty
+  = not (isIPClass cls)
+    && (not (isCTupleClass cls) || all isValidRetainedConPred args)
+  | (tvs, rho) <- splitForAllTyCoVars pred_ty
+  , (theta, head_pred) <- split_pred_args rho
+  , not (null tvs && null theta)
+  = all isValidRetainedConPred theta && isValidRetainedConPred head_pred
+  | otherwise = False
+  where
+    split_pred_args t
+      | Just (af, _, _, arg, res) <- splitFunTy_maybe t
+      , isInvisibleFunArg af
+      = let (args, body) = split_pred_args res in (arg : args, body)
+      | otherwise = ([], t)
 
 -- | Put each entry after the given number of elements of the list.
 -- The positions do not decrease. See Note [Constructor telescope after the fields].
