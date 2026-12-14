@@ -586,8 +586,14 @@ decisions. Entry E3 there (syntactic unification) also has status Partial.
     patterns on already-strict data constructor, list, or literal patterns
     (such as `plusB !Z m = m; plusB !(S n) m = S (plusB n m)`) certify
     cleanly (test `DependentBangPatternConCert`);
-  - a function whose equations use a pattern synonym (`-XPatternSynonyms`,
-    `GHC-70566`);
+  - a function whose equations use a constrained, existential, GADT, record,
+    `NOINLINE`, partial, or uncertified view-pattern synonym
+    (`-XPatternSynonyms`, `GHC-70566` or opaque). Constraint-free,
+    non-existential unidirectional, implicit/explicit bidirectional, and pure
+    certified view-pattern synonyms (both same-module and cross-module) expand
+    from their Core matchers and builders before source-table certification,
+    and active rewrite rules on expanded matchers or builders are rejected
+    with `GHC-83605` (tests `NativePatSynSourceRun`, `NativePatSynSourceFail`);
   - a scoped dictionary method call when `-XIncoherentInstances` is enabled
     (`GHC-83865`); ground calls and per-instance `OVERLAPPING`/`OVERLAPPABLE`
     pragmas still reduce;

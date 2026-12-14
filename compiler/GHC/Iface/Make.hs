@@ -56,11 +56,13 @@ import GHC.Core
 import GHC.Core.Class
 import GHC.Core.Coercion (coercionSize)
 import GHC.Core.Coercion.Axiom
+import GHC.Core.ConLike (ConLike(PatSynCon))
 import GHC.Core.DataCon (classDataCon, dataConRepArgTys, dataConExTyCoVars)
 import GHC.Core.Dependent (hasExistentialExpr, hasNativeDepFunType, hasNativeDependentProgram, hasRetainedRuleHead)
 import GHC.Core.FVs (exprSomeFreeVars)
 import GHC.Core.InstEnv
 import GHC.Core.FamInstEnv
+import GHC.Core.PatSyn (patSynBuilder, patSynMatcher, patSynSig)
 import GHC.Core.Ppr
 import GHC.Core.Predicate (classMethodInstTy, getClassPredTys_maybe, isCoVarType)
 import GHC.Core.RoughMap ( RoughMatchTc(..) )
@@ -1207,10 +1209,11 @@ writes an optional `ExtensibleFields` entry (`typeEvalBodiesField` =
 `-XDependentTypes`):
 
 * It contains `iteb_bodies` (Core bodies for non-withheld 0-ary constants,
-  uncertified open-eval functions, ground dictionary workers not already
-  carrying a `SourceTable` or `HsUnfold`, and subclass `DFunId`s without an
-  interface `DFunUnfolding`) and `iteb_dfuns` (compact `(selector, worker)`
-  maps for ground `DFunId`s).
+  uncertified open-eval functions, exported constraint-free pattern-synonym
+  matchers and builders, ground dictionary workers not already carrying a
+  `SourceTable` or `HsUnfold`, and subclass `DFunId`s without an interface
+  `DFunUnfolding`) and `iteb_dfuns` (compact `(selector, worker)` maps for
+  ground `DFunId`s).
 * Private non-external top-level helpers referenced by an eligible binding are
   wrapped as local `Let` bindings before `toIfaceExpr`, keeping `mi_decls` and
   `GHC.Iface.Tidy.chooseExternalIds` untouched.
@@ -1324,6 +1327,22 @@ mkTypeEvalBodies dflags semantic_mod withheld_set type_env local_iface_occs decl
     dfun_worker_names :: NameSet
     dfun_worker_names = mkNameSet [ idName w | (_, _, ws) <- dfun_entries, w <- ws ]
 
+    -- Exported constraint-free, non-existential pattern-synonym matchers and
+    -- builders so importers can certify equations that use them at -O0.
+    -- See Note [Expanding pattern synonyms in source tables] in
+    -- GHC.Tc.Gen.SourceTable.
+    patsyn_helper_names :: NameSet
+    patsyn_helper_names = mkNameSet
+      [ h
+      | AConLike (PatSynCon ps) <- typeEnvElts type_env
+      , isExternalName (getName ps)
+      , nameIsLocalOrFrom semantic_mod (getName ps)
+      , getOccName ps `elemOccSet` local_iface_occs
+      , let (_, req, exs, prov, _, _) = patSynSig ps
+      , null req, null exs, null prov
+      , let (m, _, _) = patSynMatcher ps
+      , h <- m : [b | Just (b, _, _) <- [patSynBuilder ps]] ]
+
     sorted_dfuns :: [(OccName, [(IfExtName, IfExtName)])]
     sorted_dfuns = sortBy (comparing fst) [(occ, ps) | (occ, ps, _) <- dfun_entries]
 
@@ -1420,14 +1439,17 @@ mkTypeEvalBodies dflags semantic_mod withheld_set type_env local_iface_occs decl
       , not (is_typeable_ty (idType v))
       , not (is_proof_only_res_ty (idType v))
       , let is_const = not eval_dfun && isJust (openTypeConstantSignature False v)
+            is_patsyn_helper = idName v `elemNameSet` patsyn_helper_names
             eligible = eval_dfun
                        || is_const
+                       || is_patsyn_helper
                        || idName v `elemNameSet` dfun_worker_names
                        || isJust (openTypeFunctionSignature False v)
                        || isJust (logicalConstructorFnSig_maybe (idType v))
       , eligible
       , Just (orig_v, rhs0) <- [lookupVarEnv top_bind_env v]
       , not (isOpaquePragma (idInlinePragma orig_v))
+      , not (is_patsyn_helper && isNeverActive (idInlineActivation orig_v))
       , Just wrapped <- [wrap_local_helpers rhs0]
       , not (hasExistentialExpr wrapped)
       , not (has_fcall wrapped)
@@ -1436,7 +1458,7 @@ mkTypeEvalBodies dflags semantic_mod withheld_set type_env local_iface_occs decl
       , let if_expr = toIfaceExpr wrapped
             free_nms = nameSetElemsStable (freeNamesIfExpr if_expr)
       , all local_ext_ok free_nms
-      , not (eval_dfun && any (`elemNameSet` withheld_set) free_nms) ]
+      , not ((eval_dfun || is_patsyn_helper) && any (`elemNameSet` withheld_set) free_nms) ]
 
     sorted_bodies :: [(OccName, IfaceExpr)]
     sorted_bodies = sortBy (comparing fst) body_entries

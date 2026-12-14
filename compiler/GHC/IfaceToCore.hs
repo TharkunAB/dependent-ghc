@@ -148,6 +148,7 @@ import Control.Concurrent.MVar ( readMVar )
 import Control.Monad
 import GHC.Driver.Env.KnotVars
 import GHC.Unit.Module.WholeCoreBindings
+import Data.Char (isUpper)
 import Data.IORef
 import Data.Foldable
 import Data.List(nub, partition)
@@ -3700,11 +3701,18 @@ tcIdDetails owner ty (IfCheckedClosureSourceTableId table_name helpers)
       table <- tcIfaceSourceTable owner ty table_name
       return (CheckedClosureSourceTableId owner table helpers)
   where
-    -- See Note [List literals in nominal source tables] in GHC.Tc.Gen.SourceTable
-    -- and Note [Expanding desugared build list literals in source closures] in
-    -- GHC.Tc.Gen.SourceClosure.
+    -- See Note [List literals in nominal source tables] and
+    -- Note [Expanding pattern synonyms in source tables] in
+    -- GHC.Tc.Gen.SourceTable, and Note [Expanding desugared build list
+    -- literals in source closures] in GHC.Tc.Gen.SourceClosure.
     valid_helper h =
-      nameModule_maybe h == nameModule_maybe owner || h `hasKey` buildIdKey
+      nameModule_maybe h == nameModule_maybe owner
+      || h `hasKey` buildIdKey
+      || is_patsyn_helper h
+    is_patsyn_helper h =
+      isVarOcc (nameOccName h) && case occNameString (nameOccName h) of
+        '$' : tag : c : _ | tag == 'm' || tag == 'b' -> isUpper c || c == ':'
+        _ -> False
 tcIdDetails _ _  (IfWorkerLikeId dmds) = return $ WorkerLikeId dmds
 tcIdDetails _ ty IfDFunId              = return (mkDFunIdDetails cls)
   where

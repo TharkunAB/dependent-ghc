@@ -1510,3 +1510,33 @@ test('DependentRecordMultiWitnessUpdFail',
 test('NativeForEachQuantConstraintFail', normal, compile_fail, ['-fmax-errors=20'])
 test('NativeForEachQuantConstraintSigFail', normal, compile_fail, [''])
 test('NativeForEachQuantConstraintConFail', normal, compile_fail, [''])
+test('NativePatSynSourceFail',
+     [extra_files(['../should_run/NativePatSynSourceLib.hs'])],
+     multimod_compile_fail,
+     ['NativePatSynSourceFail', '-v0 -O0 -fmax-errors=20 -Wno-incomplete-patterns'])
+test('NativePatSynSourceFailO2',
+     [only_ways(['normal']),
+      extra_files(['../should_run/NativePatSynSourceLib.hs', 'NativePatSynSourceFail.hs']),
+      use_specs({'stderr': 'NativePatSynSourceFail.stderr'})],
+     multimod_compile_fail,
+     ['NativePatSynSourceFail', '-v0 -O2 -fmax-errors=20 -Wno-incomplete-patterns'])
+test('NativePatSynSourceWithheldFail',
+     [extra_files(['../should_run/NativePatSynSourceLib.hs'])],
+     multimod_compile_fail,
+     ['NativePatSynSourceWithheldFail', '-v0 -O0 -fmax-errors=20'])
+test('NativePatSynSourceExistFail',
+     [extra_files(['../should_run/NativePatSynSourceLib.hs'])],
+     multimod_compile_fail,
+     ['NativePatSynSourceExistFail', '-v0'])
+test('NativePatSynSourceRuleFail',
+     [extra_files(['../should_run/NativePatSynSourceLib.hs'])],
+     multimod_compile_fail,
+     ['NativePatSynSourceRuleFail', '-v0 -O1 -Wno-inline-rule-shadowing -Wno-orphans'])
+test('NativePatSynSourceViewRuleFail',
+     [extra_files(['../should_run/NativePatSynSourceLib.hs'])],
+     multimod_compile_fail,
+     ['NativePatSynSourceViewRuleFail', '-v0 -O1 -Wno-inline-rule-shadowing -Wno-orphans'])
+test('NativePatSynSourceImpRuleFail',
+     [extra_files(['../should_run/NativePatSynSourceLib.hs'])],
+     multimod_compile_fail,
+     ['NativePatSynSourceImpRuleFail', '-v0 -O1 -Wno-inline-rule-shadowing -Wno-orphans'])
