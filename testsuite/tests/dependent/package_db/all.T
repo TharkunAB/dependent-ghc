@@ -22,6 +22,11 @@ test('DepInstalledProofRecomp',
      [req_host_target_ghc, only_ways(['normal']), extra_files(['installed_proof'])],
      makefile_test, ['DepInstalledProofRecomp'])
 
+test('DepInstalledProofIncremental',
+     [req_host_target_ghc, unless(ghc_dynamic(), skip), only_ways(['normal']),
+      extra_files(['installed_proof'])],
+     makefile_test, ['DepInstalledProofIncremental'])
+
 test('DepPackageFacadeDb',
      [req_host_target_ghc, only_ways(['normal']),
       extra_files(['package_facade_db', '../should_run/PackedVecLibrary.hs',
