@@ -45,7 +45,7 @@ import GHC.Core.Dependent ( hasNativeDependentExpr )
 import GHC.Core.TyCon
 import GHC.Core.Unify ( typesAreApart )
 import GHC.Core.TyCo.Rep   -- cleverly decomposes types, good for completeness checking
-import GHC.Core.TyCo.FVs ( tyCoVarsOfMCo, almostDevoidCoVarOfCo, mkUnivCoDeps, univCoDepsHoles )
+import GHC.Core.TyCo.FVs ( tyCoVarsOfMCo, tyCoVarsOfTypesList, almostDevoidCoVarOfCo, mkUnivCoDeps, univCoDepsHoles )
 import qualified GHC.Core.TyCo.Subst as Subst
 import GHC.Core.Coercion
 import GHC.Core.Coercion.Axiom ( CoAxiomRule(BranchedAxiom), co_ax_source_proof_rules )
@@ -1436,6 +1436,19 @@ equality solver when `?m` is a touchable unfilled metavariable whose kind has
    family `$motive caps y_1 ... y_k = rhs[s_i := y_i]`, unify
    `?m := $motive caps`, and discharge the equality with the symmetric family
    axiom coercion.
+   Before unifying `?m`'s matchability or promoting ambient free variables,
+   check whether `rhs` (or its kind or the spine kinds) mentions an unfilled
+   meta-tyvar born strictly inside `?m`'s scope (deeper term depth or deeper
+   `TcLevel`), such as an index metavariable allocated by `matchExpectedConTy`
+   for an existential GADT pattern in a `foreach`-lambda. Eager promotion would
+   narrow that metavariable out of scope before remaining simple equalities or
+   nested existential implications can unify it with a spine binder. When such
+   a metavariable is present, defer behind remaining worklist items via
+   `deferOpenAppEq`, and while `hasPendingImplics` holds, park the constraint
+   as irreducible so nested implications run first. If an implication fills the
+   metavariable, `simplify_loop` iterates and retries; otherwise
+   `GHC.Tc.Solver.Solve` retries with `hasPendingImplics` false and inversion
+   proceeds normally.
 4. Non-pattern spines such as `?m (f x) ~ rhs` are left untouched as `IrredCt`
    so `kickOutAfterUnification` wakes them once `?m` is solved elsewhere.
 
@@ -1645,66 +1658,93 @@ tryMillerPatternUnify ev ty1 ty2 = do
       = peel_arrow_res (n - 1) res_k
       | otherwise = Nothing
 
+    is_deeper_unfilled_meta m_lvl m_depth v
+      | isTcTyVar v, isMetaTyVar v
+      = do { open <- isUnfilledMetaTyVar v
+           ; return (open && (metaTyVarTermDepth v > m_depth
+                              || tcTyVarLevel v `strictlyDeeperThan` m_lvl)) }
+      | otherwise = return False
+
     try_general_inversion swapped id_depths m_tv m_kind0 spine spine_vars rhs'
       | CtWanted (WantedCt { ctev_dest = dest, ctev_rewriters = rws, ctev_loc = loc }) <- ev
       , not (anyFreeVarsOfType (== m_tv) rhs')
       = do { let dom_kinds = map varType spine_vars
                  rhs_kind  = typeKind rhs'
-           ; mb_kok <- unify_sync m_tv loc rws (unify_motive_kind rws dom_kinds m_kind0 rhs_kind)
-           ; case mb_kok of
-               Nothing -> return Nothing
-               Just () -> do
-                 { m_kind'   <- zonkTcType (tyVarKind m_tv)
-                 ; spine'    <- mapM zonkTcType spine
-                 ; s_vars'   <- mapM (\v -> if isTyVar v
-                                              then setTyVarKind v <$> zonkTcType (tyVarKind v)
-                                              else setVarType v <$> zonkTcType (varType v))
-                                     spine_vars
-                 ; rhs_z     <- zonkTcType rhs'
-                 ; rhs_kind' <- zonkTcType (typeKind rhs_z)
-                 ; case peel_arrow_res (length s_vars') m_kind' of
-                     Just expected_res_k
-                       | expected_res_k `tcEqType` rhs_kind'
-                       , and (zipWith tcEqType (map typeKind spine') (map varType s_vars')) -> do
-                       { let spine_set = mkVarSet s_vars'
-                             outer_fvs = filterVarSet (\v -> not (v `elemVarSet` spine_set)) $
-                                           tyCoVarsOfTypes (rhs_z : rhs_kind' : map varType s_vars')
-                             m_lvl     = tcTyVarLevel m_tv
-                             m_depth   = metaTyVarTermDepth m_tv
-                       ; prom_res <- wrapTcS $
-                           checkPromoteFreeVarsWithDepths cteInsolubleOccurs
-                             (tyVarName m_tv) m_lvl m_depth id_depths outer_fvs
-                       -- See Note [Kick out after meta-tyvar promotion] in GHC.Tc.Solver.Monad
-                       ; _ <- kickOutPromotedMetaTyVars outer_fvs
-                       ; if not (cterHasNoProblem prom_res)
-                         then return Nothing
-                         else do
-                           { rhs_p      <- zonkTcType rhs_z
-                           ; rhs_kind_p <- zonkTcType rhs_kind'
-                           ; s_vars_p   <- mapM (\v -> if isTyVar v
-                                                         then setTyVarKind v <$> zonkTcType (tyVarKind v)
-                                                         else setVarType v <$> zonkTcType (varType v))
-                                                s_vars'
-                           ; spine_p    <- mapM zonkTcType spine'
-                           ; m_kind_p   <- zonkTcType (tyVarKind m_tv)
-                           ; mb_synth   <- wrapTcS $
-                               tcSynthesizeMillerMotive (RealSrcSpan (ctLocSpan loc) Strict.Nothing)
-                                 s_vars_p rhs_kind_p rhs_p
-                           ; case mb_synth of
-                               Just (motive_ty, ax, cap_args)
-                                 | typeKind motive_ty `tcEqType` m_kind_p -> do
-                                   { unifyTyVar m_tv motive_ty
-                                   ; kickOutAfterUnification (unitVarSet m_tv)
-                                   ; let ax_co   = mkAxInstCo Nominal (BranchedAxiom ax 0)
-                                                     (cap_args ++ spine_p) []
-                                         ev_co   = case swapped of
-                                                     NotSwapped -> ax_co
-                                                     IsSwapped  -> mkSymCo ax_co
-                                   ; setWantedEq dest (CPH { cph_co = ev_co, cph_holes = emptyCoHoleSet })
-                                   ; Just <$> stopWith ev "Solved by Miller motive synthesis" }
-                               _ -> return Nothing } }
-                     _ -> return Nothing } }
+                 pre_spine_set = mkVarSet spine_vars
+                 m_lvl0    = tcTyVarLevel m_tv
+                 m_depth0  = metaTyVarTermDepth m_tv
+                 pre_outer_fvs = filter (\v -> not (v `elemVarSet` pre_spine_set)) $
+                                   tyCoVarsOfTypesList (rhs' : rhs_kind : dom_kinds)
+           ; has_deeper_meta <- anyM (is_deeper_unfilled_meta m_lvl0 m_depth0)
+                                     pre_outer_fvs
+           ; if has_deeper_meta
+             then do { deferred <- deferOpenAppEq ev
+                     ; if deferred
+                       then Just <$> stopWith ev "Deferred Miller general inversion"
+                       else do { pending <- hasPendingImplics
+                               ; if pending
+                                 then Just <$> finishCanWithIrred IrredShapeReason ev
+                                 else run_inversion dom_kinds rhs_kind } }
+             else run_inversion dom_kinds rhs_kind }
       | otherwise = return Nothing
+      where
+        run_inversion dom_kinds rhs_kind
+          | CtWanted (WantedCt { ctev_dest = dest, ctev_rewriters = rws, ctev_loc = loc }) <- ev
+          = do { mb_kok <- unify_sync m_tv loc rws (unify_motive_kind rws dom_kinds m_kind0 rhs_kind)
+               ; case mb_kok of
+                   Nothing -> return Nothing
+                   Just () -> do
+                     { m_kind'   <- zonkTcType (tyVarKind m_tv)
+                     ; spine'    <- mapM zonkTcType spine
+                     ; s_vars'   <- mapM (\v -> if isTyVar v
+                                                  then setTyVarKind v <$> zonkTcType (tyVarKind v)
+                                                  else setVarType v <$> zonkTcType (varType v))
+                                         spine_vars
+                     ; rhs_z     <- zonkTcType rhs'
+                     ; rhs_kind' <- zonkTcType (typeKind rhs_z)
+                     ; case peel_arrow_res (length s_vars') m_kind' of
+                         Just expected_res_k
+                           | expected_res_k `tcEqType` rhs_kind'
+                           , and (zipWith tcEqType (map typeKind spine') (map varType s_vars')) -> do
+                           { let spine_set = mkVarSet s_vars'
+                                 outer_fvs = filterVarSet (\v -> not (v `elemVarSet` spine_set)) $
+                                               tyCoVarsOfTypes (rhs_z : rhs_kind' : map varType s_vars')
+                                 m_lvl     = tcTyVarLevel m_tv
+                                 m_depth   = metaTyVarTermDepth m_tv
+                           ; prom_res <- wrapTcS $
+                               checkPromoteFreeVarsWithDepths cteInsolubleOccurs
+                                 (tyVarName m_tv) m_lvl m_depth id_depths outer_fvs
+                           -- See Note [Kick out after meta-tyvar promotion] in GHC.Tc.Solver.Monad
+                           ; _ <- kickOutPromotedMetaTyVars outer_fvs
+                           ; if not (cterHasNoProblem prom_res)
+                             then return Nothing
+                             else do
+                               { rhs_p      <- zonkTcType rhs_z
+                               ; rhs_kind_p <- zonkTcType rhs_kind'
+                               ; s_vars_p   <- mapM (\v -> if isTyVar v
+                                                             then setTyVarKind v <$> zonkTcType (tyVarKind v)
+                                                             else setVarType v <$> zonkTcType (varType v))
+                                                    s_vars'
+                               ; spine_p    <- mapM zonkTcType spine'
+                               ; m_kind_p   <- zonkTcType (tyVarKind m_tv)
+                               ; mb_synth   <- wrapTcS $
+                                   tcSynthesizeMillerMotive (RealSrcSpan (ctLocSpan loc) Strict.Nothing)
+                                     s_vars_p rhs_kind_p rhs_p
+                               ; case mb_synth of
+                                   Just (motive_ty, ax, cap_args)
+                                     | typeKind motive_ty `tcEqType` m_kind_p -> do
+                                       { unifyTyVar m_tv motive_ty
+                                       ; kickOutAfterUnification (unitVarSet m_tv)
+                                       ; let ax_co   = mkAxInstCo Nominal (BranchedAxiom ax 0)
+                                                         (cap_args ++ spine_p) []
+                                             ev_co   = case swapped of
+                                                         NotSwapped -> ax_co
+                                                         IsSwapped  -> mkSymCo ax_co
+                                       ; setWantedEq dest (CPH { cph_co = ev_co, cph_holes = emptyCoHoleSet })
+                                       ; Just <$> stopWith ev "Solved by Miller motive synthesis" }
+                                   _ -> return Nothing } }
+                         _ -> return Nothing } }
+          | otherwise = return Nothing
 
 ---------------------------------
 {- Note [Solving existential package equalities]
