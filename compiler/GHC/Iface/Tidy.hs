@@ -1981,7 +1981,8 @@ tidyTopIdInfo :: TidyEnv -> Name -> Type
               -> CoreExpr -> CoreExpr -> IdInfo -> Bool -> IdInfo
 tidyTopIdInfo rhs_tidy_env name rhs_ty orig_rhs tidy_rhs idinfo show_unfold
   | not is_external     -- For internal Ids (not externally visible)
-  = vanillaIdInfo       -- we only need enough info for code generation
+  = keep_internal_prag $
+    vanillaIdInfo       -- we only need enough info for code generation
                         -- Arity, strictness, and totality info are enough;
                         --      c.f. GHC.Core.Tidy.tidyLetBndr
         `setTotalityInfo`   totalityInfo idinfo
@@ -2006,6 +2007,14 @@ tidyTopIdInfo rhs_tidy_env name rhs_ty orig_rhs tidy_rhs idinfo show_unfold
                 -- They have already been extracted by findExternalRules
   where
     is_external = isExternalName name
+
+    -- Retain OPAQUE and NOINLINE pragmas on internal top-level bindings so
+    -- mkTypeEvalBodies does not wrap them into interface bodies at -O0.
+    keep_internal_prag info
+      | let prag = inlinePragInfo idinfo
+      , isOpaquePragma prag || isNeverActive (inlinePragmaActivation prag)
+      = info `setInlinePragInfo` prag
+      | otherwise = info
 
     --------- OccInfo ------------
     robust_occ_info = zapFragileOccInfo (occInfo idinfo)

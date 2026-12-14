@@ -93,7 +93,7 @@ import GHC.Core.SimpleOpt (SimpleOpts(so_eta_red), defaultSimpleOpts, simpleOptE
 import qualified GHC.Core.Subst as CoreSubst
 import GHC.Core.Tidy (tidyCbvInfoTop)
 import GHC.Core.TyCo.Compare (eqType, eqTypeIgnoringMultiplicity, eqTypes)
-import GHC.Core.TyCo.FVs (tyCoVarsOfTypeList, tyConsOfTypes)
+import GHC.Core.TyCo.FVs (tyCoVarsOfType, tyCoVarsOfTypeList, tyConsOfTypes)
 import GHC.Core.TyCo.Rep (Coercion(..), MCoercion(..), TyLit(IntPrimTyLit), Type(LitTy, TyConApp, AppTy, FunTy, TyVarTy, TermVarTy, TermAppTy, DepFunTy, DepDictTy, ForAllTy, ExistsTy, CastTy, CoercionTy, ClassAppTy))
 import GHC.Core.TyCon
 import GHC.Core.Type
@@ -186,7 +186,7 @@ import GHC.Types.Unique.FM (plusUFM_C)
 import GHC.Types.Unique.Set (addOneToUniqSet, elementOfUniqSet, emptyUniqSet, mkUniqSet, nonDetEltsUniqSet, sizeUniqSet)
 import GHC.Types.Unique.Supply (UniqSupply)
 import GHC.Types.Var (CoVar, ForAllTyFlag(Inferred,Invisible,Specified), Id, TerminationMode(LogicalMode), VarBndr(..), forAllTermMode, funTyShape, idDetails, isCoVar, isFUNArg, isGlobalId, isId, isNonCoVarId, mkCoVar, mkTyVar, setIdDetails, setVarType, varName, varTermMode)
-import GHC.Types.Var.Env (InScopeSet, VarEnv, elemVarEnv, emptyVarEnv, extendInScopeSet, extendVarEnv, extendVarEnvList, lookupVarEnv, mkInScopeSet, uniqAway)
+import GHC.Types.Var.Env (InScopeSet, VarEnv, elemVarEnv, emptyVarEnv, extendInScopeSet, extendInScopeSetList, extendVarEnv, extendVarEnvList, lookupVarEnv, mkInScopeSet, unionInScope, uniqAway)
 import GHC.Types.Var.Set (TyCoVarSet, VarSet, allVarSet, delVarSet, elemVarSet, emptyVarSet, extendVarSet, extendVarSetList, intersectVarSet, isEmptyVarSet, mkVarSet, subVarSet, unionVarSet, unionVarSets)
 import GHC.Unit.External (eps_PIT, eps_PTE, eps_rule_base)
 import GHC.Unit.Home (homeUnitId)
@@ -5328,7 +5328,8 @@ compileCoreEquations spec owner original_rhs = do
     (terms, init_aliases, mb_local_worker, target_loop, unboxed_pair_mode, body0) <-
       unwrapWorkerWrapper parameters prefix_terms domains result raw_body
     let eff_result = maybe result (\l -> mkTupleTy Unboxed [l, l]) unboxed_pair_mode
-        init_st = BranchState (mkInScopeSet (exprsFreeVars [rhs0])) True (map PatVar terms) init_aliases [] [] [] [] []
+        init_scope = mkInScopeSet (exprsFreeVars [rhs0] `unionVarSet` mkVarSet (parameters ++ terms))
+        init_st = BranchState init_scope True (map PatVar terms) init_aliases [] [] [] [] []
 
         joinArgMatches p a
           | isTyVar p = Core.isTypeArg a
@@ -5348,16 +5349,18 @@ compileCoreEquations spec owner original_rhs = do
           in case body of
             Core.Let (Core.NonRec b _) rest
               | isId b, not (isUnliftedType (varType b)), not (isJoinId b)
-              , not (b `elemVarSet` exprsFreeVars [rest]) -> descend st rest
+              , not (b `elemVarSet` exprsFreeVars [rest]) ->
+                  descend (st { bs_scope = extendInScopeSet (bs_scope st) b }) rest
             Core.Let (Core.NonRec j j_rhs) rest | isJoinId j ->
               let clean_rhs = stripTicksE isSourceBreakpoint j_rhs
                   j_arity = idJoinArity j
                   (all_j_params, all_j_body) = Core.collectBinders clean_rhs
+                  st_j = st { bs_scope = extendInScopeSet (bs_scope st) j }
                   st' | not (j `elemVarSet` exprsFreeVars [clean_rhs])
                       , lengthAtLeast all_j_params j_arity
                       , let (j_params, extra_params) = splitAt j_arity all_j_params
-                      = st { bs_joins = (j, (j_params, Core.mkLams extra_params all_j_body)) : bs_joins st }
-                      | otherwise = st
+                      = st_j { bs_joins = (j, (j_params, Core.mkLams extra_params all_j_body)) : bs_joins st_j }
+                      | otherwise = st_j
               in descend st' rest
             -- Desugaring a multi-branch pattern synonym can bind a non-join
             -- continuation of type @(# #) -> res@ for shared failure branches.
@@ -5367,13 +5370,15 @@ compileCoreEquations spec owner original_rhs = do
               , Core.Lam v j_body <- stripTicksE isSourceBreakpoint j_rhs
               , isNonCoVarId v, varType v `eqType` unboxedUnitTy
               , not (j `elemVarSet` exprsFreeVars [j_body]) ->
-                  descend (st { bs_joins = (j, ([v], j_body)) : bs_joins st }) rest
+                  descend (st { bs_scope = extendInScopeSet (bs_scope st) j
+                              , bs_joins = (j, ([v], j_body)) : bs_joins st }) rest
             Core.Let (Core.NonRec b (Core.Var target)) rest
               | isId b, isId target, b /= target, not (isJoinId b), not (scoped b)
               , isNothing (lookup b (bs_aliases st)), varType b `eqType` varType target
               , let sel = resolveCaseAlias (bs_aliases st) target
               , scoped sel || isJust (lookup sel (bs_known st)) ->
-                  descend (st { bs_aliases = (b, sel) : bs_aliases st }) rest
+                  descend (st { bs_scope = extendInScopeSet (bs_scope st) b
+                              , bs_aliases = (b, sel) : bs_aliases st }) rest
             Core.Let (Core.NonRec susp call) rest
               | isId susp, not (isJoinId susp), not (bs_root st)
               , Just (tup_tc, [l1, l2]) <- splitTyConApp_maybe (varType susp)
@@ -5383,15 +5388,18 @@ compileCoreEquations spec owner original_rhs = do
                   Nothing -> Just call
                   _ -> Nothing
               , Just (self_rhs, False) <- checkSelfCall st raw_call ->
-                  descend (st_inner { bs_susps = (susp, (l1, self_rhs)) : bs_susps st }) rest
+                  descend (st_inner { bs_scope = extendInScopeSet (bs_scope st_inner) susp
+                                    , bs_susps = (susp, (l1, self_rhs)) : bs_susps st }) rest
             Core.Let (Core.NonRec alias sel_expr) rest
               | isId alias, not (isJoinId alias), not (bs_root st)
               , Just (side, list_ty, self_rhs) <- matchSuspendedProj (bs_susps st) sel_expr ->
-                  descend (st_inner { bs_projs = (alias, RhsTupleProj side list_ty self_rhs) : bs_projs st }) rest
+                  descend (st_inner { bs_scope = extendInScopeSet (bs_scope st_inner) alias
+                                    , bs_projs = (alias, RhsTupleProj side list_ty self_rhs) : bs_projs st }) rest
             Core.Let (Core.NonRec b bound) rest
               | isId b, not (isUnliftedType (varType b)), not (isJoinId b)
               , not (b `elemVarSet` exprsFreeVars [bound]) ->
-                  descend (st { bs_lets = (b, bound) : bs_lets st }) rest
+                  descend (st { bs_scope = extendInScopeSet (bs_scope st) b
+                              , bs_lets = (b, bound) : bs_lets st }) rest
 
             Core.Case (Core.Var actual) _ case_res alts
               | not (bs_root st) || ccs_allow_empty_root spec, case_res `eqType` eff_result
@@ -5406,9 +5414,11 @@ compileCoreEquations spec owner original_rhs = do
               , Just (Core.Alt key actual_fs rhs_e) <- findAlt (Core.DataAlt dc) alts ->
                   case key of
                     Core.DEFAULT | null actual_fs ->
-                      descend (st_inner { bs_aliases = (binder, scrut) : bs_aliases st }) rhs_e
+                      descend (st_inner { bs_scope = extendInScopeSet (bs_scope st_inner) binder
+                                        , bs_aliases = (binder, scrut) : bs_aliases st }) rhs_e
                     Core.DataAlt chosen | chosen == dc, all isId actual_fs, eqTypes (map varType actual_fs) (map varType fields) ->
-                      descend (st_inner { bs_aliases = (binder, scrut) : zip actual_fs fields ++ bs_aliases st }) rhs_e
+                      descend (st_inner { bs_scope = extendInScopeSetList (bs_scope st_inner) (binder : actual_fs)
+                                        , bs_aliases = (binder, scrut) : zip actual_fs fields ++ bs_aliases st }) rhs_e
                     _ -> Nothing
             Core.Case (Core.Var actual) binder case_res raw_alts
               | let scrut = resolveCaseAlias (bs_aliases st) actual
@@ -5416,7 +5426,8 @@ compileCoreEquations spec owner original_rhs = do
                   (tc, args) <- caseDatatype (varType scrut)
                   guard (public tc && all public_kind args)
                   (in_scope', alts) <- expandCaseDefaults (bs_scope st) (not (ccs_partial_root spec)) tc args raw_alts
-                  let st_br = st_inner { bs_scope = in_scope', bs_aliases = (binder, scrut) : bs_aliases st }
+                  let st_br = st_inner { bs_scope = extendInScopeSet in_scope' binder
+                                       , bs_aliases = (binder, scrut) : bs_aliases st }
                   checked_alts <- traverse (checkAlt (ccs_partial_root spec && bs_root st) st_br scrut tc args) alts
                   let (dcs, row_lists, build_flags) = unzip3 checked_alts
                   guard (completeCase tc dcs)
@@ -5428,7 +5439,8 @@ compileCoreEquations spec owner original_rhs = do
               , case_res `eqType` eff_result, varType g_binder `eqType` boolTy
               , null (bs_susps st), null (bs_projs st) -> do
                   guard_spec <- matchGuardSpec st test
-                  let st_arm = st_inner { bs_susps = [], bs_projs = [] }
+                  let st_arm = st_inner { bs_scope = extendInScopeSet (bs_scope st_inner) g_binder
+                                        , bs_susps = [], bs_projs = [] }
                   ([CompiledCoreRow _ no_rhs], b1) <- descend st_arm no_e
                   ([CompiledCoreRow _ yes_rhs], b2) <- descend st_arm yes_e
                   guard (not (rhsHasCallbackGuard no_rhs || rhsHasCallbackGuard yes_rhs ||
@@ -5439,13 +5451,13 @@ compileCoreEquations spec owner original_rhs = do
               , Just (j_params, j_body) <- lookup j (bs_joins st)
               , equalLength j_params args
               , and (zipWith joinArgMatches j_params args) ->
-                  let inlined
-                        | null j_params = j_body
-                        | otherwise =
-                            let in_scope = mkInScopeSet (exprsFreeVars (j_body : args))
-                                sub = CoreSubst.mkOpenSubst in_scope (zip j_params args)
-                            in CoreSubst.substExpr sub j_body
-                      st_jump = st { bs_joins = filter ((/= j) . fst) (bs_joins st) }
+                  -- Always run substExpr with bs_scope in scope so binders inside
+                  -- j_body (such as duplicated pattern-synonym matcher binders)
+                  -- clone away from any pattern variables already in bs_pats.
+                  let in_scope = bs_scope st `unionInScope` mkInScopeSet (exprsFreeVars (j_body : args))
+                      sub      = CoreSubst.mkOpenSubst in_scope (zip j_params args)
+                      inlined  = CoreSubst.substExpr sub j_body
+                      st_jump  = st { bs_joins = filter ((/= j) . fst) (bs_joins st) }
                   in descend st_jump inlined
               | not (bs_root st), isJust (matchAbsurdLeaf (bs_aliases st) scoped body) -> pure ([], False)
               | not (bs_root st) || ccs_allow_zero_cases spec -> do
@@ -5468,12 +5480,16 @@ compileCoreEquations spec owner original_rhs = do
             else do
               expected <- openDataConFieldTypes dc args
               guard (all isId fields && eqTypes kinds expected && all public_kind kinds)
+          guard (not (any (\f -> any (hasPatVar f) (bs_pats st)) fields) &&
+                 sizeUniqSet (mkVarSet fields) == length fields)
           let replace (PatVar v) | v == scrut = (True, PatCon dc args (map PatVar fields))
               replace pat@PatVar{} = (False, pat)
               replace (PatCon con tys cs) = let (fs, cs') = unzip (map replace cs) in (or fs, PatCon con tys cs')
               (replaced, patterns') = unzip (map replace (bs_pats st))
           guard (or replaced)
-          let sub_res = descend (st { bs_pats = patterns', bs_known = (scrut, (dc, args, fields)) : bs_known st }) alt_body
+          let sub_res = descend (st { bs_scope = extendInScopeSetList (bs_scope st) fields
+                                    , bs_pats  = patterns'
+                                    , bs_known = (scrut, (dc, args, fields)) : bs_known st }) alt_body
           if partial_here
             then case sub_res of
               Just ([row@(CompiledCoreRow lhs _)], b) | equalLength lhs patterns', and (zipWith samePat lhs patterns') ->
@@ -9784,7 +9800,8 @@ sourceTableTyCons local final_exports raw_binds = do
             go_e e = case e of
               Core.Case (Core.Case s b1 ty1 alts1) b2 ty2 alts2
                 | ty1 `eqType` boolTy
-                , let outer_fvs = exprsFreeVars [r | Core.Alt _ _ r <- alts2]
+                , let outer_fvs = exprsFreeVars [r | Core.Alt _ _ r <- alts2] `unionVarSet` tyCoVarsOfType ty2
+                , not (b1 `elemVarSet` outer_fvs)
                 , not (b2 `elemVarSet` outer_fvs)
                 , Just alts' <- traverse (match_arm outer_fvs alts2) alts1
                 -> Core.Case (go_e s) b1 ty2 alts'

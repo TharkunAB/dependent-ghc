@@ -5,7 +5,7 @@ SHELL = /bin/bash
 
 HC_BASE = '$(TEST_HC)' $(TEST_HC_OPTS) -package-env -
 
-.PHONY: DepInstalledBootIfaceDb DepHoleFitsPackageDb DepPackageFacadeDb DepInstalledProofRecomp DepInstalledProofIncremental
+.PHONY: DepInstalledBootIfaceDb DepHoleFitsPackageDb DepPackageFacadeDb DepInstalledProofRecomp DepInstalledProofIncremental DepInstalledProofPatSyn
 
 # Cloned ghc-internal interface-only boot DB (built once for Upper, Not, and Pair).
 DepInstalledBootIfaceDb:
@@ -230,3 +230,54 @@ DepPackageFacadeDb:
 	  grep -Fq 'GHC-01928' forge.log && \
 	  ! $(HC_BASE) $$cflags -fforce-recomp -c FacadeHidden.hs > hidden.log 2>&1 && \
 	  grep -Fq 'GHC-87110' hidden.log )
+
+# Imported pattern-synonym helpers inlined into a published source table (and
+# transitive chains A.Flag1 -> B.Flag2 -> C.g) must record provider hashes in
+# ghc.installed-proof-deps.v1 even when the defining module has no local proof.
+DepInstalledProofPatSyn:
+	@set -euo pipefail; \
+	libdir="$$('$(TEST_HC)' --print-libdir)"; \
+	pkg() { '$(GHC_PKG)' --global-package-db "$$libdir/package.conf.d" --no-user-package-db "$$@"; }; \
+	base="$$(pkg field base id --simple-output)"; \
+	for opt in O0 O2; do \
+	  rm -rf "run_$$opt"; \
+	  mkdir -p "run_$$opt"/{pkgA,pkgA_changed,pkgB,pkgC,pkgD,pkgMid,pkgTrans,pkgTransCli}; \
+	  ( cd "run_$$opt"; \
+	    pkg init db; \
+	    reg() { \
+	      printf 'name: %s\nversion: 0.1\nid: %s-0.1\nkey: %s-0.1\nexposed: True\nexposed-modules: %s\nimport-dirs: "%s/%s"\ndepends: %s\n' \
+	        "$$1" "$$1" "$$1" "$$2" "$$PWD" "$$1" "$$3" | pkg --package-db db register - >/dev/null; \
+	    }; \
+	    hc() { $(HC_BASE) -v0 "-$$opt" -i -hide-all-packages -package-id "$$base" -package-db db "$$@"; }; \
+	    printf '{-# LANGUAGE DependentTypes, PatternSynonyms #-}\nmodule A (data Flag) where\npattern Flag :: Bool\npattern Flag = True\n' > pkgA/A.hs; \
+	    printf '{-# LANGUAGE DependentTypes, PatternSynonyms #-}\nmodule A (data Flag) where\npattern Flag :: Bool\npattern Flag = False\n' > pkgA_changed/A.hs; \
+	    hc -this-unit-id pkgA-0.1 -fno-write-if-self-recomp -outputdir pkgA -c pkgA/A.hs; \
+	    hc -this-unit-id pkgA-0.1 -fno-write-if-self-recomp -outputdir pkgA_changed -c pkgA_changed/A.hs; \
+	    reg pkgA A "$$base"; \
+	    printf '{-# LANGUAGE DependentTypes, PatternSynonyms #-}\nmodule B (g(..)) where\nimport A\ng :: () -> Bool\ng () = Flag\n' > pkgB/B.hs; \
+	    hc -package-id pkgA-0.1 -this-unit-id pkgB-0.1 -fno-write-if-self-recomp -outputdir pkgB -c pkgB/B.hs; \
+	    '$(TEST_HC)' --show-iface pkgB/B.hi > B.iface; \
+	    grep -Fq 'T:g' B.iface; \
+	    grep -Fq 'ghc.installed-proof-deps.v1' B.iface; \
+	    reg pkgB B "$$base pkgA-0.1"; \
+	    printf '{-# LANGUAGE DependentTypes, PatternSynonyms #-}\nmodule Mid (data Flag2) where\nimport A\npattern Flag2 :: Bool\npattern Flag2 = Flag\n' > pkgMid/Mid.hs; \
+	    hc -package-id pkgA-0.1 -this-unit-id pkgMid-0.1 -fno-write-if-self-recomp -outputdir pkgMid -c pkgMid/Mid.hs; \
+	    '$(TEST_HC)' --show-iface pkgMid/Mid.hi > Mid.iface; \
+	    grep -Fq 'ghc.installed-proof-deps.v1' Mid.iface; \
+	    reg pkgMid Mid "$$base pkgA-0.1"; \
+	    printf '{-# LANGUAGE DependentTypes, PatternSynonyms #-}\nmodule Trans (h(..)) where\nimport Mid\nh :: () -> Bool\nh () = Flag2\n' > pkgTrans/Trans.hs; \
+	    hc -package-id pkgMid-0.1 -this-unit-id pkgTrans-0.1 -fno-write-if-self-recomp -outputdir pkgTrans -c pkgTrans/Trans.hs; \
+	    '$(TEST_HC)' --show-iface pkgTrans/Trans.hi > Trans.iface; \
+	    grep -Fq 'T:h' Trans.iface; \
+	    grep -Fq 'ghc.installed-proof-deps.v1' Trans.iface; \
+	    reg pkgTrans Trans "$$base pkgMid-0.1"; \
+	    printf '{-# LANGUAGE DependentTypes #-}\nmodule C where\nimport Data.Type.Equality ((:~:)(..))\nimport B\nok :: g '\''() :~: True\nok = Refl\n' > pkgC/C.hs; \
+	    hc -package-id pkgB-0.1 -outputdir pkgC -c pkgC/C.hs; \
+	    printf '{-# LANGUAGE DependentTypes #-}\nmodule D where\nimport Data.Type.Equality ((:~:)(..))\nimport Trans\nok :: h '\''() :~: True\nok = Refl\n' > pkgTransCli/D.hs; \
+	    hc -package-id pkgTrans-0.1 -outputdir pkgTransCli -c pkgTransCli/D.hs; \
+	    cp pkgA_changed/A.hi pkgA/A.hi; \
+	    if hc -package-id pkgB-0.1 -outputdir pkgD -c pkgC/C.hs > direct_stale.log 2>&1; then exit 1; fi; \
+	    grep -Fq '[GHC-94237]' direct_stale.log; \
+	    if hc -package-id pkgTrans-0.1 -outputdir pkgD -c pkgTransCli/D.hs > trans_stale.log 2>&1; then exit 1; fi; \
+	    grep -Fq '[GHC-94237]' trans_stale.log ); \
+	done
