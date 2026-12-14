@@ -4838,11 +4838,22 @@ runDepFunCoChecks dflags = do
             DepFunCo DepFunVisible DepFunVisible _ MRefl _ -> True
             _ -> False
     let functionDelta = mkFunCoNoFTF Nominal (mkNomReflCo unmatchableDataConTy) (mkNomReflCo ManyTy) delta (mkNomReflCo natTy)
+        changedFnCo = DepFunCo DepFunVisible DepFunVisible fn (MCo functionDelta) (mkNomReflCo intTy)
+        nonFnToFnProof = proof 31015 domainA (varType fn)
+    checkType dflags "changed function-head domain left endpoint"
+        (mkFunctionType unmatchableDataConTy ManyTy (mkFunctionType unmatchableDataConTy ManyTy domainA natTy) intTy)
+        (coercionLKind changedFnCo)
+    checkType dflags "changed function-head domain right endpoint"
+        (mkFunctionType unmatchableDataConTy ManyTy (mkFunctionType unmatchableDataConTy ManyTy domainB natTy) intTy)
+        (coercionRKind changedFnCo)
+    lintAccepts dflags "nominal function-head domain conversion" [] (Coercion changedFnCo)
     forM_
         [ ("representational domain evidence", DepFunCo DepFunVisible DepFunVisible x (MCo (mkSubCo delta)) (mkNomReflCo bodyType), [fn])
         , ("reversed domain evidence", DepFunCo DepFunVisible DepFunVisible x (MCo (mkSymCo delta)) (mkNomReflCo bodyType), [fn])
         , ("wrong left domain", DepFunCo DepFunVisible DepFunVisible b (MCo delta) (mkNomReflCo intTy), [])
-        , ("changed function-head domain", DepFunCo DepFunVisible DepFunVisible fn (MCo functionDelta) (mkNomReflCo intTy), [])
+        , ("representational function-head domain", DepFunCo DepFunVisible DepFunVisible fn (MCo (mkSubCo functionDelta)) (mkNomReflCo intTy), [])
+        , ("reversed function-head domain", DepFunCo DepFunVisible DepFunVisible fn (MCo (mkSymCo functionDelta)) (mkNomReflCo intTy), [])
+        , ("non-function to function-head domain", DepFunCo DepFunVisible DepFunVisible x (MCo (mkCoVarCo nonFnToFnProof)) (mkNomReflCo intTy), [nonFnToFnProof])
         ]
         $ \(label, co, scope) -> lintRejects dflags ("domain conversion rejects " ++ label) scope (Coercion co)
 
