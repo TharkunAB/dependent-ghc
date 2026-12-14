@@ -1489,8 +1489,8 @@ tcCheckRetainedType allow_function witness_skol = go
           | otherwise = pure domain_ty0
 
         visible = hsForEachVisibility ann == DepFunVisible
-        -- See Note [No newtype domains for retained binders] in GHC.Core.
-        valid_domain ty = (isNativeRetainedBinderType ty && not (Core.isNewtypeRetainedDomain ty))
+        -- See Note [Newtype domains for retained binders] in GHC.Core.
+        valid_domain ty = isNativeRetainedBinderType ty
                        || (isJust witness_skol && isLiftedTypeKind ty)
     go _ mode body kind = tc_check_lhs_type mode body kind
 
@@ -1699,6 +1699,7 @@ tcCheckRetainedConType callback_params validate_domain allow_result allow_contex
       where
         valid_result_field_domain allow_tyvar fty
           = isNativeClosedIndexType fty
+            || isNativeClosedNewtypeDomain fty
             || Core.isNativeIndexedGadtFieldDomain fty
             || (allow_tyvar && isTyVarTy fty && isNativeOpaqueValueType fty)
 

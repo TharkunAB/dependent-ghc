@@ -306,12 +306,10 @@ test('NativeIdentityRuleImportedO1',
      [extra_files(['NativeIdentityRuleO1Prov.hs'])],
      multimod_compile_fail, ['NativeIdentityRuleImportedO1', '-v0 -O1'])
 test('NativeNewtypeRetainedFieldMatch', normal, compile_fail, [''])
-test('NativeNewtypeRetainedFieldCase', normal, compile_fail, [''])
-test('NativeNewtypeRetainedFieldIface',
-     [extra_files(['NativeNewtypeRetainedFieldIfaceProv.hs'])],
-     multimod_compile_fail, ['NativeNewtypeRetainedFieldIface', '-v0'])
-test('NativeNewtypeRetainedSig', normal, compile_fail, [''])
 test('NativeNewtypeNestedRetained', normal, compile_fail, [''])
+test('NativeNewtypeCoerceFail', normal, compile_fail, [''])
+test('NativeNewtypeUnliftedFail', normal, compile_fail, [''])
+test('NativeNewtypeCyclicResultFail', normal, compile_fail, [''])
 test('NativeOpaqueUncertifiedCallsFail', normal, compile_fail, [''])
 test('LocalClosedEvalHint', normal, compile_fail, ['-O0'])
 test('NativeOpenTypeOperandsStuck', normal, compile_fail, [''])

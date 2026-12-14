@@ -3270,6 +3270,7 @@ tcRetainedConstructorArgTypeWith view mb_exp = collect []
                            , all (\v -> not (isTyVar v && isMetaTyVar v)) (tyCoVarsOfTypesList choices)
                            , let res_ty = substTyWith tvs choices result
                            , isJust (nativeIndexDataConTyArgs res_ty dc)
+                             || isJust (nativeNewtypeConTyArgs res_ty dc)
                              || isJust (Core.nativeIndexedConArgs dc choices)
                              || (Core.isNativeOpaqueOrdinaryCon dc && not (null (dataConTeleBndrs dc)))
                            , isRetainedValueType res_ty && noQuickLookVars res_ty
@@ -3329,6 +3330,7 @@ tcRetainedConstructorArgTypeWith view mb_exp = collect []
                             , let res_ty = substTyWith tvs choices result
                                   ty     = substTyWith tvs choices target
                             , isJust (nativeIndexDataConTyArgs res_ty dc)
+                              || (not partial_1 && isJust (nativeNewtypeConTyArgs res_ty dc))
                               || isJust (Core.nativeIndexedConArgs dc choices)
                               || (Core.isNativeOpaqueOrdinaryCon dc && not (null (dataConTeleBndrs dc)))
                             , isRetainedValueType ty && noQuickLookVars ty
@@ -3748,9 +3750,12 @@ tcInvisibleOperand index
       , not (isTypeDataTyCon (dataConTyCon con))
       , Just gre <- lookupGRE_Name env (dataConName con)
       , Just tys <- nativeIndexDataConTyArgs (typeKind ty) con
+                    <|> nativeNewtypeConTyArgs (typeKind ty) con
       = do { fields <- mapM (recover env) (drop (promotedDataConMatchabilityArity con + length tys) args)
            ; return $ do { (values, uses) <- unzip <$> sequence fields
-                         ; let worker = Core.mkTyApps (Core.Var (dataConWorkId con)) tys
+                         ; let con_id | isNewTyCon (dataConTyCon con) = dataConWrapId con
+                                      | otherwise                     = dataConWorkId con
+                               worker = Core.mkTyApps (Core.Var con_id) tys
                          ; return (Core.mkApps worker values,
                                    addUsedGRE NoDeprecationWarnings gre >> sequence_ uses) } }
     recover _ _ = return Nothing
@@ -8799,7 +8804,7 @@ tcCheckRetainedScalarArgM expected_mult0 reify domain0 arg0
         build_con (con_core, user_tys) =
           (con_core, mkLHsWrap (mkWpTyApps user_tys) (L loc (XExpr (ConLikeTc (RealDataCon dc)))))
 
-        try_domain dom = case nativeIndexDataConTyArgs dom dc of
+        try_domain dom = case nativeIndexDataConTyArgs dom dc <|> nativeNewtypeConTyArgs dom dc of
           Just univ_tys -> do
             let user_tvs = dataConUserTyVars dc
                 univ_map = zip (dataConUnivTyVars dc) univ_tys

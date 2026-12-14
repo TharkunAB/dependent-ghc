@@ -64,6 +64,7 @@ module GHC.Core.Type (
         mkPiTy, mkPiTys, DepFunTyFlag(..), mkDepFunTy, mkDepFunTyWithVis, isBoolIndexId,
         mkPiTysM, mkPiTysU,
         isNativeIndexId, isNativeIndexType, isNativeClosedIndexType, nativeIndexDataConTyArgs,
+        isNativeNewtypeDomain, isNativeClosedNewtypeDomain, nativeNewtypeConTyArgs,
         nativeMachineFieldRep_maybe, nativeLiftedNewtypeField_maybe,
         isNativeIndexGenericTyCon,
         isNativeIndexTyConUncached, isNativeClosedIndexTyConUncached,
@@ -260,6 +261,7 @@ import {-# SOURCE #-} GHC.Core.TyCo.Compare ( eqType, eqTypes )
 import GHC.Core.TyCon
 import {-# SOURCE #-} GHC.Core.DataCon
    ( DataCon, dataConTyCon, dataConFullSig, dataConRepArgTys, dataConStupidTheta
+   , dataConInstOrigArgTys
    , dataConWrapId_maybe, dataConRepArgBinders, dataConHasPromotedRetained
    , dataConFieldLabels, isStrictRetainedRecordTyCon )
 import GHC.Core.Coercion.Axiom
@@ -2716,7 +2718,7 @@ nativeIndexTypeWith use_cache structural_fields root_ty =
       = (eqTypes args previous
           || (not structural_fields && nested_product_step tc previous args), seen)
       | TyConApp tc args <- coreFullView ty
-      -- See Note [No newtype domains for retained binders] in GHC.Core.
+      -- See Note [Newtype domains for retained binders] in GHC.Core.
       , isVanillaAlgTyCon tc, isLiftedDataOrNewTyCon tc, not (isNewTyCon tc)
       , structural_fields || not (isAssumedTrustedTyCon tc)
       , tyConArity tc == length args
@@ -2836,7 +2838,9 @@ nativeIndexTypeWith use_cache structural_fields root_ty =
       , Nothing <- dataConWrapId_maybe con
       , witness : payloads <- rep_args
       = let field_type = substTyWith univs args . scaledThing
-        in Just ((is_parameter (scaledThing witness), field_type witness)
+            witness_opaque = is_parameter (scaledThing witness)
+                             || isNativeClosedNewtypeDomain (field_type witness)
+        in Just ((witness_opaque, field_type witness)
                  : [(True, field_type payload) | payload <- payloads])
       | null (dataConRepArgBinders con)
       , (univs, [], [], [], orig_args, res) <- dataConFullSig con
@@ -2950,6 +2954,63 @@ nativeIndexDataConTyArgs domain con
   | isNativeIndexType domain
   , TyConApp tc args <- coreFullView domain
   , tc == dataConTyCon con
+  = Just args
+  | otherwise = Nothing
+
+-- | Test whether a type is a lifted vanilla newtype domain eligible for
+-- retained fields and constructed newtype indices.
+-- See Note [Newtype domains for retained binders] in GHC.Core.
+isNativeNewtypeDomain :: Type -> Bool
+isNativeNewtypeDomain ty
+  | TyConApp tc args <- coreFullView ty
+  , isVanillaAlgTyCon tc, isNewTyCon tc
+  , not (isClassTyCon tc), not (isTypeDataTyCon tc)
+  , null (tyConStupidTheta tc)
+  , tyConArity tc == length args
+  , isNativeOpaqueValueType ty
+  , isJust (newTyConCo_maybe tc)
+  , isJust (tyConSingleDataCon_maybe tc)
+  , not (isTypeDataNewtype [] ty)
+  = True
+  | otherwise = False
+
+-- | Test whether a type is a closed, acyclic lifted newtype whose underlying
+-- representation unwraps to a closed index type or opaque field type.
+-- See Note [Newtype domains for retained binders] in GHC.Core.
+isNativeClosedNewtypeDomain :: Type -> Bool
+isNativeClosedNewtypeDomain ty
+  = noFreeVarsOfType ty && isTauTy ty && isNativeNewtypeDomain ty
+    && unwrap (16 :: Int) [] ty
+  where
+    unwrap !steps seen t
+      | steps <= 0 = False
+      | TyConApp tc args <- coreFullView t
+      , isVanillaAlgTyCon tc, isNewTyCon tc
+      , not (isClassTyCon tc), not (isTypeDataTyCon tc)
+      , null (tyConStupidTheta tc)
+      , tyConArity tc == length args
+      , isNativeOpaqueValueType t
+      , isJust (newTyConCo_maybe tc)
+      , isJust (tyConSingleDataCon_maybe tc)
+      , not (any (eqType t) seen)
+      = unwrap (steps - 1) (t : seen) (newTyConInstRhs tc args)
+      | otherwise
+      = isNativeClosedIndexType t || isNativeOpaqueFieldType t
+
+-- | Recover the universal type arguments of a lifted vanilla newtype
+-- constructor for constructed retained indices.
+-- See Note [Newtype domains for retained binders] in GHC.Core.
+nativeNewtypeConTyArgs :: Type -> DataCon -> Maybe [Type]
+nativeNewtypeConTyArgs domain con
+  | isNativeNewtypeDomain domain
+  , TyConApp tc args <- coreFullView domain
+  , tc == dataConTyCon con
+  , (univs, [], [], [], _, _) <- dataConFullSig con
+  , univs `equalLength` args
+  , [Scaled mult field_ty] <- dataConInstOrigArgTys con args
+  , isOneTy mult || isManyTy mult
+  , isNativeOpaqueValueType field_ty
+  , isTauTy field_ty
   = Just args
   | otherwise = Nothing
 
@@ -3465,7 +3526,8 @@ isNativeRetainedField :: Id -> Bool
 isNativeRetainedField v
   = isNativeOpaqueValueId v && isManyTy (idMult v)
     && (isNativeIndexType ty || isNativeIndexedFieldDomain ty || isTyVarTy ty
-        || isNativeRetainedFieldFunctionType ty || isNativeOpaqueFieldType ty)
+        || isNativeRetainedFieldFunctionType ty || isNativeOpaqueFieldType ty
+        || isNativeNewtypeDomain ty)
   where
     ty = varType v
 
@@ -3477,6 +3539,7 @@ isNativeRetainedFieldType ty
     || isNativeRetainedFieldFunctionType ty
     || (isTyVarTy ty && isNativeOpaqueValueType ty)
     || isNativeOpaqueFieldType ty
+    || isNativeNewtypeDomain ty
 
 -- | Test for a closed lifted ordinary data type, such as 'Int', at a
 -- retained field. See Note [Opaque algebraic retained binders].
@@ -3527,26 +3590,29 @@ isNativeRetainedFieldFunctionType ty
   = True
   | otherwise = isNativeStructuralFunctionType ty
 
+-- | Test whether a type unwraps through newtype wrappers to a @type data@
+-- constructor.
+isTypeDataNewtype :: [Unique] -> Type -> Bool
+isTypeDataNewtype seen t = case coreFullView t of
+  TyConApp tc _
+    | isTypeDataTyCon tc -> True
+    | getUnique tc `elem` seen -> False
+    | Just (_, rhs, _) <- unwrapNewTyConEtad_maybe tc ->
+        isTypeDataNewtype (getUnique tc : seen) rhs
+  _ -> False
+
 -- | Test an opaque value domain after expanding synonyms.
 -- The caller checks the full domain's lifted kind.
 isNativeAlgebraicOrAbstractDomain :: Type -> Bool
 isNativeAlgebraicOrAbstractDomain ty
   = tcIsLiftedTypeKind (typeKind ty)
-    && not (is_type_data_domain [] ty)
+    && not (isTypeDataNewtype [] ty)
     && valid_arrow_endpoints ty
   where
     valid_arrow_endpoints t = case coreFullView t of
       FunTy { ft_af = FTF_T_T, ft_arg = arg, ft_res = res } ->
         isNativeOpaqueValueType arg && isNativeOpaqueValueType res
       _ -> True
-
-    is_type_data_domain seen t = case coreFullView t of
-      TyConApp tc _
-        | isTypeDataTyCon tc -> True
-        | getUnique tc `elem` seen -> False
-        | Just (_, rhs, _) <- unwrapNewTyConEtad_maybe tc ->
-            is_type_data_domain (getUnique tc : seen) rhs
-      _ -> False
 
 {- Note [Opaque algebraic retained binders]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -3580,9 +3646,9 @@ A closed lifted data type with only ordinary constructors, such as Int,
 is also a valid field domain. The field is then an opaque value, as for a
 function binder. GHC Proposal #378 (§4.9) declares
 MkT :: forall (a :: Int) -> foreach (b :: Int) -> X a b -> T. An index at
-such a field is a local runtime Id, equal only to itself (§4.6). A newtype,
-a data family instance and a GADT are not such domains. An indexed GADT
-field keeps the structural policy above.
+such a field is a local runtime Id, equal only to itself (§4.6). A data family instance and a GADT are not such domains. A lifted newtype
+uses isNativeNewtypeDomain. An indexed GADT field keeps the structural
+policy above.
 
 Agda's checkPiTelescope checks the domain and extends the context for the
 result (Norell, 2007; GHC Proposal #378, §4.6). The GHC binder preserves the

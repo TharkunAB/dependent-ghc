@@ -1,7 +1,7 @@
 {-# LANGUAGE DependentTypes #-}
 
--- A retained constructor field cannot have a newtype domain. A nested
--- constructor match under such a field failed Core Lint.
+-- A retained constructor field can have a lifted newtype domain, and a
+-- non-refining match through the newtype compiles cleanly.
 module NativeNewtypeRetainedFieldCase where
 
 import Data.Proxy (Proxy (Proxy))

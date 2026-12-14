@@ -1,7 +1,7 @@
 {-# LANGUAGE DependentTypes #-}
 
--- A client of a module with a newtype retained field could not load its
--- interface. The field is now rejected in the defining module.
+-- A client of a module with a lifted newtype retained field loads its
+-- interface cleanly.
 module NativeNewtypeRetainedFieldIface where
 
 import NativeNewtypeRetainedFieldIfaceProv (Box (..), mk)

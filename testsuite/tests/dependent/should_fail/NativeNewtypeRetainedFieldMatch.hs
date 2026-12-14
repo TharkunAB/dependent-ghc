@@ -1,7 +1,7 @@
 {-# LANGUAGE DependentTypes #-}
 
--- A retained constructor field cannot have a newtype domain. A match on
--- the newtype constructor under such a field crashed CorePrep at -O0.
+-- An unbanged newtype pattern on a retained field stays lazy and does not
+-- refine the field index to 'MkWrap n.
 module NativeNewtypeRetainedFieldMatch where
 
 import Data.Proxy (Proxy (Proxy))

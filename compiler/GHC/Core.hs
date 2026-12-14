@@ -45,7 +45,8 @@ module GHC.Core (
         ScopedDictResolution(..), projectUniqueClassDict, reachableClassPredArgs,
         nativeIndexedConArgs,
         nativeIndexedOperandSignature_maybe,
-        splitNativeIndexedConApp, splitNativeRetainedConApp, isNativeConstructedGadtIndex,
+        splitNativeIndexedConApp, splitNativeRetainedConApp, splitNativeNewtypeConApp,
+        isNativeConstructedGadtIndex,
         nativeFamilyConHead_maybe, nativeFamilyPromotedCon_maybe, isDataFamInstCoercion,
         containsIndexedConOperand, containsGeneralIndexedConOperand, containsRetainedCharLiteral,
         containsRetainedDataFamilyConOperand,
@@ -54,7 +55,7 @@ module GHC.Core (
         isNativeIndexAlt, isNativeIndexDataAlt, isNativeIndexAliasAlt, isNativeIndexAliasBinder,
         isStrictRetainedRecordDataAlt, isValidRetainedRecordWitnessFamily,
         isNativeIndexedDataAlt, splitNativeIndexedDataAlt, isNativeIndexedGadtCon,
-        isNativeIndexedGadtFieldDomain, isNativeRetainedGadtFieldType, isNewtypeRetainedDomain,
+        isNativeIndexedGadtFieldDomain, isNativeRetainedGadtFieldType,
         isNativeIndexedOrdinaryCon, isNativeOpaqueOrdinaryCon, isNativeIndexedRetainedCon,
         isNativeIndexedDiagonalCon,
         splitNativeIndexedPatternEvidence, nativeIndexedCon_maybe,
@@ -2860,6 +2861,8 @@ hasComputedIndexSyntax :: CoreExpr -> Bool
 hasComputedIndexSyntax (Tick tick body)
   | isTransparentNativeTick tick = hasComputedIndexSyntax body
 hasComputedIndexSyntax (Cast body _) = hasComputedIndexSyntax body
+hasComputedIndexSyntax (App (Lam v (Cast (Var v') _)) arg)
+  | v == v' = hasComputedIndexSyntax arg
 hasComputedIndexSyntax expr = case collectArgsTicks isTransparentNativeTick expr of
   (Var fun, args@(_ : _), _) ->
     isJust (sourceTableId_maybe fun)
@@ -2918,10 +2921,10 @@ computedIndexExpr = nativeIndexExprWith False extra
       = do { (body', index) <- computedIndexExpr body
            ; guard (sameNativeIndexDomain ty (typeKind index))
            ; return (Cast body' co, index) }
-      | Just delta <- nativeIndexCastCo_maybe co
-      , coercionRole delta == Nominal
+      | Just (mb_prefix, delta) <- splitTrailingNominalCastCo co
       , Just (source, _) <- nativeIndexCastDomains delta
-      = do { (body', index) <- computedIndexExpr body
+      = do { let inner = maybe body (Cast body) mb_prefix
+           ; (body', index) <- computedIndexExpr inner
            ; guard (sameNativeIndexDomain source (typeKind index))
            ; return (Cast body' (SubCo delta), mkCastTy index delta) }
     -- Strip transparent source-note or profiling ticks from the application
@@ -3507,11 +3510,11 @@ nativeIndexExprWith allow_conversions extra = go emptyVarEnv
              then Just (Cast body' co, index)
              else Nothing }
       | allow_conversions, Cast body co <- expr
-      , Just delta <- nativeIndexCastCo_maybe co
-      , coercionRole delta == Nominal
+      , Just (mb_prefix, delta) <- splitTrailingNominalCastCo co
       = do { let delta' = subst_cast env delta
+                 inner  = maybe body (Cast body) mb_prefix
            ; (source, _) <- nativeIndexCastDomains delta'
-           ; (body', index) <- go env body
+           ; (body', index) <- go env inner
            ; if sameNativeIndexDomain source (typeKind index)
              then Just (Cast body' (SubCo delta'), CastTy index delta')
              else Nothing }
@@ -3849,6 +3852,7 @@ mapNativeIndexWithNatural mk_natural subst expr
       , Just rest_args <- stripPromotedDataConMatchabilityArgs con args
       , let (tys, fields) = splitAt (length (dataConUnivTyVars con)) rest_args
       , Just _ <- nativeIndexDataConTyArgs (mkTyConApp (dataConTyCon con) tys) con
+                  <|> nativeNewtypeConTyArgs (mkTyConApp (dataConTyCon con) tys) con
       , fields `lengthIs` dataConSourceArity con
       , nativeIndexArgKinds con tys fields
       = do { values <- traverse from_index fields
@@ -3858,20 +3862,50 @@ mapNativeIndexWithNatural mk_natural subst expr
                _ -> return (mkConApp con (map Type tys ++ values)) }
     from_index _ = Nothing
 
+-- | Peel a trailing nominal cast coercion from a possibly merged 'TransCo'.
+splitTrailingNominalCastCo :: Coercion -> Maybe (Maybe Coercion, CoercionN)
+splitTrailingNominalCastCo co
+  | Just delta <- nativeIndexCastCo_maybe co
+  , coercionRole delta == Nominal
+  = Just (Nothing, delta)
+  | TransCo co1 co2 <- co
+  = do (mb_mid, delta) <- splitTrailingNominalCastCo co2
+       let prefix = maybe co1 (mkTransCo co1) mb_mid
+       return (Just prefix, delta)
+  | otherwise = Nothing
+
+-- | Peel a trailing symmetric unbranched newtype axiom from a possibly merged
+-- 'TransCo' chain (such as nested newtypes or cast fields).
+splitTrailingSymNewtypeCo :: Coercion
+                          -> Maybe (Maybe Coercion, CoAxiom Unbranched, [Type], Coercion)
+splitTrailingSymNewtypeCo co
+  | Just (nt_ax, tys) <- sym_unbranched_axiom co
+  = Just (Nothing, nt_ax, tys, co)
+  | SymCo (SymCo inner) <- co
+  = splitTrailingSymNewtypeCo inner
+  | SymCo (TransCo co1 co2) <- co
+  = splitTrailingSymNewtypeCo (mkTransCo (mkSymCo co2) (mkSymCo co1))
+  | TransCo co1 co2 <- co
+  = do (mb_mid, nt_ax, tys, tail_co) <- splitTrailingSymNewtypeCo co2
+       let prefix = maybe co1 (mkTransCo co1) mb_mid
+       return (Just prefix, nt_ax, tys, tail_co)
+  | otherwise = Nothing
+
 -- | Recognise a lifted vanilla newtype constructor application or representation cast.
+-- See Note [Newtype domains for retained binders].
 splitNativeNewtypeConApp :: CoreExpr
                          -> Maybe (DataCon, [Type], CoreExpr -> CoreExpr, CoreExpr)
-splitNativeNewtypeConApp (Cast field sym_nt_co) = do
-  (nt_ax, tys) <- sym_unbranched_axiom sym_nt_co
+splitNativeNewtypeConApp (Cast body co) = do
+  (mb_prefix, nt_ax, tys, sym_nt_co) <- splitTrailingSymNewtypeCo co
   let tc = coAxiomTyCon nt_ax
-  guard (isVanillaAlgTyCon tc && isNewTyCon tc && isLiftedAlgTyCon tc && not (isTypeDataTyCon tc))
   guard (Just nt_ax == newTyConCo_maybe tc)
   con <- tyConSingleDataCon_maybe tc
-  _ <- nativeIndexDataConTyArgs (mkTyConApp tc tys) con
+  _ <- nativeNewtypeConTyArgs (mkTyConApp tc tys) con
   [Scaled _ dom] <- pure (dataConInstOrigArgTys con tys)
   guard (coercionRole sym_nt_co == Representational
          && coercionLKind sym_nt_co `eqType` dom
          && coercionRKind sym_nt_co `eqType` mkTyConApp tc tys)
+  let field = maybe body (Cast body) mb_prefix
   return (con, tys, (`Cast` sym_nt_co), field)
 splitNativeNewtypeConApp (App (Lam v (Cast (Var v') sym_nt_co)) field)
   | v == v'
@@ -3882,12 +3916,11 @@ splitNativeNewtypeConApp expr = do
            Just c  -> Just c
            Nothing -> isDataConWorkId_maybe fn
   let tc = dataConTyCon con
-  guard (isVanillaAlgTyCon tc && isNewTyCon tc && isLiftedAlgTyCon tc && not (isTypeDataTyCon tc))
   nt_ax <- newTyConCo_maybe tc
   let (type_args, rest) = splitAt (length (dataConUnivTyVars con)) args
   [field] <- pure rest
   tys <- traverse family_type_arg type_args
-  _ <- nativeIndexDataConTyArgs (mkTyConApp tc tys) con
+  _ <- nativeNewtypeConTyArgs (mkTyConApp tc tys) con
   [Scaled _ dom] <- pure (dataConInstOrigArgTys con tys)
   let sym_nt_co = mkSymCo (mkUnbranchedAxInstCo Representational nt_ax tys [])
   guard (coercionLKind sym_nt_co `eqType` dom
@@ -4585,49 +4618,46 @@ isNativeIndexedGadtFieldDomain ty
 
 -- | Check the domain of a retained constructor field, enforcing
 -- 'isNativeIndexedGadtCon' for indexed GADT domains.
--- See Note [No newtype domains for retained binders].
+-- See Note [Newtype domains for retained binders].
 isNativeRetainedGadtFieldType :: Type -> Bool
 isNativeRetainedGadtFieldType ty
   = isNativeRetainedFieldType ty
-    && not (isNewtypeRetainedDomain ty)
     && (not (isNativeIndexedFieldDomain ty)
         || isNativeIndexType ty
         || isNativeIndexedGadtFieldDomain ty)
 
--- | Test whether a retained domain is a newtype.
--- See Note [No newtype domains for retained binders].
-isNewtypeRetainedDomain :: Type -> Bool
-isNewtypeRetainedDomain ty = maybe False isNewTyCon (tyConAppTyCon_maybe ty)
-
-{- Note [No newtype domains for retained binders]
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-A retained binder cannot have a newtype domain:
+{- Note [Newtype domains for retained binders]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+A retained binder or retained constructor field can have a lifted vanilla
+newtype domain:
 
   newtype Wrap = MkWrap Nat
   data Box where
     MkBox :: foreach (w :: Wrap) -> Proxy w -> Box
   f :: foreach (w :: Wrap) -> Proxy w -> Int
 
-The implementation cannot transport such an index:
+Key invariants preserve soundness and laziness:
 
-* The interface reader rejects the retained field of MkBox, so a client of
-  the defining module cannot load its interface.
-* A match such as MkBox (MkWrap n) p fails in CorePrep at -O0, and the
-  simplifier makes the field evidence fail Core Lint.
-* A call f (MkWrap (Succ Zero)) Proxy in another module fails in CorePrep
-  at -O0.
+* Representation and CorePrep: at runtime a newtype constructor application
+  @MkWrap x@ is a representation cast @Cast x (Sym NTCo:Wrap)@. A cast around
+  a variable is trivial ('exprIsTrivial'), so 'nameNativeIndexArg' names only
+  the inner field and wraps the resulting atom in the same cast without
+  inserting an extra strict case.
 
-* A newtype nested in a data domain, as in data Pair = MkPair Wrap Nat,
-  made a match through the field fail Core Lint.
+* Representational coercion isolation: 'CastTy', 'DepFunCo', and
+  'nativeIndexCastCo_maybe' accept only nominal coercions. Forward newtype
+  unwrapping (@NTCo@) and cross-newtype @coerce@ are rejected by
+  'splitNativeNewtypeConApp' and by source retained-argument checking.
 
-So reject the domain where the constructor or the signature is written.
-nativeIndexType does not count a newtype as a structural index domain, so
-a data type with a newtype field is not a structural index either.
-The interface reader uses the same field predicate. The User's Guide lists
-newtype foreach domains as unsupported. GHC Proposal #378 does not require
-newtype indices, so this is a restriction of the implementation. In a
-signature, a newtype instance of a data family has the family as its head,
-so this rule does not apply to it.
+* Laziness: a Haskell newtype pattern @MkWrap n@ is irrefutable and does not
+  evaluate the scrutinee. Unbanged @MkWrap n@ therefore does not introduce a
+  nominal equality @w ~# 'MkWrap n@.
+
+* Structural index separation: 'isNativeClosedIndexType' stays restricted to
+  boxed data types so logical induction (%L) and proof generation keep their
+  'DataAlt' invariant. Newtypes use the dedicated predicates
+  'isNativeNewtypeDomain', 'isNativeClosedNewtypeDomain', and
+  'nativeNewtypeConTyArgs'.
 -}
 
 -- | Identify the ordinary siblings that need the indexed proof representation.

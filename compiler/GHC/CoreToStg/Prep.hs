@@ -1409,6 +1409,18 @@ nameNativeIndexArg do_lint platform result_ty arg
                  nameNativeRetainedConFields do_lint platform result_ty con tys body_args mb_worker
            ; assertPpr (coercionRKind field_co `eqType` index) (ppr field_co $$ ppr arg) $
                 name_value normal scrut field_co wrap_fields }
+      | Just (con, tys, build, field) <- splitNativeNewtypeConApp normal
+      = do { (atom, field_co, wrap_field) <-
+               case nativeDeferredArgIndex field of
+                 Just field_idx | not (exprIsTrivial field) ->
+                   return (field, mkNomReflCo field_idx, id)
+                 _ -> nameNativeIndexArg do_lint platform result_ty field
+           ; let ma_cos = replicate (promotedDataConMatchabilityArity con)
+                                    (mkNomReflCo unmatchableDataConTy)
+                 co = mkTyConAppCo Nominal (promoteDataCon con)
+                        (ma_cos ++ map mkNomReflCo tys ++ [field_co])
+           ; assertPpr (coercionRKind co `eqType` index) (ppr co $$ ppr arg) $
+               return (build atom, co, wrap_field) }
       | Just (con, tys, build, fields) <- nativeConFields_maybe normal
       , not (null fields) || isNativeConstructedGadtIndex index
       = do { (scrut, field_co, wrap_fields) <-
@@ -2324,6 +2336,9 @@ prepareNativeComputation env' (App (Cast (Lam b (Cast (Var b') nt_co)) fun_fam_c
   , isReflCo arg_co
   = Cast (prepareNativeComputation env' a)
          (mkTransCo (cpSubstNativeCo env' nt_co) (cpSubstNativeCo env' res_co))
+prepareNativeComputation env' (App (Lam b (Cast (Var b') nt_co)) a)
+  | b == b'
+  = Cast (prepareNativeComputation env' a) (cpSubstNativeCo env' nt_co)
 prepareNativeComputation env' (App f a) =
   App (prepareNativeComputation env' f) (prepareNativeComputation env' a)
 prepareNativeComputation env' (Tick tick body)

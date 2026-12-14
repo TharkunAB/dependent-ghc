@@ -1998,6 +1998,8 @@ lintRetainedIndex b body arg
     lint_source_owners (Tick tick body)
       | isTransparentNativeTick tick = lint_source_owners body
     lint_source_owners (Cast body _) = lint_source_owners body
+    lint_source_owners (App (Lam v (Cast (Var v') _)) inner)
+      | v == v' = lint_source_owners inner
     lint_source_owners expr = case collectArgsTicks isTransparentNativeTick expr of
       -- See Note [Linting source certificate owners].
       (Var fun, args@(_:_), _) -> do
