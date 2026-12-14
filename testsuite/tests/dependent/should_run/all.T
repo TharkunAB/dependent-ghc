@@ -1184,3 +1184,10 @@ test('CharKindRepTypeableO2',
       extra_files(['CharKindRepTypeable.hs']),
       use_specs({'stdout': 'CharKindRepTypeable.stdout'})],
      multimod_compile_and_run, ['CharKindRepTypeable', '-O2 -dcore-lint -dstg-lint'])
+test('NativeMillerExistentialGadt', normal, compile_and_run,
+     ['-O0 -dcore-lint -dstg-lint'])
+test('NativeMillerExistentialGadtO2',
+     [only_ways(['normal']),
+      extra_files(['NativeMillerExistentialGadt.hs']),
+      use_specs({'stdout': 'NativeMillerExistentialGadt.stdout'})],
+     multimod_compile_and_run, ['NativeMillerExistentialGadt', '-O2 -dcore-lint -dstg-lint'])
