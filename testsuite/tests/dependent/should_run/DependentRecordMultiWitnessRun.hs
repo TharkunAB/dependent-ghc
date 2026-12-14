@@ -41,6 +41,26 @@ clientMrColsB = Refl
 clientMxLen :: mxLen ('MXWithout True (S Z)) :~: S Z
 clientMxLen = Refl
 
+-- 7. Dependent match over mixed lazy records with GADT, IO, and newtype witness.
+zipVecSum :: Vec n Int -> Vec n Int -> Int
+zipVecSum VNil         VNil         = 0
+zipVecSum (VCons x xs) (VCons y ys) = x + y + zipVecSum xs ys
+
+sameSGrid :: SGrid r c -> SGrid r c -> [[Int]]
+sameSGrid g1 g2 = sgridToLists g1 ++ sgridToLists g2
+
+mixedGadtSum :: foreach (r :: MixedGadt) -> Vec (mgLen r) Int -> Int
+mixedGadtSum (MGA _ v) xs = zipVecSum v xs
+mixedGadtSum (MGB _ e) xs = sum (vecToList e) + sum (vecToList xs)
+
+mixedIOSum :: foreach (r :: MixedIO) -> Vec (mioLen r) Int -> Int
+mixedIOSum (MIOA _ v) xs = zipVecSum v xs
+mixedIOSum (MIOB _ _) xs = sum (vecToList xs)
+
+mixedNewtypeRows :: foreach (r :: MixedNewtype) -> SGrid (mnSize r) (mnSize r) -> [[Int]]
+mixedNewtypeRows (MNA _ g1) g2 = sameSGrid g1 g2
+mixedNewtypeRows (MNB _)    g2 = sgridToLists g2
+
 main :: IO ()
 main = case (tvLenPromoted, grRowsPromoted, grColsPromoted, clientTvLen, clientMrRowsA, clientMrColsB, clientMxLen) of
   (Refl, Refl, Refl, Refl, Refl, Refl, Refl) -> do
@@ -124,15 +144,29 @@ main = case (tvLenPromoted, grRowsPromoted, grColsPromoted, clientTvLen, clientM
     missGrid <- try @RecSelError (evaluate (gridToLists (mpGrid mpb)))
     print (either (const True) (const False) missGrid)
 
-    -- 7. Mixed lazy record with non-first witness.
+    -- 7. Mixed lazy records: non-first witness, GADT field, IO field, newtype witness.
     let mx1 = MXWith True (S Z) (VCons 11 VNil)
         mx2 = MXWithout True (S Z)
         mx1' = mx1 { mxTag = False }
         mx2' = mx2 { mxTag = False }
+        mga = MGA (S Z) (VCons 12 VNil)
+        mgb = MGB Z VNil
+        act = pure () :: IO ()
+        mioa = MIOA (S Z) (VCons 13 VNil)
+        miob = MIOB Z act
+        mna = MNA (MkSize (S Z)) (SGCons (VCons 14 VNil) SGNil)
+        mnb = MNB (MkSize Z)
     print (mxTag mx1', natToInt (mxLen mx1'), vecToList (mxVec mx1'))
     print (mxTag mx2', natToInt (mxLen mx2'))
     missMxVec <- try @RecSelError (evaluate (vecToList (mxVec mx2)))
     print (either (const True) (const False) missMxVec)
+    print (natToInt (mgLen mga), vecToList (mgVec mga), natToInt (mgLen mgb), vecToList (mgExtra mgb))
+    print (mixedGadtSum mga (mgVec mga), mixedGadtSum mgb VNil)
+    mioAct miob
+    print (natToInt (mioLen mioa), vecToList (mioVec mioa), natToInt (mioLen miob))
+    print (mixedIOSum mioa (mioVec mioa), mixedIOSum miob VNil)
+    print (sgridToLists (mnGrid mna), case mnSize mnb of MkSize n -> natToInt n)
+    print (mixedNewtypeRows mna (mnGrid mna), mixedNewtypeRows mnb SGNil)
 
     -- 8. Strict / unpacked non-first & multi-witness records across module boundary.
     let sm0 = MkStrictMulti (10, True) () (S Z) 20 (S (S Z)) (GCons (VCons 1 (VCons 2 VNil)) GNil)

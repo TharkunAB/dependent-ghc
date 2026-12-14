@@ -133,10 +133,23 @@ data MultiPartial
   = MPA { mpRows :: Nat, mpCols :: Nat, mpGrid :: Grid mpRows mpCols }
   | MPB { mpRows :: Nat, mpCols :: Nat, mpVec  :: Vec mpRows Int }
 
--- 7. Mixed lazy record with non-first witness and extra independent field.
+-- 7. Mixed lazy records with non-first witness, GADT field, IO field, and
+-- lifted newtype witness in ordinary sibling constructors.
 data MixedNonFirst
   = MXWith    { mxTag :: Bool, mxLen :: Nat, mxVec :: Vec mxLen Int }
   | MXWithout { mxTag :: Bool, mxLen :: Nat }
+
+data MixedGadt
+  = MGA { mgLen :: Nat, mgVec :: Vec mgLen Int }
+  | MGB { mgLen :: Nat, mgExtra :: Vec Z Int }
+
+data MixedIO
+  = MIOA { mioLen :: Nat, mioVec :: Vec mioLen Int }
+  | MIOB { mioLen :: Nat, mioAct :: IO () }
+
+data MixedNewtype
+  = MNA { mnSize :: Size, mnGrid :: SGrid mnSize mnSize }
+  | MNB { mnSize :: Size }
 
 -- 8. Strict / unpacked non-first & multi-witness records.
 data StrictMulti = MkStrictMulti

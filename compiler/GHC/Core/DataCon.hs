@@ -2216,6 +2216,7 @@ promotedRetainedWitnessFields allow_strict_record con
       && valid_fields univs (witness : earlier) rest
     valid_fields univs earlier ((Nothing, Scaled mult ty) : rest) =
       (isOneTy mult || isManyTy mult)
+      && isNativeOpaqueValueType ty
       && not (anyFreeVarsOfType (\v -> isId v && v `notElem` earlier) ty)
       && not (hasHigherRankField ty)
       && valid_fields univs earlier rest
@@ -2303,6 +2304,7 @@ validRetainedRecordFields binders fields
       && go (witness : earlier) rest
     go earlier ((Nothing, Scaled mult ty) : rest) =
       (isOneTy mult || isManyTy mult)
+      && isNativeOpaqueValueType ty
       && not (anyFreeVarsOfType (\v -> isId v && v `notElem` earlier) ty)
       && go earlier rest
 

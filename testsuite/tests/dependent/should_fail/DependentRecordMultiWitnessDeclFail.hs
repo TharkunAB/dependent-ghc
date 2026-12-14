@@ -1,8 +1,9 @@
-{-# LANGUAGE DataKinds, DependentTypes, GADTs, KindSignatures #-}
+{-# LANGUAGE DataKinds, DependentTypes, GADTs, KindSignatures, MagicHash, RankNTypes #-}
 module DependentRecordMultiWitnessDeclFail where
 
 import Data.Kind (Type)
 import Data.Proxy (Proxy (..))
+import GHC.Exts (Int#)
 
 data Nat = Z | S Nat
 
@@ -35,3 +36,20 @@ data BadChain = MkBadChain
 data BadStrictPartial
   = BSP1 { bspR :: Nat, bspC :: Nat, bspG :: !(Grid bspR bspC) }
   | BSP2 { bspR :: Nat, bspC :: Nat, bspV :: !(Vec bspR Int) }
+
+-- 5. Mixed record whose ordinary sibling constructor carries a higher-rank field.
+data BadMixedHigherRank
+  = BMHR1 { bmhrLen :: Nat, bmhrVec :: Vec bmhrLen Int }
+  | BMHR2 { bmhrLen :: Nat, bmhrPoly :: forall a. a -> a }
+
+-- 6. Mixed record whose ordinary sibling constructor carries an unlifted field.
+data BadMixedUnlifted
+  = BMU1 { bmuLen :: Nat, bmuVec :: Vec bmuLen Int }
+  | BMU2 { bmuLen :: Nat, bmuRaw :: Int# }
+
+-- 7. Single-constructor retained record with an unlifted ordinary field.
+data BadSingleUnlifted = MkBSU
+  { bsuRaw :: Int#
+  , bsuLen :: Nat
+  , bsuVec :: Vec bsuLen Int
+  }
