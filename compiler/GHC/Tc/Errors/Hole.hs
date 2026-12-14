@@ -67,7 +67,7 @@ import GHC.Types.Name.Reader
 import GHC.Builtin.Modules ( gHC_INTERNAL_ERR, gHC_INTERNAL_UNSAFE_COERCE )
 import GHC.Builtin.WiredIn.Types ( tupleDataConName, unboxedSumDataConName )
 import GHC.Types.Id
-import GHC.Types.Name.Env ( NameEnv, emptyNameEnv, extendNameEnv, lookupNameEnv, elemNameEnv )
+import GHC.Types.Name.Env ( NameEnv, emptyNameEnv, extendNameEnv, lookupNameEnv, elemNameEnv, isEmptyNameEnv )
 import GHC.Types.Name.Set ( extendNameSet, NameSet, emptyNameSet )
 import GHC.Unit.External ( eps_PTE )
 import GHC.Unit.Module ( moduleUnit, moduleName, moduleNameString )
@@ -591,10 +591,70 @@ addHoleFitDocs fits =
      ; warnPprTrace (not $ Set.null mods) "addHoleFitDocs" warning (pure ())
      }
 
+{- Note [Polymorphic recursion in valid hole fits]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+When 'tcPolyCheck' checks a function with a complete type signature, it pushes
+a monomorphic 'mono_id' onto 'ctl_bndrs' so that error messages report it under
+"Relevant bindings include ..." (see Note [Relevant bindings and the binder stack]
+in GHC.Tc.Gen.Bind).
+
+For valid hole fits and speculative expression checks ('withHoleLclEnv'), using
+that monomorphic 'mono_id' hides the function's polymorphic signature:
+  * For a top-level function, 'IdHFCand mono_id' precedes 'GreHFCand poly_id'
+    and 'removeBindingShadowing' discards the polymorphic entry.
+  * For a local 'let'/'where' function, 'poly_id' is not in 'GlobalRdrEnv' and
+    its 'tcl_env' entry is no longer live during 'reportAllUnsolved'.
+
+As a result, polymorphic recursive calls at another type or index instance
+(such as @depth :: Nested a -> Int; depth (Nest n) = 1 + _ n@) were omitted as
+valid hole fits.
+
+To fix this without changing 'TcBinder' or "Relevant bindings include ...",
+'TcLclCtxt' and 'CtLocEnv' carry two side tables:
+  * 'tcl_poly_sig_ids' / 'ctl_poly_sig_ids' maps a 'tcPolyCheck' monomorphic
+    RHS binder 'Name' to its polymorphic 'poly_id' when 'idName poly_id'
+    matches the source binder name (synthetic method bindings such as @$cfmap@
+    stay monomorphic).
+  * 'tcl_sig_ids' / 'ctl_sig_ids' records local complete-signature 'poly_id's
+    from 'tcExtendSigIds' paired with @length tcl_bndrs@ at entry.
+
+'holeEnvBinders' walks 'ctl_bndrs' from innermost to outermost, substituting
+each mapped 'mono_id' with its 'poly_id' and interleaving 'ctl_sig_ids' at
+their recorded binder-stack depths. Error reporting and GHC API plugins still
+see the unmodified three-constructor 'TcBinder' stack on 'ctl_bndrs', while
+'getLocalBindings', 'withHoleLclEnv', and 'tcCheckExprHoleFit' see 'poly_id'
+in exact lexical shadowing order.
+-}
+
+-- | Return the hole's local binder stack with polymorphic signature Ids
+-- substituted for 'tcPolyCheck' monomorphic binders and local
+-- complete-signature Ids interleaved at their lexical binder-stack depths.
+-- See Note [Polymorphic recursion in valid hole fits].
+holeEnvBinders :: CtLocEnv -> [TcBinder]
+holeEnvBinders lcl_env
+  | isEmptyNameEnv poly_sig_ids && null sig_ids = bndrs
+  | otherwise = go (length bndrs) bndrs sig_ids
+  where
+    bndrs        = ctl_bndrs lcl_env
+    poly_sig_ids = ctl_poly_sig_ids lcl_env
+    sig_ids      = ctl_sig_ids lcl_env
+
+    map_bndr (TcIdBndr mono_id top_lvl)
+      | Just poly_id <- lookupNameEnv poly_sig_ids (idName mono_id)
+      = TcIdBndr poly_id top_lvl
+    map_bndr bndr = bndr
+
+    go _ [] rest_sigs
+      = [ TcIdBndr poly_id NotTopLevel | (_, poly_id) <- rest_sigs ]
+    go depth (b : bs) rest_sigs
+      = let (here, later) = partition ((>= depth) . fst) rest_sigs
+        in [ TcIdBndr poly_id NotTopLevel | (_, poly_id) <- here ]
+           ++ map_bndr b : go (depth - 1) bs later
+
 getLocalBindings :: TidyEnv -> CtLoc -> TcM [Id]
 getLocalBindings tidy_orig ct_loc
  = do { (env1, _) <- liftZonkM $ zonkTidyOrigin tidy_orig (ctLocOrigin ct_loc)
-      ; go env1 [] (removeBindingShadowing $ ctl_bndrs lcl_env) }
+      ; go env1 [] (removeBindingShadowing $ holeEnvBinders lcl_env) }
   where
     lcl_env = ctLocEnv ct_loc
 
@@ -635,7 +695,7 @@ withHoleLclEnv ct_loc extra_ids implics thing_inside
     thing_inside
   where
     lcl_env = ctLocEnv ct_loc
-    bndr_ids = [ bndr_id | TcIdBndr bndr_id _ <- ctl_bndrs lcl_env ]
+    bndr_ids = [ bndr_id | TcIdBndr bndr_id _ <- holeEnvBinders lcl_env ]
     bndr_tvs = [ (nm, tv) | TcTvBndr nm tv <- reverse (ctl_bndrs lcl_env) ]
     all_givens = concatMap ic_given implics
     given_ids = filter isNonCoVarId $
@@ -686,7 +746,7 @@ findValidHoleFits tidy_env implics simples h@(Hole { hole_sort = ExprHole _
              | otherwise = []
            bndr_term_ids
              | dep_exts
-             = [ b | TcIdBndr b _ <- ctl_bndrs (ctLocEnv ct_loc) ]
+             = [ b | TcIdBndr b _ <- holeEnvBinders (ctLocEnv ct_loc) ]
              | otherwise = []
            scopeBinds = nubBy (==) (lclBinds0 ++ bndr_term_ids ++ hole_term_ids)
            lclBinds = filter (not . isUnderscore . nameOccName . idName) scopeBinds
@@ -1265,7 +1325,7 @@ tcCheckHoleFit ds_flag (TypedHole {..}) hole_ty cand_ty =
                                     $ runTcSEarlyAbort
                                     $ simplifyTopWanteds final_wc
                 ; traceTc "}" empty
-                ; if any isSolvedWC rem
+                ; if any hasNoUnsolvedWanteds rem
                   then return (Just wrap)
                   else do { writeTcRef (tcg_synth_type_state gbl) syn_st
                           ; writeTcRef (tcg_source_check gbl) sc_st
@@ -1363,6 +1423,17 @@ withIsolatedConstraints action = do
   lie_var <- newTcRef emptyWC
   setConstraintVar lie_var action
 
+-- | Return 'True' when every Wanted constraint and delayed error has been
+-- discharged, ignoring residual Given-only constraints inside enclosing
+-- implications (for example an impredicative Given equality such as T20189).
+hasNoUnsolvedWanteds :: WantedConstraints -> Bool
+hasNoUnsolvedWanteds (WC { wc_simple = simples, wc_impl = impls, wc_errors = errs })
+  = allBag isGivenCt simples
+    && allBag (\imp -> isSolvedStatus (ic_status imp)
+                       || (not (isInsolubleStatus (ic_status imp))
+                           && hasNoUnsolvedWanteds (ic_wanted imp))) impls
+    && isEmptyBag errs
+
 -- | Run a speculative typechecker action while isolating 'tcl_lie' and
 -- snapshotting and restoring all mutable 'TcGblEnv' refs unconditionally
 -- (even on exception).
@@ -1453,12 +1524,14 @@ tcCheckExprHoleFit (TypedHole { th_hole = Just (Hole { hole_sort = ExprHole _
                         , not (isGlobalId v)
                         ]
     bndr_tys <- concat <$> mapM binder_tys (ctl_bndrs lcl_env)
-    let all_givens = concatMap ic_given implics
+    let poly_bndr_tys = concatMap var_tys [ b | TcIdBndr b _ <- holeEnvBinders lcl_env ]
+        all_givens = concatMap ic_given implics
         all_skols  = concatMap ic_skols implics
         seed_tys   =
           hole_ty
           : map ctEvPred (bagToList rel_cts)
           ++ bndr_tys
+          ++ poly_bndr_tys
           ++ concatMap var_tys hole_term_ids
           ++ concatMap var_tys all_givens
           ++ concatMap var_tys all_skols
@@ -1495,7 +1568,7 @@ tcCheckExprHoleFit (TypedHole { th_hole = Just (Hole { hole_sort = ExprHole _
                 (rem_wc, _) <- tryTc $ updTopFlags cap_depth
                                      $ runTcSEarlyAbort
                                      $ simplifyTopWanteds final_wc
-                if any isSolvedWC rem_wc
+                if any hasNoUnsolvedWanteds rem_wc
                   then Just <$> mk_fit sub_holes
                   else pure Nothing
   where

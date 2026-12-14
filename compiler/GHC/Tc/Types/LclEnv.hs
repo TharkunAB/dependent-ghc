@@ -7,6 +7,8 @@ module GHC.Tc.Types.LclEnv (
   , getLclEnvThBndrs
   , getLclEnvTypeEnv
   , getLclEnvBinderStack
+  , getLclEnvPolySigIds
+  , getLclEnvSigIds
   , getLclEnvErrCtxt
   , getLclEnvLoc
   , getLclEnvRdrEnv
@@ -19,6 +21,8 @@ module GHC.Tc.Types.LclEnv (
   , setLclEnvLoc
   , setLclEnvRdrEnv
   , setLclEnvBinderStack
+  , setLclEnvPolySigIds
+  , setLclEnvSigIds
   , setLclEnvErrCtxt
   , setLclEnvThLevel
   , setLclEnvTypeEnv
@@ -174,6 +178,17 @@ data TcLclCtxt
                                             -- in GHC.Tc.Gen.Match.
         tcl_bndrs       :: TcBinderStack,   -- Used for reporting relevant bindings,
                                             -- and for tidying type
+        tcl_poly_sig_ids :: !(NameEnv TcId),
+                                            -- Maps a 'tcPolyCheck' monomorphic RHS
+                                            -- binder 'Name' to its polymorphic
+                                            -- signature 'TcId' for hole fits.
+                                            -- See Note [Polymorphic recursion in valid hole fits]
+                                            -- in GHC.Tc.Errors.Hole.
+        tcl_sig_ids     :: ![(Int, TcId)],  -- Local complete-signature 'TcId's
+                                            -- paired with @length tcl_bndrs@ at
+                                            -- entry for hole fits.
+                                            -- See Note [Polymorphic recursion in valid hole fits]
+                                            -- in GHC.Tc.Errors.Hole.
 
         tcl_rdr :: LocalRdrEnv,         -- Local name envt
                 -- Maintained during renaming, of course, but also during
@@ -276,6 +291,18 @@ getLclEnvBinderStack = tcl_bndrs . tcl_lcl_ctxt
 
 setLclEnvBinderStack :: TcBinderStack -> TcLclEnv -> TcLclEnv
 setLclEnvBinderStack stack = modifyLclCtxt (\env -> env { tcl_bndrs = stack })
+
+getLclEnvPolySigIds :: TcLclEnv -> NameEnv TcId
+getLclEnvPolySigIds = tcl_poly_sig_ids . tcl_lcl_ctxt
+
+setLclEnvPolySigIds :: NameEnv TcId -> TcLclEnv -> TcLclEnv
+setLclEnvPolySigIds sigs = modifyLclCtxt (\env -> env { tcl_poly_sig_ids = sigs })
+
+getLclEnvSigIds :: TcLclEnv -> [(Int, TcId)]
+getLclEnvSigIds = tcl_sig_ids . tcl_lcl_ctxt
+
+setLclEnvSigIds :: [(Int, TcId)] -> TcLclEnv -> TcLclEnv
+setLclEnvSigIds sigs = modifyLclCtxt (\env -> env { tcl_sig_ids = sigs })
 
 getLclEnvRdrEnv :: TcLclEnv -> LocalRdrEnv
 getLclEnvRdrEnv = tcl_rdr . tcl_lcl_ctxt

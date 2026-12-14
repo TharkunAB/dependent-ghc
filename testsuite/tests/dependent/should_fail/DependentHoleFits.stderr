@@ -248,9 +248,10 @@ DependentHoleFits.hs:67:19: error: [GHC-88464]
           where sameLenRefl :: forall a.
                                foreach (xs :: MyList a) -> SameLen xs xs
           with sameLenRefl @a
-        useSameLen (_ :: MyList a) (_ :: MyList b)
-          where useSameLen :: foreach (xs :: MyList a)
-                              -> MyList b -> SameLen xs xs
+        useSameLen (_ :: MyList a) (_ :: MyList b1)
+          where useSameLen :: forall a b.
+                              foreach (xs :: MyList a) -> MyList b -> SameLen xs xs
+          with useSameLen @a @b1
         id (_ :: SameLen xs xs)
           where id :: forall a. a -> a
           with id @(SameLen xs xs)

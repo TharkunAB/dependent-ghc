@@ -537,6 +537,8 @@ initTcWithGbl hsc_env gbl_env loc do_this
                 tcl_arrow_ctxt = NoArrowCtxt,
                 tcl_env        = emptyNameEnv,
                 tcl_bndrs      = [],
+                tcl_poly_sig_ids = emptyNameEnv,
+                tcl_sig_ids    = [],
                 tcl_lexical_givens = emptyLexicalGivens,
                 tcl_source_let_views = emptyVarEnv,
                 tcl_dot_let_rhss = emptyNameEnv,
@@ -1832,6 +1834,8 @@ getCtLocM origin t_or_k
 mkCtLocEnv :: TcLclEnv -> CtLocEnv
 mkCtLocEnv lcl_env =
   CtLocEnv { ctl_bndrs = getLclEnvBinderStack lcl_env
+           , ctl_poly_sig_ids = getLclEnvPolySigIds lcl_env
+           , ctl_sig_ids = getLclEnvSigIds lcl_env
            , ctl_ctxt  = getLclEnvErrCtxt lcl_env
            , ctl_loc = getLclEnvLoc lcl_env
            , ctl_tclvl = getLclEnvTcLevel lcl_env
@@ -1847,6 +1851,8 @@ setCtLocM (CtLoc { ctl_env = lcl }) thing_inside
   = updLclEnv (\env -> setLclEnvLoc (ctl_loc lcl)
                      $ setLclEnvErrCtxt (ctl_ctxt lcl)
                      $ setLclEnvBinderStack (ctl_bndrs lcl)
+                     $ setLclEnvPolySigIds (ctl_poly_sig_ids lcl)
+                     $ setLclEnvSigIds (ctl_sig_ids lcl)
                      $ env) thing_inside
 
 {- *********************************************************************
