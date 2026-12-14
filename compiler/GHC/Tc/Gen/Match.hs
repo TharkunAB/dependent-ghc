@@ -1121,7 +1121,8 @@ tcRetainedMatches herald ctxt mctxt arity invis_pat_tys ty raw_matches = do
             | col `elem` nt_cols
             , Just dom <- dep_column_domain col ty
             = anyM (\r -> case listToMaybe (drop col r) of
-                            Just p  -> isJust <$> tcRetainedPatScaled (Scaled ManyTy dom) p
+                            Just p  -> isJust <$> tryTcDiscardingErrs (pure Nothing)
+                                                    (tcRetainedPatScaled (Scaled ManyTy dom) p)
                             Nothing -> pure False) rows
             | otherwise
             = pure (col `elem` constructor_columns gp)
@@ -2307,7 +2308,15 @@ completeRetainedCaseRows domain alternatives
   where
     row_constructor (L _ (Match { m_pats = L _ [pat]
                                 , m_grhss = GRHSs { grhssGRHSs = L _ (GRHS _ [] _) :| [] } }))
-      = do { mb <- tcRetainedPat domain pat
+      | not (isNativeNewtypeDomain domain)
+      = case unLoc (retainedConPat pat) of
+          ConPat { pat_args = PrefixCon _ fields }
+            | all isRetainedVarPat fields ->
+                fmap (\(dc, fs) -> RetainedConMatch [] dc fs) <$>
+                  tryTcDiscardingErrs (pure Nothing) (tcRetainedCon domain pat)
+          _ -> pure Nothing
+      | otherwise
+      = do { mb <- tryTcDiscardingErrs (pure Nothing) (tcRetainedPat domain pat)
            ; case mb of
                Just rpm@(RetainedNewtypeBangMatch _ _) -> pure (Just rpm)
                Just rpm@(RetainedConMatch nts _ _)
@@ -3026,7 +3035,8 @@ retainedMatrixColumnsOffset drop_vis rest_plan (MG { mg_alts = L _ rows })
                        (transpose [drop drop_vis (filter isVisArgLPat (hsLMatchPats r)) | r <- rows]) ]
        ; matched <- filterM (\(_, shared, pats) ->
                       if isNativeNewtypeId shared
-                        then anyM (fmap isJust . tcRetainedPatScaled (Scaled (idMult shared) (varType shared))) pats
+                        then anyM (fmap isJust . tryTcDiscardingErrs (pure Nothing)
+                                     . tcRetainedPatScaled (Scaled (idMult shared) (varType shared))) pats
                         else pure (any isRetainedConPat pats)) cols
        ; pure (nubBy (\(c1, _) (c2, _) -> c1 == c2) [(c, sh) | (c, sh, _) <- matched]) }
 
