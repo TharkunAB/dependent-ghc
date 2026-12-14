@@ -451,9 +451,10 @@ matchOneConLike scrut vars ty (eqn1 :| eqns)   -- All eqns for a single construc
                                       , cpt_ordered_binds = ordered_binds }})
                     , eqn_rest = rest })
                 | not (null ordered_binds)
-                = dsTcEvBinds bind $ \early -> do
+                = dsHsWrapper pat_wrap $ \early_wrap ->
+                  dsTcEvBinds bind $ \early -> do
                     row <- scope_contexts 0 fields ordered_binds
-                    return (wrap . mkCoreLets early, row)
+                    return (wrap . early_wrap . mkCoreLets early, row)
                 | RealDataCon con <- con1
                 , Just n <- if dataConHasLateEvidence con
                             then Just (dataConSourceArity con)
