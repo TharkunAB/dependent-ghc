@@ -1475,3 +1475,9 @@ test('LocalWorkerWrapperFail',
      [extra_files(['../should_compile/LocalWorkerWrapperProv.hs'])],
      multimod_compile_fail, ['LocalWorkerWrapperFail', '-v0 -fmax-errors=20'])
 test('LocalRecClosureFail', normal, compile_fail, ['-fmax-errors=20 -dcore-lint -dstg-lint'])
+test('MutualLargeElimNonExhaustiveFail', normal, compile_fail, [''])
+test('MutualLargeElimHiddenSynFail', normal, compile_fail, [''])
+test('MutualLargeElimStrictFail', normal, compile_fail, [''])
+test('MutualLargeElimWithheldClientFail',
+     [extra_files(['../should_compile/MutualLargeElimProv.hs', 'MutualLargeElimUnexportedPeerProv.hs'])],
+     multimod_compile_fail, ['MutualLargeElimWithheldClientFail', '-v0 -fmax-errors=20'])

@@ -1290,3 +1290,10 @@ test('LocalRecClosure', normal, compile, ['-O0 -dcore-lint -dstg-lint'])
 test('LocalRecClosureO2',
      [only_ways(['normal']), extra_files(['LocalRecClosure.hs'])],
      multimod_compile, ['LocalRecClosure', '-v0 -O2 -dcore-lint -dstg-lint'])
+test('MutualLargeElim',
+     [extra_files(['MutualLargeElimProv.hs'])],
+     multimod_compile, ['MutualLargeElim', '-v0 -O0 -dcore-lint -dstg-lint'])
+test('MutualLargeElimO2',
+     [only_ways(['normal']),
+      extra_files(['MutualLargeElimProv.hs', 'MutualLargeElim.hs'])],
+     multimod_compile, ['MutualLargeElim', '-v0 -O2 -dcore-lint -dstg-lint'])

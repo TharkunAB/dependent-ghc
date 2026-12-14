@@ -93,7 +93,7 @@ import qualified GHC.Core.Subst as CoreSubst
 import GHC.Core.Tidy (tidyCbvInfoTop)
 import GHC.Core.TyCo.Compare (eqType, eqTypeIgnoringMultiplicity, eqTypes)
 import GHC.Core.TyCo.FVs (tyCoVarsOfTypeList, tyConsOfTypes)
-import GHC.Core.TyCo.Rep (Coercion(..), MCoercion(..), TyLit(IntPrimTyLit), Type(LitTy, TyConApp, AppTy, FunTy, TyVarTy, TermVarTy, DepFunTy, DepDictTy, ForAllTy, ExistsTy, CastTy, CoercionTy))
+import GHC.Core.TyCo.Rep (Coercion(..), MCoercion(..), TyLit(IntPrimTyLit), Type(LitTy, TyConApp, AppTy, FunTy, TyVarTy, TermVarTy, TermAppTy, DepFunTy, DepDictTy, ForAllTy, ExistsTy, CastTy, CoercionTy, ClassAppTy))
 import GHC.Core.TyCon
 import GHC.Core.Type
 import GHC.Core.TyCo.Subst (lookupCoVar)
@@ -8301,15 +8301,79 @@ readEmbMatches (fun, mono, body_tvs, evidence, raw_matches) = do
     hsHead (HsAppType _ fn _) = hsHead (unLoc fn); hsHead (XExpr (WrapExpr _ fn)) = hsHead fn
     hsHead _ = Nothing
 
+data PreparedEmb = PreparedEmb
+  { pe_fun         :: Id
+  , pe_spec        :: EmbSpec
+  , pe_doms        :: [Type]
+  , pe_res_kind    :: Kind
+  , pe_binders     :: [TyConBinder]
+  , pe_placeholder :: TyCon
+  , pe_rows        :: [EmbClause]
+  }
+
+data EmbRecMode
+  = EmbSingleStrict
+  | EmbMutualSct
+
+{- Note [Mutually recursive large eliminations]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+A strongly connected component of two or more Type-valued large eliminations
+(for example @evenTy@/@oddTy@ via value calls, or @evenWrap@/@oddWrap@ via
+embedded type expressions) cannot certify one member at a time because each
+peer depends on the other's source table.
+
+When 'sourceTableTyCons' encounters a cyclic SCC whose members are all
+embedded large eliminations, 'certifyMutualEmbScc' certifies the whole SCC:
+1. Run 'prepareEmbMember' on each member to validate its evidence, domain,
+   and pattern matrix exhaustiveness, and allocate one abstract placeholder
+   family (@CTF_Abstract@) with its final @T:f@ name.
+2. Compile every member's clauses via 'compileEmbMember' in 'EmbMutualSct'
+   mode with all peer placeholders and resolved external callees in scope.
+   Each saturated peer or self application is kind-checked with 'appliedKind'
+   and 'check_app_kinds', and type synonyms that expose a self or pending
+   table are expanded.
+3. Require either @{-# TERMINATING #-}@ on every member of the SCC or
+   size-change termination ('checkMutualEmbSct' via 'GHC.Tc.Gen.SizeChange')
+   across all self-calls and peer calls in the compiled branches.
+4. Build the closed families (reusing already-staged families at
+   @final_exports@ when all peers are already installed), tie the knot
+   across the SCC with 'rebuildSourceFamilyWith', and at @final_exports@
+   verify that every peer is exported and no unexported callee leaks.
+-}
+
 certifyEmbSpec :: FamInstEnvs -> Bool -> Bool -> TcGblEnv -> (Id -> TcM (Maybe TyCon)) -> [Id] -> EmbSpec -> TcM (Maybe (Id, TyCon))
-certifyEmbSpec fam_envs strict final_exports env lookup_callee emb_callees (EmbSpec fun arity body_tvs evidence clauses _ _) = do
+certifyEmbSpec fam_envs strict final_exports env lookup_callee emb_callees emb@(EmbSpec fun _ _ _ _ _ _) = do
+    callee_tcs <- traverse (\c -> fmap (c,) <$> lookup_callee c) emb_callees
+    case sequence callee_tcs of
+      Nothing -> pure Nothing
+      Just resolved_callees -> do
+        mb_prep <- prepareEmbMember fam_envs strict emb
+        case mb_prep of
+          Nothing -> pure Nothing
+          Just prep -> do
+            mb_brs <- compileEmbMember fam_envs env EmbSingleStrict resolved_callees prep
+            case mb_brs of
+              Just real_brs -> do
+                table <- case if final_exports then sourceTableOccurrence env fun >>= sourceTableId_maybe else Nothing of
+                  Just existing -> pure existing
+                  Nothing ->
+                    makeSourceFamily (varName fun) (pe_binders prep) (pe_res_kind prep) real_brs
+                let exported = availsToNameSet (tcg_exports env)
+                -- See Note [Export lists and published tables].
+                if final_exports && (not (idName fun `elemNameSet` exported) || not (null (unexportedLargeElimCallees env exported table)))
+                  then pure Nothing else pure (Just (pe_fun prep, table))
+              Nothing -> pure Nothing
+
+-- | Validate one large-elimination candidate and allocate its placeholder family.
+-- See Note [Mutually recursive large eliminations].
+prepareEmbMember :: FamInstEnvs -> Bool -> EmbSpec -> TcM (Maybe PreparedEmb)
+prepareEmbMember fam_envs strict emb@(EmbSpec fun arity body_tvs evidence clauses _ _) = do
     clean <- allM emptyEvidence evidence
     if not clean then pure Nothing else do
       ty <- liftZonkM (zonkTcType (varType fun))
-      callee_tcs <- traverse (\c -> fmap (c,) <$> lookup_callee c) emb_callees
-      case sequence callee_tcs >>= checkDom ty of
+      case checkDom ty of
         Nothing -> pure Nothing
-        Just (tv_flags, doms, res_kind, resolved_callees) -> do
+        Just (tv_flags, doms, res_kind) -> do
           -- See Note [Catch-all rows of large eliminations].
           mb_rows <- if strict then pure (Just clauses) else expandEmbRows fam_envs doms clauses
           let rows = fromMaybe [] mb_rows
@@ -8320,52 +8384,34 @@ certifyEmbSpec fam_envs strict final_exports env lookup_callee emb_callees (EmbS
               rows_ok = isJust mb_rows &&
                         not (strict && any (\(EmbClause _ _ ps _) -> any nested ps) rows) &&
                         checkExhaustiveEmbMatrix doms [ps | EmbClause _ _ ps _ <- rows]
-          let rec_cols = case matchedColumns clauses of
-                [] -> [Nothing]
-                cols -> map Just cols
-          -- A later binder kind can mention an earlier binder, as a :: k in
-          -- forall k (a :: k). So substitute the earlier binders into it.
-          vars <- foldM (\acc sk -> do
-                           name <- newSysName (nameOccName (varName sk))
-                           let earlier = zipTvSubst (take (length acc) body_tvs) (mkTyVarTys acc)
-                           pure (acc ++ [mkTyVar name (substTy earlier (tyVarKind sk))]))
-                        [] body_tvs
-          let inst_hdr = substTyWith body_tvs (mkTyVarTys vars)
-          args <- zipWithM freshSysTyVar ("x" : "y" : map (("arg" ++) . show) [3 :: Int ..]) (map inst_hdr doms)
-          let fam_binders = zipWith mkNamedTyConBinder vis_flags vars ++ mkAnonTyConBinders args
-              placeholder_fam =
-                mkFamilyTyCon (varName fun)
-                  (mkTyConKindWithMatchability unmatchableDataConTy fam_binders res_kind)
-                  fam_binders 0 res_kind Nothing
-                  (ClosedTypeFamilyTyCon CTF_Abstract) Nothing NotInjective
-          -- See Note [Large eliminations over indexed constructors] for the
-          -- evidence of a row.
-          let build clause@(EmbClause _ c_evs pats _) =
-                refineEmbRow (body_tvs ++ concatMap embPatExs pats) (concatMap embPatRetained pats)
-                             (concatMap embPatGivens pats) >>= \case
-                  EmbRowApart -> pure (Just (const (Just Nothing)))
-                  EmbRowStuck -> pure Nothing
-                  EmbRow row_subst row_tvs ret_imgs -> do
-                    clean_row <- allM emptyEvidence c_evs
-                    if not clean_row then pure Nothing else
-                      buildEmbClause placeholder_fam res_kind doms
-                                     (varName fun) resolved_callees row_subst row_tvs ret_imgs clause
-          mb_builders <- traverse build rows
-          case sequence mb_builders of
-            Just builders
-              | rows_ok
-              , Just branches <- asum [traverse ($ col) builders | col <- rec_cols]
-              , let real_brs = catMaybes branches
-              , not (null real_brs) -> do
-              table <- case if final_exports then sourceTableOccurrence env fun >>= sourceTableId_maybe else Nothing of
-                Just existing -> pure existing
-                Nothing ->
-                  makeSourceFamily (varName fun) fam_binders res_kind real_brs
-              let exported = availsToNameSet (tcg_exports env)
-              -- See Note [Export lists and published tables].
-              if final_exports && (not (idName fun `elemNameSet` exported) || not (null (unexportedLargeElimCallees env exported table)))
-                then pure Nothing else pure (Just (setIdType fun ty, table))
-            _ -> pure Nothing
+          if not rows_ok then pure Nothing else do
+            -- A later binder kind can mention an earlier binder, as a :: k in
+            -- forall k (a :: k). So substitute the earlier binders into it.
+            vars <- foldM (\acc sk -> do
+                             name <- newSysName (nameOccName (varName sk))
+                             let earlier = zipTvSubst (take (length acc) body_tvs) (mkTyVarTys acc)
+                             pure (acc ++ [mkTyVar name (substTy earlier (tyVarKind sk))]))
+                          [] body_tvs
+            let inst_hdr = substTyWith body_tvs (mkTyVarTys vars)
+            args <- zipWithM freshSysTyVar ("x" : "y" : map (("arg" ++) . show) [3 :: Int ..]) (map inst_hdr doms)
+            fam_name <- if isExternalName (idName fun)
+                          then newImplicitBinder (idName fun) mkSourceTableOcc
+                          else pure (varName fun)
+            let fam_binders = zipWith mkNamedTyConBinder vis_flags vars ++ mkAnonTyConBinders args
+                placeholder_fam =
+                  mkFamilyTyCon fam_name
+                    (mkTyConKindWithMatchability unmatchableDataConTy fam_binders res_kind)
+                    fam_binders 0 res_kind Nothing
+                    (ClosedTypeFamilyTyCon CTF_Abstract) Nothing NotInjective
+            pure (Just PreparedEmb
+              { pe_fun         = setIdType fun ty
+              , pe_spec        = emb
+              , pe_doms        = doms
+              , pe_res_kind    = res_kind
+              , pe_binders     = fam_binders
+              , pe_placeholder = placeholder_fam
+              , pe_rows        = rows
+              })
   where
     hasConstructor p = case stripEmbAs p of { EmbPatCon{} -> True; _ -> False }
 
@@ -8450,7 +8496,7 @@ certifyEmbSpec fam_envs strict final_exports env lookup_callee emb_callees (EmbS
            pure (subst, substTys subst arg_tys)
       | otherwise = Nothing
 
-    checkDom ty resolved = do
+    checkDom ty = do
       let (telescope, tau) = splitForAllForAllTyBinders ty
       guard (equalLength telescope body_tvs && arity > 0)
       tv_flags <- traverse embBinder telescope
@@ -8472,7 +8518,7 @@ certifyEmbSpec fam_envs strict final_exports env lookup_callee emb_callees (EmbS
           else do
             guard (embCarried tvs domain && all (`elem` lhs_fvs) tvs)
             pure (inst_body domain)
-      pure (tv_flags, doms', toKindMatchableArrows raw_res_ty, resolved)
+      pure (tv_flags, doms', toKindMatchableArrows raw_res_ty)
 
     checkMatchedDom tvs lhs_fvs inst_body arg_ty = do
       -- The arguments of the domain can be any types over the variables of
@@ -8547,6 +8593,42 @@ certifyEmbSpec fam_envs strict final_exports env lookup_callee emb_callees (EmbS
       | Just (_, args) <- caseDatatype ty = all (fieldKind params) args
       | Just (tc, args) <- splitTyConApp_maybe ty, isPromotedDataCon tc = all (fieldKind params) args
       | otherwise = False
+
+-- | Compile the clauses of a prepared large elimination into branch builders.
+compileEmbMember :: FamInstEnvs -> TcGblEnv -> EmbRecMode -> [(Id, TyCon)] -> PreparedEmb
+                 -> TcM (Maybe [TyCon -> CoAxBranch])
+compileEmbMember fam_envs env rec_mode resolved_callees
+                 PreparedEmb{ pe_fun = fun, pe_spec = EmbSpec _ arity body_tvs _ clauses _ _
+                            , pe_doms = doms, pe_res_kind = res_kind
+                            , pe_placeholder = placeholder_fam, pe_rows = rows } = do
+    -- See Note [Large eliminations over indexed constructors] for the
+    -- evidence of a row.
+    let build clause@(EmbClause _ c_evs pats _) =
+          refineEmbRow (body_tvs ++ concatMap embPatExs pats) (concatMap embPatRetained pats)
+                       (concatMap embPatGivens pats) >>= \case
+            EmbRowApart -> pure (Just (const (Just Nothing)))
+            EmbRowStuck -> pure Nothing
+            EmbRow row_subst row_tvs ret_imgs -> do
+              clean_row <- allM emptyEvidence c_evs
+              if not clean_row then pure Nothing else
+                buildEmbClause placeholder_fam res_kind doms
+                               (varName fun) resolved_callees row_subst row_tvs ret_imgs clause
+        rec_cols = case rec_mode of
+          EmbMutualSct -> [Nothing]
+          EmbSingleStrict -> case matchedColumns clauses of
+            []   -> [Nothing]
+            cols -> map Just cols
+    mb_builders <- traverse build rows
+    pure $ do
+      builders <- sequence mb_builders
+      branches <- asum [traverse ($ col) builders | col <- rec_cols]
+      let real_brs = catMaybes branches
+      real_brs <$ guard (not (null real_brs))
+  where
+    hasConstructor p = case stripEmbAs p of { EmbPatCon{} -> True; _ -> False }
+
+    matchedColumns rs =
+      [i | (i, ps) <- zip [0 ..] (transpose [row | EmbClause _ _ row _ <- rs]), any hasConstructor ps]
 
     buildEmbClause placeholder_fam res_kind doms owner_name resolved_callees
                    row_subst row_tvs ret_imgs (EmbClause loc _ pats emb_rhs) = do
@@ -8746,28 +8828,36 @@ certifyEmbSpec fam_envs strict final_exports env lookup_callee emb_callees (EmbS
               resolve_callee_id cid =
                 listToMaybe [rt | (c, rt) <- resolved_callees, idName c == idName cid] <|>
                 (sourceTableOccurrence env cid >>= sourceTableId_maybe)
-              check_self_args mapped = do
-                i <- rec_col
-                (before, dom, after) <- splitCaseOperand i doms
-                field_scope : _ <- pure (drop i scopes)
-                pat : _ <- pure (drop i pats)
-                guard (case pat of { EmbPatCon{} -> True; _ -> False })
-                let fam_arity = length fam_args + arity
-                guard (length mapped >= fam_arity)
-                let (self_mapped, extra_args) = splitAt fam_arity mapped
-                    (t_args, v_args) = splitAt (length fam_args) self_mapped
-                (c_before, rec_arg, c_after) <- splitCaseOperand i v_args
-                ftv <- getTyVar_maybe rec_arg
-                -- A recursive call can instantiate the domain at different
-                -- indices. The other argument kinds must still agree with
-                -- those of the row.
-                -- See Note [Large eliminations over indexed constructors].
-                guard (ftv `elem` map snd field_scope &&
-                       tyVarKind ftv `eqType` substTyWith body_tvs t_args dom &&
-                       eqTypes (map typeKind (c_before ++ c_after)) (map inst (before ++ after)))
-                let base_app = mkTyConApp fam (t_args ++ v_args)
-                guard (check_app_kinds (typeKind base_app) extra_args)
-                pure (mkAppTys base_app extra_args)
+              check_callee_app rt mapped = do
+                guard (length mapped >= tyConArity rt)
+                let (sat, extra) = splitAt (tyConArity rt) mapped
+                res_k <- appliedKind (tyConKind rt) sat
+                guard (check_app_kinds res_k extra)
+                pure (mkAppTys (mkTyConApp rt sat) extra)
+              check_self_args mapped = case rec_mode of
+                EmbMutualSct -> check_callee_app fam mapped
+                EmbSingleStrict -> do
+                  i <- rec_col
+                  (before, dom, after) <- splitCaseOperand i doms
+                  field_scope : _ <- pure (drop i scopes)
+                  pat : _ <- pure (drop i pats)
+                  guard (case pat of { EmbPatCon{} -> True; _ -> False })
+                  let fam_arity = length fam_args + arity
+                  guard (length mapped >= fam_arity)
+                  let (self_mapped, extra_args) = splitAt fam_arity mapped
+                      (t_args, v_args) = splitAt (length fam_args) self_mapped
+                  (c_before, rec_arg, c_after) <- splitCaseOperand i v_args
+                  ftv <- getTyVar_maybe rec_arg
+                  -- A recursive call can instantiate the domain at different
+                  -- indices. The other argument kinds must still agree with
+                  -- those of the row.
+                  -- See Note [Large eliminations over indexed constructors].
+                  guard (ftv `elem` map snd field_scope &&
+                         tyVarKind ftv `eqType` substTyWith body_tvs t_args dom &&
+                         eqTypes (map typeKind (c_before ++ c_after)) (map inst (before ++ after)))
+                  let base_app = mkTyConApp fam (t_args ++ v_args)
+                  guard (check_app_kinds (typeKind base_app) extra_args)
+                  pure (mkAppTys base_app extra_args)
               -- The row substitution maps each skolem to its type in the row
               -- and each given to a reflexive coercion.
               -- See Note [Large eliminations over indexed constructors].
@@ -8780,16 +8870,10 @@ certifyEmbSpec fam_envs strict final_exports env lookup_callee emb_callees (EmbS
                       , tcm_tcapp_ty = \_ tc mapped ->
                           if is_self tc then check_self_args mapped
                           else case resolve_callee tc of
-                            Just rt -> do
-                              guard (length mapped >= tyConArity rt)
-                              let (sat, extra) = splitAt (tyConArity rt) mapped
-                                  base_app = mkTyConApp rt sat
-                              guard (check_app_kinds (typeKind base_app) extra_args_ok)
-                              pure (mkAppTys base_app extra)
-                              where extra_args_ok = drop (tyConArity rt) mapped
+                            Just rt -> check_callee_app rt mapped
                             Nothing
                               | isTypeSynonymTyCon tc, Just expanded <- coreView (mkTyConApp tc mapped)
-                              , any (\t -> is_self t || is_pending t) (nonDetEltsUniqSet (tyConsOfTypes [expanded])) -> map_ty expanded
+                              , any (\t -> is_self t || is_pending t) (nonDetEltsUniqSet (tyConsOfTypes [expandTypeSynonyms expanded])) -> map_ty expanded
                               | otherwise -> mkTyConApp tc mapped <$ guard (not (is_pending tc))
                       , tcm_tcapp_co = \_ role tc cos -> mkTyConAppCo role tc cos <$ guard (not (is_self tc) && not (is_pending tc)) }
                 in map_ty
@@ -8810,17 +8894,86 @@ certifyEmbSpec fam_envs strict final_exports env lookup_callee emb_callees (EmbS
                   then check_self_args mapped
                   else do
                     rt <- resolve_callee_id target
-                    guard (matchesSourceFamilyKind (varType target) rt && length mapped >= tyConArity rt)
-                    let (sat, extra) = splitAt (tyConArity rt) mapped
-                        base_app = mkTyConApp rt sat
-                    guard (check_app_kinds (typeKind base_app) extra)
-                    pure (mkAppTys base_app extra)
+                    guard (matchesSourceFamilyKind (varType target) rt)
+                    check_callee_app rt mapped
               go_rhs EmbAbsurdRhs{} = Nothing
           -- Replace each as-pattern variable by the type of its pattern.
           rewritten <- uncurry substTyWith (unzip as_prs) <$> go_rhs root_rhs
           rewritten <$ guard (not (hasNativeDependentExpr (Core.Type rewritten)) &&
                               all (`elemVarSet` bndr_set) (tyCoVarsOfTypeList rewritten) &&
                               typeKind rewritten `eqType` res_kind)
+
+-- | Check size-change termination across a mutually recursive SCC of large
+-- eliminations. See Note [Mutually recursive large eliminations].
+checkMutualEmbSct :: [TyCon] -> [[CoAxBranch]] -> Bool
+checkMutualEmbSct ph_tcs branch_lists =
+    case traverse checkMember (zip [0 :: Int ..] (zip ph_tcs branch_lists)) of
+      Nothing     -> False
+      Just graphs -> checkSctGraphs (concat graphs)
+  where
+    peerIndex tc = findIndex (\ph -> tyConName ph == tyConName tc) ph_tcs
+
+    splitConArgs dc args = do
+      guard (null (dataConTeleBndrs dc))
+      let n_vals = dataConSourceArity dc
+      guard (length args >= n_vals)
+      pure (splitAt (length args - n_vals) args)
+
+    typeToSizePat (CastTy ty _) = typeToSizePat ty
+    typeToSizePat ty
+      | Just tv <- getTyVar_maybe ty = Just (SizeVar tv)
+      | Just (prom_tc, args) <- splitTyConApp_maybe ty
+      , Just dc <- isPromotedDataCon_maybe prom_tc
+      , Just (ty_args, val_args) <- splitConArgs dc args =
+          SizeCon dc ty_args <$> traverse typeToSizePat val_args
+      | otherwise = Nothing
+
+    typeToSizeArg shadowed (CastTy ty _) = typeToSizeArg shadowed ty
+    typeToSizeArg shadowed ty
+      | Just tv <- getTyVar_maybe ty
+      , not (tv `elemVarSet` shadowed) = ArgVar tv
+      | Just (prom_tc, args) <- splitTyConApp_maybe ty
+      , Just dc <- isPromotedDataCon_maybe prom_tc
+      , Just (ty_args, val_args) <- splitConArgs dc args =
+          ArgCon dc ty_args (map (typeToSizeArg shadowed) val_args)
+      | otherwise = ArgOther
+
+    collectPeerCalls shadowed (TyConApp tc args) =
+      let here = case peerIndex tc of
+            Just dst_idx ->
+              let dst_tc = ph_tcs !! dst_idx
+                  val_args = [typeToSizeArg shadowed a | (Bndr _ AnonTCB, a) <- zip (tyConBinders dst_tc) args]
+              in [(dst_idx, val_args)]
+            Nothing -> []
+      in here ++ concatMap (collectPeerCalls shadowed) args
+    collectPeerCalls shadowed (AppTy a b) = collectPeerCalls shadowed a ++ collectPeerCalls shadowed b
+    collectPeerCalls shadowed (FunTy _ ma mult a r) = concatMap (collectPeerCalls shadowed) [ma, mult, a, r]
+    collectPeerCalls shadowed (ForAllTy ma (Bndr tv _) b) =
+      collectPeerCalls shadowed ma
+      ++ collectPeerCalls shadowed (varType tv)
+      ++ collectPeerCalls (extendVarSet shadowed tv) b
+    collectPeerCalls shadowed (ExistsTy _ tv b) =
+      collectPeerCalls shadowed (varType tv)
+      ++ collectPeerCalls (extendVarSet shadowed tv) b
+    collectPeerCalls shadowed (DepFunTy _ v b) =
+      collectPeerCalls shadowed (varType v)
+      ++ collectPeerCalls (extendVarSet shadowed v) b
+    collectPeerCalls shadowed (DepDictTy v b) =
+      collectPeerCalls shadowed (varType v)
+      ++ collectPeerCalls (extendVarSet shadowed v) b
+    collectPeerCalls shadowed (ClassAppTy _ ts d o k) =
+      concatMap (collectPeerCalls shadowed) (d : o : k : ts)
+    collectPeerCalls shadowed (TermAppTy _ a) = collectPeerCalls shadowed a
+    collectPeerCalls shadowed (CastTy t _) = collectPeerCalls shadowed t
+    collectPeerCalls _ (TyVarTy _) = []
+    collectPeerCalls _ (TermVarTy _) = []
+    collectPeerCalls _ (LitTy _) = []
+    collectPeerCalls _ (CoercionTy _) = []
+
+    checkMember (src_idx, (src_tc, brs)) = fmap concat $ flip traverse brs $ \br -> do
+      pats <- traverse typeToSizePat
+                [t | (Bndr _ AnonTCB, t) <- zip (tyConBinders src_tc) (coAxBranchLHS br)]
+      pure [callGraph basicSct src_idx pats dst_idx args | (dst_idx, args) <- collectPeerCalls emptyVarSet (coAxBranchRHS br)]
 
 type SourceMatches = (Id, Id, [TyVar], [TcEvBinds], [LMatch GhcTc (LHsExpr GhcTc)])
 
@@ -9390,7 +9543,7 @@ sourceTableTyCons local final_exports raw_binds = do
                               any (\tc -> let tn = tyConName tc in
                                      maybe False (\to -> nameModule_maybe (idName o) == nameModule_maybe tn && nameOccName (idName o) == to)
                                            (sourceTableTermOcc (nameOccName tn)))
-                                  (nonDetEltsUniqSet (tyConsOfTypes emb_tys)) ]
+                                  (nonDetEltsUniqSet (tyConsOfTypes (map expandTypeSynonyms emb_tys))) ]
         pure (Just (fun, Left (emb, emb_calls), emb_calls))
       Nothing -> case nominalBindPrecheck (Just (tcg_semantic_mod env)) (unLoc bind) of
         Nothing -> pure Nothing
@@ -9535,8 +9688,12 @@ sourceTableTyCons local final_exports raw_binds = do
           | otherwise = do
               let extract_mem (o, Right (raw_r, opt_r, cs), _) = Just (o, raw_r, opt_r, cs)
                   extract_mem _                                = Nothing
+                  extract_emb (o, Left (emb, cs), _)           = Just (o, emb, cs)
+                  extract_emb _                                = Nothing
               case traverse extract_mem group of
-                Nothing -> pure ([], False)
+                Nothing -> case traverse extract_emb group of
+                  Just emb_members -> certifyMutualEmbScc checked emb_members
+                  Nothing          -> pure ([], False)
                 Just members -> do
                   let group_set = mkNameSet [idName o | (o, _, _, _) <- members]
                       ext_callees = nubBy (\a b -> idName a == idName b)
@@ -9583,6 +9740,45 @@ sourceTableTyCons local final_exports raw_binds = do
                         Nothing -> (, True) <$> certifyMaybeScc ext_pairs [(o, rhs) | (o, _, rhs, _) <- members]
                         _ -> pure ([], False)
                     _ -> pure ([], False)
+        -- See Note [Mutually recursive large eliminations].
+        certifyMutualEmbScc checked emb_members = do
+          fam_envs <- tcGetFamInstEnvs
+          let group_set = mkNameSet [idName o | (o, _, _) <- emb_members]
+              ext_callees = nubBy (\a b -> idName a == idName b)
+                              [c | (_, _, cs) <- emb_members, c <- cs, not (idName c `elemNameSet` group_set)]
+          resolved_ext <- traverse (lookupCallee checked) ext_callees
+          mb_preps <- traverse (\(_, emb, _) -> prepareEmbMember fam_envs strict emb) emb_members
+          case (sequence resolved_ext, sequence mb_preps) of
+            (Just ext_pairs, Just preps) -> do
+              let ph_tcs      = map pe_placeholder preps
+                  peer_pairs  = [(pe_fun p, pe_placeholder p) | p <- preps]
+                  all_callees = peer_pairs ++ ext_pairs
+              mb_br_lists <- traverse (compileEmbMember fam_envs env EmbMutualSct all_callees) preps
+              case sequence mb_br_lists of
+                Just br_lists
+                  | let inst_brs = zipWith (\p brs -> map ($ pe_placeholder p) brs) preps br_lists
+                  , all (asserted . pe_fun) preps || checkMutualEmbSct ph_tcs inst_brs -> do
+                      let mb_existings =
+                            [ if final_exports then sourceTableOccurrence env (pe_fun p) >>= sourceTableId_maybe else Nothing
+                            | p <- preps ]
+                      tied_tcs <- case sequence mb_existings of
+                        Just existings -> pure existings
+                        Nothing -> do
+                          raw_tcs <- zipWithM (\p brs -> makeSourceFamily (varName (pe_fun p)) (pe_binders p) (pe_res_kind p) brs)
+                                              preps br_lists
+                          let subst_env = mkNameEnv (zip (map tyConName ph_tcs) tied ++ zip (map tyConName raw_tcs) tied)
+                              subst_tc tc = fromMaybe tc (lookupNameEnv subst_env (tyConName tc))
+                              tied = map (rebuildSourceFamilyWith subst_tc) raw_tcs
+                          pure tied
+                      let exported = availsToNameSet (tcg_exports env)
+                      -- See Note [Export lists and published tables].
+                      if final_exports &&
+                         (not (all ((`elemNameSet` exported) . idName . pe_fun) preps) ||
+                          not (all (null . unexportedLargeElimCallees env exported) tied_tcs))
+                        then pure ([], False)
+                        else pure (zip (map pe_fun preps) tied_tcs, False)
+                _ -> pure ([], False)
+            _ -> pure ([], False)
         certifyMaybeScc ext_pairs original = do
           let owners = map fst original
           lifted <- liftSccMaybeCase original
