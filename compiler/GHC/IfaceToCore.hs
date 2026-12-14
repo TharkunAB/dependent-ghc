@@ -1473,6 +1473,7 @@ tcIfaceDataCons tycon_name tycon parent if_cons
                              result_retained_fields = filter (`elemVarSet` result_id_set) retained_fields
                              valid_retained_domain field
                                = isNativeClosedIndexType (varType field)
+                                 || isNativeClosedNewtypeDomain (varType field)
                                  || isNativeIndexedGadtFieldDomain (varType field)
                                  || (isTyVarTy (varType field) && isNativeOpaqueValueType (varType field))
                              valid = validRetainedResultEqSpec family_inst univ_tvs retained_fields
@@ -2106,6 +2107,10 @@ tcIfaceDataDomainShape binders ctxt parent cons
   , IfDataTyCon False cs <- cons
   , all indexed_gadt_con cs
   = return NativeUnknownDomain
+  | null binders, null ctxt, IfNoParent <- parent
+  , IfNewTyCon _ con <- cons
+  , ordinary con
+  = return NativeUnknownDomain
   | otherwise = return NativeInvalidDomain
   where
     ordinary con = null (ifConUnivTvs con) && null (ifConExTCvs con)
@@ -2424,7 +2429,8 @@ tcIfaceType = go
                              failIfM (text "Invalid retained constructor fields in interface:"
                                       <+> ppr tc) }
                  else do { checkAcyclicIfaceTypes (ppr tc) tks'
-                         ; let valid = isJust (nativeIndexDataConTyArgs (mkTyConApp (dataConTyCon con) tys) con)
+                         ; let valid = (isJust (nativeIndexDataConTyArgs (mkTyConApp (dataConTyCon con) tys) con)
+                                        || isJust (nativeNewtypeConTyArgs (mkTyConApp (dataConTyCon con) tys) con))
                                     && nativeIndexArgKinds con tys fields
                          ; unless valid $
                              failIfM (text "Invalid retained constructor fields in interface:"

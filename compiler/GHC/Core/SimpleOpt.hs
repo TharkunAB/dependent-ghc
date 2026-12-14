@@ -949,6 +949,15 @@ simple_app env e0@(Lam {}) as0@(_:_)
              _ -> rebuild_app env (simple_opt_expr env e) args
 
       | soe_native env
+      , isNativeOpaqueValueId b'
+      , Cast (Var b_body) co <- body
+      , b == b_body
+      , not (b `elemVarSet` tyCoVarsOfCo co)
+      , let arg = simple_opt_clo (soeInScope env') a
+      = do_beta (env' { soe_subst = extendIdSubst (soe_subst env') b arg })
+                body as
+
+      | soe_native env
       , isNativeIndexId b'
         || (isNativeOpaqueValueId b'
             && (hasFreeVarInCoreAnnotations b body

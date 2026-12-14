@@ -4018,8 +4018,8 @@ See Note [Known retained function instantiation] in GHC.Tc.Gen.App.
 runPackageSourceRejectChecks :: GHC.Ghc ()
 runPackageSourceRejectChecks = do
     forM_
-        [ ("OpaqueIntField", 83605, "not a supported domain for this retained binder", [], [],
-            ["newtype Wrapped = Wrapped Int"] ++ declaration "forall a. foreach (n :: Wrapped) -> Bool -> PackedVec a")
+        [ ("OpaqueIntField", 83605, "requires a lifted type parameter or a supported algebraic type", ["TypeData"], [],
+            ["type data Bad = Bad", "newtype Wrapped = Wrapped Bad"] ++ declaration "forall a. foreach (n :: Wrapped) -> Bool -> PackedVec a")
         , ("TypeData", 83605, "retained constructor", ["TypeData"], [], ["type data PackedVec a where", "  PackVec :: foreach (n :: Nat) -> Vec a n -> PackedVec a"])
         , ("WrongConstructorEquality", 18872, "PackVec", [], [], equalityPackage ++
             ["bad :: PackedVec Bool", "bad = PackVec @Bool (S Z) (VCons True VNil)"])
@@ -4156,7 +4156,7 @@ runPackageSourceRejectChecks = do
         , ("PiOperandDistinctOuterRuntimeIndices", 5617, "Could not deduce", ["TypeFamilies", "FlexibleContexts"], [], ["wrongOuterPi :: forall value. foreach (k :: Nat) -> foreach (m :: Nat) -> value ~ (foreach (n :: Nat) -> (Vec Int k, Vec Bool n)) => value -> (foreach (n :: Nat) -> (Vec Int m, Vec Bool n))", "wrongOuterPi k m f = f"])
         , ("PiOperandRepresentationalEvidenceCannotSupplyNominalProof", 25897, "Could not deduce", ["TypeFamilies", "FlexibleContexts", "AllowAmbiguousTypes"], ["import Data.Coerce (Coercible)"], ["wrongRolePi :: forall left right. (Coercible left right, left ~ (foreach (n :: Nat) -> Vec Int n)) => right -> (foreach (n :: Nat) -> Vec Int n)", "wrongRolePi f = f"])
         , ("PiOperandLinearOuterIndexCaptureRejected", 83605, "already-bound unrestricted local value", ["TypeFamilies", "FlexibleContexts", "LinearTypes"], [], ["consumeNat :: Nat %1 -> Int", "consumeNat Z = 42", "consumeNat (S rest) = consumeNat rest", "bad :: Nat %1 -> Int", "bad k = let { keep :: forall value. value ~ (foreach (n :: Nat) -> (Vec Int k, Vec Bool n)) => value -> value; keep f = f } in consumeNat k"])
-        , ("PiOperandUnsupportedPiDomainRejected", 83605, "not a supported domain for this retained binder", ["TypeFamilies", "FlexibleContexts"], [], ["newtype Wrapped = Wrapped Int", "bad :: forall value. value ~ (foreach (n :: Wrapped) -> Int) => value -> Int -> Int", "bad f = f"])
+        , ("PiOperandUnsupportedPiDomainRejected", 83605, "requires a lifted type parameter or a supported algebraic type", ["TypeFamilies", "FlexibleContexts", "TypeData"], [], ["type data Bad = Bad", "bad :: forall value. value ~ (foreach (n :: Bad) -> Int) => value -> Int -> Int", "bad f = f"])
         , ("PiOperandPartialPiOperandRejected", 83605, "complete type signature", ["TypeFamilies", "FlexibleContexts", "PartialTypeSignatures"], [], ["bad :: forall value. value ~ (foreach (n :: Nat) -> Vec _ n) => value -> (foreach (n :: Nat) -> Vec Int n)", "bad f = f"])
         , ("PiOperandEqualityOperandKindMismatch", 83865, "Expected kind", ["TypeFamilies", "FlexibleContexts"], [], ["bad :: forall (value :: Nat). value ~ (foreach (n :: Nat) -> Vec Int n) => Int", "bad = 42"])
         , ("PiOperandErasedForallArgumentUnchanged", 91510, "Illegal polymorphic type", ["TypeFamilies", "FlexibleContexts", "TypeApplications"], [], ["bad :: Maybe (forall a. a -> a) -> Int", "bad _ = 42"])
@@ -4803,8 +4803,8 @@ runSourceRejectChecks = do
                     "keep True (keepScoped True 42)"
     mapM_
         check
-        [ ("unsupported newtype domain", 83605, "not a supported domain for this retained binder", [],
-           ["newtype Wrapped = Wrapped Int"] ++ local [] "foreach (b :: Wrapped) -> Int -> Int" identity "42")
+        [ ("unsupported type data newtype domain", 83605, "requires a lifted type parameter or a supported algebraic type", ["TypeData"],
+           ["type data Bad = Bad", "newtype Wrapped = Wrapped Bad"] ++ local [] "foreach (b :: Wrapped) -> Int -> Int" identity "42")
         , ("partial retained signature", 83605, "complete type signature", ["PartialTypeSignatures", "NamedWildCards"], local [] "foreach (b :: Bool) -> _a -> _a" identity "42")
         , ("result mismatch under an inner erased forall", 25897, "In the expression: x", ["RankNTypes"], local [] "foreach (b :: Bool) -> forall a. a -> Select b" ["keep b x = x"] "42")
         , ("lazy retained constructor pattern", 83605, "bare variable pattern", [], local [] selection ["keep ~True x = x"] "42")

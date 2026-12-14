@@ -1297,3 +1297,8 @@ test('MutualLargeElimO2',
      [only_ways(['normal']),
       extra_files(['MutualLargeElimProv.hs', 'MutualLargeElim.hs'])],
      multimod_compile, ['MutualLargeElim', '-v0 -O2 -dcore-lint -dstg-lint'])
+test('NativeNewtypeRetainedSig', normal, compile, ['-dcore-lint -dstg-lint'])
+test('NativeNewtypeRetainedFieldCase', normal, compile, ['-dcore-lint -dstg-lint'])
+test('NativeNewtypeRetainedFieldIface',
+     [extra_files(['NativeNewtypeRetainedFieldIfaceProv.hs'])],
+     multimod_compile, ['NativeNewtypeRetainedFieldIface', '-v0 -dcore-lint -dstg-lint'])

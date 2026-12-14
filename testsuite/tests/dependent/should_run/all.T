@@ -1149,3 +1149,6 @@ test('NativeClosedUninterpGivenO2',
       use_specs({'stdout': 'NativeClosedUninterpGiven.stdout'})],
      multimod_compile_and_run,
      ['NativeClosedUninterpGiven', '-O2 -dcore-lint -dstg-lint ' + config.ghc_th_way_flags])
+test('NativeNewtypeRetainedRun',
+     [extra_files(['NativeNewtypeRetainedRunProv.hs'])],
+     multimod_compile_and_run, ['NativeNewtypeRetainedRun', '-v0 -dcore-lint -dstg-lint'])

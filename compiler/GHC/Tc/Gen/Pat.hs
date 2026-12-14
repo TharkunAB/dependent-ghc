@@ -2070,6 +2070,14 @@ tcDataConPatWithIndex index (L con_span con_name) data_con pat_ty_scaled
            ; return $ case con_like of
                RealDataCon con -> dataConTyCon con == tc && null (dataConExTyCoVars con)
                _ -> False }
+      | isNativeNewtypeDomain ty
+      , Just (tc, _) <- tcSplitTyConApp_maybe ty
+      , ConPat { pat_con = L _ name }
+          <- unLoc (strip_con_wrappers pat)
+      = do { con_like <- tcLookupConLike name
+           ; return $ case con_like of
+               RealDataCon con -> dataConTyCon con == tc
+               _ -> False }
       | otherwise = pure False
 
     tc_rep_con_field

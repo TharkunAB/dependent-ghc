@@ -2200,6 +2200,7 @@ promotedRetainedWitnessFields allow_strict_record con
   , map binderVar (dataConUserTyVarBinders con) == univs
   , isManyTy witness_mult
   , isNativeClosedIndexType witness_ty
+    || isNativeClosedNewtypeDomain witness_ty
     || maybe False (`elem` univs) (getTyVar_maybe witness_ty)
   , witness_ty `eqType` varType witness
   , not (anyFreeVarsOfType isId result)
@@ -2262,7 +2263,9 @@ hasHigherRankField ty = case Type.coreFullView ty of
 validRetainedRecordFields :: [Maybe Id] -> [Scaled Type] -> Bool
 validRetainedRecordFields (Just witness : binders) (_ : fields@(_ : _)) =
   all isNothing binders
-  && (isNativeClosedIndexType (varType witness) || isJust (getTyVar_maybe (varType witness)))
+  && (isNativeClosedIndexType (varType witness)
+      || isNativeClosedNewtypeDomain (varType witness)
+      || isJust (getTyVar_maybe (varType witness)))
   && any (anyFreeVarsOfType (== witness) . scaledThing) fields
   && all (validRetainedPayload witness) fields
 validRetainedRecordFields _ _ = False
@@ -2933,7 +2936,8 @@ retainedResultFields_maybe _ = Nothing
 computedResultFields_maybe :: Type -> Maybe [Id]
 computedResultFields_maybe ty
   | fields@(_ : _) <- filter (\v -> isId v && isLocalId v) (nonDetEltsUniqSet (tyCoVarsOfType ty))
-  , isNativeClosedIndexType kind || isNativeIndexedFieldDomain kind
+  , isNativeClosedIndexType kind || isNativeClosedNewtypeDomain kind
+    || isNativeIndexedFieldDomain kind
   = Just fields
   | otherwise = Nothing
   where kind = typeKind ty
@@ -2945,7 +2949,9 @@ validRetainedResultKind (TermVarTy _) = True
 validRetainedResultKind (TyConApp tc args)
   | isPromotedDataCon tc = check_args (tyConKind tc) args
   where
-    check_args kind [] = isNativeClosedIndexType kind || isNativeIndexedFieldDomain kind
+    check_args kind []
+      = isNativeClosedIndexType kind || isNativeClosedNewtypeDomain kind
+        || isNativeIndexedFieldDomain kind
     check_args kind (arg : rest)
       | Just (_, binder, result) <- splitPiTy_maybe kind
       = case (binder, arg) of

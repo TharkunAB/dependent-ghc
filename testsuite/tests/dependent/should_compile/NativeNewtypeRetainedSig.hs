@@ -1,8 +1,6 @@
 {-# LANGUAGE DependentTypes #-}
 
--- A signature cannot have a newtype foreach domain. A call with a
--- constructed newtype argument from another module crashed CorePrep at
--- -O0.
+-- A signature can have a lifted newtype foreach domain.
 module NativeNewtypeRetainedSig where
 
 import Data.Proxy (Proxy (Proxy))

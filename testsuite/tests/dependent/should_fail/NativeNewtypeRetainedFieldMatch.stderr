@@ -1,6 +1,11 @@
-NativeNewtypeRetainedFieldMatch.hs:14:20: error: [GHC-83605]
-    • The newtype ‘Wrap’ is not a supported domain for this retained binder.
-      Retain the field of the newtype instead.
-    • In the definition of data constructor ‘MkBox’
-      In the data type declaration for ‘Box’
+NativeNewtypeRetainedFieldMatch.hs:24:33: error: [GHC-83865]
+    • Couldn't match type ‘retained_field’ with ‘MkWrap n’
+      Expected: Proxy (MkWrap n)
+        Actual: Proxy retained_field
+    • In the second argument of ‘useP’, namely ‘p’
+      In the expression: useP n p
+      In an equation for ‘f’: f (MkBox (MkWrap n) p) = useP n p
+    • Relevant bindings include
+        p :: Proxy retained_field
+          (bound at NativeNewtypeRetainedFieldMatch.hs:24:21)
 

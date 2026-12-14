@@ -276,9 +276,8 @@ matchNewtypeCon var vars ty eqns
       -- nt_co :: N arg_tys ~R# fld_ty
 
     -- Replace the constructor pattern with its inner field pattern.
-    -- A newtype is never a retained index domain, so the pattern has no
-    -- retained constructor proof. See Note [No newtype domains for
-    -- retained binders] in GHC.Core.
+    -- An unbanged newtype pattern does not introduce a retained constructor
+    -- proof. See Note [Newtype domains for retained binders] in GHC.Core.
     field_pat :: EquationInfoNE -> DsM EquationInfoNE
     field_pat ( EqnMatch { eqn_pat = L _ p, eqn_rest = rest })
       | ConPat
