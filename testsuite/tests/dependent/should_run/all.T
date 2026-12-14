@@ -1191,3 +1191,10 @@ test('NativeMillerExistentialGadtO2',
       extra_files(['NativeMillerExistentialGadt.hs']),
       use_specs({'stdout': 'NativeMillerExistentialGadt.stdout'})],
      multimod_compile_and_run, ['NativeMillerExistentialGadt', '-O2 -dcore-lint -dstg-lint'])
+test('NativeRetainedCaseParenCon', normal, compile_and_run,
+     ['-O0 -dcore-lint -dstg-lint'])
+test('NativeRetainedCaseParenConO2',
+     [only_ways(['normal']),
+      extra_files(['NativeRetainedCaseParenCon.hs']),
+      use_specs({'stdout': 'NativeRetainedCaseParenCon.stdout'})],
+     multimod_compile_and_run, ['NativeRetainedCaseParenCon', '-O2 -dcore-lint -dstg-lint'])

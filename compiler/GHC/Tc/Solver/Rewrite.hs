@@ -2109,8 +2109,10 @@ ordinary native type-family reductions must stay fast. Disabling coercion
 zapping and the family application cache globally adds large allocation
 overhead even when no plugin callback fires.
 
-Instead, 'runRewrite' allocates a per-rewrite 'TypeEvalEvents' reference inside
-'TrackTypeEvalEvidence'. It records two monotonic counters:
+Instead, 'runRewrite' allocates a per-rewrite 'TypeEvalEvents' reference when
+DependentTypes is enabled: inside 'TrackDependentRewrite' when no type-evaluation
+plugins are installed, and inside 'TrackTypeEvalEvidence' when plugins are
+installed. It records three monotonic counters:
 
   1. 'tee_stuck': incremented at STEP 5 ('tryTypeEvalReduction') whenever a
      saturated family application fails all native reducers. This runs even in
@@ -2118,6 +2120,9 @@ Instead, 'runRewrite' allocates a per-rewrite 'TypeEvalEvents' reference inside
      even when a plugin declines.
   2. 'tee_accepted': incremented when a type-evaluation plugin returns a valid
      reduction that makes progress.
+  3. 'tee_closed_eval': incremented in 'tryClosedUninterpFam' when ground
+     compile-time evaluation reduces an imported uninterpreted term family
+     @U:f@.
 
 'rewriteExactFamAppWithOrigins' compares the counters before and after reducing
 a family application:
@@ -2127,16 +2132,17 @@ a family application:
     enclosing family reduction around it, keeps its unzapped nominal proof.
     Pure native reductions (including earlier argument reductions) still zap
     normally without peeking at the lazy coercion field.
-  - Family application cache insertion requires both that 'tee_stuck' did not
-    increase and that the cache key arguments have no free variables
-    ('noFreeVarsOfTypes'). A reduction whose sub-tree hit a stuck family (even
-    with a declining plugin or under a Given rewrite) is never cached, so a
-    later occurrence still invokes the plugin with the same arguments and fuel.
-    Requiring ground arguments prevents a later metavariable unification or
-    nested skolem Given equality from introducing a stuck family behind a
-    cached key. Because canonical Givens already reduce ground family heads, a
-    ground stuck-free entry cannot suppress a plugin call in any consistent
-    inert extension.
+  - Family application cache insertion requires that 'tee_closed_eval' did not
+    increase, that 'tee_stuck' did not increase, and (when type-evaluation
+    plugins are installed) that the cache key arguments have no free variables
+    ('noFreeVarsOfTypes'). A reduction whose sub-tree invoked closed-eval or hit
+    a stuck family (even with a declining plugin or under a Given rewrite) is
+    never cached, so a later occurrence still invokes closed-eval or the plugin
+    with the same arguments and fuel. Requiring ground arguments with plugins
+    prevents a later metavariable unification or nested skolem Given equality
+    from introducing a stuck family behind a cached key. Because canonical
+    Givens already reduce ground family heads, a ground stuck-free entry cannot
+    suppress a plugin call in any consistent inert extension.
 
 The per-rewrite 'TypeEvalEvents' record also caches the zonked inert Given
 scope ('tee_given_scope') across stuck family applications in the same rewrite.
@@ -3180,10 +3186,8 @@ tryClosedUninterpFam env tc tys
       if tcsmGivenOnly mode
         then pure Nothing
         else wrapTcS $ TcM.setCtLocM (re_loc env) $ do
-          dflags <- getDynFlags
           gbl <- TcM.getGblEnv
-          if not (xopt LangExt.DependentTypes dflags)
-             || def_mod == tcg_semantic_mod gbl
+          if def_mod == tcg_semantic_mod gbl
             then pure Nothing
             else do
               orig_name <- lookupOrig def_mod term_occ
