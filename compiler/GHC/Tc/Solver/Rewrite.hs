@@ -152,13 +152,17 @@ runRewriteCtEv ev
 runRewrite :: Bool -> CtLoc -> CtFlavour -> EqRel -> RewriteM a -> TcS (a, CoHoleSet)
 runRewrite allow_type_eval loc flav eq_rel thing_inside
   = do { dflags <- getDynFlags
-       ; !installed_plugins <- if xopt LangExt.DependentTypes dflags
+       ; let !dep_enabled = xopt LangExt.DependentTypes dflags
+       ; !installed_plugins <- if dep_enabled
                                then do { -- Inspect the list here to avoid a projection thunk.
                                          !plugins <- wrapTcS TcM.getTypeEvalPlugins
                                        ; pure plugins }
                                else pure []
        ; coercion_policy <- case installed_plugins of
-           [] | gopt Opt_ZapCoercions dflags -> pure ZapRewriteCoercions
+           [] | dep_enabled -> do
+                { ev_ref <- newTcRef noTypeEvalEvents
+                ; pure $! TrackDependentRewrite (gopt Opt_ZapCoercions dflags) ev_ref }
+              | gopt Opt_ZapCoercions dflags -> pure ZapRewriteCoercions
               | otherwise                    -> pure KeepRewriteCoercions
            plugins -> do
              { ev_ref <- newTcRef noTypeEvalEvents
@@ -169,7 +173,6 @@ runRewrite allow_type_eval loc flav eq_rel thing_inside
        ; used_cos_ref  <- newTcRef emptyUnivCoDeps
        ; rewriters_ref <- newTcRef emptyCoHoleSet
        ; class_givens_ref <- newTcRef Nothing
-       ; closed_eval_count_ref <- newTcRef 0
        ; let fmode = RE { re_loc       = resetCtLocDepth loc
                             -- Start reducing from zero
                         , re_flavour   = flav
@@ -184,8 +187,7 @@ runRewrite allow_type_eval loc flav eq_rel thing_inside
                         , re_native_binders = native_binders
                         , re_fam_axioms_only = False
                         , re_coercion_policy = coercion_policy
-                        , re_class_givens = class_givens_ref
-                        , re_closed_eval_count = closed_eval_count_ref }
+                        , re_class_givens = class_givens_ref }
        ; res <- runRewriteM thing_inside fmode
        ; rewriters <- readTcRef rewriters_ref
        ; return (res, rewriters) }
@@ -468,7 +470,7 @@ rewriteFamilyAxioms loc ty = runFamilyAxioms loc (rewrite_one ty)
 rewriteNominalGivens :: CtLoc -> TcType -> TcS Reduction
 rewriteNominalGivens loc ty = do
   (result, rewriters) <- runRewrite False loc Given NomEq $
-    withRewriteEnv (\env -> env { re_coercion_policy = KeepRewriteCoercions
+    withRewriteEnv (\env -> env { re_coercion_policy = disableZapAndTypeEval (re_coercion_policy env)
                                 , re_source_lets = emptyVarEnv }) (rewrite_one ty)
   massert (isEmptyCoHoleSet rewriters)
   return result
@@ -1710,9 +1712,9 @@ rewriteExactFamAppWithOrigins origins tc tys =
   do { let !fam_ty = mkTyConApp tc tys
      ; env <- getRewriteEnv
      ; !ev0 <- case re_coercion_policy env of
+         TrackDependentRewrite _ ev_ref   -> liftTcS (readTcRef ev_ref)
          TrackTypeEvalEvidence _ _ ev_ref -> liftTcS (readTcRef ev_ref)
          _                                -> pure noTypeEvalEvents
-     ; !ce0 <- liftTcS (readTcRef (re_closed_eval_count env))
      ; (deps, res) <- trackingDependencies $
                       rewrite_exact_fam_app origins fam_ty tc tys
      ; case res of
@@ -1724,18 +1726,24 @@ rewriteExactFamAppWithOrigins origins tc tys =
                 -- type-evaluation plugin step contributed to it).
                 -- See Note [Type-evaluation plugins and rewrite caching].
               ; source_proof <- not . null <$> reductionSourceAxioms redn
-              ; (has_type_eval, stuck_seen, plugin_accepted) <- case re_coercion_policy env of
+              ; (has_type_eval, stuck_seen, plugin_accepted, closed_eval_seen) <- case re_coercion_policy env of
+                  TrackDependentRewrite _ ev_ref -> do
+                    !ev1 <- liftTcS (readTcRef ev_ref)
+                    pure ( False
+                         , False
+                         , False
+                         , tee_closed_eval ev1 /= tee_closed_eval ev0 )
                   TrackTypeEvalEvidence _ _ ev_ref -> do
                     !ev1 <- liftTcS (readTcRef ev_ref)
                     pure ( True
                          , tee_stuck ev1 /= tee_stuck ev0
-                         , tee_accepted ev1 /= tee_accepted ev0 )
-                  _ -> pure (False, False, False)
-              ; !ce1 <- liftTcS (readTcRef (re_closed_eval_count env))
+                         , tee_accepted ev1 /= tee_accepted ev0
+                         , tee_closed_eval ev1 /= tee_closed_eval ev0 )
+                  _ -> pure (False, False, False, False)
               ; let cache_eligible =
                       worth_caching && not source_proof && not (isMarkedSourceFamily tc)
-                      && ce1 == ce0
-                      && isNothing (uninterpretedTermOcc (nameOccName (tyConName tc)))
+                      && not closed_eval_seen
+                      && (isNothing (re_closed_eval_ref env) || not (isUninterpretedTermFam tc))
                       && not (re_fam_axioms_only env)
                       && re_eq_rel env == NomEq        -- (FAC_Role)
                       && not (univCoDepsHasHoles deps) -- (FAC_Holes)
@@ -3068,7 +3076,8 @@ try_to_reduce tc tys tc_rewriters = mkRewriteM $ \env ->
                      case closed of
                        Nothing   -> return NoFamilyReduction
                        Just redn -> do
-                         updTcRef (re_closed_eval_count env) (+ 1)
+                         forM_ (re_closed_eval_ref env) $ \ev_ref ->
+                           updTcRef ev_ref (\e -> e { tee_closed_eval = tee_closed_eval e + 1 })
                          finish FreshReduction redn
 
            no_scoped_vars
@@ -3080,7 +3089,7 @@ try_to_reduce tc tys tc_rewriters = mkRewriteM $ \env ->
            can_use_cache
              = not (re_fam_axioms_only env)
                && (isNothing (re_source_proof env) || not (isMarkedSourceFamily tc))
-               && isNothing (uninterpretedTermOcc (nameOccName (tyConName tc)))
+               && (isNothing (re_closed_eval_ref env) || not (isUninterpretedTermFam tc))
                && no_scoped_vars
 
            -- STEP 1b & STEP 4b, followed by the top-level instances.
@@ -3125,9 +3134,10 @@ direct closed calls:
     'tcPrepareClosedApplication' and 'tcPrepareClosedResult' (which check
     rewrite rules, withheld provider interfaces, and Safe inference).
   * Keep @U:f@ and any enclosing family application whose reduction invokes
-    'tryClosedUninterpFam' (tracked via 're_closed_eval_count') out of
-    'inert_famapp_cache' so 'scs_closed_eval_cache' handles memoization while
-    replaying rule-proof dependencies and evaluated uses for every binding.
+    'tryClosedUninterpFam' (tracked via 'tee_closed_eval' in 'TypeEvalEvents')
+    out of 'inert_famapp_cache' so 'scs_closed_eval_cache' handles memoization
+    while replaying rule-proof dependencies and evaluated uses for every
+    binding.
   * Catch evaluation or decode failures cleanly via 'tryTcDiscardingErrs' so
     unevaluable or diverging calls stay stuck rather than aborting unrelated
     reflexive equalities.
@@ -3137,12 +3147,20 @@ resulting nominal coercion @UnivCo (PluginProv "closed-eval") [] Nominal@ has
 no coercion variable or hole dependencies and passes Core Lint and zapping.
 -}
 
+-- | Fast check whether a 'TyCon' is an equationless uninterpreted term family @U:f@.
+isUninterpretedTermFam :: TyCon -> Bool
+isUninterpretedTermFam tc
+  | Just (CTF Nothing) <- closedTypeFamily_maybe tc
+  = isJust (uninterpretedTermOcc (nameOccName (tyConName tc)))
+  | otherwise = False
+
 -- | Reduce a ground application of an imported uninterpreted term family
 -- @U:f@ via compile-time evaluation.
 -- See Note [Ground evaluation of uninterpreted term families].
 tryClosedUninterpFam :: RewriteEnv -> TyCon -> [TcType] -> TcS (Maybe ReductionN)
 tryClosedUninterpFam env tc tys
-  | not (re_fam_axioms_only env)
+  | isJust (re_closed_eval_ref env)
+  , not (re_fam_axioms_only env)
   , Just (CTF Nothing) <- closedTypeFamily_maybe tc
   , let nm = tyConName tc
   , Just term_occ <- uninterpretedTermOcc (nameOccName nm)
