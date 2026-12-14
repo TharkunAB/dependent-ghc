@@ -1237,3 +1237,13 @@ test('NativePatSynSourceRunO2',
       use_specs({'stdout': 'NativePatSynSourceRun.stdout'})],
      multimod_compile_and_run,
      ['NativePatSynSourceRun', '-v0 -O2 -dcore-lint -dstg-lint'])
+test('NativePatSynDupBinderRun',
+     normal,
+     compile_and_run,
+     ['-O0 -dcore-lint -dstg-lint'])
+test('NativePatSynDupBinderRunO2',
+     [only_ways(['normal']),
+      extra_files(['NativePatSynDupBinderRun.hs']),
+      use_specs({'stdout': 'NativePatSynDupBinderRun.stdout'})],
+     multimod_compile_and_run,
+     ['NativePatSynDupBinderRun', '-v0 -O2 -dcore-lint -dstg-lint'])

@@ -81,7 +81,7 @@ import GHC.Driver.Plugins
 
 import GHC.Types.Basic (DefMethSpec(GenericDM), isStableUserSource)
 import GHC.Types.Id
-import GHC.Types.Id.Info (IdDetails(UninterpTableId, WithheldBodyId), LogicalResultStatus(NoLogicalResult), vanillaIdInfo)
+import GHC.Types.Id.Info (IdDetails(CheckedClosureSourceTableId, UninterpTableId, WithheldBodyId), LogicalResultStatus(NoLogicalResult), vanillaIdInfo)
 import GHC.Types.Unique (hasKey)
 import GHC.Types.Unique.Set (nonDetEltsUniqSet)
 import GHC.Types.Var ( TerminationMode(..), VarBndr(..), depFunTermMode, forAllTermMode, funTyTermMode, isCoVar )
@@ -122,6 +122,7 @@ import GHC.HsToCore.Docs
 import GHC.HsToCore.Usage
 
 import GHC.Unit
+import GHC.Unit.External ( eps_PTE )
 import GHC.Unit.Module.Warnings
 import GHC.Unit.Module.ModIface
 import GHC.Unit.Module.ModDetails
@@ -131,6 +132,7 @@ import GHC.Unit.Module.Deps
 import GHC.Unit.Module.WholeCoreBindings (encodeIfaceForeign, emptyIfaceForeign)
 
 import qualified Data.Bits as Bits
+import Data.Char ( isUpper )
 import Data.Function
 import Data.List ( sortBy )
 import Data.Ord
@@ -425,7 +427,27 @@ mkRecompUsageInfo :: HscEnv -> TcGblEnv -> IO (Maybe [Usage])
 mkRecompUsageInfo hsc_env tc_result = do
   let dflags = hsc_dflags hsc_env
   scs <- readIORef (tcg_source_check tc_result)
-  let body_names = scs_table_uses scs `unionNameSet` scs_evaluated_uses scs
+  -- Include imported pattern-synonym helpers inlined into published source
+  -- tables, plus imported pattern synonyms referenced by local pattern-synonym
+  -- definitions (so transitive chains A.P1 -> B.P2 -> C.g stay tracked even
+  -- when -O2 inlines A.$bP1 into B.$bP2).
+  imported_patsyn_deps <-
+    if null (tcg_patsyns tc_result) || not (xopt LangExt.DependentTypes dflags)
+      then pure emptyNameSet
+      else do
+        eps <- hscEPS hsc_env
+        let is_imported_patsyn nm = case lookupTypeEnv (eps_PTE eps) nm of
+              Just (AConLike (PatSynCon _)) -> True
+              _                             -> False
+        pure (filterNameSet is_imported_patsyn (mkUsedNames tc_result))
+  let patsyn_helpers = mkNameSet
+        [ h
+        | AnId fn <- typeEnvElts (tcg_type_env tc_result)
+        , CheckedClosureSourceTableId _ _ hs <- [idDetails fn]
+        , h <- hs
+        , is_patsyn_helper_occ (nameOccName h) ]
+      body_names = scs_table_uses scs `unionNameSet` scs_evaluated_uses scs
+                   `unionNameSet` patsyn_helpers `unionNameSet` imported_patsyn_deps
   proofs <- installedProofUses hsc_env tc_result body_names
   if not (gopt Opt_WriteSelfRecompInfo dflags)
     then return (if Map.null proofs then Nothing else Just (addHomeRuleUsageInfo proofs []))
@@ -552,7 +574,18 @@ mkIface_ hsc_env
         stripped_rule_heads = nameSetElemsStable $ filterNameSet isExternalName $
           source_rule_owners `minusNameSet` iface_rule_heads
     let withheld_set = fromMaybe emptyNameSet withheld_bodies
+        core_rule_heads = mkNameSet
+          [ ru_fn r
+          | r@Rule{} <- rules
+          , not (isAutoRule r)
+          , not (isNeverActive (ruleActivation r)) ]
+        teb_rule_heads = all_rule_heads_set `unionNameSet` core_rule_heads
+        teb_local_rule_occs = local_rule_occs `unionOccSets` mkOccSet
+          [ nameOccName nm
+          | nm <- nameSetElemsStable core_rule_heads
+          , nameIsLocalOrFrom semantic_mod nm ]
         type_eval_bodies = mkTypeEvalBodies dflags semantic_mod withheld_set
+                                            teb_rule_heads teb_local_rule_occs
                                             type_env local_iface_occs decls core_prog
     fields0 <- if null all_rule_heads
       then pure emptyExtensibleFields
@@ -1224,18 +1257,28 @@ writes an optional `ExtensibleFields` entry (`typeEvalBodiesField` =
   even at `-O0`.
 -}
 
+-- | True for derived pattern-synonym matcher (@$mP@) and builder (@$bP@)
+-- occurrences.
+is_patsyn_helper_occ :: OccName -> Bool
+is_patsyn_helper_occ occ =
+  isVarOcc occ && case occNameString occ of
+    '$' : tag : c : _ | tag == 'm' || tag == 'b' -> isUpper c || c == ':'
+    _ -> False
+
 -- | Build the optional @ghc.type-eval-bodies.v1@ payload for a module compiled
 -- with @-fwrite-source-equations@ / @-XDependentTypes@.
 -- See Note [Type-level evaluation bodies in interfaces].
 mkTypeEvalBodies :: DynFlags
                  -> Module
                  -> NameSet
+                 -> NameSet
+                 -> OccSet
                  -> TypeEnv
                  -> OccSet
                  -> [IfaceDecl]
                  -> CoreProgram
                  -> Maybe IfaceTypeEvalBodies
-mkTypeEvalBodies dflags semantic_mod withheld_set type_env local_iface_occs decls core_prog
+mkTypeEvalBodies dflags semantic_mod withheld_set rule_heads_set local_rule_occs type_env local_iface_occs decls core_prog
   | not (xopt LangExt.DependentTypes dflags && gopt Opt_WriteSourceEquations dflags) = Nothing
   | null sorted_bodies && null sorted_dfuns    = Nothing
   | otherwise = Just (IfaceTypeEvalBodies sorted_bodies sorted_dfuns)
@@ -1450,7 +1493,7 @@ mkTypeEvalBodies dflags semantic_mod withheld_set type_env local_iface_occs decl
       , Just (orig_v, rhs0) <- [lookupVarEnv top_bind_env v]
       , not (isOpaquePragma (idInlinePragma orig_v))
       , not (is_patsyn_helper && isNeverActive (idInlineActivation orig_v))
-      , Just wrapped <- [wrap_local_helpers rhs0]
+      , Just wrapped <- [wrap_local_helpers is_patsyn_helper rhs0]
       , not (hasExistentialExpr wrapped)
       , not (has_fcall wrapped)
       , not (expr_coercion_size_exceeds 128 wrapped)
@@ -1458,19 +1501,60 @@ mkTypeEvalBodies dflags semantic_mod withheld_set type_env local_iface_occs decl
       , let if_expr = toIfaceExpr wrapped
             free_nms = nameSetElemsStable (freeNamesIfExpr if_expr)
       , all local_ext_ok free_nms
-      , not ((eval_dfun || is_patsyn_helper) && any (`elemNameSet` withheld_set) free_nms) ]
+      , not (eval_dfun && any (`elemNameSet` withheld_set) free_nms)
+      , not (is_patsyn_helper && any bad_local_ext_name free_nms) ]
 
     sorted_bodies :: [(OccName, IfaceExpr)]
     sorted_bodies = sortBy (comparing fst) body_entries
 
-    wrap_local_helpers :: CoreExpr -> Maybe CoreExpr
-    wrap_local_helpers rhs0 =
+    -- Reject exposing a pattern-synonym body if it directly references a local
+    -- external helper that is withheld, OPAQUE, NOINLINE, or targeted by an
+    -- active rewrite rule.
+    bad_local_ext_name :: Name -> Bool
+    bad_local_ext_name nm
+      | nm `elemNameSet` withheld_set = True
+      | nameIsLocalOrFrom semantic_mod nm =
+          nm `elemNameSet` rule_heads_set
+          || nameOccName nm `elemOccSet` local_rule_occs
+          || case lookupTypeEnv type_env nm of
+               Just (AnId u) ->
+                 is_withheld u
+                 || isOpaquePragma (idInlinePragma u)
+                 || isNeverActive (idInlineActivation u)
+                 || not (null (idCoreRules u))
+                 || maybe False (\(orig_u, _) ->
+                      isOpaquePragma (idInlinePragma orig_u)
+                      || isNeverActive (idInlineActivation orig_u)
+                      || not (null (idCoreRules orig_u))) (lookupVarEnv top_bind_env u)
+               _ -> False
+      | otherwise = False
+
+    -- Refuse to wrap a private helper with strip_bndr when doing so would drop
+    -- OPAQUE, NOINLINE (for pattern synonyms), withheld status, or local RULES.
+    bad_private_helper :: Bool -> Id -> Bool
+    bad_private_helper reject_noinline b =
+      bad_id b || case lookupTypeEnv type_env (idName b) of
+        Just (AnId env_b) -> bad_id env_b
+        _                 -> False
+      where
+        bad_id u =
+          is_withheld u
+          || isOpaquePragma (idInlinePragma u)
+          || (reject_noinline && isNeverActive (idInlineActivation u))
+          || not (null (idCoreRules u))
+          || idName u `elemNameSet` rule_heads_set
+          || getOccName u `elemOccSet` local_rule_occs
+
+    wrap_local_helpers :: Bool -> CoreExpr -> Maybe CoreExpr
+    wrap_local_helpers reject_noinline rhs0 =
       let init_fvs = exprSomeFreeVars is_private_id rhs0
           needed   = collect_needed init_fvs emptyVarSet
           binds    = mapMaybe (select_needed needed) local_binds
           wrapped  = foldr Let rhs0 binds
           rem_fvs  = exprSomeFreeVars is_private_id wrapped
-      in if isEmptyVarSet rem_fvs then Just wrapped else Nothing
+      in if isEmptyVarSet rem_fvs && not (any (bad_private_helper reject_noinline) (nonDetEltsUniqSet needed))
+           then Just wrapped
+           else Nothing
       where
         collect_needed frontier seen
           | isEmptyVarSet frontier = seen

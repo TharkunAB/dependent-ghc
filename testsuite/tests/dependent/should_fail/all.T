@@ -1540,3 +1540,14 @@ test('NativePatSynSourceImpRuleFail',
      [extra_files(['../should_run/NativePatSynSourceLib.hs'])],
      multimod_compile_fail,
      ['NativePatSynSourceImpRuleFail', '-v0 -O1 -Wno-inline-rule-shadowing -Wno-orphans'])
+test('NativePatSynDupBinderFail', normal, compile_fail, [''])
+test('NativePatSynPrivatePragmaFail',
+     [extra_files(['NativePatSynPrivatePragmaProv.hs'])],
+     multimod_compile_fail,
+     ['NativePatSynPrivatePragmaFail', '-v0 -O0 -Wno-inline-rule-shadowing -fmax-errors=20'])
+test('NativePatSynPrivatePragmaFailO2',
+     [only_ways(['normal']),
+      extra_files(['NativePatSynPrivatePragmaProv.hs', 'NativePatSynPrivatePragmaFail.hs']),
+      use_specs({'stderr': 'NativePatSynPrivatePragmaFail.stderr'})],
+     multimod_compile_fail,
+     ['NativePatSynPrivatePragmaFail', '-v0 -O2 -Wno-inline-rule-shadowing -fmax-errors=20'])
