@@ -41,7 +41,8 @@ import GHC.Core.TyCo.FVs( univCoDepsDeepCoVars, univCoDepsDeepHoles, univCoDepsH
                         , unionUnivCoDeps, noFreeVarsOfTypes
                         )
 import GHC.Core.Coercion
-import GHC.Core.Coercion.Axiom ( CoAxiomRule(BranchedAxiom), coAxiomName, coAxiomTyCon
+import GHC.Core.Coercion.Axiom ( ClosedTyFam(CTF), CoAxiomRule(BranchedAxiom)
+                               , coAxiomName, coAxiomTyCon
                                , co_ax_source_proof_rules, sourceProofAxiomRules )
 import GHC.Core.FamInstEnv ( reduceTyFamApp_maybe )
 import GHC.Core.Lint( lintTcCoercion )
@@ -49,8 +50,17 @@ import GHC.Core.Reduction
 import qualified GHC.LanguageExtensions as LangExt
 import GHC.Settings.Constants (mAX_REDUCTION_DEPTH)
 import GHC.Types.Basic (infinity, intGtLimit, mkIntWithInf)
-import GHC.Types.Name ( Name, SourceProofRule, nameOccName, sourceTableTermOcc )
-import GHC.Types.Id ( idName, idType )
+import {-# SOURCE #-} GHC.Tc.Gen.ClosedEval
+  ( tcDecodeClosedCallOperand, tcHasClosedCallExecutable, tcHasClosedValueShape
+  , tcPrepareClosedApplication, tcPrepareClosedResult )
+import GHC.Core.Utils ( exprType )
+import GHC.Iface.Env ( lookupOrig )
+import GHC.Tc.Utils.Env ( TyThing(AnId), tcLookupGlobal )
+import GHC.Unit.Module ( isInteractiveModule )
+import GHC.Types.Name ( Name, SourceProofRule, nameModule_maybe, nameOccName
+                      , sourceTableTermOcc, uninterpretedTermOcc )
+import GHC.Types.Id ( idName, idType, isClassOpId_maybe, isWithheldBodyId
+                    , sourceTableId_maybe )
 import GHC.Types.Unique.FM
 import GHC.Types.Unique.Set ( nonDetEltsUniqSet )
 import GHC.Types.Var
@@ -3045,7 +3055,11 @@ try_to_reduce tc tys tc_rewriters = mkRewriteM $ \env ->
                    (reduceTyFamApp_maybe fam_envs Nominal tc tys)
              | otherwise = do
                  match <- wrapTcS $ TcM.setCtLocM (re_loc env) $ matchFamTcM tc tys
-                 maybe (return NoFamilyReduction) (finish FreshReduction) match
+                 case match of
+                   Just redn -> finish FreshReduction redn
+                   Nothing   -> do
+                     closed <- tryClosedUninterpFam env tc tys
+                     maybe (return NoFamilyReduction) (finish FreshReduction) closed
 
            no_scoped_vars
              = (isEmptyVarSet (re_native_binders env)
@@ -3056,6 +3070,7 @@ try_to_reduce tc tys tc_rewriters = mkRewriteM $ \env ->
            can_use_cache
              = not (re_fam_axioms_only env)
                && (isNothing (re_source_proof env) || not (isMarkedSourceFamily tc))
+               && isNothing (uninterpretedTermOcc (nameOccName (tyConName tc)))
                && no_scoped_vars
 
            -- STEP 1b & STEP 4b, followed by the top-level instances.
@@ -3072,6 +3087,114 @@ try_to_reduce tc tys tc_rewriters = mkRewriteM $ \env ->
                 [] -> try_cache
                 _  -> do { plugin <- runTcPluginRewriters env tc_rewriters tys
                          ; maybe try_cache (use_external FreshReduction) plugin } }
+
+{- Note [Ground evaluation of uninterpreted term families]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+An open type-level call to an imported function without a source table (such
+as @Data.Char.toUpper c@ or @type Space c = Data.Char.isSpace c@) elaborates
+to an equationless closed type family @U:f@. Later, a Given equality such as
+@c ~ 'q'@ or a synonym instantiation such as @Space ' '@ can ground every
+argument of @U:f@.
+
+When normal family matching finds no equations for an equationless closed
+family @U:f@ whose owner is an imported function without a source table and
+without a withheld body, 'tryClosedUninterpFam' runs compile-time evaluation
+through "GHC.Tc.Gen.ClosedEval" once all arguments and the result kind are
+ground and family-free. It enforces the same safety and policy boundaries as
+direct closed calls:
+  * Skip when @re_fam_axioms_only@ or @tcsmGivenOnly@ is active, or when
+    @DependentTypes@ is disabled.
+  * Skip same-module and interactive owners so incomplete local definitions
+    are never executed during constraint solving.
+  * Skip withheld bodies ('isWithheldBodyId'), functions that already have a
+    source table ('sourceTableId_maybe'), class methods, and functions with
+    invisible retained binders or dependent dictionaries.
+  * Check 'tcHasClosedCallExecutable' (which rejects Safe Haskell,
+    @ExplicitLevelImports@, quotations/splices, boot/signature files, and
+    missing bytecode) and 'tcHasClosedValueShape' before invoking
+    'tcPrepareClosedApplication' and 'tcPrepareClosedResult' (which check
+    rewrite rules, withheld provider interfaces, and Safe inference).
+  * Keep @U:f@ out of 'inert_famapp_cache' so 'scs_closed_eval_cache' handles
+    memoization while replaying rule-proof dependencies and evaluated uses.
+  * Catch evaluation or decode failures cleanly via 'tryTcDiscardingErrs' so
+    unevaluable or diverging calls stay stuck rather than aborting unrelated
+    reflexive equalities.
+
+Because the application and its reduct are closed and family-free, the
+resulting nominal coercion @UnivCo (PluginProv "closed-eval") [] Nominal@ has
+no coercion variable or hole dependencies and passes Core Lint and zapping.
+-}
+
+-- | Reduce a ground application of an imported uninterpreted term family
+-- @U:f@ via compile-time evaluation.
+-- See Note [Ground evaluation of uninterpreted term families].
+tryClosedUninterpFam :: RewriteEnv -> TyCon -> [TcType] -> TcS (Maybe ReductionN)
+tryClosedUninterpFam env tc tys
+  | not (re_fam_axioms_only env)
+  , Just (CTF Nothing) <- closedTypeFamily_maybe tc
+  , let nm = tyConName tc
+  , Just term_occ <- uninterpretedTermOcc (nameOccName nm)
+  , Just def_mod <- nameModule_maybe nm
+  , not (isInteractiveModule def_mod)
+  , let tc_bndrs = tyConBinders tc
+  , tys `equalLength` tc_bndrs
+  , all (\t -> noFreeVarsOfType t && isFamFreeTy t) tys
+  , let val_args = [arg | (bndr, arg) <- zip tc_bndrs tys, isVisibleTyConBinder bndr]
+  , not (null val_args)
+  , let app_ty = mkTyConApp tc tys
+        result_kind = typeKind app_ty
+  , noFreeVarsOfType result_kind
+  , isFamFreeTy result_kind
+  = do
+      mode <- getTcSMode
+      if tcsmGivenOnly mode
+        then pure Nothing
+        else wrapTcS $ TcM.setCtLocM (re_loc env) $ do
+          dflags <- getDynFlags
+          gbl <- TcM.getGblEnv
+          if not (xopt LangExt.DependentTypes dflags)
+             || def_mod == tcg_semantic_mod gbl
+            then pure Nothing
+            else do
+              orig_name <- lookupOrig def_mod term_occ
+              mb_thing <- TcM.tryTcDiscardingErrs (pure Nothing) (Just <$> tcLookupGlobal orig_name)
+              case mb_thing of
+                Just (AnId fun)
+                  | not (isWithheldBodyId fun)
+                  , isNothing (sourceTableId_maybe fun)
+                  , isNothing (isClassOpId_maybe fun)
+                  , is_ordinary_uninterp_fn (idType fun) -> do
+                      can_exec <- tcHasClosedCallExecutable orig_name
+                      if not can_exec
+                        then pure Nothing
+                        else TcM.tryTcDiscardingErrs (pure Nothing) $ do
+                          shape_ok <- tcHasClosedValueShape orig_name result_kind
+                          if not shape_ok
+                            then pure Nothing
+                            else do
+                              mb_exprs <- mapM (tcDecodeClosedCallOperand orig_name) val_args
+                              case sequence mb_exprs of
+                                Nothing -> pure Nothing
+                                Just arg_exprs -> do
+                                  let domains = map exprType arg_exprs
+                                  apply <- tcPrepareClosedApplication fun domains result_kind
+                                             (replicate (length arg_exprs) True)
+                                  reify <- tcPrepareClosedResult orig_name result_kind
+                                  res_ty <- apply arg_exprs >>= reify
+                                  if typeKind res_ty `tcEqType` result_kind
+                                    then let co = mkUnivCo (PluginProv "closed-eval") [] Nominal app_ty res_ty
+                                         in pure (Just (mkReduction co res_ty))
+                                    else pure Nothing
+                _ -> pure Nothing
+  | otherwise = pure Nothing
+  where
+    is_ordinary_uninterp_fn ty = case coreFullView ty of
+      ForAllTy _ (Bndr _ (Invisible _)) rest -> is_ordinary_uninterp_fn rest
+      FunTy FTF_T_T _ mult _ rest | isManyTy mult -> is_ordinary_uninterp_fn rest
+      DepFunTy (VisibleDepFun _) _ rest -> is_ordinary_uninterp_fn rest
+      DepFunTy InvisibleDepFun{} _ _ -> False
+      DepDictTy{} -> False
+      _ -> True
 
 -- Retrieve all type-checking plugins that can rewrite a (saturated) type-family application
 -- headed by the given 'TyCon`.

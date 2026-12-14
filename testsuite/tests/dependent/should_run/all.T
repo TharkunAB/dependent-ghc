@@ -1137,3 +1137,15 @@ test('NativeNestedRetainedLinearO2',
       extra_files(['NativeNestedRetainedLinear.hs']),
       use_specs({'stdout': 'NativeNestedRetainedLinear.stdout'})],
      multimod_compile_and_run, ['NativeNestedRetainedLinear', '-O2 -dcore-lint -dstg-lint'])
+
+test('NativeClosedUninterpGiven',
+     [req_interp, req_rts_linker,
+      extra_files(['NativeClosedUninterpGivenProv.hs'])],
+     multimod_compile_and_run,
+     ['NativeClosedUninterpGiven', '-O0 -dcore-lint -dstg-lint ' + config.ghc_th_way_flags])
+test('NativeClosedUninterpGivenO2',
+     [req_interp, req_rts_linker, only_ways(['normal']),
+      extra_files(['NativeClosedUninterpGivenProv.hs', 'NativeClosedUninterpGiven.hs']),
+      use_specs({'stdout': 'NativeClosedUninterpGiven.stdout'})],
+     multimod_compile_and_run,
+     ['NativeClosedUninterpGiven', '-O2 -dcore-lint -dstg-lint ' + config.ghc_th_way_flags])
