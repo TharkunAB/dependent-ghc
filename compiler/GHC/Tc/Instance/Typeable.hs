@@ -954,7 +954,7 @@ mkKindRepRhs stuff@(Stuff {..}) in_scope = new_kind_rep_shortcut
     new_kind_rep (LitTy (CharTyLit c))
       = return $ nlHsDataCon kindRepTypeLitSDataCon
                  `nlHsApp` nlHsDataCon typeLitCharDataCon
-                 `nlHsApp` nlHsLit (mkHsCharPrimLit c)
+                 `nlHsApp` nlHsLit (mkHsStringPrimLit $ mkFastString $ show c)
 
     new_kind_rep ki@(LitTy IntPrimTyLit{})
       = pprPanic "mkKindRepRhs: unsupported primitive Int# literal" (ppr ki)

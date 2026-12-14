@@ -1177,3 +1177,10 @@ test('NativeNewtypeEdgeCasesRunO2',
       extra_files(['NativeNewtypeEdgeCasesRun.hs']),
       use_specs({'stdout': 'NativeNewtypeEdgeCasesRun.stdout'})],
      multimod_compile_and_run, ['NativeNewtypeEdgeCasesRun', '-O2 -dcore-lint -dstg-lint'])
+test('CharKindRepTypeable', normal, compile_and_run,
+     ['-O0 -dcore-lint -dstg-lint'])
+test('CharKindRepTypeableO2',
+     [only_ways(['normal']),
+      extra_files(['CharKindRepTypeable.hs']),
+      use_specs({'stdout': 'CharKindRepTypeable.stdout'})],
+     multimod_compile_and_run, ['CharKindRepTypeable', '-O2 -dcore-lint -dstg-lint'])
