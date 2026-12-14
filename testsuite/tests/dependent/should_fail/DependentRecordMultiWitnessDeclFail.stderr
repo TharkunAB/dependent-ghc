@@ -1,0 +1,25 @@
+DependentRecordMultiWitnessDeclFail.hs:18:1: error: [GHC-83605]
+    • Invalid retained record declaration.
+      Each witness field must have a closed index, lifted newtype, or type-variable domain, appear in every constructor, and be mentioned by a later field.
+      Later fields can mention only earlier witness fields.
+    • In the data type declaration for ‘BadMissing’
+
+DependentRecordMultiWitnessDeclFail.hs:23:1: error: [GHC-83605]
+    • Invalid retained record declaration.
+      Each witness field must have a closed index, lifted newtype, or type-variable domain, appear in every constructor, and be mentioned by a later field.
+      Later fields can mention only earlier witness fields.
+    • In the data type declaration for ‘BadDisjoint’
+
+DependentRecordMultiWitnessDeclFail.hs:28:17: error: [GHC-83605]
+    • Invalid retained record declaration.
+      Each witness field must have a closed index, lifted newtype, or type-variable domain, appear in every constructor, and be mentioned by a later field.
+      Later fields can mention only earlier witness fields.
+    • In the definition of data constructor ‘MkBadChain’
+      In the data type declaration for ‘BadChain’
+
+DependentRecordMultiWitnessDeclFail.hs:35:1: error: [GHC-83605]
+    • Invalid retained record declaration.
+      Each witness field must have a closed index, lifted newtype, or type-variable domain, appear in every constructor, and be mentioned by a later field.
+      Later fields can mention only earlier witness fields.
+    • In the data type declaration for ‘BadStrictPartial’
+

@@ -1198,3 +1198,22 @@ test('NativeRetainedCaseParenConO2',
       extra_files(['NativeRetainedCaseParenCon.hs']),
       use_specs({'stdout': 'NativeRetainedCaseParenCon.stdout'})],
      multimod_compile_and_run, ['NativeRetainedCaseParenCon', '-O2 -dcore-lint -dstg-lint'])
+test('DependentRecordMultiWitnessRun',
+     [extra_files(['DependentRecordMultiWitnessProv.hs'])],
+     multimod_compile_and_run,
+     ['DependentRecordMultiWitnessRun', '-v0 -O0 -dcore-lint -dstg-lint'])
+test('DependentRecordMultiWitnessRunO2',
+     [only_ways(['normal']),
+      extra_files(['DependentRecordMultiWitnessProv.hs', 'DependentRecordMultiWitnessRun.hs']),
+      use_specs({'stdout': 'DependentRecordMultiWitnessRun.stdout'})],
+     multimod_compile_and_run,
+     ['DependentRecordMultiWitnessRun', '-v0 -O2 -dcore-lint -dstg-lint'])
+test('DependentRecordMultiWitnessExtRun',
+     [req_th, req_interp, req_rts_linker, only_ways(['normal'])],
+     compile_and_run, ['-O0 -dcore-lint -dstg-lint ' + config.ghc_th_way_flags])
+test('DependentRecordMultiWitnessExtRunO2',
+     [req_th, req_interp, req_rts_linker, only_ways(['normal']),
+      extra_files(['DependentRecordMultiWitnessExtRun.hs']),
+      use_specs({'stdout': 'DependentRecordMultiWitnessExtRun.stdout'})],
+     multimod_compile_and_run,
+     ['DependentRecordMultiWitnessExtRun', '-v0 -O2 -dcore-lint -dstg-lint ' + config.ghc_th_way_flags])

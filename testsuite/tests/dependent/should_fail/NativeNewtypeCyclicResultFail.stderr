@@ -9,8 +9,9 @@ NativeNewtypeCyclicResultFail.hs:11:33: error: [GHC-83605]
       In the data type declaration for ‘R’
 
 NativeNewtypeCyclicResultFail.hs:13:15: error: [GHC-83605]
-    • A retained record must start with its only retained field.
-      Later fields can mention it anywhere, but no other runtime value, and one of them must mention it.
+    • Invalid retained record declaration.
+      Each witness field must have a closed index, lifted newtype, or type-variable domain, appear in every constructor, and be mentioned by a later field.
+      Later fields can mention only earlier witness fields.
     • In the definition of data constructor ‘MkBadRec’
       In the data type declaration for ‘BadRec’
 

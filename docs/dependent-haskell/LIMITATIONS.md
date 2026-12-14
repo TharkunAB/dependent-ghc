@@ -328,25 +328,43 @@ decisions. Entry E3 there (syntactic unification) also has status Partial.
   (test `DependentStrictDataPromoteRun`), while genuine strict ordinary fields
   stay rejected (`PromotedRetainedStrictFail`) and independent retained fields
   continue to unpack (`UnpackRetainedWitness`).
-- **Retained records:** Each constructor must start with the same witness
-  field. A lazy monomorphic record can also have an ordinary constructor
-  whose only field is that witness. The witness selector is total, and a
-  selector for a missing payload reports the usual record selector error.
-  A constructor without the shared witness makes the declaration invalid
-  (GHC-83605). For example,
-  `data R = MkR { len :: Nat, vec :: Vec len Int } | MkS { other :: Int }`.
-  A retained field that is not the first field of a record is also not
-  available to later fields (GHC-45510). For example,
-  `data R = MkR { tag :: Bool, len :: Nat, vec :: Vec len Int }`.
+- **Retained records:** Dependent Haskell98 records support one or more
+  retained witness fields at any field position, including non-first and
+  multi-witness records such as
+  `data R = MkR { tag :: Bool, len :: Nat, vec :: Vec len Int }` and
+  `data M = MkM { rows :: Nat, cols :: Nat, grid :: Grid rows cols }`.
+  Each witness field must have a closed index, lifted newtype, or
+  type-variable domain (it cannot depend on an earlier witness), must be
+  mentioned by a strictly later field, and must appear in every constructor
+  of the datatype. Later fields may mention only earlier witness fields;
+  forward and cyclic field references fail with `GHC-45510`.
+  Every shared witness gets a total selector with a checked closed source
+  family, independent non-witness fields get ordinary selectors, and
+  dependent payload fields get dependent `foreach` selectors (partial where
+  a constructor omits that payload). A lazy record can also mix retained
+  constructors with ordinary constructors that carry all shared witness
+  fields. A constructor that omits a shared witness field, or a strict
+  multi-constructor record whose constructors do not share the same witness
+  set, fails with `GHC-83605` (for example,
+  `data R = MkR { len :: Nat, vec :: Vec len Int } | MkS { other :: Int }`).
+  Record construction accepts fields in any order when all witness fields
+  are supplied. Record updates support updating independent non-witness
+  fields, dependent payloads, subsets of witness fields, or all witness
+  fields, and fail closed with `GHC-83605` when an updated witness leaves a
+  dependent payload omitted without a proof of witness equality.
   Haskell98 dependent records work with `-XNoFieldSelectors`,
   `-XDuplicateRecordFields`, `-XStrictData` (with lazy or strict payloads),
-  and inline `deriving anyclass` (test `DependentRecordExtensionsRun`).
+  `OverloadedRecordDot`, `RecordWildCards`, Template Haskell reification
+  and quotation, and inline `deriving anyclass` (tests
+  `DependentRecordExtensionsRun`, `DependentRecordMultiWitnessRun`, and
+  `DependentRecordMultiWitnessExtRun`).
   Unsupported clauses on a dependent record — `-XDatatypeContexts`,
   `-XStrict`, strict or `UNPACK` witness annotations, `CTYPE` pragmas, and
   inline kind signatures — report a dedicated `GHC-83605` error (tests
-  `DependentRecordDatatypeContextFail`, `DependentRecordStrictExtFail`, and
-  `DependentRecordStrictWitnessFail`), and inline stock deriving reports
-  `GHC-16437` (test `DependentRecordDerivingStockFail`).
+  `DependentRecordDatatypeContextFail`, `DependentRecordStrictExtFail`,
+  `DependentRecordStrictWitnessFail`, and
+  `DependentRecordMultiWitnessStrictFail`), and inline stock deriving
+  reports `GHC-16437` (test `DependentRecordDerivingStockFail`).
 - **Where:** `promotedRetainedConFields` and `promotedRetainedConTelescope`
   in `GHC.Core.DataCon`; data instance patterns in `GHC.Tc.TyCl.Instance`.
 - **Workaround:** make the fields lazy, or use record syntax.

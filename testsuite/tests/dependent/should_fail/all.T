@@ -1501,3 +1501,9 @@ test('NativeClosedUninterpWrapRuleFailO2',
 test('NativeNewtypeRCInteractionsFail', normal, compile_fail, ['-fmax-errors=20'])
 test('NativeNewtypeEdgeCasesFail', normal, compile_fail, ['-fmax-errors=20'])
 test('NativeMillerExistentialGivenFail', normal, compile_fail, [''])
+test('DependentRecordMultiWitnessDeclFail', normal, compile_fail, ['-fmax-errors=20'])
+test('DependentRecordMultiWitnessRnFail', normal, compile_fail, ['-fmax-errors=20'])
+test('DependentRecordMultiWitnessStrictFail', normal, compile_fail, [''])
+test('DependentRecordMultiWitnessUpdFail',
+     [extra_files(['../should_run/DependentRecordMultiWitnessProv.hs'])],
+     multimod_compile_fail, ['DependentRecordMultiWitnessUpdFail', '-v0 -fmax-errors=20'])
