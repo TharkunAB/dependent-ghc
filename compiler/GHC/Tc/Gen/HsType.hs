@@ -5012,22 +5012,38 @@ tcTermAppInType mode rn_ty exp_kind
         let arity = tyConArity family
             mentions_table ty = family `elementOfUniqSet` tyConsOfType ty
             reduce depth ty
+              | Just (tc, args) <- splitTyConApp_maybe ty, tc == family
+              , any mentions_table args = do
+                  (depth', args') <- reduceMany depth args
+                  reduce depth' (mkTyConApp tc args')
               | not (intGtLimit depth limit)
               , Just (tc, args) <- splitTyConApp_maybe ty, tc == family
               , let (inputs, extra) = splitAt arity args
               , lengthIs inputs arity
               , Just (Reduction _ rhs) <- reduceTyFamApp_maybe fam_envs Nominal family inputs
               = reduce (depth + 1) (mkAppTys rhs extra)
-              | not (mentions_table ty) = Just ty
+              | not (mentions_table ty) = Just (depth, ty)
               | Just (tc, args) <- splitTyConApp_maybe ty
-              , isJust (isPromotedDataCon_maybe tc)
-              , (before, child : after) <- break mentions_table args
-              , not (any mentions_table after)
-              = do reduced <- reduce depth child
-                   pure (mkTyConApp tc (before ++ (reduced : after)))
+              , tc /= family = do
+                  (depth', args') <- reduceMany depth args
+                  pure (depth', mkTyConApp tc args')
+              | AppTy f a <- ty = do
+                  (d1, f') <- reduce depth f
+                  (d2, a') <- reduce d1 a
+                  pure (d2, AppTy f' a')
+              | FunTy af ma mult arg res <- ty
+              , not (mentions_table ma), not (mentions_table mult) = do
+                  (d1, arg') <- reduce depth arg
+                  (d2, res') <- reduce d1 res
+                  pure (d2, FunTy af ma mult arg' res')
               | otherwise = Nothing
+            reduceMany d [] = Just (d, [])
+            reduceMany d (a : as) = do
+              (d1, a') <- reduce d a
+              (d2, as') <- reduceMany d1 as
+              pure (d2, a' : as')
         case reduce 1 checked of
-          Just result -> fmap (result,) <$> sourceTableDependencies family
+          Just (_, result) -> fmap (result,) <$> sourceTableDependencies family
           Nothing -> pure Nothing
       case mb_result of
         Just (result, dependencies) -> do

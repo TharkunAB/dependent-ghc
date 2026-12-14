@@ -1286,3 +1286,7 @@ test('LocalWorkerWrapperO2',
      [only_ways(['normal']),
       extra_files(['LocalWorkerWrapperProv.hs', 'LocalWorkerWrapper.hs'])],
      multimod_compile, ['LocalWorkerWrapper', '-v0 -O2 -dcore-lint -dstg-lint'])
+test('LocalRecClosure', normal, compile, ['-O0 -dcore-lint -dstg-lint'])
+test('LocalRecClosureO2',
+     [only_ways(['normal']), extra_files(['LocalRecClosure.hs'])],
+     multimod_compile, ['LocalRecClosure', '-v0 -O2 -dcore-lint -dstg-lint'])
