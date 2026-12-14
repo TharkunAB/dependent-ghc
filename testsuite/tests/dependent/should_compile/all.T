@@ -1279,3 +1279,10 @@ test('LogicalJoinMode', normal, compile, ['-O0 -dcore-lint -dstg-lint'])
 test('LogicalJoinModeO2', [only_ways(['normal']), extra_files(['LogicalJoinMode.hs'])],
      multimod_compile, ['LogicalJoinMode', '-v0 -O2 -dcore-lint -dstg-lint'])
 test('GAcoDTsOrdinaryPatterns', normal, compile, [''])
+test('LocalWorkerWrapper',
+     [extra_files(['LocalWorkerWrapperProv.hs'])],
+     multimod_compile, ['LocalWorkerWrapper', '-v0 -O0 -dcore-lint -dstg-lint'])
+test('LocalWorkerWrapperO2',
+     [only_ways(['normal']),
+      extra_files(['LocalWorkerWrapperProv.hs', 'LocalWorkerWrapper.hs'])],
+     multimod_compile, ['LocalWorkerWrapper', '-v0 -O2 -dcore-lint -dstg-lint'])
