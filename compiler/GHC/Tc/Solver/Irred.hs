@@ -25,7 +25,7 @@ import GHC.Core.Size
   , solveSizeOrd
   , solveSizeSub
   )
-import GHC.Core.TyCon ( TyCon, isGenerativeTyCon, isPromotedDataCon, tyConArity )
+import GHC.Core.TyCon ( TyCon, isGenerativeTyCon, isPromotedDataCon, tyConArity, tyConMustBeSaturated )
 import GHC.Core.Type
 import GHC.Core.TyCo.Compare ( tcEqType )
 import GHC.Core.TyCo.FVs ( mkUnivCoDeps, univCoDepsHoles )
@@ -35,13 +35,13 @@ import GHC.Tc.Solver.InertSet
 import GHC.Tc.Solver.Dict( matchLocalInst, chooseInstance )
 import GHC.Tc.Solver.Monad
 import GHC.Tc.Types.Evidence
-import GHC.Tc.Utils.TcType ( isMetaTyVar )
+import GHC.Tc.Utils.TcType ( isMetaTyVar, tcSplitAppTy_maybe, tcSplitTyConApp_maybe )
 
 import GHC.Types.Basic( SwapFlag(..) )
-import GHC.Types.Var ( Id )
+import GHC.Types.Var ( Id, binderVar, varType )
 import GHC.Types.Var.Set ( elemVarSet, isEmptyVarSet )
 
-import GHC.Utils.Misc ( equalLength )
+import GHC.Utils.Misc ( equalLength, lengthLessThan )
 import GHC.Utils.Outputable
 import GHC.Utils.Panic
 
@@ -190,6 +190,19 @@ try_inert_irreds inerts irred_w@(IrredCt { ir_ev = ev_w, ir_reason = reason })
          else do { updInertCans (updIrreds (\_ -> remaining))
                  ; continueWith () } }
 
+  -- See Note [Interacting Given opaque-application equalities].
+  | CtGiven {} <- ev_w
+  , not (isInsolubleReason reason)
+  , not (isEmptyBag (inert_irreds inerts))
+  , Just (lhs_w, rhs_w, co_w) <- orientGivenOpaqueApp ev_w
+  , Just (_rhs_i, co_i, keep_inert, remaining) <- findInertGivenOpaqueApp (inert_irreds inerts) lhs_w rhs_w
+  = do { let derived_co = mkSymCo co_i `mkTransCo` co_w
+       ; emitNewGivens (ctEvLoc ev_w) [(Nominal, derived_co)]
+       ; if keep_inert
+         then stopWith ev_w "Interacted Given opaque-application equality"
+         else do { updInertCans (updIrreds (\_ -> remaining))
+                 ; continueWith () } }
+
   | CtWanted (WantedCt { ctev_dest = dest }) <- ev_w
   , EqPred NomEq lhs rhs <- classifyCtEvidence ev_w
   , isOpaqueTermIndex lhs || isOpaqueTermIndex rhs
@@ -243,6 +256,110 @@ findInertGivenTermIndex irreds target rhs_w = go [] (bagToList irreds)
       | ev_i@CtGiven {} <- irredCtEvidence irred
       , Just (v, rhs_i, co_i) <- orientGivenTermIndex ev_i
       , v == target
+      , not (rhs_i `tcEqType` rhs_w)
+      = let keep_inert = prefer_rhs rhs_i || not (prefer_rhs rhs_w)
+            others = listToBag (reverse acc ++ rest)
+        in Just (rhs_i, co_i, keep_inert, others)
+      | otherwise = go (irred : acc) rest
+
+{- Note [Interacting Given opaque-application equalities]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+An unmatchable application such as @eq x x@ (with @eq :: a %U -> a %U -> Bool@),
+a retained call ('TermAppTy'), a class call ('ClassAppTy'), or a partial
+saturated-only type constructor cannot be a 'CanEqLHS'. A nominal Given such as
+@eq x x ~# True@ therefore stays in @inert_irreds@ with 'IrredShapeReason'.
+
+If a second nominal Given equates the exact same opaque application to a
+different type, such as @eq x x ~# False@, transitivity yields @True ~# False@
+directly via @mkSymCo co_i `mkTransCo` co_w@. Interacting the two Givens exposes
+that contradiction to both the typechecker and the pattern-match checker, so an
+empty case after nested equality matches does not require explicit @sym@/@trans@.
+
+Three guards preserve termination and disjointness:
+1. Exclude equalities owned by 'orientGivenTermIndex' so a bare 'TermVarTy'
+   cannot bounce between the two orientation rules.
+2. Require the right-hand side to contain no opaque application
+   ('hasOpaqueAppType'). The derived Given @rhs_i ~# rhs_w@ then contains no
+   opaque applications and cannot feed back into this rule.
+3. Never drop an already-insoluble 'IrredCt', and keep only one inert entry per
+   opaque left-hand side (preferring a promoted data constructor).
+
+This rule never fires on a single Given, so reachable @Refl@ controls for
+unmatchable functions, retained callbacks, class methods, and kind casts remain
+intact.
+-}
+
+-- | Orient a homogeneous nominal Given between an opaque application and an
+-- opaque-application-free right-hand side as @lhs ~# rhs@.
+-- See Note [Interacting Given opaque-application equalities].
+orientGivenOpaqueApp :: CtEvidence -> Maybe (Type, Type, Coercion)
+orientGivenOpaqueApp ev
+  | Nothing <- orientGivenTermIndex ev
+  , EqPred NomEq lhs rhs <- classifyCtEvidence ev
+  , typeKind lhs `tcEqType` typeKind rhs
+  = let co = ctEvCoercion ev
+    in if isOpaqueAppType lhs && not (hasOpaqueAppType rhs)
+       then Just (lhs, rhs, co)
+       else if isOpaqueAppType rhs && not (hasOpaqueAppType lhs)
+       then Just (rhs, lhs, mkSymCo co)
+       else Nothing
+  | otherwise = Nothing
+
+-- | Test whether the outer form of a type is an opaque application that stays
+-- irreducible in nominal equalities.
+isOpaqueAppType :: Type -> Bool
+isOpaqueAppType ty = case coreFullView ty of
+  TermAppTy {}  -> True
+  ClassAppTy {} -> True
+  ty'
+    | Just (tc, args) <- tcSplitTyConApp_maybe ty'
+    , tyConMustBeSaturated tc
+    , args `lengthLessThan` tyConArity tc
+    -> True
+    | Just (hd, _) <- tcSplitAppTy_maybe ty'
+    -> not (isMatchableFunTy (typeKind hd))
+    | otherwise
+    -> False
+
+-- | Test whether any subterm of a type satisfies 'isOpaqueAppType'.
+hasOpaqueAppType :: Type -> Bool
+hasOpaqueAppType ty
+  | isOpaqueAppType ty = True
+  | otherwise = case coreFullView ty of
+      TyVarTy _               -> False
+      TermAppTy {}            -> True
+      TermVarTy _             -> False
+      DepFunTy _ v b          -> hasOpaqueAppType (varType v) || hasOpaqueAppType b
+      AppTy f a               -> hasOpaqueAppType f || hasOpaqueAppType a
+      TyConApp _ args         -> any hasOpaqueAppType args
+      ForAllTy ma bndr b      -> hasOpaqueAppType ma
+                                 || hasOpaqueAppType (varType (binderVar bndr))
+                                 || hasOpaqueAppType b
+      FunTy _ ma m a r        -> hasOpaqueAppType ma || hasOpaqueAppType m
+                                 || hasOpaqueAppType a || hasOpaqueAppType r
+      LitTy _                 -> False
+      CastTy inner _          -> hasOpaqueAppType inner
+      CoercionTy _            -> False
+      ExistsTy _ tv b         -> hasOpaqueAppType (varType tv) || hasOpaqueAppType b
+      DepDictTy d b           -> hasOpaqueAppType (varType d) || hasOpaqueAppType b
+      ClassAppTy {}           -> True
+
+-- | Find an inert non-insoluble Given matching the same opaque application.
+-- See Note [Interacting Given opaque-application equalities].
+findInertGivenOpaqueApp :: InertIrreds -> Type -> Type -> Maybe (Type, Coercion, Bool, InertIrreds)
+findInertGivenOpaqueApp irreds target rhs_w = go [] (bagToList irreds)
+  where
+    target_kind = typeKind target
+    prefer_rhs r
+      | Just (tc, _) <- splitTyConApp_maybe r = isPromotedDataCon tc
+      | otherwise = False
+    go _ [] = Nothing
+    go acc (irred : rest)
+      | not (isInsolubleReason (ir_reason irred))
+      , ev_i@CtGiven {} <- irredCtEvidence irred
+      , Just (lhs_i, rhs_i, co_i) <- orientGivenOpaqueApp ev_i
+      , lhs_i `tcEqType` target
+      , typeKind lhs_i `tcEqType` target_kind
       , not (rhs_i `tcEqType` rhs_w)
       = let keep_inert = prefer_rhs rhs_i || not (prefer_rhs rhs_w)
             others = listToBag (reverse acc ++ rest)
