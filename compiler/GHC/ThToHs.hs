@@ -185,8 +185,8 @@ lookupRetainedIndex :: TH.Name -> CvtM (Maybe RdrName)
 lookupRetainedIndex nm = CvtM $ \ctx loc ->
   Right (lookup nm (cvt_retained_indices ctx), loc)
 
--- | Find a runtime binder in either an enclosing retained telescope or the
--- first field of an enclosing 'TH.RecC' constructor.
+-- | Find a runtime binder in either an enclosing retained telescope or an
+-- earlier field of an enclosing 'TH.RecC' constructor.
 lookupAnyRetainedIndex :: TH.Name -> CvtM (Maybe RdrName)
 lookupAnyRetainedIndex nm = CvtM $ \ctx loc ->
   Right (maybe (lookup nm (cvt_rec_indices ctx)) Just (lookup nm (cvt_retained_indices ctx)), loc)
@@ -196,8 +196,8 @@ withRetainedIndex :: TH.Name -> RdrName -> CvtM a -> CvtM a
 withRetainedIndex nm rdr action = CvtM $ \ctx ->
   unCvtM action ctx { cvt_retained_indices = (nm, rdr) : cvt_retained_indices ctx }
 
--- | Add the first field of a 'TH.RecC' constructor to the index scope of its
--- later fields without forbidding an ordinary type variable of the same name.
+-- | Add a field of a 'TH.RecC' constructor to the index scope of its later
+-- fields without forbidding an ordinary type variable of the same name.
 withRecRetainedIndex :: TH.Name -> RdrName -> CvtM a -> CvtM a
 withRecRetainedIndex nm rdr action = CvtM $ \ctx ->
   unCvtM action ctx { cvt_rec_indices = (nm, rdr) : cvt_rec_indices ctx }
@@ -834,14 +834,14 @@ cvtConstr _ parent_con do_con_name (RecC c varstrtys)
         ; returnLA con_decl }
   where
     cvt_rec_args _ [] = return []
-    cvt_rec_args pcon (first@(f0, _, _) : rest) = do
-      arg0 <- cvt_id_arg pcon first
-      let f0_rdr = case unLoc arg0 of
+    cvt_rec_args pcon (field@(f, _, _) : rest) = do
+      arg <- cvt_id_arg pcon field
+      let f_rdr = case unLoc arg of
             HsConDeclRecField _ [L _ (FieldOcc _ (L _ rdr))] _ ->
               mkRdrUnqual (OccName.setOccNameSpace OccName.tvName (rdrNameOcc rdr))
             _ -> panic "cvtConstr(RecC): expected single field"
-      rest' <- withRecRetainedIndex f0 f0_rdr (mapM (cvt_id_arg pcon) rest)
-      return (arg0 : rest')
+      rest' <- withRecRetainedIndex f f_rdr (cvt_rec_args pcon rest)
+      return (arg : rest')
 
 cvtConstr _ _ do_con_name (InfixC st1 c st2)
   = do  { c'   <- do_con_name c

@@ -237,11 +237,12 @@ matchConFamily check_apartness (var :| vars) ty groups@(group1 :| other_groups)
                                        , cpt_arg_tys = tys } }
           <- firstPat eqn
       , not (null dicts)
-      = isJust (splitNativeIndexedPatternEvidence con dicts) || case dicts of
-          [cv] -> null tvs && isCoVar cv
-                  && let dom = mkTyConApp (dataConTyCon con) tys
-                     in isNativeIndexType dom || isStrictRetainedRecordType dom
-          _ -> False
+      = isJust (splitNativeIndexedPatternEvidence con dicts)
+        || (null tvs && not (null dicts) && all isCoVar dicts
+            && let dom = mkTyConApp (dataConTyCon con) tys
+               in (length dicts == 1 && isNativeIndexType dom)
+                  || (isStrictRetainedRecordType dom
+                      && length dicts == count isJust (dataConRepArgBinders con)))
       | otherwise = False
 
     toRealAlt alt = case alt_pat alt of
@@ -605,9 +606,11 @@ matchOneConLike scrut vars ty (eqn1 :| eqns)   -- All eqns for a single construc
                                                           (tele_binders tele late_tvs_pat tele_dicts))
                                                      arg_vars
                                      ++ eq_dicts
-                                  | null tvs1, [proof] <- dicts1, isCoVar proof
+                                  | null tvs1, not (null dicts1), all isCoVar dicts1
                                   , let dom = mkTyConApp (dataConTyCon con) arg_tys
-                                  , isNativeIndexType dom || isStrictRetainedRecordType dom
+                                  , (length dicts1 == 1 && isNativeIndexType dom)
+                                    || (isStrictRetainedRecordType dom
+                                        && length dicts1 == count isJust (dataConRepArgBinders con))
                                   -- See Note [Retained constructor field scope].
                                   -> arg_vars ++ dicts1
                                 _ | Just (eqs, proof) <- indexed_proof
@@ -798,28 +801,30 @@ indexPatternSubsts patterns = do
   where
     fields_and_proof ConPat
         { pat_con = L _ (RealDataCon con), pat_args = args
-        , pat_con_ext = ConPatTc { cpt_tvs = [], cpt_dicts = [cv]
+        , pat_con_ext = ConPatTc { cpt_tvs = [], cpt_dicts = cvs
                                 , cpt_arg_tys = tys, cpt_wrap = wrapper } }
       | Just pats <- con_arg_pats args
-      , isCoVar cv, isIdHsWrapper wrapper
+      , not (null cvs), all isCoVar cvs, isIdHsWrapper wrapper
       , let dom = mkTyConApp (dataConTyCon con) tys
-      , (length pats == dataConRepArity con && isNativeIndexType dom)
-        || (length pats == dataConSourceArity con && isStrictRetainedRecordType dom)
+      , (length cvs == 1 && length pats == dataConRepArity con && isNativeIndexType dom)
+        || (length cvs == count isJust (dataConRepArgBinders con)
+            && length pats == dataConSourceArity con && isStrictRetainedRecordType dom)
       = do fields <- traverse retainedFieldBinder pats
-           return (con, fields, varType cv)
+           return (con, fields, map varType cvs)
     fields_and_proof _ = Nothing
 
     con_arg_pats (PrefixCon _ pats)   = Just pats
     con_arg_pats (InfixCon _ p1 p2)   = Just [p1, p2]
     con_arg_pats (RecCon {})          = Nothing
 
-    align (first_con, fields, proof) (row_con, row_fields, row_proof)
+    align (first_con, fields, proofs) (row_con, row_fields, row_proofs)
       | first_con == row_con, fields `equalLength` row_fields
+      , proofs `equalLength` row_proofs
       , let pairs = zip row_fields fields
             subst = Subst.mkOpenSubst (mkInScopeSetList fields)
                        [(old, Var new) | (old, new) <- pairs, old /= new]
       , all (same_field subst) pairs
-      , eqType (deepSubstTy subst row_proof) proof
+      , and (zipWith (\rp p -> eqType (deepSubstTy subst rp) p) row_proofs proofs)
       = Just subst
       | otherwise = Nothing
 

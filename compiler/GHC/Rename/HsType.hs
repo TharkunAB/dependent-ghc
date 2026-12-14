@@ -3000,66 +3000,87 @@ rnHsConDeclRecFields ctxt fls fields
     env    = mkTyKiEnv ctxt TypeLevel RnTypeBody
     fl_env = mkFsEnv [ (mkFastStringShortText (field_label $ flLabel fl), fl) | fl <- fls ]
 
--- | Rename the record fields under the name of their stored witness.
+-- | Rename the record fields under the names of their stored witnesses.
 -- See Note [Named retained record fields].
 rnRetainedHsRecordFields :: Either RetainedRecordClause (LHsType GhcRn)
                          -> HsDocContext -> [FieldLabel] -> [LHsConDeclRecField GhcPs]
                          -> RnM (Maybe (LHsType GhcRn, [LHsConDeclRecField GhcRn], FreeNames))
-rnRetainedHsRecordFields parent_or_err ctxt fls
-    (L loc (HsConDeclRecField _ fields@[L _ (FieldOcc _ name)] first_field) : rest@(_ : _))
-  | all (payload_field . cdrf_spec . unLoc) rest
-  , plain_mult first_field
-  , let witness = mkRdrUnqual (setOccNameSpace tvName (rdrNameOcc (unLoc name)))
-  , any (uses_witness witness) rest
+rnRetainedHsRecordFields parent_or_err ctxt fls raw_fields
+  | length flat_fields >= 2
+  , all (\(_, _, spec) -> plain_mult spec) flat_fields
   = do { enabled <- xoptM LangExt.DependentTypes
        ; strict_ext <- xoptM LangExt.Strict
        ; locals <- getLocalRdrEnv
-       ; if enabled && not (elemLocalRdrEnv witness locals)
-           then case parent_or_err of
-             Left clause ->
-               setSrcSpanA loc $
-                 failWithTc $ TcRnRetainedQuantificationError (RetainedRecordUnsupportedClause clause)
-             Right result
-               | strict_ext ->
-                   setSrcSpanA loc $
-                     failWithTc $ TcRnRetainedQuantificationError
-                       (RetainedRecordUnsupportedClause RetainedRecordStrictExt)
-               | not (plain_witness_bang first_field) ->
-                   setSrcSpanA loc $
-                     failWithTc $ TcRnRetainedQuantificationError
-                       (RetainedRecordUnsupportedClause RetainedRecordStrictWitness)
-               | otherwise ->
-                   do { let witness_rdr = L (getLoc name)
-                                            (mkRdrUnqual (setOccNameSpace varName (rdrNameOcc (unLoc name))))
-                            binder = L loc (HsTvb noAnn () (HsBndrVar noExtField witness_rdr)
-                                             (HsBndrKind noExtField (cdf_type first_field)))
-                      ; ((binders, payloads), fvs) <- rnRetainedTelescope env
-                          (\e -> mapFvRn (rnField fl_env e)) [binder] rest
-                      ; doc <- traverse rnLHsDoc (cdf_doc first_field)
-                      ; let (local_witness, domain) = case binders of
-                              [L _ (HsTvb{tvb_var = HsBndrVar _ (L _ b_nm), tvb_kind = HsBndrKind _ ty})] -> (b_nm, ty)
-                              _ -> panic "rnRetainedHsRecordFields: expected one witness"
-                            witness_fields = map (fmap (lookupField fl_env)) fields
-                            selector_name = case witness_fields of
-                              [L _ (FieldOcc _ (L _ sel))] -> sel
-                              _ -> panic "rnRetainedHsRecordFields: expected one field"
-                            field = first_field
-                              { cdf_multiplicity = HsModifiedFunArr noExtField []
-                                  (HsStandardArr noExtField)
-                              , cdf_type = domain
-                              , cdf_doc = doc }
-                            witness_field = L loc (HsConDeclRecField noExtField witness_fields field)
-                            display_payloads = substWitnessName local_witness selector_name payloads
-                            wrap_payload fld
-                              | cdf_bang fld == NoSrcStrict && cdf_unpack fld == NoSrcUnpack
-                              = cdf_type fld
-                              | otherwise
-                              = L (getLoc (cdf_type fld)) (XHsType (HsGadtFieldRn fld))
-                            body = foldr (nlHsFunTy . wrap_payload . cdrf_spec . unLoc) result payloads
-                            sig = L loc (HsForEachTy (noEpTok, Left noEpUniTok) binders body)
-                      ; pure (Just (sig, witness_field : display_payloads, fvs)) }
-           else pure Nothing }
+       ; let annotated =
+               [ (loc, fld_occ, spec, is_witness)
+               | (i, (loc, fld_occ@(L _ (FieldOcc _ name)), spec)) <- zip [0 :: Int ..] flat_fields
+               , let witness_tv = mkRdrUnqual (setOccNameSpace tvName (rdrNameOcc (unLoc name)))
+                     later_specs = [s | (_, _, s) <- drop (i + 1) flat_fields]
+                     is_witness = not (elemLocalRdrEnv witness_tv locals)
+                               && any (uses_witness witness_tv) later_specs ]
+             witness_locs = [loc | (loc, _, _, True) <- annotated]
+             bad_bang_locs = [loc | (loc, _, spec, True) <- annotated, not (plain_witness_bang spec)]
+       ; case witness_locs of
+           first_w_loc : _ | enabled ->
+             case parent_or_err of
+               Left clause ->
+                 setSrcSpanA first_w_loc $
+                   failWithTc $ TcRnRetainedQuantificationError (RetainedRecordUnsupportedClause clause)
+               Right result
+                 | strict_ext ->
+                     setSrcSpanA first_w_loc $
+                       failWithTc $ TcRnRetainedQuantificationError
+                         (RetainedRecordUnsupportedClause RetainedRecordStrictExt)
+                 | bad_loc : _ <- bad_bang_locs ->
+                     setSrcSpanA bad_loc $
+                       failWithTc $ TcRnRetainedQuantificationError
+                         (RetainedRecordUnsupportedClause RetainedRecordStrictWitness)
+                 | otherwise -> do
+                     ((sig, display_fields), fvs) <- go result env annotated
+                     pure (Just (sig, display_fields, fvs))
+           _ -> pure Nothing }
   where
+    flat_fields =
+      [ (loc, fld_occ, spec)
+      | L loc (HsConDeclRecField _ fld_occs spec) <- raw_fields
+      , fld_occ <- fld_occs ]
+
+    go result _ [] = pure ((result, []), emptyFNs)
+    go result e ((loc, fld_occ, spec, False) : rest) = do
+      (rec_fld', fvs1) <- rnField fl_env e (L loc (HsConDeclRecField noExtField [fld_occ] spec))
+      ((body_ty, rest_flds), fvs2) <- go result e rest
+      let arg_ty = wrap_payload (cdrf_spec (unLoc rec_fld'))
+          sig = nlHsFunTy arg_ty body_ty
+      pure ((sig, rec_fld' : rest_flds), plusFN fvs1 fvs2)
+    go result e ((loc, fld_occ@(L _ (FieldOcc _ name)), spec, True) : rest) = do
+      let witness_rdr = L (getLoc name)
+                            (mkRdrUnqual (setOccNameSpace varName (rdrNameOcc (unLoc name))))
+          binder = L loc (HsTvb noAnn () (HsBndrVar noExtField witness_rdr)
+                           (HsBndrKind noExtField (cdf_type spec)))
+      ((binders, (body_ty, rest_flds)), fvs) <- rnRetainedTelescope e (go result) [binder] rest
+      doc <- traverse rnLHsDoc (cdf_doc spec)
+      let (local_witness, domain) = case binders of
+            [L _ (HsTvb{tvb_var = HsBndrVar _ (L _ b_nm), tvb_kind = HsBndrKind _ ty})] -> (b_nm, ty)
+            _ -> panic "rnRetainedHsRecordFields: expected one witness"
+          witness_fld = fmap (lookupField fl_env) fld_occ
+          selector_name = case witness_fld of
+            L _ (FieldOcc _ (L _ sel)) -> sel
+          field = spec
+            { cdf_multiplicity = HsModifiedFunArr noExtField []
+                (HsStandardArr noExtField)
+            , cdf_type = domain
+            , cdf_doc = doc }
+          witness_field = L loc (HsConDeclRecField noExtField [witness_fld] field)
+          display_rest = substWitnessName local_witness selector_name rest_flds
+          sig = L loc (HsForEachTy (noEpTok, Left noEpUniTok) binders body_ty)
+      pure ((sig, witness_field : display_rest), fvs)
+
+    wrap_payload fld
+      | cdf_bang fld == NoSrcStrict && cdf_unpack fld == NoSrcUnpack
+      = cdf_type fld
+      | otherwise
+      = L (getLoc (cdf_type fld)) (XHsType (HsGadtFieldRn fld))
+
     substWitnessName :: forall a. Data a => Name -> Name -> a -> a
     substWitnessName old_nm new_nm x
       | Just Refl <- eqT @a @Name
@@ -3082,35 +3103,31 @@ rnRetainedHsRecordFields parent_or_err ctxt fls
       = bang == NoSrcStrict || bang == SrcLazy
     plain_witness_bang _ = False
 
-    payload_field CDF{cdf_multiplicity = HsModifiedFunArr _ [] (HsStandardArr _)} = True
-    payload_field _ = False
-
-    uses_witness witness (L _ (HsConDeclRecField _ [_] field)) =
+    uses_witness witness field =
       any ((== witness) . unLoc) (extractHsTyRdrTyVars (cdf_type field))
-    uses_witness _ _ = False
 rnRetainedHsRecordFields _ _ _ _ = pure Nothing
 
 {- Note [Named retained record fields]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-With DependentTypes, the first field of a Haskell98
-record can bind its stored value in later field types. Use the same
-renaming scope as foreach. The first field's type is outside that scope.
-An existing type variable takes precedence. GADT records retain their
-existing implicit quantification rules.
+With DependentTypes, any field of a Haskell98 record that is mentioned by a
+strictly later field binds its stored value in all strictly later field types.
+Use the same renaming scope as foreach. Each witness field's own type is
+outside its own scope. An existing type variable takes precedence. GADT records
+retain their existing implicit quantification rules.
 Check the local type scope directly. The global scope already contains
 the field selector, and implicit quantification also checks term names.
 
-NoFieldSelectors, DuplicateRecordFields, StrictData (keeping the witness
-field lazy), and inline deriving clauses are accepted (stock deriving
+NoFieldSelectors, DuplicateRecordFields, StrictData (keeping witness
+fields lazy), and inline deriving clauses are accepted (stock deriving
 reports its standard existential-constructor error during deriving).
 Unsupported clauses on a dependent record (DatatypeContexts, Strict,
 strict or UNPACK witness annotations, CTYPE pragmas, and inline kind
 signatures) report a dedicated GHC-83605 diagnostic instead of falling
 through to GHC-45510.
 
-Keep the renamed fields for the record syntax. Save a retained arrow
-telescope in the Haskell98 declaration extension for constructor checking.
-The result type applies the datatype to its ordinary type parameters.
+Keep the renamed fields for the record syntax. Save an interleaved arrow and
+foreach telescope in the Haskell98 declaration extension for constructor
+checking. The result type applies the datatype to its ordinary type parameters.
 -}
 
 rnField :: FastStringEnv FieldLabel -> RnTyKiEnv -> LHsConDeclRecField GhcPs

@@ -97,7 +97,7 @@ import GHC.Builtin.WiredIn.Ids
 
 import Control.Monad    ( zipWithM )
 import Data.List.NonEmpty (NonEmpty(..))
-import Data.Maybe (maybeToList)
+import Data.Maybe (isJust, maybeToList)
 import qualified Data.List.NonEmpty as NEL
 
 {-
@@ -445,7 +445,9 @@ mkDataConCase check_apartness var ty alts@(alt1 :| _)
             let (real_args, proofs)
                   | isNativeIndexedDataAlt con args = splitAt (length args - 1) args
                   | dataConInStrictRetainedRecord con
-                  , length args == dataConSourceArity con + 1
+                  , let n_witnesses = count isJust (dataConRepArgBinders con)
+                  , n_witnesses > 0
+                  , length args == dataConSourceArity con + n_witnesses
                   = splitAt (dataConSourceArity con) args
                   | otherwise = (args, [])
                 (rep_ids, binds) = initUs_ us (boxer ty_args real_args)

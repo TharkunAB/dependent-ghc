@@ -7270,19 +7270,29 @@ checkValidTyConWithSelectors selectors tc
                ; let ex_ok = existential_ok || gadt_ok
                      -- Data cons can have existential context
                ; mapM_ (checkValidDataCon dflags ex_ok tc) data_cons
-               -- Every constructor must carry the same first witness field.
+               -- Every constructor must carry every shared witness field.
                -- See Note [Ordinary constructors in retained records] in GHC.Core.Type.
                ; let has_retained_rec con =
                        not (null (dataConRepArgBinders con)) && not (null (dataConFieldLabels con))
-                     retained_first_label con = do
-                       _ <- retainedRecordWitnessPayloads con
-                       first_fl : _ <- pure (dataConFieldLabels con)
-                       pure (flLabel first_fl)
-                     shared_witness_ok = case traverse retained_first_label data_cons of
-                       Just (l0 : ls) -> all (== l0) ls
-                       _              -> False
-                     mixed_witness_ok = isMixedRetainedRecordTyCon tc
-                       && all (all (not . isBanged) . dataConImplBangs) data_cons
+                     witness_labels con =
+                       [ flLabel fl
+                       | (fl, Just _) <- zip (dataConFieldLabels con) (dataConRepArgBinders con) ]
+                     all_witness_labels = nub (concatMap witness_labels data_cons)
+                     has_all_witness_fields con =
+                       let fls = map flLabel (dataConFieldLabels con)
+                       in all (`elem` fls) all_witness_labels
+                     same_witness_set con =
+                       isJust (promotedRetainedRecordFields con)
+                       && let ws = witness_labels con
+                          in length ws == length all_witness_labels
+                             && all (`elem` ws) all_witness_labels
+                     all_lazy = all (all (not . isBanged) . dataConImplBangs) data_cons
+                     shared_witness_ok =
+                       not (null all_witness_labels)
+                       && all (\con -> isJust (promotedRetainedRecordFields con)
+                                       && has_all_witness_fields con) data_cons
+                       && (all_lazy || all same_witness_set data_cons)
+                     mixed_witness_ok = isMixedRetainedRecordTyCon tc && all_lazy
                ; when (lengthExceeds data_cons 1
                        && any has_retained_rec data_cons
                        && not (shared_witness_ok || mixed_witness_ok)) $
@@ -7405,13 +7415,14 @@ checkFieldCompat fld con1 con2 res1 res2 fty1 fty2
   | otherwise -- Result types don't match
   = Just $ TcRnCommonFieldResultTypeMismatch con1 con2 fld
   where
-    -- Equate distinct per-constructor witness binders when both constructors
-    -- share the same first retained witness field.
-    fty1' = case (retainedRecordWitnessPayloads con1, retainedRecordWitnessPayloads con2,
-                  dataConFieldLabels con1, dataConFieldLabels con2) of
-              (Just (w1, _), Just (w2, _), f1 : _, f2 : _)
-                | flLabel f1 == flLabel f2
-                -> instRetainedFieldType [(w1, TermVarTy w2)] fty1
+    -- Equate distinct per-constructor witness binders for every shared witness field.
+    fty1' = case (promotedRetainedRecordFields con1, promotedRetainedRecordFields con2) of
+              (Just tele1, Just tele2)
+                | let ws1 = [(flLabel fl, w) | (fl, (Just w, _)) <- zip (dataConFieldLabels con1) tele1]
+                      ws2 = [(flLabel fl, w) | (fl, (Just w, _)) <- zip (dataConFieldLabels con2) tele2]
+                      pairs = [(w1, TermVarTy w2) | (lbl, w1) <- ws1, Just w2 <- [lookup lbl ws2]]
+                , not (null pairs)
+                -> instRetainedFieldType pairs fty1
               _ -> fty1
 
 -------------------------------

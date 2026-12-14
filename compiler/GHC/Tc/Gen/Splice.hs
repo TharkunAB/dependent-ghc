@@ -2360,26 +2360,27 @@ reifyTyCon tc
 reifyDataCon :: Bool -> [Type] -> DataCon -> TcM TH.Con
 reifyDataCon isGadtDataCon tys dc
   -- Named retained record constructor: reify as RecC with IndexVarT referring
-  -- to the witness field's TH.Name. See Note [Reifying retained record constructors].
+  -- to each witness field's TH.Name. See Note [Reifying retained record constructors].
   | not (null (dataConRepArgBinders dc)), not (null (dataConFieldLabels dc))
   = case (isGadtDataCon, dataConTeleBndrs dc, promotedRetainedRecordFields dc,
           dataConFullSig dc, dataConFieldLabels dc) of
-      (False, [], Just ((Just witness, _) : _),
+      (False, [], Just tele,
        (univ_tvs, [], [], [], fields_tys@(_ : _), _),
-       fields@(first_fl : _))
+       fields)
         | univ_tvs `equalLength` tys
         , fields `equalLength` fields_tys
+        , tele `equalLength` fields
         -> do { let (srcUnpks, srcStricts) = mapAndUnzip reifySourceBang (dataConSrcBangs dc)
                     dcdBangs = zipWith TH.Bang srcUnpks srcStricts
                     inst_tys = map (substTyWith univ_tvs tys . scaledThing) fields_tys
-                    witness_th_nm = reifyFieldLabel first_fl
-                    payload_scope = ReifyScope (unitNameEnv (getName witness) witness_th_nm) [] []
-              ; r_tys <- case inst_tys of
-                  dom : payloads -> do
-                    { r_dom <- reifyType dom
-                    ; r_payloads <- mapM (reifyTypeWithScope payload_scope) payloads
-                    ; pure (r_dom : r_payloads) }
-                  [] -> panic "reifyDataCon: empty retained record"
+                    reify_fields _ [] = pure []
+                    reify_fields scope ((fl, (mb_w, _), ty) : rest) = do
+                      r_ty <- reifyTypeWithScope scope ty
+                      let scope' = case mb_w of
+                            Just w -> scope { rs_terms = extendNameEnv (rs_terms scope) (getName w) (reifyFieldLabel fl) }
+                            Nothing -> scope
+                      (r_ty :) <$> reify_fields scope' rest
+              ; r_tys <- reify_fields emptyReifyScope (zip3 fields tele inst_tys)
               ; pure $ TH.RecC (reifyName dc)
                          (zip3 (map reifyFieldLabel fields) dcdBangs r_tys) }
       _ -> noTH NamedRetainedRecordCon (dataConWrapperType dc)
@@ -3228,14 +3229,14 @@ Dependent Core types can contain four retained application forms:
 
 {- Note [Reifying retained record constructors]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-A Haskell98 dependent record constructor binds its first field as a retained
-witness that scopes over later payload field types. 'reifyDataCon' represents
-it as 'TH.RecC' with the record's field names and bangs. The first field's
-domain type is reified in 'emptyReifyScope', and each payload field type is
-reified with 'rs_terms' mapping the witness Id 'Name' to the first field's
-'TH.Name' ('reifyFieldLabel'). Occurrences of the witness Id in payload types
-then become 'TH.IndexVarT' naming the first field, matching declaration
-quotations and round-tripping through 'GHC.ThToHs.cvtConstr'.
+A Haskell98 dependent record constructor binds each retained witness field
+over all strictly later field types. 'reifyDataCon' represents it as 'TH.RecC'
+with the record's field names and bangs. Reify fields left-to-right starting
+from 'emptyReifyScope': after each witness field, extend 'rs_terms' to map the
+witness Id 'Name' to that field's 'TH.Name' ('reifyFieldLabel'). Occurrences of
+any earlier witness Id in later field types then become 'TH.IndexVarT' naming
+that field, matching declaration quotations and round-tripping through
+'GHC.ThToHs.cvtConstr'.
 -}
 
 reifyType :: TyCoRep.Type -> TcM TH.Type

@@ -51,7 +51,7 @@ import GHC.Core.DataCon
   , ConTeleBndr(ctb_var), dataConHasPromotedRetainedCon, dataConHasPromotedRetainedTele
   , dataConInstOrigArgTys_maybe, dataConTeleBndrs, promoteDataCon
   , promotedDataConMatchabilityArgs, promotedRetainedConFields
-  , instRetainedFieldType, mkPromotedDataConApp, retainedWitnessPayloads
+  , instRetainedFieldType, mkPromotedDataConApp, promotedRetainedFields
   , isBanged, isTypeDataCon, isVanillaDataCon )
 import GHC.Core (Alt(..), AltCon(..), Bind(..), CoreAlt, CoreExpr, Expr(..), collectArgs, isTyCoArg, mkApps)
 import GHC.Core.FVs (exprFreeVars)
@@ -279,20 +279,22 @@ openReadbackM local_families indexed limit obtain local origin visible expected 
         IndexedData con arguments _ _ fields
           | Just (_, _, field_kinds) <- openIndexedDataCon con kind arguments
           -> readData used kind whnf con arguments field_kinds fields
-        RetainedData con arguments (witness_susp : payload_susps)
-          | Just (witness_id, witness_kind, payload_tys) <- openRetainedDataCon con kind arguments
-          , length payload_susps == length payload_tys -> do
+        RetainedData con arguments field_susps
+          | Just telescope <- openRetainedDataCon con kind arguments
+          , length field_susps == length telescope -> do
               in_scope <- lift (lift (visible con))
               if not in_scope then lift (throwE (ReadbackHidden con)) else do
-                (witness_ty, used1) <- readback (con : used) witness_kind witness_susp
-                let raw_payloads = map (instRetainedFieldType [(witness_id, witness_ty)]) payload_tys
-                    readPayload (rev_tys, u) (raw_pk, susp) = do
-                      let Reduction co norm_pk = openFamilyReduction raw_pk
-                      (pty, u') <- readback u norm_pk susp
-                      let checked_pty = if isReflCo co then pty else mkCastTy pty (mkSymCo co)
-                      pure (checked_pty : rev_tys, u')
-                (rev_payloads, used') <- foldM readPayload ([], used1) (zip raw_payloads payload_susps)
-                let result = mkPromotedDataConApp con (arguments ++ witness_ty : reverse rev_payloads)
+                let readField (rev_tys, pairs, u) ((mb_w, raw_k), susp) = do
+                      let inst_k = instRetainedFieldType pairs raw_k
+                          Reduction co norm_k = openFamilyReduction inst_k
+                      (fty, u') <- readback u norm_k susp
+                      let checked_fty = if isReflCo co then fty else mkCastTy fty (mkSymCo co)
+                          pairs' = case mb_w of
+                                     Just w  -> (w, checked_fty) : pairs
+                                     Nothing -> pairs
+                      pure (checked_fty : rev_tys, pairs', u')
+                (rev_fields, _, used') <- foldM readField ([], [], con : used) (zip telescope field_susps)
+                let result = mkPromotedDataConApp con (arguments ++ reverse rev_fields)
                 if typeKind result `eqType` kind
                   then pure (result, used')
                   else lift (throwE (ReadbackOpaque whnf))
@@ -527,7 +529,7 @@ evaluate local_families indexed limit obtain local record resolve_ty unsolved fi
 
     isIndexedOrRetainedCandidate con =
       let (_, exs, specs, _, _, _) = dataConFullSig con
-      in isJust (retainedWitnessPayloads con)
+      in isJust (promotedRetainedFields con)
          || not (null exs && null specs)
          || dataConUserTyVars con /= dataConUnivTyVars con
 
@@ -966,19 +968,23 @@ indexedAltBindingsM resolve_ty env body binders local_tys proofs fields = do
 -- | Bind the witness and payload fields of a selected retained constructor branch.
 retainedAltBindings :: DataCon -> [Type] -> [Var] -> [Suspension]
                     -> Maybe [(Var, Suspension)]
-retainedAltBindings con arguments (w_bndr : p_bndrs) (w_field : p_fields) = do
-    (witness_id, payload_tys) <- retainedWitnessPayloads con
+retainedAltBindings con arguments bndrs fields = do
+    telescope <- promotedRetainedFields con
     let univs = dataConUnivTyVars con
     guard (length univs == length arguments)
-    guard (length p_bndrs == length payload_tys && length p_fields == length payload_tys)
-    guard (liftedBinder w_bndr && all liftedBinder p_bndrs)
+    guard (length bndrs == length telescope && length fields == length telescope)
+    guard (all liftedBinder bndrs)
     let instantiate = substTyWith univs arguments
-        expected_w  = instantiate (varType witness_id)
-        expected_ps = map (instRetainedFieldType [(witness_id, TermVarTy w_bndr)] . instantiate) payload_tys
-    guard (varType w_bndr `eqType` expected_w)
-    guard (and (zipWith (\v ty -> varType v `eqType` ty) p_bndrs expected_ps))
-    pure ((w_bndr, w_field) : zip p_bndrs p_fields)
-retainedAltBindings _ _ _ _ = Nothing
+        check_bndrs _ [] [] = True
+        check_bndrs pairs ((mb_w, ty) : rest_t) (bndr : rest_b) =
+          let expected = instRetainedFieldType pairs (instantiate ty)
+              pairs' = case mb_w of
+                         Just w  -> (w, TermVarTy bndr) : pairs
+                         Nothing -> pairs
+          in varType bndr `eqType` expected && check_bndrs pairs' rest_t rest_b
+        check_bndrs _ _ _ = False
+    guard (check_bndrs [] telescope bndrs)
+    pure (zip bndrs fields)
 
 -- | Read a fully applied ordinary constructor worker and its suspended fields.
 -- Newtypes are handled only by coercion casts; see Note [Newtype wraps of neutral values].
@@ -1003,21 +1009,23 @@ constructorApplication expr
 -- | Recover a saturated retained-field constructor worker and its suspended fields.
 retainedConstructorApplication :: DataCon -> [CoreExpr] -> Maybe ([Type], [CoreExpr])
 retainedConstructorApplication con args = do
-    (witness_id, payload_tys) <- retainedWitnessPayloads con
+    telescope <- promotedRetainedFields con
     let (type_args, fields) = span isTypeArg args
         univs = dataConUnivTyVars con
     tys <- traverse (\case Type ty -> Just ty; _ -> Nothing) type_args
     guard (length tys == length univs)
     guard (all (not . isTyCoArg) fields)
-    guard (length fields == 1 + length payload_tys)
+    guard (length fields == length telescope)
     let instantiate = substTyWith univs tys
-        expected_w  = instantiate (varType witness_id)
     guard (and (zipWith (\v ty -> instantiate (varType v) `eqType` typeKind ty) univs tys))
-    witness_expr : _ <- pure fields
-    let actual_w = exprType witness_expr
-    guard (actual_w `eqType` expected_w
-           || reductionReducedType (openFamilyReduction actual_w)
-                `eqType` reductionReducedType (openFamilyReduction expected_w))
+    let check_witness (Just w, _) f_expr =
+          let expected_w = instantiate (varType w)
+              actual_w   = exprType f_expr
+          in actual_w `eqType` expected_w
+             || reductionReducedType (openFamilyReduction actual_w)
+                  `eqType` reductionReducedType (openFamilyReduction expected_w)
+        check_witness (Nothing, _) _ = True
+    guard (and (zipWith check_witness telescope fields))
     pure (tys, fields)
   where
     isTypeArg Type{} = True
@@ -1067,19 +1075,20 @@ indexedConstructorApplicationM resolve con args = do
            `eqType` reductionReducedType (openFamilyReduction k2)
 
 -- | Instantiate a promotable retained-field constructor at its checked kind.
-openRetainedDataCon :: DataCon -> Kind -> [Type] -> Maybe (Id, Type, [Type])
+openRetainedDataCon :: DataCon -> Kind -> [Type] -> Maybe [(Maybe Id, Type)]
 openRetainedDataCon con kind parameters = do
     (tc, universals) <- splitTyConApp_maybe kind
-    (witness_id, payload_tys) <- retainedWitnessPayloads con
+    telescope <- promotedRetainedFields con
     let univs = dataConUnivTyVars con
     guard (tc == dataConTyCon con && isBoxedDataTyCon tc && not (isTypeDataCon con))
     guard (length univs == length universals && length univs == length parameters)
     guard (and (zipWith eqType universals parameters))
     let instantiate = substTyWith univs parameters
-        witness_ty  = instantiate (varType witness_id)
+        inst_tele   = [(mb_w, instantiate ty) | (mb_w, ty) <- telescope]
     guard (and (zipWith (\v ty -> instantiate (varType v) `eqType` typeKind ty) univs parameters))
-    guard (isLiftedTypeKind (typeKind kind) && isLiftedTypeKind (typeKind witness_ty))
-    pure (witness_id, witness_ty, map instantiate payload_tys)
+    guard (isLiftedTypeKind (typeKind kind)
+           && all (\(mb_w, ty) -> isNothing mb_w || isLiftedTypeKind (typeKind ty)) inst_tele)
+    pure inst_tele
 
 -- | Instantiate a promoted ordinary GADT constructor at its checked kind.
 -- See Note [Observing indexed constructor cases].

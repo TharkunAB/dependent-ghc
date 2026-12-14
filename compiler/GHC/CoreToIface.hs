@@ -94,7 +94,7 @@ import GHC.Utils.Misc
 
 import GHC.Hs.Extension ( GhcRn )
 
-import Data.Maybe ( isNothing, catMaybes )
+import Data.Maybe ( isJust, isNothing, catMaybes )
 
 {- Note [Avoiding space leaks in toIface*]
    ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -851,7 +851,8 @@ toIfaceAltWith legacy_structural alt@(Alt (DataAlt con) bs rhs)
       _ -> pprPanic "toIfaceAlt: invalid indexed constructor proof binder" (ppr alt)
   | isStrictRetainedRecordDataAlt con bs
   = case splitAt (dataConRepArity con) bs of
-      (_, [cv]) | isCoVar cv && isLocalId cv ->
+      (_, cvs) | length cvs == count isJust (dataConRepArgBinders con)
+               , all (\cv -> isCoVar cv && isLocalId cv) cvs ->
         IfaceAlt (IfaceDataAltWithProof (getName con))
           (map (mkIfLclName . getOccFS) bs) (toIfaceExpr rhs)
       _ -> pprPanic "toIfaceAlt: invalid strict retained record proof binder" (ppr alt)

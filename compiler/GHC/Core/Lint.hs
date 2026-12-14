@@ -2312,22 +2312,26 @@ lintCoreAlt nt_wrappers scrut_index scrut_finite case_bndr scrut_ty _scrut_mult 
     { index <- case scrut_index of
         Just index -> return index
         Nothing -> failWithL (text "Unsupported scrutinee for strict retained record evidence")
-    ; (fields, cv) <- case splitAt (dataConRepArity con) args of
-        (fields, [cv]) -> return (fields, cv)
-        _ -> failWithL (text "Strict retained record alternative must bind its fields followed by one CoVar")
-    ; witness <- case fields of
-        w : _ -> return w
-        [] -> failWithL (text "Strict retained record alternative must bind its witness field")
+    ; let witness_slots = retainedRecordWitnessSlots con
+          (fields, cvs) = splitAt (dataConRepArity con) args
+    ; lintL (not (null witness_slots) && cvs `equalLength` witness_slots)
+        (text "Strict retained record alternative must bind its fields followed by one CoVar per witness")
+    ; witnesses <- forM witness_slots $ \(fl, _, rep_idx) ->
+        case drop rep_idx fields of
+          w : _ -> return (fl, w)
+          []    -> failWithL (text "Strict retained record alternative must bind its witness field:" <+> ppr fl)
     ; in_scope <- getInScope
     ; let field_set = mkVarSet fields
-    ; lintL (isNativeOpaqueValueId witness
+          cv_set    = mkVarSet cvs
+    ; lintL (all (isNativeOpaqueValueId . snd) witnesses
              && all (\v -> isLocalId v && not (v `elemInScopeSet` in_scope)) fields
              && map isCoVar fields == map (isCoVarType . scaledThing) (dataConRepArgTys con)
              && sizeVarSet field_set == length fields)
         (text "Strict retained record fields must match the worker and bind fresh local identifiers:" <+> ppr fields)
-    ; lintL (isCoVar cv && isLocalId cv && not (cv `elemInScopeSet` in_scope)
-             && not (cv `elemVarSet` field_set))
-        (text "Strict retained record evidence requires a fresh local CoVar:" <+> ppr cv)
+    ; lintL (all (\cv -> isCoVar cv && isLocalId cv && not (cv `elemInScopeSet` in_scope)
+                         && not (cv `elemVarSet` field_set)) cvs
+             && sizeVarSet cv_set == length cvs)
+        (text "Strict retained record evidence requires fresh distinct local CoVars:" <+> ppr cvs)
     ; ty_args <- case strictRetainedRecordDataConTyArgs scrut_ty con of
         Just tys -> return tys
         Nothing -> failWithL (text "Unsupported strict retained record constructor domain:" <+> ppr scrut_ty)
@@ -2335,17 +2339,19 @@ lintCoreAlt nt_wrappers scrut_index scrut_finite case_bndr scrut_ty _scrut_mult 
           multiplicities = map scaledMult (dataConRepArgTys con)
     ; rhs_ue <- lintAltBinders (CasePat alt) scrut_finite case_bndr scrut_ty payload_ty
                               (zipEqual multiplicities fields) $ do
-      { case getEqPredTys_maybe (varType cv) of
-          Just (Nominal, lhs, rhs_ty)
-            | Just (fam, _) <- splitTyConApp_maybe lhs
-            , isValidRetainedRecordWitnessFamily fam (dataConTyCon con)
-            -> do { ensureEqTys lhs (mkTyConApp fam (ty_args ++ [index]))
-                      (text "Invalid strict retained record witness proof LHS:" <+> ppr cv <+> dcolon <+> ppr (varType cv))
-                  ; ensureEqTys rhs_ty (TermVarTy witness)
-                      (text "Invalid strict retained record witness proof RHS:" <+> ppr cv <+> dcolon <+> ppr (varType cv)) }
-          _ -> failWithL (text "Invalid strict retained record witness branch evidence:"
-                          <+> ppr cv <+> dcolon <+> ppr (varType cv))
-      ; lintBinder CasePatBind cv (fmap (`deleteUE` cv) (lintAltExpr rhs alt_ty)) }
+      { forM_ (zip witnesses cvs) $ \((fl, witness), cv) ->
+          case getEqPredTys_maybe (varType cv) of
+            Just (Nominal, lhs, rhs_ty)
+              | Just (fam, _) <- splitTyConApp_maybe lhs
+              , isValidRetainedRecordWitnessFamily fam (dataConTyCon con) (flLabel fl)
+              -> do { ensureEqTys lhs (mkTyConApp fam (ty_args ++ [index]))
+                        (text "Invalid strict retained record witness proof LHS:" <+> ppr cv <+> dcolon <+> ppr (varType cv))
+                    ; ensureEqTys rhs_ty (TermVarTy witness)
+                        (text "Invalid strict retained record witness proof RHS:" <+> ppr cv <+> dcolon <+> ppr (varType cv)) }
+            _ -> failWithL (text "Invalid strict retained record witness branch evidence:"
+                            <+> ppr cv <+> dcolon <+> ppr (varType cv))
+      ; foldr (\cv act -> lintBinder CasePatBind cv (fmap (`deleteUE` cv) act))
+              (lintAltExpr rhs alt_ty) cvs }
     ; return (deleteUE rhs_ue case_bndr)
     }
     -- See Note [Unpacked ordinary fields in retained constructors] in GHC.Core.DataCon.

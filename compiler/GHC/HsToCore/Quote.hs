@@ -3611,23 +3611,33 @@ repRecConArgs lips = do
   args <- concatMapM repRecField ips
   coreListM varBangTypeTyConOcc args
 
--- | Desugar the fields of a Haskell98 retained record constructor, binding its
--- first field as a 'DsRetained' index over the remaining fields so payload
--- types quote the witness with 'TH.IndexVarT'.
+-- | Desugar the fields of a Haskell98 retained record constructor, binding each
+-- field as a 'DsRetained' index over all strictly later fields so dependent
+-- payload types quote earlier witnesses with 'TH.IndexVarT'.
 repRetainedRecConArgs :: LocatedA [LHsConDeclRecField GhcRn]
                       -> MetaM (Core [M TH.VarBangType])
 repRetainedRecConArgs lips
-  | first_ip@(L _ (HsConDeclRecField _ [L _ (FieldOcc _ (L _ sel_nm))] _)) : rest_ips
-      <- unLoc lips
-  = do { verifyLinearFields IsNotPrefixConGADT (map (cdrf_spec . unLoc) (first_ip : rest_ips))
-       ; first_args <- repRecField (unLoc first_ip)
-       ; mb_meta <- lift $ dsLookupMetaEnv sel_nm
-       ; let extend_retained = case mb_meta of
-               Just (DsBound v _) -> mapReaderT (dsExtendMetaEnv (unitNameEnv sel_nm (DsRetained v)))
-               _                  -> id
-       ; rest_args <- extend_retained (concatMapM (repRecField . unLoc) rest_ips)
-       ; coreListM varBangTypeTyConOcc (first_args ++ rest_args) }
+  | ips@(_ : _) <- unLoc lips
+  = do { verifyLinearFields IsNotPrefixConGADT (map (cdrf_spec . unLoc) ips)
+       ; args <- go ips
+       ; coreListM varBangTypeTyConOcc args }
   | otherwise = repRecConArgs lips
+  where
+    go [] = pure []
+    go (L _ ip : rest) = do
+      here <- repRecField ip
+      let sel_nms = [sel | L _ (FieldOcc _ (L _ sel)) <- cdrf_names ip]
+      bindings <- forM sel_nms $ \sel_nm -> do
+        mb_meta <- lift $ dsLookupMetaEnv sel_nm
+        pure $ case mb_meta of
+          Just (DsBound v _) -> Just (sel_nm, DsRetained v)
+          _                  -> Nothing
+      let env_ext = mkNameEnv (catMaybes bindings)
+          extend_retained
+            | isEmptyNameEnv env_ext = id
+            | otherwise              = mapReaderT (dsExtendMetaEnv env_ext)
+      later <- extend_retained (go rest)
+      pure (here ++ later)
 
 repRecField :: HsConDeclRecField GhcRn -> MetaM [Core (M TH.VarBangType)]
 repRecField ip = mapM (rep_one_ip (cdrf_spec ip)) (cdrf_names ip)

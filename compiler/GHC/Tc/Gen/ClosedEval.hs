@@ -203,19 +203,20 @@ tcDecodeClosedCallOperand owner operand = do
               return (mkCoreConWrapApps con (map Core.Type source_args ++ map fst found),
                       plusNameEnvList (own_gres : map snd found))
             else do
-              (source_args, witness_val, witness_kind) <-
+              (source_args, witnesses) <-
                 closedRetainedOperandPlan type_args kind con values
               found <- traverse (decode platform rdr_env) values
-              case found of
-                (witness_core, _) : _ -> do
-                  -- Reject witnesses that Core.retainedArgIndex does not
-                  -- recognize, so applyTypeToArgs in exprType cannot panic.
-                  ensure (maybe False (\idx -> idx `tcEqType` witness_val
-                                            && typeKind idx `eqType` witness_kind)
-                                (Core.retainedArgIndex witness_core))
-                  return (mkCoreConWrapApps con (map Core.Type source_args ++ map fst found),
-                          plusNameEnvList (own_gres : map snd found))
-                [] -> Left UnsupportedClosedShape
+              forM_ witnesses $ \(w_idx, witness_val, witness_kind) ->
+                case drop w_idx found of
+                  (witness_core, _) : _ ->
+                    -- Reject witnesses that Core.retainedArgIndex does not
+                    -- recognize, so applyTypeToArgs in exprType cannot panic.
+                    ensure (maybe False (\idx -> idx `tcEqType` witness_val
+                                              && typeKind idx `eqType` witness_kind)
+                                  (Core.retainedArgIndex witness_core))
+                  [] -> Left UnsupportedClosedShape
+              return (mkCoreConWrapApps con (map Core.Type source_args ++ map fst found),
+                      plusNameEnvList (own_gres : map snd found))
 
     ensure ok = unless ok (Left UnsupportedClosedShape)
 
@@ -875,27 +876,36 @@ closedConstructorPlan checked_args here args con
 -- | Instantiate a promotable retained constructor for decoding a ground operand.
 -- See Note [Promoting one retained witness] in GHC.Core.DataCon.
 closedRetainedOperandPlan :: [Type] -> Kind -> DataCon -> [Type]
-                          -> Either ClosedShapeError ([Type], Type, Type)
+                          -> Either ClosedShapeError ([Type], [(Int, Type, Type)])
 closedRetainedOperandPlan type_args kind con values
-  | Just (witness, payload_tys) <- retainedWitnessPayloads con
+  | Just telescope <- promotedRetainedFields con
   , let univs = dataConUnivTyVars con
   , equalLength type_args univs
   , all closedGroundType type_args
-  , witness_val : payload_vals <- values
-  , equalLength payload_vals payload_tys
-  , closedGroundType witness_val
-  = let subst = substTyWith univs type_args
-        witness_kind = subst (varType witness)
-        payload_kinds = map (instRetainedFieldType [(witness, witness_val)] . subst) payload_tys
-        fields = witness_kind : payload_kinds
-    in if subst (dataConOrigResTy con) `tcEqType` kind
-          && and (zipWith (\tv arg -> subst (tyVarKind tv) `tcEqType` typeKind arg)
-                          univs type_args)
-          && all closedGroundField fields
-          && closedConstructorArgumentsMatch fields values
-       then Right (type_args, witness_val, witness_kind)
-       else Left UnsupportedClosedShape
+  , equalLength values telescope
+  , let subst = substTyWith univs type_args
+  , Just (fields, witnesses) <- check_tele subst [] 0 telescope values
+  = if subst (dataConOrigResTy con) `tcEqType` kind
+       && and (zipWith (\tv arg -> subst (tyVarKind tv) `tcEqType` typeKind arg)
+                       univs type_args)
+       && all closedGroundField fields
+       && closedConstructorArgumentsMatch fields values
+    then Right (type_args, witnesses)
+    else Left UnsupportedClosedShape
   | otherwise = Left UnsupportedClosedShape
+  where
+    check_tele _ _ _ [] [] = Just ([], [])
+    check_tele subst pairs !idx ((mb_w, raw_ty) : rest_t) (val : rest_v) = do
+      let fk = instRetainedFieldType pairs (subst raw_ty)
+      case mb_w of
+        Just w -> do
+          guard (closedGroundType val)
+          (fks, ws) <- check_tele subst ((w, val) : pairs) (idx + 1) rest_t rest_v
+          pure (fk : fks, (idx, val, fk) : ws)
+        Nothing -> do
+          (fks, ws) <- check_tele subst pairs (idx + 1) rest_t rest_v
+          pure (fk : fks, ws)
+    check_tele _ _ _ _ _ = Nothing
 
 -- | Project the actual case evidence and orient it from the local index to ground.
 closedIndexCoercion :: [Coercion] -> TyVar -> ClosedIndex -> Maybe Coercion

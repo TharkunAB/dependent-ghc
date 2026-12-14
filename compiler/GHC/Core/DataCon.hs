@@ -80,8 +80,9 @@ module GHC.Core.DataCon (
         promoteDataCon, promotedDataConMatchabilityArity,
         promotedDataConMatchabilityArgs, mkPromotedDataConApp,
         stripPromotedDataConMatchabilityArgs, splitPromotedDataConApp,
-        promotedRetainedFields, promotedRetainedConFields, retainedWitnessPayloads,
-        promotedRetainedRecordFields, retainedRecordWitnessPayloads,
+        promotedRetainedFields, promotedRetainedConFields,
+        promotedRetainedRecordFields,
+        retainedRecordWitnessSlots, retainedRecordWitnessLabels,
         isStrictRetainedRecordTyCon, dataConInStrictRetainedRecord,
         instRetainedFieldType, dataConCanPromote,
         dataConHasPromotedRetained, dataConHasPromotedRetainedCon,
@@ -1586,8 +1587,9 @@ mkDataConWithTelescope source_order arg_binders tele_bndrs result_proofs name de
 
     valid_record
       | null fields = True
-      | Just _ : rest@(_ : _) <- arg_binders
-      = all isNothing rest && fields `equalLength` orig_arg_tys
+      | any isJust arg_binders
+      , any isNothing arg_binders
+      = fields `equalLength` orig_arg_tys
         && all (isValidRetainedRecordParamKind . varType) univ_tvs
         && map binderVar user_tvbs == univ_tvs && null ex_tvs && null eq_spec && null theta
       | otherwise = False
@@ -2171,14 +2173,6 @@ zeroPayloadProofDataCon_maybe ty = case splitTyConApp_maybe (coreFullView ty) of
 promotedRetainedFields :: DataCon -> Maybe [(Maybe Id, Type)]
 promotedRetainedFields = promotedRetainedWitnessFields False
 
--- | The witness and the payload field types of a promotable retained
--- constructor. See Note [Promoting one retained witness].
-retainedWitnessPayloads :: DataCon -> Maybe (Id, [Type])
-retainedWitnessPayloads con
-  | Just ((Just witness, _) : payloads) <- promotedRetainedFields con
-  = Just (witness, map snd payloads)
-  | otherwise = Nothing
-
 -- | The source telescope of a retained record constructor, including records
 -- whose ordinary fields are strict or unpacked.
 -- See Note [Unpacked ordinary fields in retained constructors].
@@ -2189,33 +2183,64 @@ promotedRetainedRecordFields = promotedRetainedWitnessFields True
 -- and 'promotedRetainedRecordFields' (record constructor, strict fields allowed).
 promotedRetainedWitnessFields :: Bool -> DataCon -> Maybe [(Maybe Id, Type)]
 promotedRetainedWitnessFields allow_strict_record con
-  | (if allow_strict_record
-       then not (null (dataConFieldLabels con))
+  | let binders = dataConRepArgBinders con
+        is_record = not (null (dataConFieldLabels con))
+  , any isJust binders
+  , any isNothing binders
+  -- Keep positional constructors on the single leading-witness shape so their
+  -- promoted IfaceTyConSort tag stays unchanged in existing interfaces.
+  -- Record constructors support witnesses at any position and multiple witnesses.
+  , is_record || case binders of { Just _ : rest -> all isNothing rest; _ -> False }
+  , (if allow_strict_record
+       then is_record
+            && all (\(mb, b) -> isNothing mb || not (isBanged b))
+                   (zip binders (dataConImplBangs con))
        else all (not . isBanged) (dataConImplBangs con))
-  , binders@(Just witness : rest) <- dataConRepArgBinders con
   , null (dcTeleBndrs con)
-  , (univs, [], [], [], fields@(Scaled witness_mult witness_ty : payloads@(_ : _)), result)
-      <- dataConFullSig con
-  , all isNothing rest
+  , (univs, [], [], [], fields, result) <- dataConFullSig con
+  , binders `equalLength` fields
   , map binderVar (dataConUserTyVarBinders con) == univs
-  , isManyTy witness_mult
-  , isNativeClosedIndexType witness_ty
-    || isNativeClosedNewtypeDomain witness_ty
-    || maybe False (`elem` univs) (getTyVar_maybe witness_ty)
-  , witness_ty `eqType` varType witness
   , not (anyFreeVarsOfType isId result)
-  , all (validRetainedPayload witness) payloads
-  , all (not . hasHigherRankField . scaledThing) payloads
+  , valid_fields univs [] (zip binders fields)
   = Just (zip binders (map scaledThing fields))
   | otherwise = Nothing
+  where
+    valid_fields _ _ [] = True
+    valid_fields univs earlier ((Just witness, Scaled mult ty) : rest) =
+      isManyTy mult
+      && not (anyFreeVarsOfType isId ty)
+      && (isNativeClosedIndexType ty
+          || isNativeClosedNewtypeDomain ty
+          || maybe False (`elem` univs) (getTyVar_maybe ty))
+      && ty `eqType` varType witness
+      && valid_fields univs (witness : earlier) rest
+    valid_fields univs earlier ((Nothing, Scaled mult ty) : rest) =
+      (isOneTy mult || isManyTy mult)
+      && not (anyFreeVarsOfType (\v -> isId v && v `notElem` earlier) ty)
+      && not (hasHigherRankField ty)
+      && valid_fields univs earlier rest
 
--- | The witness and payload field types of a retained record constructor,
--- including records whose ordinary fields are strict or unpacked.
+-- | Return @(field_label, source_index, worker_slot_index)@ for each retained
+-- witness field of a record constructor, in declaration order.
 -- See Note [Unpacked ordinary fields in retained constructors].
-retainedRecordWitnessPayloads :: DataCon -> Maybe (Id, [Type])
-retainedRecordWitnessPayloads con
-  | Just ((Just witness, _) : payloads) <- promotedRetainedRecordFields con
-  = Just (witness, map snd payloads)
+retainedRecordWitnessSlots :: DataCon -> [(FieldLabel, Int, Int)]
+retainedRecordWitnessSlots con
+  | let src = [ (fl, src_idx)
+              | (src_idx, fl, Just _) <- zip3 [0..] (dataConFieldLabels con) (dataConRepArgBinders con) ]
+        rep = [ rep_idx
+              | (rep_idx, Just _) <- zip [0..] (dataConRepFieldBinders con) ]
+  , src `equalLength` rep
+  = zipWith (\(fl, src_idx) rep_idx -> (fl, src_idx, rep_idx)) src rep
+  | otherwise = []
+
+-- | Witness field labels of a retained record constructor, in declaration order.
+retainedRecordWitnessLabels :: DataCon -> Maybe [FieldLabelString]
+retainedRecordWitnessLabels con
+  | isJust (promotedRetainedRecordFields con)
+  , let lbls = [ flLabel fl
+               | (fl, Just _) <- zip (dataConFieldLabels con) (dataConRepArgBinders con) ]
+  , not (null lbls)
+  = Just lbls
   | otherwise = Nothing
 
 -- | Does this datatype define a retained record where at least one
@@ -2223,8 +2248,11 @@ retainedRecordWitnessPayloads con
 -- See Note [Unpacked ordinary fields in retained constructors].
 isStrictRetainedRecordTyCon :: TyCon -> Bool
 isStrictRetainedRecordTyCon tc
-  | cons@(_ : _) <- tyConDataCons tc
-  = all (isJust . promotedRetainedRecordFields) cons
+  | cons@(con0 : _) <- tyConDataCons tc
+  , Just ws0 <- retainedRecordWitnessLabels con0
+  = all (\con -> case retainedRecordWitnessLabels con of
+                   Just ws -> length ws == length ws0 && all (`elem` ws0) ws
+                   Nothing -> False) cons
     && any (any isBanged . dataConImplBangs) cons
   | otherwise = False
 
@@ -2239,12 +2267,6 @@ instRetainedFieldType :: [(Id, Type)] -> Type -> Type
 instRetainedFieldType pairs ty
   = foldl' (\t (binder, replacement) -> replaceTermVarInType binder replacement t) ty pairs
 
--- | A payload field can mention the witness anywhere, but no other runtime Id.
-validRetainedPayload :: Id -> Scaled Type -> Bool
-validRetainedPayload witness (Scaled mult ty)
-  = (isOneTy mult || isManyTy mult)
-    && not (anyFreeVarsOfType (\v -> isId v && v /= witness) ty)
-
 -- | Test whether a constructor field type contains a higher-rank quantifier
 -- that prevents promoting a retained constructor.
 hasHigherRankField :: Type -> Bool
@@ -2258,17 +2280,31 @@ hasHigherRankField ty = case Type.coreFullView ty of
   CastTy t _                       -> hasHigherRankField t
   _                                -> False
 
--- | Check that the record has a closed or quantified first witness and promoted payloads.
+-- | Check that a retained record has closed, newtype, or quantified witness
+-- fields and promoted payloads referencing only earlier witnesses.
 -- See Note [Retained constructor field telescopes].
 validRetainedRecordFields :: [Maybe Id] -> [Scaled Type] -> Bool
-validRetainedRecordFields (Just witness : binders) (_ : fields@(_ : _)) =
-  all isNothing binders
-  && (isNativeClosedIndexType (varType witness)
-      || isNativeClosedNewtypeDomain (varType witness)
-      || isJust (getTyVar_maybe (varType witness)))
-  && any (anyFreeVarsOfType (== witness) . scaledThing) fields
-  && all (validRetainedPayload witness) fields
-validRetainedRecordFields _ _ = False
+validRetainedRecordFields binders fields
+  | binders `equalLength` fields
+  , any isJust binders
+  , any isNothing binders
+  = go [] (zip binders fields)
+  | otherwise = False
+  where
+    go _ [] = True
+    go earlier ((Just witness, Scaled mult ty) : rest) =
+      isManyTy mult
+      && not (anyFreeVarsOfType isId ty)
+      && (isNativeClosedIndexType ty
+          || isNativeClosedNewtypeDomain ty
+          || isJust (getTyVar_maybe ty))
+      && ty `eqType` varType witness
+      && any (\(_, Scaled _ fty) -> anyFreeVarsOfType (== witness) fty) rest
+      && go (witness : earlier) rest
+    go earlier ((Nothing, Scaled mult ty) : rest) =
+      (isOneTy mult || isManyTy mult)
+      && not (anyFreeVarsOfType (\v -> isId v && v `notElem` earlier) ty)
+      && go earlier rest
 
 freshNames :: [Name] -> [Name]
 -- Make an infinite list of Names whose Uniques and OccNames
@@ -2810,11 +2846,12 @@ to worker field slots.
 
 For a dependent record whose constructors include a strict or unpacked field,
 the branch proof in a dependent match cannot mention boxed source fields
-reconstructed inside the alternative body. Instead, the alternative binds a
-trailing witness-projection CoVar @cv :: T:witness ty_args scrut ~# witness@,
-where @witness@ is the first (always boxed) worker field and @T:witness@ is
-the record's closed witness family. Core Lint validates @T:witness@ directly
-from its axiom branches, and interface serialization reuses
+reconstructed inside the alternative body. Instead, the alternative binds one
+trailing witness-projection CoVar @cv_i :: T:w_i ty_args scrut ~# witness_i@
+for each retained witness field (in constructor declaration order), where
+@witness_i@ is the corresponding boxed worker field ('retainedRecordWitnessSlots')
+and @T:w_i@ is that witness's closed source family. Core Lint validates each
+@T:w_i@ directly from its axiom branches, and interface serialization reuses
 'IfaceDataAltWithProof' without changing the interface format.
 -}
 
