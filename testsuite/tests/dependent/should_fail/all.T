@@ -1471,3 +1471,6 @@ test('GAcoDTsSizedRecursion',
 test('NativeLetAliasCoverageFail',
      [grep_errmsg(r'(\[GHC-62161\]|SameLenNil)', [1])],
      compile_fail, ['-Werror=incomplete-patterns'])
+test('LocalWorkerWrapperFail',
+     [extra_files(['../should_compile/LocalWorkerWrapperProv.hs'])],
+     multimod_compile_fail, ['LocalWorkerWrapperFail', '-v0 -fmax-errors=20'])

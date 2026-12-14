@@ -793,6 +793,12 @@ localSourceTableBinders tycl_decls binds sigs = do
              seen_ho || (seen_arr && occNameString (rdrNameOcc rdr) == "Type")
            _ -> seen_ho
 
+    local_binds_scrutiny :: HsLocalBinds GhcPs -> Bool
+    local_binds_scrutiny (HsValBinds _ (ValBinds _ entries)) =
+      any (\case L _ FunBind{fun_matches = MG{mg_alts = L _ alts}} -> any row_has_pat_scrutiny alts
+                 _ -> False) (val_binds entries)
+    local_binds_scrutiny _ = False
+
     row_has_pat_scrutiny :: LMatch GhcPs (LHsExpr GhcPs) -> Bool
     row_has_pat_scrutiny (L _ Match{m_pats = L _ pats, m_grhss = GRHSs _ _ (L _ local_binds)}) =
       any pat_has_scrutiny pats || local_binds_scrutiny local_binds
@@ -807,10 +813,6 @@ localSourceTableBinders tycl_decls binds sigs = do
           AsPat _ _ inner -> pat_has_scrutiny inner
           BangPat _ inner -> pat_has_scrutiny inner
           _ -> False
-        local_binds_scrutiny (HsValBinds _ (ValBinds _ entries)) =
-          any (\case L _ FunBind{fun_matches = MG{mg_alts = L _ alts}} -> any row_has_pat_scrutiny alts
-                     _ -> False) (val_binds entries)
-        local_binds_scrutiny _ = False
 
     row_has_case_or_emb :: Data a => a -> Bool
     row_has_case_or_emb node
@@ -822,6 +824,9 @@ localSourceTableBinders tycl_decls binds sigs = do
           HsLam _ LamCases _                       -> True
           HsLam _ _ MG{mg_alts = L _ alts}
             | any row_has_pat_scrutiny alts        -> True
+          HsLet _ (L _ locals) _
+            | eligible_local_binds locals
+            , local_binds_scrutiny locals          -> True
           HsEmbTy{}                                -> True
           _                                        -> gmapQr (||) False row_has_case_or_emb node
       | otherwise = gmapQr (||) False row_has_case_or_emb node

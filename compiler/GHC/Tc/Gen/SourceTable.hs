@@ -5476,9 +5476,11 @@ compileCoreEquations spec owner original_rhs = do
                   tys <- coreTypeArgs kind_args
                   val_args <$ guard (eqTypes tys q_tys && equalLength val_args terms)
                 else case mb_local_worker of
-                  Just (w_id, carried) | callee == w_id -> do
-                    guard (not (any Core.isTyCoArg raw_args) && length carried + length raw_args == length terms)
-                    pure (map Core.Var carried ++ raw_args)
+                  Just (w_id, w_tys, w_arity, arg_template) | callee == w_id -> do
+                    let (call_ty_args, call_val_args) = span Core.isTypeArg raw_args
+                    call_tys <- coreTypeArgs call_ty_args
+                    guard (eqTypes call_tys w_tys && not (any Core.isTyCoArg call_val_args) && lengthIs call_val_args w_arity)
+                    pure [either Core.Var (call_val_args !!) slot | slot <- arg_template]
                   _ -> Nothing
               if ccs_allow_sct_self spec
                 then do
@@ -5741,15 +5743,41 @@ compileCoreEquations spec owner original_rhs = do
       , eqTypes (map varType w_terms') domains
       = Just (w_terms', [], Nothing, worker, Just (varType (w_terms' !! 1)), inst_body)
 
-      | Core.Let (Core.Rec [(worker, worker_rhs)]) invoke <- raw_body
+      -- See Note [Unwrapping local worker-wrapper bindings].
+      | Core.Let (Core.Rec [(worker, raw_worker_rhs)]) raw_invoke <- stripTicksE isSourceBreakpoint raw_body
+      , let worker_rhs = stripTicksE isSourceBreakpoint raw_worker_rhs
+            invoke     = stripTicksE isSourceBreakpoint raw_invoke
       , (Core.Var invoked, invoke_args) <- Core.collectArgs invoke, invoked == worker
-      , Just supplied <- traverse (\case Core.Var v -> Just v; _ -> Nothing) invoke_args
-      , let n_carried = length prefix_terms - length supplied, n_carried >= 0
-      , drop n_carried prefix_terms == supplied
-      , let carried = take n_carried prefix_terms; (w_params, w_body) = collectValueLams worker_rhs
-      , not (null w_params), length carried + length w_params == length domains
-      , eqTypes (map varType (carried ++ w_params)) domains
-      = Just (carried ++ w_params, zip supplied w_params, Just (worker, carried), owner, Nothing, w_body)
+      , let (invoke_ty_args, invoke_val_args) = span Core.isTypeArg invoke_args
+      , Just invoke_tys <- coreTypeArgs invoke_ty_args
+      , Just supplied <- traverse (\case Core.Var v -> Just v; _ -> Nothing) invoke_val_args
+      , all (`elem` prefix_terms) supplied
+      , sizeUniqSet (mkUniqSet supplied) == length supplied
+      , let worker_fvs = exprsFreeVars [worker_rhs]
+      , not (any (`elemVarSet` worker_fvs) supplied)
+      , let (w_tvs, w_val_rhs) = Core.collectTyBinders worker_rhs
+      , equalLength w_tvs invoke_tys
+      , let inst_worker_rhs
+              | null w_tvs = w_val_rhs
+              | otherwise =
+                  let sub_scope = mkInScopeSet (unionVarSets [exprsFreeVars [w_val_rhs], tyCoVarsOfTypes invoke_tys])
+                      sub       = CoreSubst.mkOpenSubst sub_scope (zip w_tvs (map Core.Type invoke_tys))
+                  in CoreSubst.substExpr sub w_val_rhs
+            (w_params, w_body) = collectValueLams inst_worker_rhs
+      , not (null w_params), length supplied <= length w_params
+      , let (prefix_terms', prefix_slots) = unzip
+              [ case elemIndex v supplied of
+                  Just j  -> (w_params !! j, Right j)
+                  Nothing -> (v, Left v)
+              | v <- prefix_terms ]
+            (extra_terms, extra_slots) = unzip
+              [ (w, Right j) | (j, w) <- drop (length supplied) (zip [0 :: Int ..] w_params) ]
+            terms = prefix_terms' ++ extra_terms
+            arg_template = prefix_slots ++ extra_slots
+      , length terms == length domains
+      , sizeUniqSet (mkUniqSet terms) == length terms
+      , eqTypes (map varType terms) domains
+      = Just (terms, [], Just (worker, invoke_tys, length w_params, arg_template), owner, Nothing, w_body)
 
       | length prefix_terms == length domains = Just (prefix_terms, [], Nothing, owner, Nothing, raw_body)
       | otherwise = Nothing
@@ -9145,17 +9173,69 @@ isNamedCodataProjection here fun matches = isJust $ do
            tyConDataCons tc == [con] && equalLength names fields &&
            and (zipWith selects [0..] fields))
 
+{- Note [Unwrapping local worker-wrapper bindings]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+A top-level function can delegate recursion to a local @let@ or @where@
+worker, such as @sz n = go n where go Z = Z; go (S m) = S (go m)@ or
+@addL x y = go x where go Z = y; go (S m) = S (go m)@.
+'unwrapWorkerWrapper' recognises a single recursive worker invocation
+@letrec worker = \w_params -> w_body in worker supplied@ and maps each
+recursive call of @worker@ back to a self-call of the outer owner.
+
+Three soundness invariants apply:
+1. Every outer variable in @supplied@ must be distinct, so recursive calls
+   cannot break aliasing invariants between repeated arguments.
+2. No outer variable in @supplied@ may occur free in @worker_rhs@. A
+   recursive call updates @w_params@, while a captured outer variable still
+   holds the initial call argument. Aliasing them would produce unsound
+   equations (for example @bug n = go n where go Z = n; go (S m) = go m@
+   returns @S Z@ on @S Z@, not @Z@).
+3. Outer parameters not in @supplied@ stay fixed across recursive calls and
+   are recorded as @Left v@ slots in @arg_template@, while @w_params@ map
+   to @Right j@ slots. Because no @supplied@ variable occurs free in
+   @worker_rhs@, every free outer parameter in @w_body@ is directly in
+   @terms@ and @init_aliases@ stays empty.
+-}
+
 nominalBindPrecheck :: Maybe Module -> HsBind GhcTc -> Maybe (Id, [TyVar], [TcEvBinds])
 nominalBindPrecheck codata_module binding = do
     (fun, _, body_tvs, evs, matches) <- sourceMatches codata_module binding
     guard (not (null matches) && not (hasPendingTypedSplice binding) && not (hasExprHole binding))
     (\pevs -> (fun, body_tvs, evs ++ concat pevs)) <$> traverse checkMatch matches
   where
-    checkMatch (L _ Match{m_pats = L _ pats, m_grhss = GRHSs _ (L _ (GRHS _ [] _) :| []) (L _ local_binds)})
-      | checkLocalBinds local_binds = concat <$> traverse checkPat pats
+    checkMatch (L _ Match{m_pats = L _ pats, m_grhss = GRHSs _ (L _ (GRHS _ [] _) :| []) (L _ local_binds)}) = do
+      pevs <- concat <$> traverse checkPat pats
+      levs <- checkLocalBinds local_binds
+      pure (pevs ++ levs)
     checkMatch _ = Nothing
-    checkLocalBinds (EmptyLocalBinds _) = True
-    checkLocalBinds _                   = False
+    checkLocalBinds (EmptyLocalBinds _) = Just []
+    checkLocalBinds (HsValBinds _ (XValBindsLR (HsVBG grps _))) =
+      concat <$> traverse (checkLocalBind . unLoc) (concatMap snd grps)
+    checkLocalBinds _ = Nothing
+    checkLocalBind (XHsBindsLR AbsBinds{abs_ev_vars = [], abs_ev_binds = levs
+                                       , abs_exports = [ABE{abe_mono = mono, abe_wrap = WpHole}]
+                                       , abs_binds = bs}) = do
+      (bound, wrap_evs, lms) <- listToMaybe [fb | L _ b <- bs, Just fb <- [localFunBind b], (\(f, _, _) -> f == mono) fb]
+      guard (bound == mono && not (null lms))
+      m_evs <- concat <$> traverse checkMatch lms
+      pure (levs ++ wrap_evs ++ m_evs)
+    checkLocalBind b = do
+      (_, wrap_evs, lms) <- localFunBind b
+      guard (not (null lms))
+      m_evs <- concat <$> traverse checkMatch lms
+      pure (wrap_evs ++ m_evs)
+    localFunBind FunBind{fun_ext = (wrap, []), fun_id = L _ f
+                        , fun_matches = MG{mg_ext = MatchGroupTc{mg_origin = FromSource}, mg_alts = L _ lms}}
+      | (tvs, rest) <- collectHsWrapBinders wrap
+      , all isTyVar tvs
+      , Just wrap_evs <- peelLocalEvLets rest
+      = Just (f, wrap_evs, lms)
+    localFunBind _ = Nothing
+    peelLocalEvLets WpHole          = Just []
+    peelLocalEvLets (WpLet ev)      = Just [ev]
+    peelLocalEvLets (WpSubType w)   = peelLocalEvLets w
+    peelLocalEvLets (WpCompose a b) = (++) <$> peelLocalEvLets a <*> peelLocalEvLets b
+    peelLocalEvLets _               = Nothing
     checkPat (L _ p) = case p of
       ParPat _ inner -> checkPat inner
       SigPat _ inner _ -> checkPat inner
