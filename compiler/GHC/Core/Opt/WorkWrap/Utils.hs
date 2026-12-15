@@ -10,6 +10,7 @@ A library for the ``worker\/wrapper'' back-end to the strictness analyser
 module GHC.Core.Opt.WorkWrap.Utils
    ( WwOpts(..), mkWwBodies, mkWWstr, mkWWstr_one, mkWWcpr_one
    , WwCallStep(..), replaceTermVarInExpr, applyWwSteps
+   , CprUnpackPlan, PromotedPruneInfo(..), foldCprUnpackPlan
    , needsVoidWorkerArg
    , DataConPatContext(..)
    , UnboxingDecision(..), canUnboxArg
@@ -39,13 +40,13 @@ import GHC.Core.TyCon
 import GHC.Core.TyCon.Set
 import GHC.Core.TyCon.RecWalk
 import GHC.Core.SimpleOpt( SimpleOpts )
-import GHC.Core.Opt.OccurAnal (SimplCoreMode(..))
+import GHC.Core.Opt.OccurAnal (SimplCoreMode(..), canDropNativeLocalBinding)
 
 import GHC.Types.Id
 import GHC.Types.Id.Info
 import GHC.Types.Demand
 import GHC.Types.Cpr
-import GHC.Types.Var ( TerminationMode(LogicalMode), mkTyVar, setVarType, varMultMaybe, varTermMode )
+import GHC.Types.Var ( TerminationMode(LogicalMode), mkTyVar, setVarType, setVarUnique, varMultMaybe, varTermMode )
 import GHC.Types.Var.Env
 import GHC.Types.Var.Set
 import GHC.Types.Basic
@@ -65,7 +66,7 @@ import GHC.Utils.Panic
 
 import Control.Applicative ( (<|>) )
 import Control.Monad ( zipWithM )
-import Data.List ( unzip4 )
+import Data.List ( unzip5 )
 import Data.Maybe ( isJust )
 
 import GHC.Types.RepType
@@ -160,11 +161,44 @@ data WwOpts
   , wo_index_uses        :: VarSet }
 
 type WwResult
-  = ([Demand],              -- Demands for worker (value) args
-     JoinArity,             -- Number of worker (type OR value) args
-     Type,                  -- Worker type
-     Id -> CoreExpr,        -- Wrapper body, lacking only the worker Id
-     CoreExpr -> CoreExpr)  -- Worker body, lacking the original function rhs
+  = ([Demand],                -- Demands for worker (value) args
+     JoinArity,               -- Number of worker (type OR value) args
+     Type,                    -- Worker type
+     Id -> CoreExpr,          -- Wrapper body, lacking only the worker Id
+     CoreExpr -> CoreExpr,    -- Worker body, lacking the original function rhs
+     Maybe PromotedPruneInfo) -- Post-CPR/absence pruning plan for promoted TyVars
+
+-- | Structured CPR result unpacker used to fold known-constructor worker
+-- bodies before checking whether promoted retained type variables survive.
+-- See Note [Promoting dead retained indices to type variables].
+data CprUnpackNode
+  = CprUnpackKeep Id
+  | CprUnpackCon
+      Id               -- ^ Scrutinee binder for this unpacked value
+      DataCon          -- ^ Unboxed product data constructor
+      Coercion         -- ^ Coercion from scrutinee type to the DataCon TyConApp
+      [CprUnpackNode]  -- ^ Sub-unpackers for the constructor fields
+
+-- | Complete CPR unpack plan for a worker body.
+data CprUnpackPlan = CprUnpackPlan
+  { cup_root    :: CprUnpackNode
+  , cup_transit :: [Id]
+  , cup_single  :: !Bool -- ^ True when move_transit_vars returns the lone var directly
+  , cup_res_ty  :: Type  -- ^ Result type of the worker after CPR
+  }
+
+-- | Information needed by 'GHC.Core.Opt.WorkWrap.mkWWBindPair' to drop
+-- promoted retained 'TyVar's that become completely unreferenced after CPR
+-- unboxing or absent-argument elimination.
+-- See Note [Promoting dead retained indices to type variables].
+data PromotedPruneInfo = PromotedPruneInfo
+  { ppi_prom_tvs    :: VarSet
+  , ppi_work_args   :: [Var]
+  , ppi_work_res_ty :: Type
+  , ppi_call_rhs    :: CoreExpr -> CoreExpr
+  , ppi_cpr_plan    :: Maybe CprUnpackPlan
+  , ppi_rebuild     :: VarSet -> ([Demand], JoinArity, Type, Id -> CoreExpr, [Var], CoreExpr -> CoreExpr)
+  }
 
 -- | One argument step when applying a worker body to the original function RHS.
 -- See Note [Promoting dead retained indices to type variables].
@@ -259,12 +293,6 @@ replaceTermVarInExpr target replacement = go
 -- See Note [Promoting dead retained indices to type variables].
 applyWwSteps :: [WwCallStep] -> CoreExpr -> CoreExpr
 applyWwSteps [] expr = expr
-applyWwSteps steps expr
-  | not (any is_peel steps)
-  = mkApps expr [a | WwApplyArg a <- steps]
-  where
-    is_peel WwPeelPromote{} = True
-    is_peel WwApplyArg{}    = False
 applyWwSteps (WwPeelPromote repl : rest) (Lam b body)
   = applyWwSteps rest (replaceTermVarInExpr b repl body)
 applyWwSteps (WwApplyArg arg : rest) (Lam b body)
@@ -283,7 +311,19 @@ applyWwSteps (WwApplyArg arg : rest) (Lam b body)
         sub = extendIdSubst (mkEmptySubst in_scope) b (Var v)
     in applyWwSteps rest (substExpr sub body)
   | isId b
-  = bindNonRec b arg (applyWwSteps rest body)
+  = let body' = applyWwSteps rest body
+    in if not (isCoVar b)
+          && isManyTy (idMult b)
+          && (definitelyLiftedType (idType b) || exprOkForSpeculation arg)
+          && not (b `elemVarSet` exprFreeVars body')
+       then body'
+       else bindNonRec b arg body'
+applyWwSteps steps expr
+  | not (any is_peel steps)
+  = mkApps expr [a | WwApplyArg a <- steps]
+  where
+    is_peel WwPeelPromote{} = True
+    is_peel WwApplyArg{}    = False
 applyWwSteps _ expr
   = pprPanic "applyWwSteps: expected lambda for promoted argument" (ppr expr)
 
@@ -315,6 +355,26 @@ arguments whose types mention @n@ keep their @TermVarTy n@ types in the
 wrapper and get updated @n_tv@ types in the worker; if such an argument is
 itself absent, its absent filler uses @n_tv@ and stays well-scoped. No
 'UnivCo' is introduced and Core Lint checks both wrapper and worker directly.
+
+A promoted type variable can become completely unused after worker/wrapper
+unboxes the result with CPR or drops a later absent argument whose type
+mentioned it. For example:
+
+  indexed :: forall a. Num a => foreach (n :: Integer) -> Proxy (fromInteger @a n)
+  indexed _ = Proxy
+
+CPR unboxes @Proxy (fromInteger @a n)@ to @(# #)@ and 'foldCprUnpackPlan'
+folds the worker body to @(##)@. Neither the worker result type nor the folded
+worker body mentions @n_tv@, so 'GHC.Core.Opt.WorkWrap.mkWWBindPair' drops
+@n_tv@ from the worker telescope and omits the type argument from the wrapper
+call:
+
+  $windexed :: forall a. Num a => (# #)
+  $windexed @a $dNum = (##)
+
+For recursive workers, liveness closes over promoted argument slots of
+saturated self-calls and over the kinds of kept promoted type variables, then
+rebuilds the worker and wrapper without the dead type variables.
 -}
 
 mkWwBodies :: WwOpts
@@ -386,53 +446,77 @@ mkWwBodies opts fun_id ww_arity arg_vars kept_args promote_args res_ty demands r
               promote_indices = mkVarSet [new | (old, new) <- zip arg_vars cloned_arg_vars
                                              , old `elemVarSet` promote_args]
 
-        ; (useful1, work_args_str, work_call_exprs, wrap_fn_str, call_rhs, work_res_ty_in) <-
+        ; (useful1, work_args_str, work_call_exprs, wrap_fn_str, call_rhs, work_res_ty_in, prom_tvs, dropped_dep_arg) <-
             if isEmptyVarSet promote_indices
             then do
               (u1, w_args_str, w_fn, fn_args) <-
                 mkWWstrKeeping keep_indices opts cloned_arg_vars init_str_marks
               return ( u1, w_args_str, map (varToCoreExpr . fst) w_args_str
-                     , w_fn, \fn_rhs -> mkApps fn_rhs fn_args, res_ty' )
+                     , w_fn, \fn_rhs -> mkApps fn_rhs fn_args, res_ty'
+                     , emptyVarSet, False )
             else do
-              (u1, w_args_str, w_calls, w_fn, steps, res_ty_w) <-
+              (u1, w_args_str, w_calls, w_fn, steps, res_ty_w, p_tvs, dropped_dep) <-
                 mkWWstrPromoting keep_indices promote_indices opts cloned_arg_vars init_str_marks res_ty'
-              return ( u1, w_args_str, w_calls, w_fn, applyWwSteps steps, res_ty_w )
-
-        ; let (work_args, work_marks) = unzip work_args_str
+              return ( u1, w_args_str, w_calls, w_fn, applyWwSteps steps, res_ty_w
+                     , p_tvs, dropped_dep )
 
         -- Do CPR w/w.  See Note [Always do CPR w/w]
-        ; (useful2_work, work_res_ty0, wrap_fn_cpr0, work_fn_cpr0)
+        ; (useful2_work, work_res_ty0, wrap_fn_cpr0, work_fn_cpr0, mb_cpr_plan0)
             <- mkWWcpr_entry opts work_res_ty_in res_cpr
-        ; (useful2, work_res_ty, wrap_fn_cpr, work_fn_cpr) <-
+        ; (useful2, work_res_ty, wrap_fn_cpr, work_fn_cpr, mb_cpr_plan) <-
             if useful2_work && not (isEmptyVarSet promote_indices)
             then do
-              (useful2_wrap, _, wrap_fn_cpr_w, _) <- mkWWcpr_entry opts res_ty' res_cpr
+              (useful2_wrap, _, wrap_fn_cpr_w, _, _) <- mkWWcpr_entry opts res_ty' res_cpr
               if useful2_wrap
-                then return (usefulSplit, work_res_ty0, wrap_fn_cpr_w, work_fn_cpr0)
-                else return (boringSplit, work_res_ty_in, nop_fn, nop_fn)
-            else return (useful2_work, work_res_ty0, wrap_fn_cpr0, work_fn_cpr0)
+                then return (usefulSplit, work_res_ty0, wrap_fn_cpr_w, work_fn_cpr0, mb_cpr_plan0)
+                else return (boringSplit, work_res_ty_in, nop_fn, nop_fn, Nothing)
+            else return (useful2_work, work_res_ty0, wrap_fn_cpr0, work_fn_cpr0, mb_cpr_plan0)
 
-        ; let add_void = needsVoidWorkerArg fun_id arg_vars work_args
-                         || (wo_core_mode opts == RetainedCore &&
-                             needs_result_arg (reverse work_args) work_res_ty)
-              (work_lam_args, work_call_args, work_call_str)
-                | add_void
-                = addVoidWorkerArg work_args work_call_exprs work_marks
-                | otherwise
-                = (work_args, work_call_exprs, work_marks)
+        ; let build_ww drop_tvs =
+                let (w_args_str, w_call_exprs)
+                      | isEmptyVarSet drop_tvs = (work_args_str, work_call_exprs)
+                      | otherwise
+                      = unzip [ (ws, ce)
+                              | (ws@(v, _), ce) <- zip work_args_str work_call_exprs
+                              , not (v `elemVarSet` drop_tvs) ]
+                    (w_args, w_marks) = unzip w_args_str
+                    add_void = needsVoidWorkerArg fun_id arg_vars w_args
+                               || (wo_core_mode opts == RetainedCore &&
+                                   needs_result_arg (reverse w_args) work_res_ty)
+                    (work_lam_args, work_call_args, work_call_str)
+                      | add_void
+                      = addVoidWorkerArg w_args w_call_exprs w_marks
+                      | otherwise
+                      = (w_args, w_call_exprs, w_marks)
 
-              call_work work_fn  = mkApps (Var work_fn) work_call_args
-                   -- See Note [Join points and beta-redexes] in GHC.Core.Lint
-              wrapper_body = mkLams cloned_arg_vars . wrap_fn_cpr . wrap_fn_str . call_work
-                   -- See Note [Call-by-value for worker args]
-              work_seq_str_flds = mkStrictFieldSeqs (zip work_lam_args work_call_str)
+                    call_work work_fn  = mkApps (Var work_fn) work_call_args
+                         -- See Note [Join points and beta-redexes] in GHC.Core.Lint
+                    wrapper_body = mkLams cloned_arg_vars . wrap_fn_cpr . wrap_fn_str . call_work
+                         -- See Note [Call-by-value for worker args]
+                    work_seq_str_flds = mkStrictFieldSeqs (zip work_lam_args work_call_str)
+                    worker_args_dmds = [ idDemandInfo v | v <- work_lam_args, isId v ]
+                    work_ty = mkLamTypes work_lam_args work_res_ty
+                in ( worker_args_dmds, length work_lam_args, work_ty
+                   , wrapper_body, work_lam_args, work_seq_str_flds )
+
+              (worker_args_dmds, join_arity, work_ty, wrapper_body, work_lam_args, work_seq_str_flds)
+                = build_ww emptyVarSet
               worker_body = mkLams work_lam_args . work_seq_str_flds . work_fn_cpr . call_rhs
-              worker_args_dmds = [ idDemandInfo v | v <- work_lam_args, isId v ]
-              work_ty = mkLamTypes work_lam_args work_res_ty
+              mb_prune
+                | not (isEmptyVarSet prom_tvs) && (useful2 || dropped_dep_arg)
+                = Just PromotedPruneInfo
+                    { ppi_prom_tvs    = prom_tvs
+                    , ppi_work_args   = work_lam_args
+                    , ppi_work_res_ty = work_res_ty
+                    , ppi_call_rhs    = call_rhs
+                    , ppi_cpr_plan    = mb_cpr_plan
+                    , ppi_rebuild     = build_ww }
+                | otherwise
+                = Nothing
 
         ; if ((useful1 && not only_one_void_argument) || useful2)
-          then return (Just (worker_args_dmds, length work_lam_args, work_ty,
-                       wrapper_body, worker_body))
+          then return (Just (worker_args_dmds, join_arity, work_ty,
+                       wrapper_body, worker_body, mb_prune))
           else return Nothing
         }
         -- We use an INLINE unconditionally, even if the wrapper turns out to be
@@ -1216,7 +1300,9 @@ mkWWstrPromoting
             , [CoreExpr]
             , CoreExpr -> CoreExpr
             , [WwCallStep]
-            , Type )
+            , Type
+            , VarSet
+            , Bool )
 mkWWstrPromoting keep_indices promote_indices opts orig_args orig_marks orig_res_ty
   = go [] orig_args orig_marks orig_res_ty
   where
@@ -1234,28 +1320,34 @@ mkWWstrPromoting keep_indices promote_indices opts orig_args orig_marks orig_res
         in any (\(orig, _) -> orig `elemVarSet` fvs) prom_map
 
     go prom_map [] _ res_ty_acc
-      = return (boringSplit, [], [], nop_fn, [], apply_prom prom_map res_ty_acc)
+      = return (boringSplit, [], [], nop_fn, [], apply_prom prom_map res_ty_acc, emptyVarSet, False)
     go prom_map (arg : args) (str : strs) res_ty_acc
       | arg `elemVarSet` promote_indices
       = do { u <- getUniqueM
            ; let tv = mkTyVar (setNameUnique (idName arg) u) (apply_prom prom_map (varType arg))
                  prom_map' = prom_map ++ [(arg, TyVarTy tv)]
-           ; (_, w_args, w_calls, wrap_fn2, steps2, res_ty2) <- go prom_map' args strs res_ty_acc
+           ; (_, w_args, w_calls, wrap_fn2, steps2, res_ty2, p_tvs2, drop2)
+               <- go prom_map' args strs res_ty_acc
            ; return ( usefulSplit
                     , (tv, NotMarkedStrict) : w_args
                     , Type (TermVarTy arg) : w_calls
                     , wrap_fn2
                     , WwPeelPromote (TyVarTy tv) : steps2
-                    , res_ty2 ) }
+                    , res_ty2
+                    , extendVarSet p_tvs2 tv
+                    , drop2 ) }
       | isTyVar arg
       = do { let arg_work = update_work_var prom_map arg
-           ; (useful2, w_args, w_calls, wrap_fn2, steps2, res_ty2) <- go prom_map args strs res_ty_acc
+           ; (useful2, w_args, w_calls, wrap_fn2, steps2, res_ty2, p_tvs2, drop2)
+               <- go prom_map args strs res_ty_acc
            ; return ( useful2
                     , (arg_work, NotMarkedStrict) : w_args
                     , Type (TyVarTy arg) : w_calls
                     , wrap_fn2
                     , WwApplyArg (Type (TyVarTy arg_work)) : steps2
-                    , res_ty2 ) }
+                    , res_ty2
+                    , p_tvs2
+                    , drop2 ) }
       | arg `elemVarSet` keep_indices
       = keep_unsplit prom_map arg str args strs res_ty_acc
       | mentions_prom prom_map arg
@@ -1263,35 +1355,44 @@ mkWWstrPromoting keep_indices promote_indices opts orig_args orig_marks orig_res
         in if isAbsDmd (idDemandInfo arg_work) && varTermMode arg_work /= LogicalMode
            then case mkAbsentFiller (wo_module opts) arg_work str of
                   Just absent_filler -> do
-                    (_, w_args, w_calls, wrap_fn2, steps2, res_ty2) <- go prom_map args strs res_ty_acc
+                    (_, w_args, w_calls, wrap_fn2, steps2, res_ty2, p_tvs2, _)
+                      <- go prom_map args strs res_ty_acc
                     return ( usefulSplit
                            , w_args
                            , w_calls
                            , wrap_fn2
                            , WwApplyArg absent_filler : steps2
-                           , res_ty2 )
+                           , res_ty2
+                           , p_tvs2
+                           , True )
                   Nothing -> keep_unsplit prom_map arg str args strs res_ty_acc
            else keep_unsplit prom_map arg str args strs res_ty_acc
       | otherwise
       = do { (useful1, args1, wrap_fn1, wrap_arg) <- mkWWstr_one opts arg str
-           ; (useful2, w_args, w_calls, wrap_fn2, steps2, res_ty2) <- go prom_map args strs res_ty_acc
+           ; (useful2, w_args, w_calls, wrap_fn2, steps2, res_ty2, p_tvs2, drop2)
+               <- go prom_map args strs res_ty_acc
            ; return ( useful1 || useful2
                     , args1 ++ w_args
                     , map (varToCoreExpr . fst) args1 ++ w_calls
                     , wrap_fn1 . wrap_fn2
                     , WwApplyArg wrap_arg : steps2
-                    , res_ty2 ) }
+                    , res_ty2
+                    , p_tvs2
+                    , drop2 ) }
     go _ _ _ _ = panic "mkWWstrPromoting: Impossible - str/arg length mismatch"
 
     keep_unsplit prom_map arg str args strs res_ty_acc = do
       let arg_work = update_work_var prom_map arg
-      (useful2, w_args, w_calls, wrap_fn2, steps2, res_ty2) <- go prom_map args strs res_ty_acc
+      (useful2, w_args, w_calls, wrap_fn2, steps2, res_ty2, p_tvs2, drop2)
+        <- go prom_map args strs res_ty_acc
       return ( useful2
              , (arg_work, str) : w_args
              , varToCoreExpr arg : w_calls
              , wrap_fn2
              , WwApplyArg (varToCoreExpr arg_work) : steps2
-             , res_ty2 )
+             , res_ty2
+             , p_tvs2
+             , drop2 )
 
 ----------------------
 -- mkWWstr_one wrap_var = (useful, work_args, wrap_fn, wrap_arg)
@@ -2038,7 +2139,8 @@ mkWWcpr_entry
   -> UniqSM (WwUse,                    -- Is w/w'ing useful?
              Type,                     -- Result type of the worker body
              CoreExpr -> CoreExpr,     -- New wrapper. 'nop_fn' if not useful
-             CoreExpr -> CoreExpr)     -- New worker.  'nop_fn' if not useful
+             CoreExpr -> CoreExpr,     -- New worker.  'nop_fn' if not useful
+             Maybe CprUnpackPlan)      -- Structured unpack plan when useful
 -- ^ Entrypoint to CPR W/W. See Note [Worker/wrapper for CPR] for an overview.
 mkWWcpr_entry opts body_ty body_cpr = do
     -- Part (1)
@@ -2046,18 +2148,27 @@ mkWWcpr_entry opts body_ty body_cpr = do
     let bind_res_bndr body scope = mkDefaultCase body res_bndr scope
 
     -- Part (2)
-    (useful, fromOL -> transit_vars, rebuilt_result, work_unpack_res) <-
-      mkWWcpr_one opts res_bndr body_cpr
+    (useful, fromOL -> transit_vars, rebuilt_result, work_unpack_res, root_node) <-
+      mkWWcpr_one_plan opts res_bndr body_cpr
 
     -- Part (3)
     let (unbox_transit_tup, transit_tup) = move_transit_vars transit_vars
+        is_single = case transit_vars of
+                      [var] -> varIsHNF var
+                      _     -> False
 
     -- Stacking unboxer (work_fn) and builder (wrap_fn) together
     let wrap_fn      = unbox_transit_tup rebuilt_result                 -- 3 2
         work_fn body = bind_res_bndr body (work_unpack_res transit_tup) -- 1 2 3
+        work_res_ty  = exprType transit_tup
+        plan         = CprUnpackPlan
+                         { cup_root    = root_node
+                         , cup_transit = transit_vars
+                         , cup_single  = is_single
+                         , cup_res_ty  = work_res_ty }
     return $ if not useful
-                then (boringSplit, body_ty, nop_fn, nop_fn)
-                else (usefulSplit, exprType transit_tup, wrap_fn, work_fn)
+                then (boringSplit, body_ty, nop_fn, nop_fn, Nothing)
+                else (usefulSplit, work_res_ty, wrap_fn, work_fn, Just plan)
 
 -- | Part (1) of Note [Worker/wrapper for CPR].
 mk_res_bndr :: Type -> UniqSM Id
@@ -2075,36 +2186,43 @@ mk_res_bndr body_ty = do
 --      Assumes that the transit vars are in scope
 --   4. The result unpacking expression for the worker. 'nop_fn' if not useful
 --      Brings the transit vars into scope
-type CprWwResultOne  = (WwUse, OrdList Var,  CoreExpr , CoreExpr -> CoreExpr)
-type CprWwResultMany = (WwUse, OrdList Var, [CoreExpr], CoreExpr -> CoreExpr)
+type CprWwResultOne      = (WwUse, OrdList Var,  CoreExpr , CoreExpr -> CoreExpr)
+type CprWwResultOnePlan  = (WwUse, OrdList Var,  CoreExpr , CoreExpr -> CoreExpr, CprUnpackNode)
+type CprWwResultManyPlan = (WwUse, OrdList Var, [CoreExpr], CoreExpr -> CoreExpr, [CprUnpackNode])
 
-mkWWcpr :: WwOpts -> [Id] -> [Cpr] -> UniqSM CprWwResultMany
+mkWWcpr :: WwOpts -> [Id] -> [Cpr] -> UniqSM CprWwResultManyPlan
 mkWWcpr _opts vars []   =
   -- special case: No CPRs means all top (for example from FlatConCpr),
   -- hence stop WW.
-  return (boringSplit, toOL vars, map varToCoreExpr vars, nop_fn)
+  return (boringSplit, toOL vars, map varToCoreExpr vars, nop_fn, map CprUnpackKeep vars)
 mkWWcpr opts  vars cprs = do
   -- No existentials in 'vars'. 'canUnboxResult' should have checked that.
   massertPpr (not (any isTyVar vars)) (ppr vars $$ ppr cprs)
   massertPpr (equalLength vars cprs) (ppr vars $$ ppr cprs)
-  (usefuls, varss, rebuilt_results, work_unpack_ress) <-
-    unzip4 <$> zipWithM (mkWWcpr_one opts) vars cprs
+  (usefuls, varss, rebuilt_results, work_unpack_ress, nodes) <-
+    unzip5 <$> zipWithM (mkWWcpr_one_plan opts) vars cprs
   return ( or usefuls
          , concatOL varss
          , rebuilt_results
-         , foldl' (.) nop_fn work_unpack_ress )
+         , foldl' (.) nop_fn work_unpack_ress
+         , nodes )
 
 mkWWcpr_one :: WwOpts -> Id -> Cpr -> UniqSM CprWwResultOne
 -- ^ See if we want to unbox the result and hand off to 'unbox_one_result'.
-mkWWcpr_one opts res_bndr cpr
+mkWWcpr_one opts res_bndr cpr = do
+  (useful, vars, rebuilt, unpack, _) <- mkWWcpr_one_plan opts res_bndr cpr
+  return (useful, vars, rebuilt, unpack)
+
+mkWWcpr_one_plan :: WwOpts -> Id -> Cpr -> UniqSM CprWwResultOnePlan
+mkWWcpr_one_plan opts res_bndr cpr
   | assert (not (isTyVar res_bndr) ) True
   , DoUnbox dcpc <- canUnboxResult (wo_fam_envs opts) (idType res_bndr) cpr
   = unbox_one_result opts res_bndr dcpc
   | otherwise
-  = return (boringSplit, unitOL res_bndr, varToCoreExpr res_bndr, nop_fn)
+  = return (boringSplit, unitOL res_bndr, varToCoreExpr res_bndr, nop_fn, CprUnpackKeep res_bndr)
 
 unbox_one_result
-  :: WwOpts -> Id -> DataConPatContext Cpr -> UniqSM CprWwResultOne
+  :: WwOpts -> Id -> DataConPatContext Cpr -> UniqSM CprWwResultOnePlan
 -- ^ Implements the main bits of part (2) of Note [Worker/wrapper for CPR]
 unbox_one_result opts res_bndr
                  DataConPatContext { dcpc_dc = dc, dcpc_tc_args = tc_args
@@ -2119,7 +2237,7 @@ unbox_one_result opts res_bndr
         dataConRepFSInstPat (repeat ww_prefix) pat_bndrs_uniqs cprCaseBndrMult dc tc_args
   massert (null _exs) -- Should have been caught by canUnboxResult
 
-  (nested_useful, transit_vars, con_args, work_unbox_res) <-
+  (nested_useful, transit_vars, con_args, work_unbox_res, sub_nodes) <-
     mkWWcpr opts arg_ids arg_cprs
 
   let -- rebuilt_result = (C a b |> sym co)
@@ -2129,12 +2247,113 @@ unbox_one_result opts res_bndr
 
   -- See Note [Unboxing through unboxed tuples]
   return $ if isUnboxedTupleDataCon dc && not nested_useful
-              then ( boringSplit, unitOL res_bndr, Var res_bndr, nop_fn )
+              then ( boringSplit, unitOL res_bndr, Var res_bndr, nop_fn, CprUnpackKeep res_bndr )
               else ( usefulSplit
                    , transit_vars
                    , rebuilt_result
                    , this_work_unbox_res . work_unbox_res
+                   , CprUnpackCon res_bndr dc co sub_nodes
                    )
+
+-- | Push a structured CPR unpack plan into @Case@/@Let@/@Unpack@/@Tick@
+-- branches and fold known-constructor results directly.
+-- See Note [Promoting dead retained indices to type variables].
+foldCprUnpackPlan :: CprUnpackPlan -> CoreExpr -> UniqSM CoreExpr
+foldCprUnpackPlan plan = go_ctx
+  where
+    res_ty    = cup_res_ty plan
+    outer_fvs = tyCoVarsOfType res_ty `unionVarSet` node_fvs (cup_root plan)
+
+    cpr_node_bndr (CprUnpackKeep v)      = v
+    cpr_node_bndr (CprUnpackCon v _ _ _) = v
+
+    node_fvs (CprUnpackKeep v) = tyCoVarsOfType (idType v)
+    node_fvs (CprUnpackCon v _ co subs)
+      = tyCoVarsOfType (idType v)
+        `unionVarSet` tyCoVarsOfCo co
+        `unionVarSet` unionVarSets (map node_fvs subs)
+
+    go_ctx expr = case expr of
+      Let bind body
+        | not (isJoinBind bind)
+        , not (any (`elemVarSet` outer_fvs) (bindersOf bind))
+        -> do
+             body' <- go_ctx body
+             return $ case bind of
+               NonRec b _
+                 | canDropNativeLocalBinding b
+                 , not (b `elemVarSet` exprFreeVars body')
+                 -> body'
+               _ -> Let bind body'
+      Case (Case inner_s inner_b _ [Alt inner_con [] inner_rhs]) outer_b _ [Alt (DataAlt dc) [] outer_rhs]
+        | not (inner_b `elemVarSet` outer_fvs)
+        , not (outer_b `elemVarSet` exprFreeVars outer_rhs)
+        , not (inner_b `elemVarSet` exprFreeVars outer_rhs)
+        , Just [] <- match_con dc [] inner_rhs
+        -> do
+             rhs' <- go_ctx outer_rhs
+             return (Case inner_s inner_b res_ty [Alt inner_con [] rhs'])
+      Case scrut bndr _ alts
+        | not (bndr `elemVarSet` outer_fvs)
+        , not (any (\(Alt _ bs _) -> any (`elemVarSet` outer_fvs) bs) alts)
+        -> do
+             alts' <- mapM (\(Alt con bs rhs) -> Alt con bs <$> go_ctx rhs) alts
+             return (Case scrut bndr res_ty alts')
+      Unpack witness payload pkg body
+        | not (witness `elemVarSet` outer_fvs || payload `elemVarSet` outer_fvs)
+        -> Unpack witness payload pkg <$> go_ctx body
+      Tick tickish body
+        -> Tick tickish <$> go_ctx body
+      _ -> apply_node (cup_root plan) expr (return . build_ret)
+
+    build_ret [a]
+      | cup_single plan = a
+    build_ret actuals
+      = let tys = map idType (cup_transit plan)
+        in mkCoreConApps (tupleDataCon Unboxed (length tys))
+                         (map (Type . getRuntimeRep) tys ++ map Type tys ++ actuals)
+
+    apply_node (CprUnpackKeep _) expr cont
+      = cont [expr]
+    apply_node (CprUnpackCon _ dc co sub_nodes) expr cont
+      | Just val_args <- match_con dc sub_nodes expr
+      = apply_many sub_nodes val_args cont
+      | otherwise
+      = do
+          fresh_fields <- mapM (\n -> setVarUnique (cpr_node_bndr n) <$> getUniqueM) sub_nodes
+          body <- apply_many sub_nodes (map varToCoreExpr fresh_fields) cont
+          return (mkUnpackCase expr co cprCaseBndrMult dc fresh_fields body)
+
+    apply_many []     []     cont = cont []
+    apply_many (n:ns) (a:as) cont =
+      apply_node n a $ \vs1 ->
+        apply_many ns as $ \vs2 ->
+          cont (vs1 ++ vs2)
+    apply_many _ _ _ = panic "foldCprUnpackPlan: field length mismatch"
+
+    match_con dc sub_nodes e =
+      case collectArgs (strip_casts e) of
+        (Var con_id, args)
+          | isDataConWorkId_maybe con_id == Just dc
+          , null (dataConExTyCoVars dc)
+          , null (dataConTheta dc)
+          , null (dataConRepArgBinders dc)
+          , all (\s -> isManyTy (scaledMult s) || isOneTy (scaledMult s))
+                (dataConRepArgTys dc)
+          , let (ty_args, val_args) = span isTypeArg args
+          , ty_args `equalLength` dataConUnivTyVars dc
+          , val_args `equalLength` sub_nodes
+          , all (not . isTyCoArg) val_args
+          , isLazyDataConRep dc
+            || all (\(mark, a) -> not (isMarkedStrict mark) || exprIsHNF a)
+                   (zip (dataConRepStrictness dc) val_args)
+          , all (\(n, a) -> exprType a `eqType` idType (cpr_node_bndr n))
+                (zip sub_nodes val_args)
+          -> Just val_args
+        _ -> Nothing
+      where
+        strip_casts (Cast x _) = strip_casts x
+        strip_casts x          = x
 
 -- | Implements part (3) of Note [Worker/wrapper for CPR].
 --

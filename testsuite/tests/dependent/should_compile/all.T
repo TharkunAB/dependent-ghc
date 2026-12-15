@@ -1357,6 +1357,10 @@ test('NativeWorkWrapKeptSelfCall',
 test('NativeWorkWrapDeepCoVarDag',
      [only_ways(['normal'])],
      compile, ['-O2 -fno-erase-total-proofs -fno-zap-coercions -dcore-lint -dstg-lint'])
+test('NativeWorkWrapDropDeadPromoted',
+     [only_ways(['normal']),
+      extra_files(['NativeWorkWrapDropDeadPromoted.hs'])],
+     makefile_test, ['NativeWorkWrapDropDeadPromoted'])
 test('TotalityPolyFieldSubterm',
      normal,
      compile, ['-XGHC2024 -O0 -Werror=non-total -fwrite-totality -dcore-lint -dstg-lint'])

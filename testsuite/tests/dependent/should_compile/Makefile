@@ -339,3 +339,41 @@ NativeDeadForeachAndTagPrune:
 	grep -Fq 'S ' tail_sum.stg
 	! grep -Fq 'Z ->' tail_sum.stg
 	! grep -Fq 'patError' tail_sum.stg
+
+# Check that worker/wrapper drops promoted foreach TyVars that become completely
+# unreferenced after CPR unboxing or absent-argument elimination, while keeping
+# referenced promoted TyVars intact.
+NativeWorkWrapDropDeadPromoted:
+	'$(TEST_HC)' $(TEST_HC_OPTS) -v0 -O2 -fno-erase-total-proofs -fno-zap-coercions -dcore-lint -dstg-lint -dcmm-lint -ddump-simpl -dsuppress-uniques -dsuppress-module-prefixes -fforce-recomp -c NativeWorkWrapDropDeadPromoted.hs > drop_prom.simpl
+	! grep -Fq 'Univ(' drop_prom.simpl
+	awk '/^\$$windexed /{p=1} /^\[/{if(p) exit} p' drop_prom.simpl > w_indexed.sig
+	grep -Fq '(# #)' w_indexed.sig
+	! grep -Fq 'Integer' w_indexed.sig
+	awk '/^\$$wbranchIndexed /{p=1} /^\[/{if(p) exit} p' drop_prom.simpl > w_branch.sig
+	grep -Fq '(# #)' w_branch.sig
+	! grep -Fq 'Integer' w_branch.sig
+	awk '/^\$$wonlyForeachProxy /{p=1} /^\[/{if(p) exit} p' drop_prom.simpl > w_only.sig
+	grep -Fq '(# #) -> (# #)' w_only.sig
+	! grep -Fq 'Integer' w_only.sig
+	awk '/^\$$wnewtypeWrapIndexed /{p=1} /^\[/{if(p) exit} p' drop_prom.simpl > w_newtype.sig
+	grep -Fq '(# #)' w_newtype.sig
+	! grep -Fq 'Integer' w_newtype.sig
+	awk '/^\$$wdropProxyBool /{p=1} /^\[/{if(p) exit} p' drop_prom.simpl > w_drop_proxy.sig
+	grep -Fq 'Bool -> Bool' w_drop_proxy.sig
+	! grep -Fq 'Nat' w_drop_proxy.sig
+	awk '/^\$$winlinableCaseIndexed /{p=1} /^\[/{if(p) exit} p' drop_prom.simpl > w_inl_case.sig
+	grep -Fq '(# #)' w_inl_case.sig
+	! grep -Fq 'Integer' w_inl_case.sig
+	awk '/^\$$winlinableGuardedIndexed /{p=1} /^\[/{if(p) exit} p' drop_prom.simpl > w_inl_guard.sig
+	grep -Fq '(# #)' w_inl_guard.sig
+	awk '/^\$$wrecMixed /{p=1} /^\[/{if(p) exit} p' drop_prom.simpl > w_rec_mixed.sig
+	grep -Fq 'RVec Int' w_rec_mixed.sig
+	test "$$(grep -o ':: Nat' w_rec_mixed.sig | wc -l)" -eq 1
+	awk '/^\$$wrecGrowMixed /{p=1} /^\[/{if(p) exit} p' drop_prom.simpl > w_rec_grow.sig
+	grep -Fq 'RVec Int' w_rec_grow.sig
+	test "$$(grep -o ':: Nat' w_rec_grow.sig | wc -l)" -eq 1
+	awk '/^\$$wrecSwapKeep /{p=1} /^\[/{if(p) exit} p' drop_prom.simpl > w_rec_swap.sig
+	grep -Fq 'RVec Int' w_rec_swap.sig
+	test "$$(grep -o ':: Nat' w_rec_swap.sig | wc -l)" -eq 2
+	awk '/^\$$wkeepLivePromoted /{p=1} /^\[/{if(p) exit} p' drop_prom.simpl > w_keep_live.sig
+	grep -Fq ':: Nat' w_keep_live.sig
