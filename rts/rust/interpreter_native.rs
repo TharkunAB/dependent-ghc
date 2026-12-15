@@ -21,6 +21,10 @@ unsafe extern "C" {
     static stg_PAP_info: u8;
     static stg_ret_p_info: u8;
     static stg_ret_n_info: u8;
+    static stg_ret_f_info: u8;
+    static stg_ret_d_info: u8;
+    static stg_ret_l_info: u8;
+    static stg_ret_v_info: u8;
     static stg_ctoi_R1p_info: u8;
     static stg_ctoi_R1n_info: u8;
     static stg_ctoi_F1_info: u8;
@@ -168,7 +172,8 @@ fn pointer_apply_info(n: usize) -> *const u8 {
 }
 
 enum PointerReturn {
-    Run(*mut u8, *mut u8),
+    Function(*mut u8, *mut u8),
+    Continuation(*mut u8, *mut u8),
     Yield(*mut u8),
 }
 
@@ -188,6 +193,27 @@ unsafe fn return_pointer(
     unsafe {
         loop {
             let frame = word(sp, 0) as *const u8;
+            if frame == &raw const stg_ctoi_R1p_info {
+                let bco = word(sp, 1) as *mut u8;
+                if info_type(read::<*const u8>(bco, 0)) != TYPE_BCO {
+                    barf(c"interpretBCO: invalid pointer continuation".as_ptr());
+                }
+                sp = sp.sub(2 * WORD_BYTES);
+                put_word(sp, 0, (&raw const stg_ret_p_info).addr());
+                put_word(sp, 1, tagged);
+                if need_gc(cap) {
+                    return PointerReturn::Yield(return_to_scheduler(
+                        cap,
+                        tso,
+                        stack,
+                        sp,
+                        THREAD_INTERPRET_VALUE as u16,
+                        HEAP_OVERFLOW_VALUE,
+                        true,
+                    ));
+                }
+                return PointerReturn::Continuation(bco, sp);
+            }
             let (n, m) = if frame == &raw const stg_ap_v_info {
                 (1, 0)
             } else if frame == &raw const stg_ap_f_info
@@ -297,7 +323,7 @@ unsafe fn return_pointer(
                             put_word(sp, i, read::<usize>(obj, PAP_PAYLOAD + i * WORD_BYTES));
                         }
                     }
-                    return PointerReturn::Run(fun, sp);
+                    return PointerReturn::Function(fun, sp);
                 }
             }
             sp = sp.sub(2 * WORD_BYTES);
@@ -313,6 +339,66 @@ unsafe fn return_pointer(
                 false,
             ));
         }
+    }
+}
+
+enum ScalarReturn {
+    Continuation(*mut u8),
+    Yield(*mut u8),
+}
+
+fn scalar_return_layout(frame: *const u8) -> Option<(usize, *const u8)> {
+    if frame == &raw const stg_ret_v_info {
+        Some((1, &raw const stg_ctoi_V_info))
+    } else if frame == &raw const stg_ret_n_info {
+        Some((2, &raw const stg_ctoi_R1n_info))
+    } else if frame == &raw const stg_ret_f_info {
+        Some((2, &raw const stg_ctoi_F1_info))
+    } else if frame == &raw const stg_ret_d_info {
+        Some((2, &raw const stg_ctoi_D1_info))
+    } else if frame == &raw const stg_ret_l_info {
+        Some((2, &raw const stg_ctoi_L1_info))
+    } else {
+        None
+    }
+}
+
+// Note [Scalar native return frames]
+// ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+// Keep the return frame and the ctoi frame on the stack when entering a case
+// continuation. Its first bytecodes remove these headers. A native return
+// frame has one word for V and two words for N, F, D, or L on this target.
+unsafe fn return_scalar(cap: *mut u8, tso: *mut u8, stack: *mut u8, sp: *mut u8) -> ScalarReturn {
+    unsafe {
+        let frame = word(sp, 0) as *const u8;
+        let (offset, ctoi) = scalar_return_layout(frame).unwrap();
+        if word(sp, offset) != ctoi.addr() {
+            return ScalarReturn::Yield(return_to_scheduler(
+                cap,
+                tso,
+                stack,
+                sp,
+                THREAD_RUN_GHC_VALUE as u16,
+                THREAD_YIELDING_VALUE,
+                false,
+            ));
+        }
+        let bco = word(sp, offset + 1) as *mut u8;
+        if info_type(read::<*const u8>(bco, 0)) != TYPE_BCO {
+            barf(c"interpretBCO: invalid scalar continuation".as_ptr());
+        }
+        if need_gc(cap) {
+            return ScalarReturn::Yield(return_to_scheduler(
+                cap,
+                tso,
+                stack,
+                sp,
+                THREAD_INTERPRET_VALUE as u16,
+                HEAP_OVERFLOW_VALUE,
+                true,
+            ));
+        }
+        ScalarReturn::Continuation(bco)
     }
 }
 
@@ -422,14 +508,39 @@ pub unsafe extern "C" fn interpretBCO(cap: *mut u8) -> *mut u8 {
         AtomicPtr::from_ptr(regs.add(REG_HP_LIM).cast())
             .store(1usize as *mut u8, Ordering::Relaxed);
 
-        if word(sp, 0) != (&raw const stg_apply_interp_info).addr() {
+        let entry = word(sp, 0) as *const u8;
+        let mut bco;
+        if entry == &raw const stg_apply_interp_info {
+            bco = word(sp, 1) as *mut u8;
+            sp = sp.add(2 * WORD_BYTES);
+            if let Some(cap) = check_bco(cap, tso, stack, sp_lim, sp, bco) {
+                return cap;
+            }
+        } else if entry == &raw const stg_ret_p_info {
+            let result = word(sp, 1);
+            sp = sp.add(2 * WORD_BYTES);
+            match return_pointer(cap, tso, stack, sp_lim, sp, result) {
+                PointerReturn::Function(next_bco, next_sp) => {
+                    bco = next_bco;
+                    sp = next_sp;
+                    if let Some(cap) = check_bco(cap, tso, stack, sp_lim, sp, bco) {
+                        return cap;
+                    }
+                }
+                PointerReturn::Continuation(next_bco, next_sp) => {
+                    bco = next_bco;
+                    sp = next_sp;
+                }
+                PointerReturn::Yield(cap) => return cap,
+            }
+        } else if scalar_return_layout(entry).is_some() {
+            match return_scalar(cap, tso, stack, sp) {
+                ScalarReturn::Continuation(next_bco) => bco = next_bco,
+                ScalarReturn::Yield(cap) => return cap,
+            }
+        } else {
             errorBelch(c"interpretBCO: unsupported entry frame".as_ptr());
             stg_exit(1);
-        }
-        let mut bco = word(sp, 1) as *mut u8;
-        sp = sp.add(2 * WORD_BYTES);
-        if let Some(cap) = check_bco(cap, tso, stack, sp_lim, sp, bco) {
-            return cap;
         }
 
         let mut code = Code::for_bco(bco);
@@ -674,29 +785,41 @@ pub unsafe extern "C" fn interpretBCO(cap: *mut u8) -> *mut u8 {
                 BCI_BCO_NAME => {
                     code.next();
                 }
-                BCI_RETURN_N => {
+                BCI_RETURN_N | BCI_RETURN_F | BCI_RETURN_D | BCI_RETURN_L | BCI_RETURN_V => {
+                    let frame: *const u8 = match usize::from(opcode) & 0xff {
+                        BCI_RETURN_N => &raw const stg_ret_n_info,
+                        BCI_RETURN_F => &raw const stg_ret_f_info,
+                        BCI_RETURN_D => &raw const stg_ret_d_info,
+                        BCI_RETURN_L => &raw const stg_ret_l_info,
+                        _ => &raw const stg_ret_v_info,
+                    };
                     sp = sp.sub(WORD_BYTES);
-                    put_word(sp, 0, (&raw const stg_ret_n_info).addr());
-                    return return_to_scheduler(
-                        cap,
-                        tso,
-                        stack,
-                        sp,
-                        THREAD_RUN_GHC_VALUE as u16,
-                        THREAD_YIELDING_VALUE,
-                        false,
-                    );
+                    put_word(sp, 0, frame.addr());
+                    match return_scalar(cap, tso, stack, sp) {
+                        ScalarReturn::Continuation(next_bco) => {
+                            bco = next_bco;
+                            code = Code::for_bco(bco);
+                            continue;
+                        }
+                        ScalarReturn::Yield(cap) => return cap,
+                    }
                 }
                 BCI_RETURN_P => {
                     let result = stack_word(sp, stack, 0);
                     sp = sp.add(WORD_BYTES);
                     match return_pointer(cap, tso, stack, sp_lim, sp, result) {
-                        PointerReturn::Run(next_bco, next_sp) => {
+                        PointerReturn::Function(next_bco, next_sp) => {
                             bco = next_bco;
                             sp = next_sp;
                             if let Some(cap) = check_bco(cap, tso, stack, sp_lim, sp, bco) {
                                 return cap;
                             }
+                            code = Code::for_bco(bco);
+                            continue;
+                        }
+                        PointerReturn::Continuation(next_bco, next_sp) => {
+                            bco = next_bco;
+                            sp = next_sp;
                             code = Code::for_bco(bco);
                             continue;
                         }
