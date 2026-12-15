@@ -1343,3 +1343,7 @@ test('NativeKnownConRetainedFold',
      [only_ways(['normal']),
       extra_files(['NativeKnownConRetainedFold.hs'])],
      makefile_test, ['NativeKnownConRetainedFold'])
+test('NativeSpecConstrStaticIndex',
+     [only_ways(['normal']),
+      extra_files(['NativeSpecConstrStaticIndex.hs'])],
+     makefile_test, ['NativeSpecConstrStaticIndex'])
