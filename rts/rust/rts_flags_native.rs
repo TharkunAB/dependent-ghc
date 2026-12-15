@@ -32,6 +32,7 @@ unsafe extern "C" {
     fn getenv(name: *const c_char) -> *mut c_char;
     fn strlen(text: *const c_char) -> usize;
     fn strcmp(left: *const c_char, right: *const c_char) -> c_int;
+    fn strncmp(left: *const c_char, right: *const c_char, count: usize) -> c_int;
     fn strtod(text: *const c_char, end: *mut *mut c_char) -> f64;
     fn stgMallocBytes(bytes: usize, label: *const c_char) -> *mut c_void;
     fn setProgArgv(argc: c_int, argv: *const *mut c_char);
@@ -137,9 +138,15 @@ unsafe fn fail(message: *const c_char, value: *const c_char) -> ! {
     }
 }
 
-unsafe fn size_option(option: *const c_char, minimum: u64, maximum: u64, zero: bool) -> u64 {
+unsafe fn size_option(
+    option: *const c_char,
+    offset: usize,
+    minimum: u64,
+    maximum: u64,
+    zero: bool,
+) -> u64 {
     unsafe {
-        let text = option.add(2);
+        let text = option.add(offset);
         let mut end = ptr::null_mut();
         let number = strtod(text, &raw mut end);
         if end == text.cast_mut() || !number.is_finite() || number < 0.0 {
@@ -158,13 +165,20 @@ unsafe fn size_option(option: *const c_char, minimum: u64, maximum: u64, zero: b
             fail(c"invalid Rust RTS size suffix: %s".as_ptr(), option);
         }
         let scaled = number * multiplier as f64;
-        if scaled > maximum as f64 || (scaled < minimum as f64 && !(zero && scaled == 0.0)) {
+        if !scaled.is_finite() || scaled >= u64::MAX as f64 || scaled > maximum as f64 {
             fail(
                 c"Rust RTS size is outside the allowed range: %s".as_ptr(),
                 option,
             );
         }
-        scaled as u64
+        let value = scaled as u64;
+        if value < minimum && !(zero && scaled == 0.0) {
+            fail(
+                c"Rust RTS size is outside the allowed range: %s".as_ptr(),
+                option,
+            );
+        }
+        value
     }
 }
 
@@ -208,10 +222,40 @@ unsafe fn parse_option(option: *const c_char, enabled: c_int) {
             stg_exit(0);
         }
         match kind {
+            b'A' => {
+                if option.add(2).read() == b'L' as c_char {
+                    field(
+                        GC_LARGE_ALLOC_LIM,
+                        (size_option(
+                            option,
+                            3,
+                            2 * BLOCK_BYTES as u64,
+                            u32::MAX as u64 * BLOCK_BYTES as u64,
+                            true,
+                        ) / BLOCK_BYTES as u64) as u32,
+                    );
+                } else {
+                    field(
+                        GC_MIN_ALLOC,
+                        (size_option(
+                            option,
+                            2,
+                            2 * BLOCK_BYTES as u64,
+                            u32::MAX as u64 * BLOCK_BYTES as u64,
+                            false,
+                        ) / BLOCK_BYTES as u64) as u32,
+                    );
+                }
+            }
+            b'G' => field(
+                GC_GENERATIONS,
+                size_option(option, 2, 1, GC_MAX_GENERATIONS_VALUE as u64, false) as u32,
+            ),
             b'O' => field(
                 GC_MIN_OLD,
                 (size_option(
                     option,
+                    2,
                     BLOCK_BYTES as u64,
                     u32::MAX as u64 * BLOCK_BYTES as u64,
                     false,
@@ -221,9 +265,41 @@ unsafe fn parse_option(option: *const c_char, enabled: c_int) {
                 let bytes = if option.add(2).read() == 0 {
                     0
                 } else {
-                    size_option(option, 8, u32::MAX as u64 * 8, true)
+                    size_option(option, 2, 8, u32::MAX as u64 * 8, true)
                 };
                 field(GC_MAX_STACK, (bytes / 8) as u32);
+            }
+            b'k' => {
+                let (offset, field_offset) = match option.add(2).read() as u8 {
+                    b'c' => (3, GC_STACK_CHUNK),
+                    b'b' => (3, GC_STACK_BUFFER),
+                    b'i' => (3, GC_INITIAL_STACK),
+                    _ => (2, GC_INITIAL_STACK),
+                };
+                field(
+                    field_offset,
+                    (size_option(option, offset, 8, u32::MAX as u64 * 8, false) / 8) as u32,
+                );
+            }
+            b'M' => {
+                if strncmp(option.add(2), c"grace=".as_ptr(), 6) == 0 {
+                    field(
+                        GC_HEAP_LIMIT_GRACE,
+                        size_option(option, 8, BLOCK_BYTES as u64, usize::MAX as u64, false)
+                            as usize,
+                    );
+                } else {
+                    field(
+                        GC_MAX_HEAP,
+                        (size_option(
+                            option,
+                            2,
+                            BLOCK_BYTES as u64,
+                            u32::MAX as u64 * BLOCK_BYTES as u64,
+                            true,
+                        ) / BLOCK_BYTES as u64) as u32,
+                    );
+                }
             }
             b'H' => {
                 if option.add(2).read() == 0 {
@@ -231,6 +307,7 @@ unsafe fn parse_option(option: *const c_char, enabled: c_int) {
                 } else {
                     let blocks = size_option(
                         option,
+                        2,
                         BLOCK_BYTES as u64,
                         u32::MAX as u64 * BLOCK_BYTES as u64,
                         true,
@@ -239,6 +316,24 @@ unsafe fn parse_option(option: *const c_char, enabled: c_int) {
                     field(GC_HEAP_SUGGESTION_AUTO, false);
                 }
             }
+            b'n' => field(
+                GC_NURSERY_CHUNK,
+                (size_option(
+                    option,
+                    2,
+                    2 * BLOCK_BYTES as u64,
+                    i32::MAX as u64 * BLOCK_BYTES as u64,
+                    true,
+                ) / BLOCK_BYTES as u64) as i32,
+            ),
+            b'V' => field(
+                MISC_TICK_TIME,
+                if option.add(2).read() == 0 {
+                    0_i64
+                } else {
+                    seconds_option(option, 2)
+                },
+            ),
             b'I' => {
                 let suffix = option.add(2).read() as u8;
                 if suffix == b'w' {
@@ -394,11 +489,31 @@ unsafe extern "C" fn setupRtsFlags(argc: *mut c_int, argv: *mut *mut c_char, con
         argc.write(program as c_int);
         setProgArgv(program as c_int, argv);
 
-        // The default nursery chunk size is disabled below the 16 MiB threshold.
-        if read::<i32>(GC_NURSERY_CHUNK) == -1 {
-            field(GC_NURSERY_CHUNK, 0_i32);
+        let mut tick = read::<i64>(MISC_TICK_TIME);
+        if tick == 0 {
+            field(CONC_CONTEXT_TIME, 0_i64);
+            if HAVE_PREEMPTION_VALUE != 0 {
+                field(GC_IDLE_DELAY, 0_i64);
+                field(GC_DO_IDLE, false);
+            }
+            field(PROF_HEAP_INTERVAL, 0_i64);
+        } else {
+            let context = read::<i64>(CONC_CONTEXT_TIME);
+            if context > 0 {
+                tick = tick.min(context);
+            }
+            if HAVE_PREEMPTION_VALUE != 0 {
+                let idle = read::<i64>(GC_IDLE_DELAY);
+                if idle > 0 {
+                    tick = tick.min(idle);
+                }
+            }
+            let heap = read::<i64>(PROF_HEAP_INTERVAL);
+            if heap > 0 {
+                tick = tick.min(heap);
+            }
+            field(MISC_TICK_TIME, tick);
         }
-        let tick = read::<i64>(MISC_TICK_TIME);
         if tick > 0 {
             field(
                 CONC_CONTEXT_TICKS,
@@ -408,9 +523,58 @@ unsafe extern "C" fn setupRtsFlags(argc: *mut c_int, argv: *mut *mut c_char, con
                 PROF_HEAP_TICKS,
                 (read::<i64>(PROF_HEAP_INTERVAL).max(0) as u64 / tick as u64) as u32,
             );
+        } else {
+            field(CONC_CONTEXT_TICKS, 0_i32);
+            field(PROF_HEAP_TICKS, 0_u32);
+        }
+        if read::<u32>(GC_STACK_BUFFER) > read::<u32>(GC_STACK_CHUNK) / 2 {
+            errorBelch(
+                c"stack chunk buffer size (-kb) must be less than 50%% of the stack chunk size (-kc)"
+                    .as_ptr(),
+            );
+            stg_exit(1);
+        }
+        let mut max_heap = read::<u32>(GC_MAX_HEAP);
+        let suggested = read::<u32>(GC_HEAP_SUGGESTION);
+        if max_heap != 0 && suggested > max_heap {
+            errorBelch(c"Maximum heap size (-M) is smaller than suggested heap size (-H)".as_ptr());
+            max_heap = suggested;
+            field(GC_MAX_HEAP, max_heap);
+        }
+        let mut min_alloc = read::<u32>(GC_MIN_ALLOC);
+        if max_heap != 0 && min_alloc > max_heap {
+            errorBelch(
+                c"maximum heap size (-M) is smaller than minimum alloc area size (-A)".as_ptr(),
+            );
+            min_alloc = max_heap;
+            field(GC_MIN_ALLOC, min_alloc);
+        }
+        let nursery = read::<i32>(GC_NURSERY_CHUNK);
+        if nursery == -1 {
+            field(
+                GC_NURSERY_CHUNK,
+                if min_alloc as u64 * BLOCK_BYTES as u64 >= 16 * 1024 * 1024 {
+                    (4 * 1024 * 1024 / BLOCK_BYTES) as i32
+                } else {
+                    0_i32
+                },
+            );
+        } else if nursery > 0 && nursery as u64 > min_alloc as u64 {
+            errorBelch(
+                c"warning: nursery chunk size (-n) is bigger than minimum alloc area size (-A), disabling nursery chunking"
+                    .as_ptr(),
+            );
+            field(GC_NURSERY_CHUNK, 0_i32);
         }
         if cfg!(ghc_rts_threaded) {
-            field(PAR_BALANCE_GEN, 1_u32);
+            field(
+                PAR_BALANCE_GEN,
+                if min_alloc as u64 * BLOCK_BYTES as u64 >= 32 * 1024 * 1024 {
+                    0_u32
+                } else {
+                    1_u32
+                },
+            );
         }
     }
 }

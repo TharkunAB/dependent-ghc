@@ -1,17 +1,26 @@
 #include "ClosureLayout.h"
 #include "rts/storage/Block.h"
+#include "rts/storage/GC.h"
 #include <unistd.h>
 
 /* Measure the flags layout with the headers and defines of each RTS way. */
 OFFSET(FLAGS_SIZE, sizeof(RTS_FLAGS));
 OFFSET(BLOCK_BYTES, BLOCK_SIZE);
+OFFSET(GC_MAX_GENERATIONS_VALUE, GC_MAX_GENERATIONS);
 OFFSET(SC_PHYS_PAGES, _SC_PHYS_PAGES);
+#if defined(HAVE_PREEMPTION)
+OFFSET(HAVE_PREEMPTION_VALUE, 1);
+#else
+OFFSET(HAVE_PREEMPTION_VALUE, 0);
+#endif
 
 FIELD(GC_MAX_STACK, RTS_FLAGS, GcFlags.maxStkSize, uint32_t);
 FIELD(GC_INITIAL_STACK, RTS_FLAGS, GcFlags.initialStkSize, uint32_t);
 FIELD(GC_STACK_CHUNK, RTS_FLAGS, GcFlags.stkChunkSize, uint32_t);
 FIELD(GC_STACK_BUFFER, RTS_FLAGS, GcFlags.stkChunkBufferSize, uint32_t);
 FIELD(GC_MIN_ALLOC, RTS_FLAGS, GcFlags.minAllocAreaSize, uint32_t);
+FIELD(GC_MAX_HEAP, RTS_FLAGS, GcFlags.maxHeapSize, uint32_t);
+FIELD(GC_LARGE_ALLOC_LIM, RTS_FLAGS, GcFlags.largeAllocLim, uint32_t);
 FIELD(GC_GIVE_STATS, RTS_FLAGS, GcFlags.giveStats, uint32_t);
 FIELD(GC_NURSERY_CHUNK, RTS_FLAGS, GcFlags.nurseryChunkSize, int32_t);
 FIELD(GC_MIN_OLD, RTS_FLAGS, GcFlags.minOldGenSize, uint32_t);
