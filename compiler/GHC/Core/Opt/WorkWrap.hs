@@ -30,6 +30,7 @@ import GHC.Core.TyCo.FVs (tyCoVarsOfCo, tyCoVarsOfCos, tyCoVarsOfType, univCoDep
 import GHC.Core.Opt.WorkWrap.Utils
 import GHC.Core.SimpleOpt
 
+import GHC.Builtin.KnownKeys ( wildCardKey )
 import GHC.Builtin.WiredIn.Size ( isAnySizeKind )
 import GHC.Data.FastString
 
@@ -924,6 +925,7 @@ splitFun ww_opts is_rec fn_id rhs
     -- GHC.Core.Opt.WorkWrap.Utils.
     promotableRetainedArgs args rhs_body kept_set
       | wo_core_mode ww_opts /= RetainedCore || isEmptyVarSet kept_set
+        || null raw_cands
       = (emptyVarSet, False)
       | otherwise
       = let bad_rhs = unsupportedPromoteVars rhs_body
@@ -947,22 +949,9 @@ splitFun ww_opts is_rec fn_id rhs
                      && null (ruleInfoRules (ruleInfo fn_info))
                    , const True )
 
-            can_promote v
-              = isId v
-                && v `elemVarSet` kept_set
-                && not (v `elemVarSet` bad_rhs)
-                && tmpl_ok v
-                && isAbsDmd (idDemandInfo v)
-                && isManyTy (idMult v)
-                && varTermMode v /= LogicalMode
-                && isNativeOpaqueValueId v
-                && not (isNativeIndexFunctionId v)
-                && not (isNativeDepFunctionId v)
-                && not (isNativeClassDictionaryId v)
-                && not (isPredTy (varType v))
-                && not (isAnySizeKind (varType v))
-
-            init_cands = mkVarSet (filter can_promote args)
+            init_cands = mkVarSet [ v | v <- raw_cands
+                                  , not (v `elemVarSet` bad_rhs)
+                                  , tmpl_ok v ]
             body_val_fvs = exprValueFreeIds rhs_body
             kept_mask = map (`elemVarSet` kept_set) args
 
@@ -984,6 +973,20 @@ splitFun ww_opts is_rec fn_id rhs
             promoted = prune init_cands
             needs_self_rewrite = allow_self_rec && anyVarSet (`elemVarSet` body_val_fvs) promoted
         in (promoted, needs_self_rewrite)
+      where
+        raw_cands = filter is_promotable_bndr args
+        is_promotable_bndr v
+          = isId v
+            && v `elemVarSet` kept_set
+            && isAbsDmd (idDemandInfo v)
+            && isManyTy (idMult v)
+            && varTermMode v /= LogicalMode
+            && isNativeOpaqueValueId v
+            && not (isNativeIndexFunctionId v)
+            && not (isNativeDepFunctionId v)
+            && not (isNativeClassDictionaryId v)
+            && not (isPredTy (varType v))
+            && not (isAnySizeKind (varType v))
 
     uf_opts  = so_uf_opts (wo_simple_opts ww_opts)
     fn_info  = idInfo fn_id
@@ -1121,83 +1124,138 @@ exprValueFreeIds = go
 
 -- | Collect variables referenced in local rules, debugger breakpoints, or
 -- 'UnivCo' dependency lists where 'replaceTermVarInExpr' does not rewrite.
+-- Track visited variables within the active lexical scope so shared CoVar and
+-- kind DAGs stay linear without conflating wildCardKey or shadowed binders.
 unsupportedPromoteVars :: CoreExpr -> VarSet
-unsupportedPromoteVars = go
+unsupportedPromoteVars expr0 = trd3 (go (emptyVarSet, emptyVarSet, emptyVarSet) expr0)
   where
-    go (Var _)                 = emptyVarSet
-    go (Lit _)                 = emptyVarSet
-    go (Type ty)               = ty_univ_deps ty
-    go (Coercion co)           = co_univ_deps co
-    go (App f a)               = go f `unionVarSet` go a
-    go (Lam b e)               = bndr_bad b `unionVarSet` go e
-    go (Let (NonRec b r) e)    = bndr_bad b `unionVarSet` go r `unionVarSet` go e
-    go (Let (Rec prs) e)       = unionVarSets [bndr_bad b `unionVarSet` go r | (b, r) <- prs]
-                                 `unionVarSet` go e
-    go (Case s b ty alts)      = go s `unionVarSet` bndr_bad b `unionVarSet` ty_univ_deps ty
-                                 `unionVarSet` unionVarSets (map go_alt alts)
-    go (Cast e co)             = go e `unionVarSet` co_univ_deps co
-    go (Tick t e)              = tick_bad t `unionVarSet` go e
-    go (Pack s w p)            = ty_univ_deps s `unionVarSet` ty_univ_deps w `unionVarSet` go p
-    go (Unpack w b pkg e)      = bndr_bad w `unionVarSet` bndr_bad b
-                                 `unionVarSet` go pkg `unionVarSet` go e
+    trd3 (_, _, bad) = bad
 
-    go_alt (Alt _ bs rhs)      = unionVarSets (map bndr_bad bs) `unionVarSet` go rhs
+    add_bad (!sm, !unfs, !bad) vs = (sm, unfs, bad `unionVarSet` vs)
 
-    bndr_bad b
-      | isId b    = idRuleVars b `unionVarSet` ty_univ_deps (varType b)
-                    `unionVarSet` ty_univ_deps (idMult b)
-                    `unionVarSet` unf_bad (realIdUnfolding b)
-      | otherwise = ty_univ_deps (varType b)
+    with_scope bs f (sm0, unfs0, bad0) =
+      let !sm_in = delVarSetList sm0 bs
+          (!sm_out, _, !bad1) = f (sm_in, unfs0, bad0)
+          !sm1 = foldl' (\acc b -> if b `elemVarSet` sm0
+                                   then extendVarSet acc b
+                                   else delVarSet acc b)
+                        sm_out bs
+      in (sm1, unfs0, bad1)
 
-    unf_bad (CoreUnfolding { uf_tmpl = tmpl }) = go tmpl
-    unf_bad (DFunUnfolding { df_args = args }) = unionVarSets (map go args)
-    unf_bad _                                  = emptyVarSet
+    go !st (Var _)              = st
+    go !st (Lit _)              = st
+    go !st (Type ty)            = ty_univ_deps st ty
+    go !st (Coercion co)        = co_univ_deps st co
+    go !st (App f a)            = go (go st f) a
+    go !st (Lam b e)            = with_scope [b] (`go` e) (bndr_bad st b)
+    go !st (Let (NonRec b r) e) = with_scope [b] (`go` e) (go (bndr_bad st b) r)
+    go !st (Let (Rec prs) e)    =
+      with_scope (map fst prs)
+        (\s0 -> go (foldl' (\s (b, r) -> go (bndr_bad s b) r) s0 prs) e)
+        st
+    go !st (Case s b ty alts)   =
+      let !st1 = ty_univ_deps (bndr_bad (go st s) b) ty
+      in with_scope [b] (\s0 -> foldl' go_alt s0 alts) st1
+    go !st (Cast e co)          = co_univ_deps (go st e) co
+    go !st (Tick t e)           = go (tick_bad st t) e
+    go !st (Pack s w p)         = go (ty_univ_deps (ty_univ_deps st s) w) p
+    go !st (Unpack w b pkg e)   =
+      let !st1 = go st pkg
+      in with_scope [w]
+           (\s1 -> with_scope [b] (`go` e) (bndr_bad s1 b))
+           (bndr_bad st1 w)
 
-    tick_bad (Breakpoint _ _ ids) = mkVarSet ids
-    tick_bad _                    = emptyVarSet
+    go_alt !st (Alt _ bs rhs)   = go_alt_bndrs bs st
+      where
+        go_alt_bndrs []       s = go s rhs
+        go_alt_bndrs (b : r)  s = with_scope [b] (go_alt_bndrs r) (bndr_bad s b)
 
-    ty_univ_deps (TermVarTy v)       = ty_univ_deps (varType v) `unionVarSet` ty_univ_deps (idMult v)
-    ty_univ_deps (TermAppTy v a)     = ty_univ_deps (varType v) `unionVarSet` ty_univ_deps a
-    ty_univ_deps (ClassAppTy _ is d a k) = unionVarSets (map ty_univ_deps (d:a:k:is))
-    ty_univ_deps (DepFunTy _ b body) = ty_univ_deps (varType b) `unionVarSet` ty_univ_deps (idMult b) `unionVarSet` ty_univ_deps body
-    ty_univ_deps (DepDictTy b body)  = ty_univ_deps (varType b) `unionVarSet` ty_univ_deps body
-    ty_univ_deps (ExistsTy _ b body) = ty_univ_deps (varType b) `unionVarSet` ty_univ_deps body
-    ty_univ_deps (ForAllTy ma (Bndr b _) body) = ty_univ_deps ma `unionVarSet` ty_univ_deps (varType b) `unionVarSet` ty_univ_deps body
-    ty_univ_deps (FunTy _ ma w a r)  = ty_univ_deps ma `unionVarSet` ty_univ_deps w `unionVarSet` ty_univ_deps a `unionVarSet` ty_univ_deps r
-    ty_univ_deps (AppTy f a)         = ty_univ_deps f `unionVarSet` ty_univ_deps a
-    ty_univ_deps (TyConApp _ ts)     = unionVarSets (map ty_univ_deps ts)
-    ty_univ_deps (CastTy t c)        = ty_univ_deps t `unionVarSet` co_univ_deps c
-    ty_univ_deps (CoercionTy c)      = co_univ_deps c
-    ty_univ_deps (TyVarTy tv)        = ty_univ_deps (varType tv)
-    ty_univ_deps LitTy{}             = emptyVarSet
+    var_meta !st@(sm, unfs, bad) v
+      | v `hasKey` wildCardKey =
+          let !st1 = ty_univ_deps st (varType v)
+          in if isId v then ty_univ_deps st1 (idMult v) else st1
+      | v `elemVarSet` sm = st
+      | isId v && isGlobalId v = (extendVarSet sm v, unfs, bad)
+      | isId v =
+          let !st1 = (extendVarSet sm v, unfs, bad)
+              !st2 = ty_univ_deps st1 (varType v)
+          in ty_univ_deps st2 (idMult v)
+      | otherwise =
+          ty_univ_deps (extendVarSet sm v, unfs, bad) (varType v)
 
-    mco_univ_deps MRefl   = emptyVarSet
-    mco_univ_deps (MCo c) = co_univ_deps c
+    bndr_bad !st@(_, unfs, _) b
+      | isId b =
+          let !st1 = add_bad st (idRuleVars b)
+              !st2 = ty_univ_deps st1 (varType b)
+              !st3 = ty_univ_deps st2 (idMult b)
+          in if not (b `hasKey` wildCardKey) && b `elemVarSet` unfs
+             then st3
+             else let (!sm', _, !bad') = unf_bad_in b st3 (realIdUnfolding b)
+                  in (sm', unfs, bad')
+      | otherwise = ty_univ_deps st (varType b)
 
-    co_univ_deps (Refl t)              = ty_univ_deps t
-    co_univ_deps (GRefl _ t m)         = ty_univ_deps t `unionVarSet` mco_univ_deps m
-    co_univ_deps (TyConAppCo _ _ cs)   = unionVarSets (map co_univ_deps cs)
-    co_univ_deps (AppCo c1 c2)         = co_univ_deps c1 `unionVarSet` co_univ_deps c2
-    co_univ_deps (TermAppCo _ c)       = co_univ_deps c
-    co_univ_deps (ForAllCo { fco_tcv = b, fco_ma = ma, fco_kind = kc, fco_body = bc })
-      = ty_univ_deps (varType b) `unionVarSet` co_univ_deps ma `unionVarSet` mco_univ_deps kc `unionVarSet` co_univ_deps bc
-    co_univ_deps (DepFunCo _ _ b kc bc)
-      = ty_univ_deps (varType b) `unionVarSet` mco_univ_deps kc `unionVarSet` co_univ_deps bc
-    co_univ_deps (FunCo _ _ _ mc wc c1 c2)
-      = co_univ_deps mc `unionVarSet` co_univ_deps wc `unionVarSet` co_univ_deps c1 `unionVarSet` co_univ_deps c2
-    co_univ_deps (CoVarCo cv)          = ty_univ_deps (varType cv)
-    co_univ_deps (AxiomCo _ cs)        = unionVarSets (map co_univ_deps cs)
-    co_univ_deps (UnivCo { uco_lty = t1, uco_rty = t2, uco_deps = ds })
-      = ty_univ_deps t1 `unionVarSet` ty_univ_deps t2
-        `unionVarSet` tyCoVarsOfCos (univCoDepsCoercions ds)
-    co_univ_deps (SymCo c)             = co_univ_deps c
-    co_univ_deps (TransCo c1 c2)       = co_univ_deps c1 `unionVarSet` co_univ_deps c2
-    co_univ_deps (SelCo _ c)           = co_univ_deps c
-    co_univ_deps (LRCo _ c)            = co_univ_deps c
-    co_univ_deps (InstCo c1 c2)        = co_univ_deps c1 `unionVarSet` co_univ_deps c2
-    co_univ_deps (KindCo c)            = co_univ_deps c
-    co_univ_deps (SubCo c)             = co_univ_deps c
-    co_univ_deps HoleCo{}              = emptyVarSet
+    unf_bad_in b (sm, unfs, bad) unf =
+      let !unfs' = if b `hasKey` wildCardKey then unfs else extendVarSet unfs b
+      in case unf of
+           CoreUnfolding { uf_tmpl = tmpl } -> go (sm, unfs', bad) tmpl
+           DFunUnfolding { df_bndrs = bs, df_args = args } ->
+             with_scope bs (\s0 -> foldl' go s0 args)
+               (foldl' bndr_bad (sm, unfs', bad) bs)
+           _                                -> (sm, unfs', bad)
+
+    tick_bad !st (Breakpoint _ _ ids) = add_bad st (mkVarSet ids)
+    tick_bad !st _                    = st
+
+    ty_univ_deps !st (TermVarTy v)       = var_meta st v
+    ty_univ_deps !st (TermAppTy v a)     = ty_univ_deps (var_meta st v) a
+    ty_univ_deps !st (ClassAppTy _ is d a k)
+      = foldl' ty_univ_deps (ty_univ_deps (ty_univ_deps (ty_univ_deps st d) a) k) is
+    ty_univ_deps !st (DepFunTy _ b body)
+      = with_scope [b] (`ty_univ_deps` body) (ty_univ_deps (ty_univ_deps st (varType b)) (idMult b))
+    ty_univ_deps !st (DepDictTy b body)
+      = with_scope [b] (`ty_univ_deps` body) (ty_univ_deps st (varType b))
+    ty_univ_deps !st (ExistsTy _ b body)
+      = with_scope [b] (`ty_univ_deps` body) (ty_univ_deps st (varType b))
+    ty_univ_deps !st (ForAllTy ma (Bndr b _) body)
+      = with_scope [b] (`ty_univ_deps` body) (ty_univ_deps (ty_univ_deps st ma) (varType b))
+    ty_univ_deps !st (FunTy _ ma w a r)
+      = ty_univ_deps (ty_univ_deps (ty_univ_deps (ty_univ_deps st ma) w) a) r
+    ty_univ_deps !st (AppTy f a)         = ty_univ_deps (ty_univ_deps st f) a
+    ty_univ_deps !st (TyConApp _ ts)     = foldl' ty_univ_deps st ts
+    ty_univ_deps !st (CastTy t c)        = co_univ_deps (ty_univ_deps st t) c
+    ty_univ_deps !st (CoercionTy c)      = co_univ_deps st c
+    ty_univ_deps !st (TyVarTy tv)        = var_meta st tv
+    ty_univ_deps !st LitTy{}             = st
+
+    mco_univ_deps !st MRefl   = st
+    mco_univ_deps !st (MCo c) = co_univ_deps st c
+
+    co_univ_deps !st (Refl t)              = ty_univ_deps st t
+    co_univ_deps !st (GRefl _ t m)         = mco_univ_deps (ty_univ_deps st t) m
+    co_univ_deps !st (TyConAppCo _ _ cs)   = foldl' co_univ_deps st cs
+    co_univ_deps !st (AppCo c1 c2)         = co_univ_deps (co_univ_deps st c1) c2
+    co_univ_deps !st (TermAppCo v c)       = co_univ_deps (var_meta st v) c
+    co_univ_deps !st (ForAllCo { fco_tcv = b, fco_ma = ma, fco_kind = kc, fco_body = bc })
+      = with_scope [b] (`co_univ_deps` bc)
+          (mco_univ_deps (co_univ_deps (ty_univ_deps st (varType b)) ma) kc)
+    co_univ_deps !st (DepFunCo _ _ b kc bc)
+      = with_scope [b] (`co_univ_deps` bc)
+          (mco_univ_deps (ty_univ_deps (ty_univ_deps st (varType b)) (idMult b)) kc)
+    co_univ_deps !st (FunCo _ _ _ mc wc c1 c2)
+      = co_univ_deps (co_univ_deps (co_univ_deps (co_univ_deps st mc) wc) c1) c2
+    co_univ_deps !st (CoVarCo cv)          = var_meta st cv
+    co_univ_deps !st (AxiomCo _ cs)        = foldl' co_univ_deps st cs
+    co_univ_deps !st (UnivCo { uco_lty = t1, uco_rty = t2, uco_deps = ds })
+      = add_bad (ty_univ_deps (ty_univ_deps st t1) t2)
+                (tyCoVarsOfCos (univCoDepsCoercions ds))
+    co_univ_deps !st (SymCo c)             = co_univ_deps st c
+    co_univ_deps !st (TransCo c1 c2)       = co_univ_deps (co_univ_deps st c1) c2
+    co_univ_deps !st (SelCo _ c)           = co_univ_deps st c
+    co_univ_deps !st (LRCo _ c)            = co_univ_deps st c
+    co_univ_deps !st (InstCo c1 c2)        = co_univ_deps (co_univ_deps st c1) c2
+    co_univ_deps !st (KindCo c)            = co_univ_deps st c
+    co_univ_deps !st (SubCo c)             = co_univ_deps st c
+    co_univ_deps !st HoleCo{}              = st
 
 -- | Check that @v@ occurs in value positions only inside promoted argument
 -- slots of saturated self-calls to @fn_id@, and that every promoted slot has a

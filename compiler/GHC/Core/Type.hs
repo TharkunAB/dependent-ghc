@@ -3414,119 +3414,266 @@ isInvisibleRetainedBinder = invisibleRetainedIdInfo . idInfo
 
 -- | Replace occurrences of a provisional 'TermVarTy' binder inside a 'Type'.
 replaceTermVarInType :: Id -> Type -> Type -> Type
-replaceTermVarInType target replacement ty0
-  | not (mentions ty0) = ty0
-  | otherwise          = go ty0
+replaceTermVarInType target replacement ty0 =
+  let (_, _, ty') = go emptyVarEnv ty0
+  in ty'
   where
-    mentions (TermVarTy v)             = v == target || mentions_id v
-    mentions (TermAppTy v arg)         = v == target || mentions_id v || mentions arg
-    mentions (ClassAppTy _ insts dict arg kind)
-      = any mentions insts || mentions dict || mentions arg || mentions kind
-    mentions (DepFunTy _ b body)       = b /= target && (mentions_id b || mentions body)
-    mentions (DepDictTy d body)        = d /= target && (mentions_id d || mentions body)
-    mentions (ExistsTy _ v body)       = mentions (varType v) || mentions body
-    mentions (ForAllTy ma (Bndr v _) body)
-      = mentions ma || mentions (varType v) || mentions body
-    mentions (FunTy _ ma mult arg res)
-      = mentions ma || mentions mult || mentions arg || mentions res
-    mentions (AppTy f a)               = mentions f || mentions a
-    mentions (TyConApp _ tys)          = any mentions tys
-    mentions (CastTy ty co)            = mentions ty || mentions_co co
-    mentions (CoercionTy co)           = mentions_co co
-    mentions (TyVarTy tv)              = mentions (tyVarKind tv)
-    mentions LitTy{}                   = False
+    restore_memo :: VarEnv (Bool, Var) -> VarEnv (Bool, Var) -> Var -> VarEnv (Bool, Var)
+    restore_memo outer inner b = case lookupVarEnv outer b of
+      Just entry -> extendVarEnv inner b entry
+      Nothing    -> delVarEnv inner b
 
-    mentions_id v = mentions (varType v) || mentions (idMult v)
+    go_id :: VarEnv (Bool, Var) -> Id -> (VarEnv (Bool, Var), Bool, Id)
+    go_id !memo v
+      | isGlobalId v = (memo, False, v)
+      | Just (ch, v') <- lookupVarEnv memo v = (memo, ch, v')
+      | otherwise =
+          let (!memo1, !ch1, !ty') = go memo (varType v)
+              (!memo2, !ch2, !m')  = go memo1 (idMult v)
+              !ch = ch1 || ch2
+              !v' = if ch then setIdMult (setVarType v ty') m' else v
+          in (extendVarEnv memo2 v (ch, v'), ch, v')
 
-    mentions_mco MRefl   = False
-    mentions_mco (MCo c) = mentions_co c
+    go_id_bndr :: VarEnv (Bool, Var) -> Id -> (VarEnv (Bool, Var), Bool, Id)
+    go_id_bndr !memo v =
+      let (!memo1, !ch1, !ty') = go memo (varType v)
+          (!memo2, !ch2, !m')  = go memo1 (idMult v)
+          !ch = ch1 || ch2
+          !v' = if ch then setIdMult (setVarType v ty') m' else v
+      in (memo2, ch, v')
 
-    mentions_co (Refl ty)              = mentions ty
-    mentions_co (GRefl _ ty mco)       = mentions ty || mentions_mco mco
-    mentions_co (TyConAppCo _ _ cos)   = any mentions_co cos
-    mentions_co (AppCo c1 c2)          = mentions_co c1 || mentions_co c2
-    mentions_co (TermAppCo v c)        = mentions_id v || mentions_co c
-    mentions_co (ForAllCo { fco_tcv = v, fco_ma = ma, fco_kind = kc, fco_body = bc })
-      = mentions (varType v) || mentions_co ma || mentions_mco kc || mentions_co bc
-    mentions_co (DepFunCo _ _ b kc bc) = mentions_id b || mentions_mco kc || mentions_co bc
-    mentions_co (FunCo _ _ _ mc wc c1 c2)
-      = mentions_co mc || mentions_co wc || mentions_co c1 || mentions_co c2
-    mentions_co (CoVarCo cv)           = mentions (varType cv)
-    mentions_co (AxiomCo _ cos)        = any mentions_co cos
-    mentions_co (UnivCo { uco_lty = t1, uco_rty = t2 }) = mentions t1 || mentions t2
-    mentions_co (SymCo c)              = mentions_co c
-    mentions_co (TransCo c1 c2)        = mentions_co c1 || mentions_co c2
-    mentions_co (SelCo _ c)            = mentions_co c
-    mentions_co (LRCo _ c)             = mentions_co c
-    mentions_co (InstCo c1 c2)         = mentions_co c1 || mentions_co c2
-    mentions_co (KindCo c)             = mentions_co c
-    mentions_co (SubCo c)              = mentions_co c
-    mentions_co HoleCo{}               = False
+    go_tcv :: VarEnv (Bool, Var) -> Var -> (VarEnv (Bool, Var), Bool, Var)
+    go_tcv !memo v
+      | Just (ch, v') <- lookupVarEnv memo v = (memo, ch, v')
+      | otherwise =
+          let (!memo1, !ch, !k') = go memo (varType v)
+              !v' = if ch then setVarType v k' else v
+          in (extendVarEnv memo1 v (ch, v'), ch, v')
 
-    go (TermVarTy v)
-      | v == target = replacement
-      | otherwise   = TermVarTy (go_id v)
-    go (TermAppTy v arg)
-      | v == target = mkAppTy replacement (go arg)
-      | otherwise   = TermAppTy (go_id v) (go arg)
-    go (ClassAppTy sel insts dict arg kind)
-      = ClassAppTy sel (map go insts) (go dict) (go arg) (go kind)
-    go (DepFunTy vis b body)
-      | b == target = DepFunTy vis b body
-      | otherwise   = mkDepFunTyWithVis vis (go_id b) (go body)
-    go (DepDictTy d body)
-      | d == target = DepDictTy d body
-      | otherwise   = DepDictTy (go_id d) (go body)
-    go (ExistsTy flag v body)
-      = ExistsTy flag (go_tcv v) (go body)
-    go (ForAllTy ma (Bndr v flag) body)
-      = ForAllTy (go ma) (Bndr (go_tcv v) flag) (go body)
-    go (FunTy af ma mult arg res)
-      = FunTy af (go ma) (go mult) (go arg) (go res)
-    go (AppTy f a) = mkAppTy (go f) (go a)
-    go (TyConApp tc tys) = mkTyConApp tc (map go tys)
-    go (CastTy ty co) = mkCastTy (go ty) (go_co co)
-    go (CoercionTy co) = CoercionTy (go_co co)
-    go (TyVarTy tv) = TyVarTy (go_tcv tv)
-    go ty@LitTy{} = ty
+    go_tcv_bndr :: VarEnv (Bool, Var) -> Var -> (VarEnv (Bool, Var), Bool, Var)
+    go_tcv_bndr !memo v =
+      let (!memo1, !ch, !k') = go memo (varType v)
+          !v' = if ch then setVarType v k' else v
+      in (memo1, ch, v')
 
-    go_id v
-      | not (mentions_id v) = v
-      | otherwise           = setIdMult (setVarType v (go (varType v))) (go (idMult v))
+    go_tys :: VarEnv (Bool, Var) -> [Type] -> (VarEnv (Bool, Var), Bool, [Type])
+    go_tys !memo [] = (memo, False, [])
+    go_tys !memo (t : ts) =
+      let (!memo1, !ch1, !t')  = go memo t
+          (!memo2, !ch2, !ts') = go_tys memo1 ts
+      in if ch1 || ch2
+         then (memo2, True, t' : ts')
+         else (memo2, False, t : ts)
 
-    go_tcv v
-      | not (mentions (varType v)) = v
-      | otherwise                  = setVarType v (go (varType v))
+    go_cos :: VarEnv (Bool, Var) -> [Coercion] -> (VarEnv (Bool, Var), Bool, [Coercion])
+    go_cos !memo [] = (memo, False, [])
+    go_cos !memo (c : cs) =
+      let (!memo1, !ch1, !c')  = go_co memo c
+          (!memo2, !ch2, !cs') = go_cos memo1 cs
+      in if ch1 || ch2
+         then (memo2, True, c' : cs')
+         else (memo2, False, c : cs)
 
-    go_mco MRefl = MRefl
-    go_mco (MCo c) = MCo (go_co c)
+    go :: VarEnv (Bool, Var) -> Type -> (VarEnv (Bool, Var), Bool, Type)
+    go !memo orig@(TermVarTy v)
+      | v == target = (memo, True, replacement)
+      | otherwise =
+          let (!memo1, !ch, !v') = go_id memo v
+          in (memo1, ch, if ch then TermVarTy v' else orig)
+    go !memo orig@(TermAppTy v arg)
+      | v == target =
+          let (!memo1, _, !arg') = go memo arg
+          in (memo1, True, mkAppTy replacement arg')
+      | otherwise =
+          let (!memo1, !ch1, !v')   = go_id memo v
+              (!memo2, !ch2, !arg') = go memo1 arg
+          in if ch1 || ch2
+             then (memo2, True, TermAppTy v' arg')
+             else (memo2, False, orig)
+    go !memo orig@(ClassAppTy sel insts dict arg kind) =
+      let (!memo1, !ch1, !insts') = go_tys memo insts
+          (!memo2, !ch2, !dict')  = go memo1 dict
+          (!memo3, !ch3, !arg')   = go memo2 arg
+          (!memo4, !ch4, !kind')  = go memo3 kind
+      in if ch1 || ch2 || ch3 || ch4
+         then (memo4, True, ClassAppTy sel insts' dict' arg' kind')
+         else (memo4, False, orig)
+    go !memo orig@(DepFunTy vis b body)
+      | b == target = (memo, False, orig)
+      | otherwise =
+          let (!memo1, !ch1, !b')    = go_id_bndr memo b
+              (!memo2, !ch2, !body') = go (delVarEnv memo1 b) body
+              !memo3 = restore_memo memo1 memo2 b
+          in if ch1 || ch2
+             then (memo3, True, mkDepFunTyWithVis vis b' body')
+             else (memo3, False, orig)
+    go !memo orig@(DepDictTy d body)
+      | d == target = (memo, False, orig)
+      | otherwise =
+          let (!memo1, !ch1, !d')    = go_id_bndr memo d
+              (!memo2, !ch2, !body') = go (delVarEnv memo1 d) body
+              !memo3 = restore_memo memo1 memo2 d
+          in if ch1 || ch2
+             then (memo3, True, DepDictTy d' body')
+             else (memo3, False, orig)
+    go !memo orig@(ExistsTy flag v body) =
+      let (!memo1, !ch1, !v')    = go_tcv_bndr memo v
+          (!memo2, !ch2, !body') = go (delVarEnv memo1 v) body
+          !memo3 = restore_memo memo1 memo2 v
+      in if ch1 || ch2
+         then (memo3, True, ExistsTy flag v' body')
+         else (memo3, False, orig)
+    go !memo orig@(ForAllTy ma (Bndr v flag) body) =
+      let (!memo1, !ch1, !ma')   = go memo ma
+          (!memo2, !ch2, !v')    = go_tcv_bndr memo1 v
+          (!memo3, !ch3, !body') = go (delVarEnv memo2 v) body
+          !memo4 = restore_memo memo2 memo3 v
+      in if ch1 || ch2 || ch3
+         then (memo4, True, ForAllTy ma' (Bndr v' flag) body')
+         else (memo4, False, orig)
+    go !memo orig@(FunTy af ma mult arg res) =
+      let (!memo1, !ch1, !ma')   = go memo ma
+          (!memo2, !ch2, !mult') = go memo1 mult
+          (!memo3, !ch3, !arg')  = go memo2 arg
+          (!memo4, !ch4, !res')  = go memo3 res
+      in if ch1 || ch2 || ch3 || ch4
+         then (memo4, True, FunTy af ma' mult' arg' res')
+         else (memo4, False, orig)
+    go !memo orig@(AppTy f a) =
+      let (!memo1, !ch1, !f') = go memo f
+          (!memo2, !ch2, !a') = go memo1 a
+      in if ch1 || ch2
+         then (memo2, True, mkAppTy f' a')
+         else (memo2, False, orig)
+    go !memo orig@(TyConApp tc tys) =
+      let (!memo1, !ch, !tys') = go_tys memo tys
+      in if ch
+         then (memo1, True, mkTyConApp tc tys')
+         else (memo1, False, orig)
+    go !memo orig@(CastTy ty co) =
+      let (!memo1, !ch1, !ty') = go memo ty
+          (!memo2, !ch2, !co') = go_co memo1 co
+      in if ch1 || ch2
+         then (memo2, True, mkCastTy ty' co')
+         else (memo2, False, orig)
+    go !memo orig@(CoercionTy co) =
+      let (!memo1, !ch, !co') = go_co memo co
+      in if ch
+         then (memo1, True, CoercionTy co')
+         else (memo1, False, orig)
+    go !memo orig@(TyVarTy tv) =
+      let (!memo1, !ch, !tv') = go_tcv memo tv
+      in (memo1, ch, if ch then TyVarTy tv' else orig)
+    go !memo orig@LitTy{} = (memo, False, orig)
 
-    go_co co | not (mentions_co co) = co
-    go_co (Refl ty) = Refl (go ty)
-    go_co (GRefl r ty mco) = GRefl r (go ty) (go_mco mco)
-    go_co (TyConAppCo r tc cos) = TyConAppCo r tc (map go_co cos)
-    go_co (AppCo c1 c2) = AppCo (go_co c1) (go_co c2)
-    go_co (TermAppCo v c) = TermAppCo (go_id v) (go_co c)
-    go_co (ForAllCo { fco_tcv = v, fco_visL = vl, fco_visR = vr, fco_ma = ma, fco_kind = kc, fco_body = bc })
-      = ForAllCo { fco_tcv = go_tcv v
-                 , fco_visL = vl, fco_visR = vr
-                 , fco_ma = go_co ma, fco_kind = go_mco kc, fco_body = go_co bc }
-    go_co (DepFunCo vl vr b kc bc)
-      = DepFunCo vl vr (go_id b) (go_mco kc) (go_co bc)
-    go_co (FunCo r af1 af2 mc wc c1 c2)
-      = FunCo r af1 af2 (go_co mc) (go_co wc) (go_co c1) (go_co c2)
-    go_co (CoVarCo cv) = CoVarCo (go_tcv cv)
-    go_co (AxiomCo ax cos) = AxiomCo ax (map go_co cos)
-    go_co (UnivCo { uco_prov = p, uco_role = r, uco_lty = t1, uco_rty = t2, uco_deps = ds })
-      = UnivCo { uco_prov = p, uco_role = r, uco_lty = go t1, uco_rty = go t2, uco_deps = ds }
-    go_co (SymCo c) = SymCo (go_co c)
-    go_co (TransCo c1 c2) = TransCo (go_co c1) (go_co c2)
-    go_co (SelCo s c) = SelCo s (go_co c)
-    go_co (LRCo lr c) = LRCo lr (go_co c)
-    go_co (InstCo c1 c2) = InstCo (go_co c1) (go_co c2)
-    go_co (KindCo c) = KindCo (go_co c)
-    go_co (SubCo c) = SubCo (go_co c)
-    go_co c@HoleCo{} = c
+    go_mco :: VarEnv (Bool, Var) -> MCoercion -> (VarEnv (Bool, Var), Bool, MCoercion)
+    go_mco !memo MRefl = (memo, False, MRefl)
+    go_mco !memo orig@(MCo c) =
+      let (!memo1, !ch, !c') = go_co memo c
+      in (memo1, ch, if ch then MCo c' else orig)
+
+    go_co :: VarEnv (Bool, Var) -> Coercion -> (VarEnv (Bool, Var), Bool, Coercion)
+    go_co !memo orig@(Refl ty) =
+      let (!memo1, !ch, !ty') = go memo ty
+      in (memo1, ch, if ch then Refl ty' else orig)
+    go_co !memo orig@(GRefl r ty mco) =
+      let (!memo1, !ch1, !ty')  = go memo ty
+          (!memo2, !ch2, !mco') = go_mco memo1 mco
+      in if ch1 || ch2
+         then (memo2, True, GRefl r ty' mco')
+         else (memo2, False, orig)
+    go_co !memo orig@(TyConAppCo r tc cos) =
+      let (!memo1, !ch, !cos') = go_cos memo cos
+      in if ch
+         then (memo1, True, TyConAppCo r tc cos')
+         else (memo1, False, orig)
+    go_co !memo orig@(AppCo c1 c2) =
+      let (!memo1, !ch1, !c1') = go_co memo c1
+          (!memo2, !ch2, !c2') = go_co memo1 c2
+      in if ch1 || ch2
+         then (memo2, True, AppCo c1' c2')
+         else (memo2, False, orig)
+    go_co !memo orig@(TermAppCo v c) =
+      let (!memo1, !ch1, !v') = go_id memo v
+          (!memo2, !ch2, !c') = go_co memo1 c
+      in if ch1 || ch2
+         then (memo2, True, TermAppCo v' c')
+         else (memo2, False, orig)
+    go_co !memo orig@(ForAllCo { fco_tcv = v, fco_visL = vl, fco_visR = vr, fco_ma = ma, fco_kind = kc, fco_body = bc }) =
+      let (!memo1, !ch1, !v')  = go_tcv_bndr memo v
+          (!memo2, !ch2, !ma') = go_co memo1 ma
+          (!memo3, !ch3, !kc') = go_mco memo2 kc
+          (!memo4, !ch4, !bc') = go_co (delVarEnv memo3 v) bc
+          !memo5 = restore_memo memo3 memo4 v
+      in if ch1 || ch2 || ch3 || ch4
+         then (memo5, True, ForAllCo { fco_tcv = v'
+                                     , fco_visL = vl, fco_visR = vr
+                                     , fco_ma = ma', fco_kind = kc', fco_body = bc' })
+         else (memo5, False, orig)
+    go_co !memo orig@(DepFunCo vl vr b kc bc)
+      | b == target =
+          let (!memo1, !ch1, !kc') = go_mco memo kc
+          in if ch1
+             then (memo1, True, DepFunCo vl vr b kc' bc)
+             else (memo1, False, orig)
+      | otherwise =
+          let (!memo1, !ch1, !b')  = go_id_bndr memo b
+              (!memo2, !ch2, !kc') = go_mco memo1 kc
+              (!memo3, !ch3, !bc') = go_co (delVarEnv memo2 b) bc
+              !memo4 = restore_memo memo2 memo3 b
+          in if ch1 || ch2 || ch3
+             then (memo4, True, DepFunCo vl vr b' kc' bc')
+             else (memo4, False, orig)
+    go_co !memo orig@(FunCo r af1 af2 mc wc c1 c2) =
+      let (!memo1, !ch1, !mc') = go_co memo mc
+          (!memo2, !ch2, !wc') = go_co memo1 wc
+          (!memo3, !ch3, !c1') = go_co memo2 c1
+          (!memo4, !ch4, !c2') = go_co memo3 c2
+      in if ch1 || ch2 || ch3 || ch4
+         then (memo4, True, FunCo r af1 af2 mc' wc' c1' c2')
+         else (memo4, False, orig)
+    go_co !memo orig@(CoVarCo cv) =
+      let (!memo1, !ch, !cv') = go_tcv memo cv
+      in (memo1, ch, if ch then CoVarCo cv' else orig)
+    go_co !memo orig@(AxiomCo ax cos) =
+      let (!memo1, !ch, !cos') = go_cos memo cos
+      in if ch
+         then (memo1, True, AxiomCo ax cos')
+         else (memo1, False, orig)
+    go_co !memo orig@(UnivCo { uco_prov = p, uco_role = r, uco_lty = t1, uco_rty = t2, uco_deps = ds }) =
+      let (!memo1, !ch1, !t1') = go memo t1
+          (!memo2, !ch2, !t2') = go memo1 t2
+      in if ch1 || ch2
+         then (memo2, True, UnivCo { uco_prov = p, uco_role = r, uco_lty = t1', uco_rty = t2', uco_deps = ds })
+         else (memo2, False, orig)
+    go_co !memo orig@(SymCo c) =
+      let (!memo1, !ch, !c') = go_co memo c
+      in (memo1, ch, if ch then SymCo c' else orig)
+    go_co !memo orig@(TransCo c1 c2) =
+      let (!memo1, !ch1, !c1') = go_co memo c1
+          (!memo2, !ch2, !c2') = go_co memo1 c2
+      in if ch1 || ch2
+         then (memo2, True, TransCo c1' c2')
+         else (memo2, False, orig)
+    go_co !memo orig@(SelCo s c) =
+      let (!memo1, !ch, !c') = go_co memo c
+      in (memo1, ch, if ch then SelCo s c' else orig)
+    go_co !memo orig@(LRCo lr c) =
+      let (!memo1, !ch, !c') = go_co memo c
+      in (memo1, ch, if ch then LRCo lr c' else orig)
+    go_co !memo orig@(InstCo c1 c2) =
+      let (!memo1, !ch1, !c1') = go_co memo c1
+          (!memo2, !ch2, !c2') = go_co memo1 c2
+      in if ch1 || ch2
+         then (memo2, True, InstCo c1' c2')
+         else (memo2, False, orig)
+    go_co !memo orig@(KindCo c) =
+      let (!memo1, !ch, !c') = go_co memo c
+      in (memo1, ch, if ch then KindCo c' else orig)
+    go_co !memo orig@(SubCo c) =
+      let (!memo1, !ch, !c') = go_co memo c
+      in (memo1, ch, if ch then SubCo c' else orig)
+    go_co !memo orig@HoleCo{} = (memo, False, orig)
 
 -- | Check nominal index-conversion endpoints without checking the evidence.
 -- Eligible native function heads convert only to other eligible native
