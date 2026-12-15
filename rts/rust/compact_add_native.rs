@@ -143,6 +143,7 @@ unsafe extern "C" fn ghc_rust_compact_add_finish(compact: Ptr, sharing: usize) {
 // A source closure can move during GC. Keep it in an STG return frame while
 // evaluating a thunk or copying children. The destination is in the compact
 // region and does not move. The frame restores the source after collection.
+// The completion frame keeps the compact region live until it reads the result.
 
 /// Copy one closure or report the STG action needed to finish its copy.
 ///
@@ -354,7 +355,7 @@ stg_compactAddWithSharingzh:
     .size stg_compactAddWithSharingzh, .-stg_compactAddWithSharingzh
 
     .balign 8
-    .quad 0x41
+    .quad 0x1
     .long {ret_small_type}
     .long 0
 .Lcompact_add_done_info:
@@ -370,7 +371,7 @@ stg_compactAddWithSharingzh:
     jmp *(%rbp)
 
     .balign 8
-    .quad 0x41
+    .quad 0x1
     .long {ret_small_type}
     .long 0
 .Lcompact_add_sharing_done_info:
