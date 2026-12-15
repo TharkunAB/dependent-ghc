@@ -1,4 +1,5 @@
 use core::ffi::{c_char, c_int, c_void};
+use core::num::NonZeroU32;
 use core::sync::atomic::{AtomicPtr, AtomicU32, Ordering};
 
 include!(env!("RTS_API_LAYOUT_RS"));
@@ -370,7 +371,10 @@ unsafe extern "C" fn hs_try_putmvar_with_value(
         };
         let enabled = AtomicU32::from_ptr((&raw const enabled_capabilities).cast_mut())
             .load(Ordering::Relaxed);
-        let cap = AtomicPtr::from_ptr(capabilities.add(requested as usize % enabled as usize))
+        let Some(enabled) = NonZeroU32::new(enabled) else {
+            barf(c"hs_try_putmvar: no enabled capabilities".as_ptr());
+        };
+        let cap = AtomicPtr::from_ptr(capabilities.add((requested as u32 % enabled) as usize))
             .load(Ordering::Relaxed);
 
         if !cfg!(ghc_rts_threaded) {
