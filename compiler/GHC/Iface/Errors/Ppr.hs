@@ -383,7 +383,7 @@ missingInterfaceErrorDiagnostic opts reason =
     CantFindErr us module_or_interface cfi -> pprWithUnitState us $ cantFindError opts module_or_interface cfi
     StaleProofDependency client provider ->
       vcat [ text "The interface for" <+> quotes (ppr client) <+> text "uses a proof that depends on"
-           , text "a different version of" <+> quotes (ppr provider) <> dot
+           , text "a different version of" <+> quotes (either ppr ppr provider) <> dot
            , text "Rebuild" <+> quotes (ppr client) <+> text "and its dependents." ]
     BadIfaceFile rie -> readInterfaceErrorDiagnostic rie
     FailedToLoadDynamicInterface wanted_mod err ->

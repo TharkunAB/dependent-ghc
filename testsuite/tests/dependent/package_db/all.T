@@ -31,6 +31,12 @@ test('DepInstalledProofPatSyn',
      [req_host_target_ghc, only_ways(['normal'])],
      makefile_test, ['DepInstalledProofPatSyn'])
 
+test('DepInstalledProofClosedEval',
+     [req_host_target_ghc, req_interp, req_rts_linker,
+      unless(ghc_dynamic(), skip), when(opsys('mingw32'), skip),
+      only_ways(['normal'])],
+     makefile_test, ['DepInstalledProofClosedEval'])
+
 test('DepPackageFacadeDb',
      [req_host_target_ghc, only_ways(['normal']),
       extra_files(['package_facade_db', '../should_run/PackedVecLibrary.hs',

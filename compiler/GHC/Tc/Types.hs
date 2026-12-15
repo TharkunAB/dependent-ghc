@@ -655,6 +655,10 @@ data SourceCheckState = SourceCheckState
     -- See Note [Source table usage fingerprints] in GHC.Unit.Module.ModIface.
   , scs_evaluated_uses :: !NameSet
     -- ^ Definitions and constructors used in compile-time type evaluation.
+  , scs_closed_eval_units :: !(Set UnitId)
+    -- ^ External non-boot installed units whose compiled libraries were linked
+    -- by closed compile-time evaluation in types.
+    -- See Note [Installed proof dependencies] in GHC.Iface.Make.
   , scs_rule_uses      :: !SourceRuleUses
     -- ^ Known first type arguments to retained rule heads and proof occurrences.
   , scs_home_rule_deps :: !(Map Module Fingerprint)
@@ -686,10 +690,10 @@ data SourceCheckState = SourceCheckState
     -- ^ Imported functions that a type of this module calls, as the user
     -- wrote them. See Note [Exporting function bodies] in
     -- GHC.Tc.Gen.SourceTable.
-  , scs_closed_eval_cache :: !(Map (Int, Int) (CoreMap (Type, [SourceProofRule], [Name], [Name])))
+  , scs_closed_eval_cache :: !(Map (Int, Int) (CoreMap (Type, [SourceProofRule], [Name], [Name], [UnitId])))
     -- ^ Per-module memo table of successful ground closed-call evaluations,
     -- keyed by @(sizeNameEnv local_open_defs, length tcg_rules)@ and the call
-    -- CoreExpr, storing @(result_ty, proof_deps, reached_names, local_bco_names)@.
+    -- CoreExpr, storing @(result_ty, proof_deps, reached_names, local_bco_names, eval_units)@.
     -- See Note [ClosedEval ground-call memoization] in GHC.Tc.Gen.ClosedEval.
   , scs_visible_rules :: !(Maybe (Int, RuleEnv))
     -- ^ Cached result of 'visibleSourceMethodRules', keyed by the number of
@@ -719,6 +723,7 @@ emptySourceCheckState :: SourceCheckState
 emptySourceCheckState = SourceCheckState
   { scs_table_uses     = emptyNameSet
   , scs_evaluated_uses = emptyNameSet
+  , scs_closed_eval_units = S.empty
   , scs_rule_uses      = emptySourceRuleUses
   , scs_home_rule_deps = M.empty
   , scs_optional_uses  = []

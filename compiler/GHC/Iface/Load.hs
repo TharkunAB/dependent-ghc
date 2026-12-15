@@ -34,7 +34,8 @@ module GHC.Iface.Load (
         -- IfM functions
         loadInterface,
         loadSysInterface, loadUserInterface, loadPluginInterface,
-        findAndReadIface, readIface, writeIface, checkInstalledProofDeps,
+        findAndReadIface, readIface, writeIface,
+        checkInstalledProofDeps, installedUnitCodeFingerprint,
         flagsToIfCompression,
         moduleFreeHolesPrecise,
         needWiredInHomeIface, loadWiredInHomeIface,
@@ -52,8 +53,10 @@ module GHC.Iface.Load (
 
 import GHC.Prelude
 
+import GHC.Platform ( OS(OSMinGW32), platformHsSOName, platformOS, platformSOName )
 import GHC.Platform.Profile
-import GHC.Data.FastString (fastStringToShortText, fsLit)
+import GHC.Data.FastString (fastStringToShortText, fsLit, mkFastString)
+import qualified GHC.Data.ShortText as ST
 
 import {-# SOURCE #-} GHC.IfaceToCore
    ( tcIfaceDeclsFromIface, tcIfaceRules, tcIfaceInst, tcIfaceFamInst
@@ -85,12 +88,15 @@ import GHC.Tc.Utils.Monad
 
 import GHC.Utils.Binary   ( BinData(..) )
 import GHC.Utils.Error
+import GHC.Utils.Exception ( handleIO )
+import GHC.Utils.Fingerprint ( Fingerprint, fingerprintFingerprints, fingerprintString )
 import GHC.Utils.Outputable as Outputable
 import GHC.Utils.Panic
 import GHC.Utils.Constants (debugIsOn)
 import GHC.Utils.Logger
 import GHC.Utils.Misc( HasDebugCallStack, count )
 
+import GHC.Settings ( bytecodeLibSuffix, dynLibSuffix )
 import GHC.Settings.Constants
 
 import GHC.Builtin
@@ -166,7 +172,8 @@ import Language.Haskell.Syntax.Lit (StringLiteral(..))
 import Control.Monad
 import Control.Monad.Trans.Class ( lift )
 import Control.Monad.Trans.Maybe ( MaybeT(..), runMaybeT )
-import Data.List ( stripPrefix )
+import Data.Containers.ListUtils ( nubOrd )
+import Data.List ( sort, stripPrefix )
 import qualified Data.Foldable as Foldable
 import Data.Function ((&))
 import Data.Map ( toList )
@@ -1476,11 +1483,12 @@ GHC-94237 on both incremental and fresh builds.
 -- See Note [Installed proof dependencies] in GHC.Iface.Make.
 checkInstalledProofDeps :: HscEnv -> ModIface -> IO (MaybeErr MissingInterfaceError ModIface)
 checkInstalledProofDeps hsc_env iface = do
-  deps <- installedProofDeps (hsc_NC hsc_env) iface
-  go deps
+  deps  <- installedProofDeps (hsc_NC hsc_env) iface
+  units <- installedProofUnits (hsc_NC hsc_env) iface
+  go_mods deps units
   where
-    go [] = pure (Succeeded iface)
-    go ((m, expected) : rest) = do
+    go_mods [] units = go_units units
+    go_mods ((m, expected) : rest) units = do
       cached <- lookupIfaceByModuleHsc hsc_env m
       actual <- case cached of
         Just found -> pure (Just found)
@@ -1491,8 +1499,148 @@ checkInstalledProofDeps hsc_env iface = do
             Succeeded (provider, _) -> Just provider
             Failed _ -> Nothing
       case actual of
-        Just provider | mi_iface_hash provider == expected -> go rest
-        _ -> pure (Failed (StaleProofDependency (mi_module iface) m))
+        Just provider | mi_iface_hash provider == expected -> go_mods rest units
+        _ -> pure (Failed (StaleProofDependency (mi_module iface) (Left m)))
+
+    go_units [] = pure (Succeeded iface)
+    go_units ((uid, expected) : rest) = do
+      actual <- installedUnitCodeFingerprint hsc_env uid
+      case actual of
+        Just fp | fp == expected -> go_units rest
+        _ -> pure (Failed (StaleProofDependency (mi_module iface) (Right uid)))
+
+-- | Fingerprint the compiled library files of an installed unit, independent
+-- of the client build way (static or dynamic) and independent of file paths.
+-- Return 'Nothing' if the unit is absent from the unit state or if any
+-- declared Haskell library has no concrete file on disk.
+-- See Note [Installed proof dependencies] in GHC.Iface.Make.
+installedUnitCodeFingerprint :: HscEnv -> UnitId -> IO (Maybe Fingerprint)
+installedUnitCodeFingerprint hsc_env uid =
+  case lookupUnitId (hsc_units hsc_env) uid of
+    Nothing  -> pure Nothing
+    Just pkg -> handleIO (\_ -> pure Nothing) $ do
+      let dflags      = hsc_dflags hsc_env
+          platform    = targetPlatform dflags
+          name_ver    = ghcNameVersion dflags
+          fc          = hsc_FC hsc_env
+          hs_libs     = sort (nubOrd (map ST.unpack (unitLibraries pkg)))
+          static_dirs = nubOrd (filter (not . null)
+                          (map ST.unpack (unitLibraryDirs pkg ++ unitLibraryDirsStatic pkg)))
+          dyn_dirs    = nubOrd (filter (not . null)
+                          (map ST.unpack (unitLibraryDynDirs pkg ++ unitLibraryDirs pkg)))
+          bc_dirs     = nubOrd (filter (not . null)
+                          (map ST.unpack (unitLibraryBytecodeDirs pkg ++ unitLibraryDirs pkg)))
+          extra_raw   = if null (unitExtDepLibsGhc pkg)
+                          then unitExtDepLibsSys pkg
+                          else unitExtDepLibsGhc pkg
+          linker_libs = [ l | opt <- map ST.unpack (unitLinkerOptions pkg)
+                            , Just l <- [stripPrefix "-l" opt] ]
+          extra_libs  = sort (nubOrd (map ST.unpack extra_raw ++ linker_libs))
+
+          find_first dirs names = go_names names
+            where
+              go_names [] = pure Nothing
+              go_names (n : ns) = go_dirs dirs
+                where
+                  go_dirs [] = go_names ns
+                  go_dirs (d : ds) = do
+                    let path = d </> n
+                    exists <- doesFileExist path
+                    if exists then pure (Just path) else go_dirs ds
+
+          hash_file tag lib path = do
+            fp <- lookupFileCache fc (mkFastString path)
+            pure (fingerprintFingerprints
+                   [ fingerprintString tag
+                   , fingerprintString lib
+                   , fp ])
+
+          hash_hs_lib lib = do
+            let (base_lib, verbatim) = case lib of
+                  ':' : rest -> (rest, True)
+                  other      -> (other, False)
+                hs_dyn    = platformHsSOName platform (base_lib ++ dynLibSuffix name_ver)
+                dyn_names
+                  | verbatim  = [base_lib, hs_dyn]
+                  | otherwise = [hs_dyn]
+                p_dyn_names
+                  | verbatim  = []
+                  | otherwise = [platformHsSOName platform (base_lib ++ "_p" ++ dynLibSuffix name_ver)]
+                dyn_o     = [base_lib <.> "dyn_o"]
+                arc_names
+                  | verbatim  = [base_lib]
+                  | otherwise = [ "lib" ++ base_lib <.> "a"
+                                , base_lib <.> "a"
+                                , "lib" ++ base_lib
+                                , base_lib ]
+                p_arc_names
+                  | verbatim  = []
+                  | otherwise = [ "lib" ++ base_lib ++ "_p" <.> "a" ]
+                obj_names = [base_lib <.> "o"]
+                p_obj_names
+                  | verbatim  = []
+                  | otherwise = [ base_lib <.> "p_o" ]
+                bc_names  = [base_lib <.> bytecodeLibSuffix]
+            mb_dyn   <- find_first dyn_dirs    dyn_names
+            mb_p_dyn <- find_first dyn_dirs    p_dyn_names
+            mb_dyno  <- find_first dyn_dirs    dyn_o
+            mb_arc   <- find_first static_dirs arc_names
+            mb_p_arc <- find_first static_dirs p_arc_names
+            mb_obj   <- find_first static_dirs obj_names
+            mb_p_obj <- find_first static_dirs p_obj_names
+            mb_bc    <- find_first bc_dirs     bc_names
+            let found = [ (tag, path)
+                        | (tag, Just path) <-
+                            [ ("hs-dyn",   mb_dyn)
+                            , ("hs-p-dyn", mb_p_dyn)
+                            , ("hs-dyno",  mb_dyno)
+                            , ("hs-arc",   mb_arc)
+                            , ("hs-p-arc", mb_p_arc)
+                            , ("hs-obj",   mb_obj)
+                            , ("hs-p-obj", mb_p_obj)
+                            , ("hs-bc",    mb_bc) ] ]
+            if null found
+              then pure Nothing
+              else Just <$> mapM (\(tag, path) -> hash_file tag lib path) found
+
+          hash_extra_lib lib = do
+            let (base_lib, verbatim) = case lib of
+                  ':' : rest -> (rest, True)
+                  other      -> (other, False)
+                so_name   = platformSOName platform base_lib
+                dyn_names
+                  | verbatim  = [base_lib]
+                  | otherwise = [so_name, "lib" ++ so_name]
+                imp_dirs  = nubOrd (dyn_dirs ++ static_dirs)
+                imp_names
+                  | platformOS platform /= OSMinGW32 = []
+                  | verbatim  = [base_lib]
+                  | otherwise = [ base_lib <.> "lib"
+                                , "lib" ++ base_lib <.> "lib"
+                                , "lib" ++ base_lib <.> "dll.a"
+                                , base_lib <.> "dll.a" ]
+                arc_names
+                  | verbatim  = [base_lib]
+                  | otherwise = [ "lib" ++ base_lib <.> "a"
+                                , base_lib <.> "a" ]
+            mb_dyn <- find_first dyn_dirs    dyn_names
+            mb_imp <- find_first imp_dirs    imp_names
+            mb_arc <- find_first static_dirs arc_names
+            mapM (\(tag, path) -> hash_file tag lib path)
+              [ (tag, path)
+              | (tag, Just path) <-
+                  [ ("ext-dyn", mb_dyn)
+                  , ("ext-imp", mb_imp)
+                  , ("ext-arc", mb_arc) ] ]
+
+      hs_fps_mb <- mapM hash_hs_lib hs_libs
+      case sequence hs_fps_mb of
+        Nothing     -> pure Nothing
+        Just hs_fps -> do
+          ext_fps <- concat <$> mapM hash_extra_lib extra_libs
+          let all_fps = fingerprintString "installed-proof-unit-v1"
+                      : concat hs_fps ++ ext_fps
+          pure (Just (fingerprintFingerprints all_fps))
 
 -- | Read one interface without recursively checking its proof dependencies.
 findAndReadIfaceRaw :: HscEnv -> SDoc -> InstalledModule -> Module -> IsBootInterface

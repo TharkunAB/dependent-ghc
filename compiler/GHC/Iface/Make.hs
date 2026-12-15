@@ -15,6 +15,7 @@ module GHC.Iface.Make
    , mkFullIface
    , mkIfaceTc
    , mkRecompUsageInfo
+   , mkInstalledProofUnits
    , mkIfaceExports
    )
 where
@@ -112,7 +113,7 @@ import GHC.Utils.Outputable
 import GHC.Utils.Panic
 import GHC.Utils.Logger
 import GHC.Utils.Binary
-import GHC.Utils.Fingerprint (Fingerprint)
+import GHC.Utils.Fingerprint (Fingerprint, fingerprint0)
 import GHC.Iface.Binary
 
 import GHC.Data.FastString
@@ -180,6 +181,7 @@ mkPartialIfaceWithRuleHeads hsc_env core_prog mod_details mod_summary import_dec
   ModGuts{ mg_module       = this_mod
          , mg_hsc_src      = hsc_src
          , mg_usages       = usages
+         , mg_proof_units  = proof_units
          , mg_deps         = deps
          , mg_rdr_env      = rdr_env
          , mg_fix_env      = fix_env
@@ -193,7 +195,7 @@ mkPartialIfaceWithRuleHeads hsc_env core_prog mod_details mod_summary import_dec
   = do
       self_recomp <- traverse (mkSelfRecomp hsc_env this_mod (ms_hs_hash mod_summary)) usages
       mkIface_ hsc_env this_mod core_prog hsc_src deps rdr_env import_decls fix_env warns self_trust
-                safe_mode self_recomp docs mod_details modBreaks source_rule_owners withheld_bodies trusted_tcs
+                safe_mode self_recomp proof_units docs mod_details modBreaks source_rule_owners withheld_bodies trusted_tcs
 
 -- | Warn about each published body that calls a function whose body the
 -- interface withholds: -Wexported-body-uses-withheld.
@@ -353,6 +355,7 @@ mkIfaceTc hsc_env safe_mode mod_details mod_summary mb_program mb_modBreaks
                                     (map mi_module pluginModules)
 
           usage <- mkRecompUsageInfo hsc_env tc_result
+          proof_units <- mkInstalledProofUnits hsc_env tc_result
           docs  <- extractDocs dflags tc_result
           self_recomp <- traverse (mkSelfRecomp hsc_env this_mod (ms_hs_hash mod_summary)) usage
 
@@ -361,7 +364,7 @@ mkIfaceTc hsc_env safe_mode mod_details mod_summary mb_program mb_modBreaks
                    this_mod (fromMaybe [] mb_program) hsc_src
                    deps rdr_env import_decls
                    fix_env warns
-                   (imp_trust_own_pkg imports) safe_mode self_recomp
+                   (imp_trust_own_pkg imports) safe_mode self_recomp proof_units
                    docs
                    mod_details
                    mb_modBreaks
@@ -396,7 +399,50 @@ then have a different type. Even a fresh compiler can accept False :~: True.
 * An empty list needs no field. The reader must still distinguish this
   case from files made before the compiler checked proof dependencies.
   See ifaceCheckedProofDepsBit in GHC.Unit.Module.ModIface.
+* Closed compile-time evaluation in types ('GHC.Tc.Gen.ClosedEval') links
+  and executes compiled code from installed units. An installed unit can
+  change its object or shared library without changing its interface hash
+  (for example at -O0 -fomit-interface-pragmas without
+  -fwrite-if-simplified-core), or a direct callee in an ordinary installed
+  unit without -XDependentTypes can call a transitive installed unit whose
+  implementation changed under the same ABI.
+* Record every transitively linked external non-boot unit in
+  'scs_closed_eval_units', fingerprint its compiled library files on disk
+  independently of the client build way and file paths
+  ('installedUnitCodeFingerprint' in GHC.Iface.Load), and carry these
+  @(UnitId, Fingerprint)@ pairs transitively through imports in
+  'installedProofUnitsField' (@ghc.installed-proof-units.v1@). Check them
+  both in 'checkInstalledProofDeps' when loading an installed interface and
+  in 'checkVersions' during home-module recompilation.
 -}
+
+-- | Collect the body-level Names whose defining modules justify proofs or
+-- published source tables in this module.
+proofBodyNames :: HscEnv -> TcGblEnv -> IO NameSet
+proofBodyNames hsc_env tc_result = do
+  let dflags = hsc_dflags hsc_env
+  scs <- readIORef (tcg_source_check tc_result)
+  -- Include imported pattern-synonym helpers inlined into published source
+  -- tables, plus imported pattern synonyms referenced by local pattern-synonym
+  -- definitions (so transitive chains A.P1 -> B.P2 -> C.g stay tracked even
+  -- when -O2 inlines A.$bP1 into B.$bP2).
+  imported_patsyn_deps <-
+    if null (tcg_patsyns tc_result) || not (xopt LangExt.DependentTypes dflags)
+      then pure emptyNameSet
+      else do
+        eps <- hscEPS hsc_env
+        let is_imported_patsyn nm = case lookupTypeEnv (eps_PTE eps) nm of
+              Just (AConLike (PatSynCon _)) -> True
+              _                             -> False
+        pure (filterNameSet is_imported_patsyn (mkUsedNames tc_result))
+  let patsyn_helpers = mkNameSet
+        [ h
+        | AnId fn <- typeEnvElts (tcg_type_env tc_result)
+        , CheckedClosureSourceTableId _ _ hs <- [idDetails fn]
+        , h <- hs
+        , is_patsyn_helper_occ (nameOccName h) ]
+  pure (scs_table_uses scs `unionNameSet` scs_evaluated_uses scs
+        `unionNameSet` patsyn_helpers `unionNameSet` imported_patsyn_deps)
 
 -- | Collect the installed interfaces that justify this module's proofs.
 installedProofUses :: HscEnv -> TcGblEnv -> NameSet -> IO (Map.Map Module Fingerprint)
@@ -422,32 +468,42 @@ installedProofUses hsc_env env body_names = do
             maybe (pure []) (installedProofDeps (hsc_NC hsc_env)) mb_iface
     pure (Map.fromList (concat checked))
 
+-- | Collect the installed non-boot unit library hashes that justify closed
+-- compile-time evaluations in this module or its imports.
+-- See Note [Installed proof dependencies].
+mkInstalledProofUnits :: HscEnv -> TcGblEnv -> IO [(UnitId, Fingerprint)]
+mkInstalledProofUnits hsc_env env = do
+    scs <- readIORef (tcg_source_check env)
+    body_names <- proofBodyNames hsc_env env
+    let this_mod = tcg_mod env
+        external m = moduleUnitId m `Set.notMember` hsc_all_home_unit_ids hsc_env
+        providers = Set.fromList [ m | n <- nonDetEltsUniqSet body_names
+                                    , not (isWiredInName n)
+                                    , Just m <- [nameModule_maybe n]
+                                    , not (isHoleModule m || isInteractiveModule m)
+                                    , external m ]
+        imports = Map.keysSet (imp_mods (tcg_imports env))
+        modules = Set.delete this_mod (Set.union providers imports)
+    direct <- forM (Set.toList (scs_closed_eval_units scs)) $ \uid -> do
+        mb_fp <- installedUnitCodeFingerprint hsc_env uid
+        pure (uid, fromMaybe fingerprint0 mb_fp)
+    inherited <- forM (Set.toList modules) $ \m -> do
+        if m `Set.member` providers
+          then do
+            iface <- initIfaceLoad hsc_env $
+                       loadSysInterface (text "installed proof unit dependency") m
+            installedProofUnits (hsc_NC hsc_env) iface
+          else do
+            mb_iface <- lookupIfaceByModuleHsc hsc_env m
+            maybe (pure []) (installedProofUnits (hsc_NC hsc_env)) mb_iface
+    pure (Map.toList (Map.fromList (concat inherited ++ direct)))
+
 -- | Carry proof dependencies to interface construction in both compilation paths.
 mkRecompUsageInfo :: HscEnv -> TcGblEnv -> IO (Maybe [Usage])
 mkRecompUsageInfo hsc_env tc_result = do
   let dflags = hsc_dflags hsc_env
   scs <- readIORef (tcg_source_check tc_result)
-  -- Include imported pattern-synonym helpers inlined into published source
-  -- tables, plus imported pattern synonyms referenced by local pattern-synonym
-  -- definitions (so transitive chains A.P1 -> B.P2 -> C.g stay tracked even
-  -- when -O2 inlines A.$bP1 into B.$bP2).
-  imported_patsyn_deps <-
-    if null (tcg_patsyns tc_result) || not (xopt LangExt.DependentTypes dflags)
-      then pure emptyNameSet
-      else do
-        eps <- hscEPS hsc_env
-        let is_imported_patsyn nm = case lookupTypeEnv (eps_PTE eps) nm of
-              Just (AConLike (PatSynCon _)) -> True
-              _                             -> False
-        pure (filterNameSet is_imported_patsyn (mkUsedNames tc_result))
-  let patsyn_helpers = mkNameSet
-        [ h
-        | AnId fn <- typeEnvElts (tcg_type_env tc_result)
-        , CheckedClosureSourceTableId _ _ hs <- [idDetails fn]
-        , h <- hs
-        , is_patsyn_helper_occ (nameOccName h) ]
-      body_names = scs_table_uses scs `unionNameSet` scs_evaluated_uses scs
-                   `unionNameSet` patsyn_helpers `unionNameSet` imported_patsyn_deps
+  body_names <- proofBodyNames hsc_env tc_result
   proofs <- installedProofUses hsc_env tc_result body_names
   if not (gopt Opt_WriteSelfRecompInfo dflags)
     then return (if Map.null proofs then Nothing else Just (addHomeRuleUsageInfo proofs []))
@@ -488,6 +544,7 @@ mkIface_ :: HscEnv -> Module -> CoreProgram -> HscSource
          -> Bool
          -> SafeHaskellMode
          -> Maybe IfaceSelfRecomp
+         -> [(UnitId, Fingerprint)]
          -> Maybe Docs
          -> ModDetails
          -> Maybe ModBreaks
@@ -497,7 +554,7 @@ mkIface_ :: HscEnv -> Module -> CoreProgram -> HscSource
          -> IO PartialModIface
 mkIface_ hsc_env
          this_mod core_prog hsc_src deps rdr_env import_decls fix_env src_warns
-         pkg_trust_req safe_mode self_recomp
+         pkg_trust_req safe_mode self_recomp proof_units
          docs
          ModDetails{  md_defaults  = defaults,
                       md_insts     = insts,
@@ -602,10 +659,14 @@ mkIface_ hsc_env
     let proof_deps = [ (m, fp) | Just sr <- [self_recomp]
                               , UsageHomeModuleInterface m fp <- mi_sr_usages sr
                               , moduleUnitId m `Set.notMember` hsc_all_home_unit_ids hsc_env ]
-    fields <- if null proof_deps
+    fields2 <- if null proof_deps
       then pure fields1
       else writeFieldWith installedProofDepsField
              (\bh -> putWithUserData QuietBinIFace NormalCompression bh proof_deps) fields1
+    fields <- if null proof_units
+      then pure fields2
+      else writeFieldWith installedProofUnitsField
+             (\bh -> putWithUserData QuietBinIFace NormalCompression bh proof_units) fields2
     direct_dep_flags <- forM (Set.toList (dep_direct_mods deps)) $ \(_, uid, gwib) -> do
       let mod = mkModule (RealUnit (Definite uid)) (gwib_mod gwib)
       maybe (False, False) (\i -> (mi_has_dep_constructs i, mi_has_logical_constructs i))

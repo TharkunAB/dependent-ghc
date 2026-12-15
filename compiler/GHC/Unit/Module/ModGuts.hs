@@ -38,6 +38,7 @@ import GHC.Types.SafeHaskell
 import GHC.Types.SourceFile ( HscSource(..), hscSourceToIsBoot )
 import GHC.Types.SrcLoc
 import GHC.Types.CostCentre
+import GHC.Utils.Fingerprint ( Fingerprint )
 
 import Data.Set (Set)
 
@@ -55,6 +56,9 @@ data ModGuts
         mg_deps      :: !Dependencies,   -- ^ What it depends on, directly or
                                          -- otherwise
         mg_usages    :: !(Maybe [Usage]), -- ^ What was used?  Used for interfaces.
+        mg_proof_units :: ![(UnitId, Fingerprint)],
+        -- ^ Installed unit library hashes required by closed-call proofs.
+        -- See Note [Installed proof dependencies] in GHC.Iface.Make.
 
         mg_rdr_env   :: !GlobalRdrEnv,   -- ^ Top-level lexical environment
 

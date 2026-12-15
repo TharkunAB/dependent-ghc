@@ -28,7 +28,7 @@ import GHC.Driver.Plugins
 
 
 import GHC.Iface.Syntax
-import GHC.Iface.Binary (getWithUserData, sourceTableLocations, installedProofDeps)
+import GHC.Iface.Binary (getWithUserData, sourceTableLocations, installedProofDeps, installedProofUnits)
 import GHC.Iface.Ext.Fields (readFieldWith, typeEvalBodiesField)
 import GHC.Iface.Recomp.Binary
 import GHC.Iface.Recomp.Types
@@ -435,12 +435,29 @@ checkVersions hsc_env mod_summary iface self_recomp
        ; recomp <- checkList [checkModUsage (hsc_FC hsc_env) u
                              | u <- mi_sr_usages self_recomp]
        ; case recomp of (NeedsRecompile reason) -> return $ OutOfDateItem reason (Just iface) ; _ -> do {
+       ; recomp <- liftIO $ checkInstalledProofUnitsRecomp hsc_env iface
+       ; case recomp of (NeedsRecompile reason) -> return $ OutOfDateItem reason (Just iface) ; _ -> do {
        ; return $ UpToDateItem iface
-    }}}}}}}
+    }}}}}}}}
   where
     logger = hsc_logger hsc_env
     dflags = hsc_dflags hsc_env
     home_unit = hsc_home_unit hsc_env
+
+-- | Recompile a home module when any installed unit library recorded for its
+-- closed-call proofs has changed on disk.
+-- See Note [Installed proof dependencies] in GHC.Iface.Make.
+checkInstalledProofUnitsRecomp :: HscEnv -> ModIface -> IO RecompileRequired
+checkInstalledProofUnitsRecomp hsc_env iface = do
+  units <- installedProofUnits (hsc_NC hsc_env) iface
+  go units
+  where
+    go [] = pure UpToDate
+    go ((uid, expected) : rest) = do
+      actual <- installedUnitCodeFingerprint hsc_env uid
+      case actual of
+        Just fp | fp == expected -> go rest
+        _ -> pure (needsRecompileBecause LibraryChanged)
 
 
 
@@ -1275,6 +1292,7 @@ addFingerprints
         -> IO ModIface
 addFingerprints hsc_env iface0 = do
   proof_deps <- installedProofDeps (hsc_NC hsc_env) iface0
+  proof_units <- installedProofUnits (hsc_NC hsc_env) iface0
   mb_teb <- readFieldWith typeEvalBodiesField (getWithUserData (hsc_NC hsc_env)) (mi_ext_fields iface0)
   (abiHashes, caches, decls_w_hashes) <- addAbiHashes hsc_env (mi_mod_info iface0) (mi_public iface0) (mi_deps iface0) mb_teb
 
@@ -1312,9 +1330,10 @@ addFingerprints hsc_env iface0 = do
         locs -> computeFingerprint putNameLiterally (base_hash, locs)
       -- See Note [Installed proof dependencies] in GHC.Iface.Make.
       -- Use the same order as the file. Keep the ordinary ABI unchanged.
-      !iface_hash = case (proof_deps, maybe [] mi_sc_extra_decls sorted_extra_decls) of
-        ([], []) -> location_hash
-        (deps, binds) -> computeFingerprint putNameLiterally (location_hash, deps, binds)
+      !iface_hash = case (proof_deps, proof_units, maybe [] mi_sc_extra_decls sorted_extra_decls) of
+        ([], [], []) -> location_hash
+        (deps, [], binds) -> computeFingerprint putNameLiterally (location_hash, deps, binds)
+        (deps, units, binds) -> computeFingerprint putNameLiterally (location_hash, deps, units, binds)
       final_iface = completePartialModIface iface0 iface_hash
                      sorted_decls sorted_extra_decls abiHashes caches
   return final_iface
