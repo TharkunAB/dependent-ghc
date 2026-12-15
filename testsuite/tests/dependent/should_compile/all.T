@@ -1351,3 +1351,10 @@ test('NativeDeadForeachAndTagPrune',
      [only_ways(['normal']),
       extra_files(['NativeDeadForeachAndTagPrune.hs'])],
      makefile_test, ['NativeDeadForeachAndTagPrune'])
+test('TotalityPolyFieldSubterm',
+     normal,
+     compile, ['-XGHC2024 -O0 -Werror=non-total -fwrite-totality -dcore-lint -dstg-lint'])
+test('TotalityPolyFieldSubtermO2',
+     [only_ways(['normal']),
+      extra_files(['TotalityPolyFieldSubterm.hs'])],
+     multimod_compile, ['TotalityPolyFieldSubterm', '-v0 -XGHC2024 -O2 -Werror=non-total -fwrite-totality -dcore-lint -dstg-lint'])

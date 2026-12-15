@@ -1503,7 +1503,7 @@ walkNodeWithUsage ctx status_env dfun_summaries size_summaries top_shapes mb_usa
                  _ -> env_ho
           _ -> env1
 
-    scrutVar env e = case stripCasts e of
+    scrutVar env e = case stripCastsAndTypeArgs e of
       Var v -> Just (resolve env v)
       _     -> Nothing
 
@@ -1527,6 +1527,10 @@ walkNodeWithUsage ctx status_env dfun_summaries size_summaries top_shapes mb_usa
         Var v | v /= b -> env_vg { we_aliases = extendVarEnv (we_aliases env_vg) b (resolve env_before v) }
         _ | Just root <- hoPartialFunRoot env_before e b
           -> env_vg { we_ho_funs = extendVarEnv (we_ho_funs env_vg) b root }
+        _ | Var v <- stripCastsAndTypeArgs e
+          , v /= b
+          , not (isFunLikeType (cc_fam_envs ctx) (idType b))
+          -> env_vg { we_aliases = extendVarEnv (we_aliases env_vg) b (resolve env_before v) }
         _ | Just root <- hoValRoot env_before e
           , not (isFunLikeType (cc_fam_envs ctx) (idType b))
           -> env_vg { we_ho_vals = extendVarEnv (we_ho_vals env_vg) b root }
@@ -1573,26 +1577,29 @@ walkNodeWithUsage ctx status_env dfun_summaries size_summaries top_shapes mb_usa
 
     -- Originating field of an expression that evaluates to a non-function
     -- strict structural subterm value.
-    hoValRoot env e = case collectArgs (stripCasts e) of
-      (Var x, []) -> lookupVarEnv (we_ho_vals env) (resolve env x)
-      (Var f, args)
-        | any isValArg args
-        , Just root <- hoFunRoot env f
-        , not (isFunLikeType (cc_fam_envs ctx) (exprType e))
-        -> Just root
-      _ -> Nothing
+    -- See Note [Erased type applications in structural subterms].
+    hoValRoot env e = case stripCastsAndTypeArgs e of
+      Var x -> lookupVarEnv (we_ho_vals env) (resolve env x)
+      _ -> case collectArgs (stripCasts e) of
+        (Var f, args)
+          | any isValArg args
+          , Just root <- hoFunRoot env f
+          , not (isFunLikeType (cc_fam_envs ctx) (exprType e))
+          -> Just root
+        _ -> Nothing
 
     patArg (SizeVar v)        = ArgVar v
     patArg (SizeCon dc ts ps) = ArgCon dc ts (map patArg ps)
 
     -- The size of an argument, as far as a pattern can describe it.
-    -- See Note [Equality-evidence fields in size-change patterns] in GHC.Tc.Gen.Totality.Types.
+    -- See Note [Equality-evidence fields in size-change patterns] in GHC.Tc.Gen.Totality.Types
+    -- and Note [Erased type applications in structural subterms].
     sizeArgOf :: WalkEnv -> CoreExpr -> SizeArg
     sizeArgOf env e = case collectArgs (stripCasts e) of
       (Var f, args)
         | Just dc <- dataConOf f
         -> ArgCon dc [] (map (sizeArgOf env) (filter isSizeValArg args))
-      (Var x, []) ->
+      _ | Var x <- stripCastsAndTypeArgs e ->
         let x' = resolve env x
         in case lookupVarEnv (we_ho_vals env) x' of
              Just root -> ArgApp root
@@ -1611,3 +1618,37 @@ walkNodeWithUsage ctx status_env dfun_summaries size_summaries top_shapes mb_usa
       | not (isValArg arg) = False
       | Coercion _ <- arg  = False
       | otherwise          = not (isEqualityEvidence (exprType arg))
+
+{- Note [Erased type applications in structural subterms]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+An inductive constructor field can have a rank-N polymorphic type with no
+value arguments, such as:
+
+  Node :: (forall a. Tree a) -> Tree w
+  VNode :: (forall (a :: N) -> VisTree a) -> VisTree w
+
+After type erasure, applying a pattern-bound field @k@ only to type arguments
+(@App (Var k) (Type ty)@) denotes the exact same runtime value @k@.
+
+Therefore 'stripCastsAndTypeArgs' peels only casts, ticks, and 'Type'
+arguments (never value or coercion arguments). Using it in 'sizeArgOf',
+'scrutVar', 'hoValRoot', and non-function 'aliasTo' bindings (and preserving
+'varSizeInfo' for type-only applications in 'evalAppHead' in
+GHC.Tc.Gen.Totality.SizeSummary) lets SCT recognize @k \@Z@, @k Z@, nested
+matches on @k \@Z@, and local aliases @let y = k \@Z@ as strict structural
+subterms of @Node k@.
+
+Soundness invariants preserved:
+  * Any coercion stripped by 'stripCastsAndTypeArgs' is still checked by
+    'walkExpr' via 'castOut' before reaching size extraction.
+  * Value and coercion arguments are never stripped, so polymorphic function
+    fields such as @WrapId :: (forall a. a -> a) -> WrapId@ applied to a value
+    argument (@f \@WrapId w@) still fall through to 'ArgOther'.
+  * In 'aliasTo', 'hoPartialFunRoot' runs before the type-only variable branch
+    and the type-only branch requires @not (isFunLikeType (idType b))@, so
+    partial applications of higher-order recursive fields remain in
+    'we_ho_funs'.
+  * Coinductive datatypes are never refined into 'we_pats', 'we_ho_vals', or
+    'ValSizeGraph', so recursion over coinductive polymorphic fields stays
+    rejected.
+-}
