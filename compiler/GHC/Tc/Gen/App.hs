@@ -45,7 +45,7 @@ import GHC.Tc.Gen.Sig ( isCompleteHsSig )
 import GHC.Tc.Errors.Types
 import GHC.Tc.Errors.Ppr
 import GHC.Tc.Utils.Monad
-import GHC.Tc.Solver ( simplifyTopWanteds, solveEqualities, tcRewriteFamilyAxioms )
+import GHC.Tc.Solver ( simplifyTopWanteds, solveEqualities, tcNormaliseWithGivens, tcRewriteFamilyAxioms )
 import GHC.Tc.Solver.Monad ( bumpReductionDepthTcM, matchFamTcM, runTcS, runTcSEqualities )
 import GHC.Tc.Solver.Rewrite ( rewrite, rewriteType )
 import GHC.Tc.Solver.Solve ( solveSimpleGivens )
@@ -8766,19 +8766,14 @@ tcCheckRetainedScalarArgM expected_mult0 reify domain0 arg0
     -- Normalize an expected constructor domain under lexical nominal Givens and
     -- type-family axioms. The outer cast in 'resolve_with_args' still proves the
     -- real nominal equality between the constructed type and 'expected'.
+    -- See Note [Inlining temporary Given coercion bindings] in GHC.Tc.Solver.
     refine_expected_domain :: CtOrigin -> Type -> TcM Type
     refine_expected_domain orig dom0 = do
       dom1 <- tcRetainedDeclaredTypeView dom0
       givens <- filter (nominal_eq_given . varType) <$> getLexicalGivens
       if null givens && isFamFreeTy dom1
         then pure dom1
-        else do
-          loc_ct <- getCtLocM orig (Just TypeLevel)
-          let given_loc = mkGivenLoc (ctLocLevel loc_ct) (getSkolemInfo unkSkol) (ctLocEnv loc_ct)
-          (dom', _) <- runTcS $ do
-            unless (null givens) $ solveSimpleGivens (mkGivens given_loc givens)
-            rewriteType loc_ct dom1
-          pure dom'
+        else fromMaybe dom1 <$> tcNormaliseWithGivens orig (Just TypeLevel) False givens dom1
       where
         nominal_eq_given p
           | Just (Nominal, _, _) <- getEqPredTys_maybe p = True
