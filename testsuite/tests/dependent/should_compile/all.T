@@ -1331,3 +1331,10 @@ test('NativeDependentCaseKindAnchorO2',
      [only_ways(['normal']),
       extra_files(['NativeDependentCaseKindAnchor.hs'])],
      multimod_compile, ['NativeDependentCaseKindAnchor', '-v0 -O2 -dcore-lint -dstg-lint'])
+test('NativeEmptyScrutineeGivenEvBinds',
+     normal,
+     compile, ['-O0 -dcore-lint -dstg-lint'])
+test('NativeEmptyScrutineeGivenEvBindsO2',
+     [only_ways(['normal']),
+      extra_files(['NativeEmptyScrutineeGivenEvBinds.hs'])],
+     multimod_compile, ['NativeEmptyScrutineeGivenEvBinds', '-v0 -O2 -dcore-lint -dstg-lint'])

@@ -56,8 +56,7 @@ import GHC.Tc.Errors.Types
 import GHC.Tc.Utils.Monad
 import GHC.Tc.Utils.Env
 import GHC.Tc.Instance.Family ( tcGetFamInstEnvs, tcLookupDataFamInst_maybe )
-import GHC.Tc.Solver ( tcCheckGivens, tcNormalise, tcRewriteFamilyAxioms )
-import GHC.Tc.Solver.InertSet ( emptyInertSet )
+import GHC.Tc.Solver ( tcNormaliseWithGivens, tcRewriteFamilyAxioms )
 import GHC.Tc.Solver.Monad ( runTcS, runTcSEqualities )
 import GHC.Tc.Solver.Solve ( solveSimpleGivens )
 import GHC.Tc.Solver.Rewrite ( rewriteFamilyAxioms, rewriteTyConAppArgsNom )
@@ -3972,6 +3971,7 @@ checkRetainedRows (mb_motive_alias, capture_aliases) allow_linear allow_empty is
     rewrite_var_bndr sh p = bindRetainedWildcard sh p
 
 -- | Give an explicit empty case its checked domain in a retained constructor branch.
+-- See Note [Inlining temporary Given coercion bindings] in GHC.Tc.Solver.
 tcEmptyRetainedScrutinee :: LHsExpr GhcTc -> Type -> TcM (LHsExpr GhcTc, Type)
 tcEmptyRetainedScrutinee scrut ty = do
   givens <- getLexicalGivens
@@ -3980,16 +3980,13 @@ tcEmptyRetainedScrutinee scrut ty = do
         Just (Nominal, _, TermVarTy v) -> isRetainedConstructorProof v (mkSymCo (mkCoVarCo cv))
         _ -> False
   if not (any retained givens) || isEmptyTy ty then pure (scrut, ty) else do
-    level <- getTcLevel
-    inerts <- tcCheckGivens (emptyInertSet level) (listToBag (filter (isCoverageEquality . varType) givens))
-    case inerts of
-      Just local -> do
-        refined <- tcNormalise local ty
-        if isEmptyTy refined then do
-          co <- unifyType Nothing ty refined
-          pure (mkLHsWrapCo co scrut, refined)
-        else pure (scrut, ty)
-      Nothing -> pure (scrut, ty)
+    mb_refined <- tcNormaliseWithGivens PatCheckOrigin Nothing True
+                    (filter (isCoverageEquality . varType) givens) ty
+    case mb_refined of
+      Just refined | isEmptyTy refined -> do
+        co <- unifyType Nothing ty refined
+        pure (mkLHsWrapCo co scrut, refined)
+      _ -> pure (scrut, ty)
 
 -- | Select the equality assumptions available to the coverage check.
 isCoverageEquality :: Type -> Bool

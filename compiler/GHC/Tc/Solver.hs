@@ -15,6 +15,7 @@ module GHC.Tc.Solver(
        tcCheckGivens,
        tcCheckWanteds,
        tcNormalise,
+       tcNormaliseWithGivens,
        tcRewriteFamilyAxioms,
        approximateWC,    -- Exported for plugins to use
 
@@ -46,7 +47,7 @@ import GHC.Tc.Solver.InertSet
 import GHC.Tc.Solver.Monad  as TcS
 import GHC.Tc.Types.LclEnv (tcl_kind_arrow_defaults)
 import GHC.Tc.Types.Constraint
-import GHC.Tc.Types.CtLoc( CtLoc, mkGivenLoc )
+import GHC.Tc.Types.CtLoc( CtLoc, ctLocEnv, ctLocLevel, mkGivenLoc )
 import GHC.Tc.Instance.FunDeps
 import GHC.Tc.Types.Origin
 import GHC.Tc.Utils.TcType
@@ -54,7 +55,8 @@ import GHC.Tc.Utils.TcType
 import GHC.Builtin.WiredIn.Types (matchabilityTy, matchableDataConTy, unmatchableDataConTy)
 import GHC.Core.Predicate
 import GHC.Core.Reduction ( Reduction, reductionReducedType )
-import GHC.Core.TyCo.FVs ( coHolesOfTypes, tyCoVarsOfCoHoles )
+import GHC.Core.TyCo.FVs ( coHolesOfTypes, tyCoVarsOfCo, tyCoVarsOfCoHoles, tyCoVarsOfCos, tyCoVarsOfType )
+import qualified GHC.Core.TyCo.Subst as Subst
 import GHC.Core.Type
 import GHC.Core.Ppr
 import GHC.Driver.Ppr (showPpr)
@@ -64,7 +66,7 @@ import GHC.Types.Name
 import GHC.Types.Id
 
 import GHC.Types.Var
-import GHC.Types.Var.Env ( VarEnv )
+import GHC.Types.Var.Env ( VarEnv, elemVarEnv, emptyVarEnv, extendVarEnv, lookupVarEnv, mkInScopeSet )
 import GHC.Types.Var.Set
 import GHC.Types.Basic
 import GHC.Types.Error
@@ -1050,6 +1052,92 @@ tcNormalise inerts ty
             ; ty' <- rewriteType norm_loc ty
             ; traceTcS "tcNormalise }" (ppr ty')
             ; pure ty' } }
+
+-- | Normalise a type under lexical Given constraints, inlining pure temporary
+-- coercion 'EvBind's produced by Given decomposition. Returns 'Nothing' if
+-- @expand_scs@ is 'True' and the Givens are contradictory, if solving fails,
+-- or if an uninlinable temporary evidence binder escapes into the result type.
+-- See Note [Inlining temporary Given coercion bindings].
+tcNormaliseWithGivens :: CtOrigin -> Maybe TypeOrKind -> Bool -> [EvVar] -> Type -> TcM (Maybe Type)
+tcNormaliseWithGivens orig mb_tok expand_scs givens ty
+  = do { norm_loc <- getCtLocM orig mb_tok
+       ; let given_loc = mkGivenLoc (ctLocLevel norm_loc) (getSkolemInfo unkSkol) (ctLocEnv norm_loc)
+             given_cts = mkGivens given_loc givens
+       ; mb_res <- tryM $ discardErrs $ runTcS $
+           do { unless (null given_cts) $
+                  do { solveSimpleGivens given_cts
+                     ; when expand_scs $
+                         do { insols0 <- getInertInsols
+                            ; when (isEmptyBag insols0) $
+                                do { pending   <- getPendingGivenScs
+                                   ; new_given <- makeSuperClasses pending
+                                   ; solveSimpleGivens new_given } } }
+              ; insols <- getInertInsols
+              ; if expand_scs && not (isEmptyBag insols)
+                then pure Nothing
+                else Just <$> rewriteType norm_loc ty }
+       ; pure $ case mb_res of
+           Right (Just refined, ev_binds) -> inline_ty_ev_binds ev_binds refined
+           _                              -> Nothing }
+  where
+    inline_ty_ev_binds :: EvBindsMap -> Type -> Maybe Type
+    inline_ty_ev_binds ev_binds ty0
+      | isEmptyVarSet top_pending = Just ty0
+      | otherwise = do
+          memo <- foldM (resolve_cv emptyVarSet) emptyVarEnv (nonDetVarSetElems top_pending)
+          pure (apply_memo memo ty0)
+      where
+        local_evs   = evBindMapToVarSet ev_binds
+        top_pending = tyCoVarsOfType ty0 `intersectVarSet` local_evs
+
+        mk_co_subst fvs memo =
+          let pending = nonDetVarSetElems (fvs `intersectVarSet` local_evs)
+              pairs   = [ (cv, co) | cv <- pending, Just co <- [lookupVarEnv memo cv] ]
+              in_scope = mkInScopeSet (fvs
+                                       `unionVarSet` local_evs
+                                       `unionVarSet` tyCoVarsOfCos (map snd pairs))
+          in foldl' (\s (cv, c) -> Subst.extendCvSubst s cv c)
+                    (Subst.mkEmptySubst in_scope) pairs
+
+        apply_memo :: VarEnv Coercion -> Type -> Type
+        apply_memo memo ty = Subst.substTy (mk_co_subst (tyCoVarsOfType ty) memo) ty
+
+        apply_memo_co :: VarEnv Coercion -> Coercion -> Coercion
+        apply_memo_co memo co = Subst.substCo (mk_co_subst (tyCoVarsOfCo co) memo) co
+
+        resolve_cv :: VarSet -> VarEnv Coercion -> Var -> Maybe (VarEnv Coercion)
+        resolve_cv stack memo cv
+          | cv `elemVarEnv` memo  = Just memo
+          | cv `elemVarSet` stack = Nothing
+          | otherwise = do
+              guard (isCoVar cv)
+              EvBind { eb_rhs = rhs } <- lookupEvBind ev_binds cv
+              rhs_co <- evTermCoercion_maybe rhs
+              let deps   = nonDetVarSetElems (tyCoVarsOfCo rhs_co `intersectVarSet` local_evs)
+                  stack' = extendVarSet stack cv
+              memo' <- foldM (resolve_cv stack') memo deps
+              let resolved = if null deps then rhs_co else apply_memo_co memo' rhs_co
+              pure (extendVarEnv memo' cv resolved)
+
+{- Note [Inlining temporary Given coercion bindings]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+'tcNormaliseWithGivens' runs a temporary 'TcS' session with 'runTcS' to
+normalise a type under lexical Givens, for example when refining an empty-case
+scrutinee domain ('tcEmptyRetainedScrutinee') or a retained constructor domain
+('refine_expected_domain').
+
+Decomposing a nominal Given such as @MkBounds a b ~# MkBounds d n@ creates
+local 'EvBind' coercion variables (such as @co = Nth 1 co_b@) in the session's
+'EvBindsMap'. If 'rewriteType' places such a local 'CoVar' in a 'CastTy' inside
+the returned type, discarding the 'EvBindsMap' leaks an out-of-scope 'CoVar'
+into the outer type and into Core.
+
+Before returning the normalised type, 'inline_ty_ev_binds' substitutes every
+referenced pure coercion binding from the local 'EvBindsMap' into the type.
+If any non-coercion temporary evidence binder still occurs free in the result,
+'tcNormaliseWithGivens' returns 'Nothing' so callers fall back to the original
+type without leaking an unbound variable.
+-}
 
 {- Note [Superclasses and satisfiability]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
