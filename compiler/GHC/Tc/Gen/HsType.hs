@@ -3781,8 +3781,11 @@ tcConvertedNumeral mode (Check expected) raw
       name <- lookupOrig gHC_INTERNAL_TYPENATS (mkTcOcc "FromNatural")
       envs <- tcGetFamInstEnvs
       env <- getGblEnv
-      let visible inst = let m = nameModule (getName inst)
-                         in m == tcg_semantic_mod env || m `elem` imp_finsts (tcg_imports env)
+      let cur_mod = tcg_semantic_mod env
+          visible inst = let m = nameModule (getName inst)
+                         in m == cur_mod
+                            || (isInteractiveModule cur_mod && isInteractiveModule m)
+                            || m `elem` imp_finsts (tcg_imports env)
       case filter visible (familyNameInstances envs name) of
         inst : _ | let fam = famInstTyCon inst
                        args = [target, raw]
