@@ -34,6 +34,8 @@ unsafe extern "C" {
     fn strcmp(left: *const c_char, right: *const c_char) -> c_int;
     fn strncmp(left: *const c_char, right: *const c_char, count: usize) -> c_int;
     fn strtod(text: *const c_char, end: *mut *mut c_char) -> f64;
+    fn strtol(text: *const c_char, end: *mut *mut c_char, base: c_int) -> c_long;
+    fn getNumberOfProcessors() -> u32;
     fn stgMallocBytes(bytes: usize, label: *const c_char) -> *mut c_void;
     fn setProgArgv(argc: c_int, argv: *const *mut c_char);
     fn printRtsInfo(config: Config);
@@ -206,8 +208,10 @@ unsafe fn parse_option(option: *const c_char, enabled: c_int) {
         }
         let kind = option.add(1).read() as u8;
         let info = strcmp(option, c"--info".as_ptr()) == 0;
+        let auto_io = strcmp(option, c"--io-manager=auto".as_ptr()) == 0;
         let safe = info
             || kind == b'T'
+            || kind == b'N'
             || (kind == b'x'
                 && option.add(2).read() == b'n' as c_char
                 && option.add(3).read() == 0);
@@ -220,6 +224,9 @@ unsafe fn parse_option(option: *const c_char, enabled: c_int) {
         if info {
             printRtsInfo((&raw const rtsConfig).cast::<Config>().read());
             stg_exit(0);
+        }
+        if auto_io {
+            return;
         }
         match kind {
             b'A' => {
@@ -348,8 +355,51 @@ unsafe fn parse_option(option: *const c_char, enabled: c_int) {
                     }
                 }
             }
+            b'C' => field(
+                CONC_CONTEXT_TIME,
+                if option.add(2).read() == 0 {
+                    0_i64
+                } else {
+                    seconds_option(option, 2)
+                },
+            ),
+            b'N' => {
+                if !cfg!(ghc_rts_threaded) {
+                    fail(c"the flag %s requires -threaded".as_ptr(), option);
+                }
+                let count = if option.add(2).read() == 0 {
+                    getNumberOfProcessors()
+                } else {
+                    let mut end = ptr::null_mut();
+                    let parsed = strtol(option.add(2), &raw mut end, 10);
+                    if end == option.add(2).cast_mut()
+                        || end.read() != 0
+                        || parsed <= 0
+                        || parsed > c_int::MAX as c_long
+                    {
+                        fail(c"bad value for %s".as_ptr(), option);
+                    }
+                    parsed as u32
+                };
+                if enabled == 3 && count > getNumberOfProcessors() {
+                    fail(c"RTS option is disabled: %s".as_ptr(), option);
+                }
+                field(PAR_CAPABILITIES, count);
+            }
             b'T' if option.add(2).read() == 0 => field(GC_GIVE_STATS, 1_u32),
-            b'x' if safe => field(GC_USE_NONMOVING, true),
+            b'x' => match option.add(2).read() as u8 {
+                b'n' if option.add(3).read() == 0 => field(GC_USE_NONMOVING, true),
+                b'q' => field(
+                    GC_ALLOC_LIMIT_GRACE,
+                    (size_option(option, 3, BLOCK_BYTES as u64, isize::MAX as u64, false)
+                        / BLOCK_BYTES as u64) as usize,
+                ),
+                b'r' => field(
+                    GC_ADDRESS_SPACE,
+                    size_option(option, 3, MBLOCK_BYTES as u64, u64::MAX, false),
+                ),
+                _ => fail(c"unsupported Rust RTS option: %s".as_ptr(), option),
+            },
             _ => fail(c"unsupported Rust RTS option: %s".as_ptr(), option),
         }
     }
