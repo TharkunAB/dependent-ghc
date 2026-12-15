@@ -9,6 +9,7 @@ A library for the ``worker\/wrapper'' back-end to the strictness analyser
 
 module GHC.Core.Opt.WorkWrap.Utils
    ( WwOpts(..), mkWwBodies, mkWWstr, mkWWstr_one, mkWWcpr_one
+   , WwCallStep(..), replaceTermVarInExpr, applyWwSteps
    , needsVoidWorkerArg
    , DataConPatContext(..)
    , UnboxingDecision(..), canUnboxArg
@@ -25,6 +26,7 @@ import GHC.Prelude
 import GHC.Core
 import GHC.Core.Utils
 import GHC.Core.DataCon
+import GHC.Core.FVs ( exprFreeVars )
 import GHC.Core.Make
 import GHC.Core.Subst
 import GHC.Core.Type
@@ -43,12 +45,12 @@ import GHC.Types.Id
 import GHC.Types.Id.Info
 import GHC.Types.Demand
 import GHC.Types.Cpr
-import GHC.Types.Var ( TerminationMode(LogicalMode), varMultMaybe, varTermMode )
+import GHC.Types.Var ( TerminationMode(LogicalMode), mkTyVar, setIdMult, setVarType, varMultMaybe, varTermMode )
 import GHC.Types.Var.Env
 import GHC.Types.Var.Set
 import GHC.Types.Basic
 import GHC.Types.Unique.Supply
-import GHC.Types.Name ( getOccFS )
+import GHC.Types.Name ( getOccFS, setNameUnique )
 
 import GHC.Data.FastString
 import GHC.Data.OrdList
@@ -160,18 +162,167 @@ data WwOpts
 type WwResult
   = ([Demand],              -- Demands for worker (value) args
      JoinArity,             -- Number of worker (type OR value) args
+     Type,                  -- Worker type
      Id -> CoreExpr,        -- Wrapper body, lacking only the worker Id
      CoreExpr -> CoreExpr)  -- Worker body, lacking the original function rhs
+
+-- | One argument step when applying a worker body to the original function RHS.
+-- See Note [Promoting dead retained indices to type variables].
+data WwCallStep
+  = WwApplyArg CoreExpr
+  | WwPeelPromote Type
 
 nop_fn :: CoreExpr -> CoreExpr
 nop_fn body = body
 
+replaceTermVarInCo :: Id -> Type -> Coercion -> Coercion
+replaceTermVarInCo target replacement co =
+  case replaceTermVarInType target replacement (CoercionTy co) of
+    CoercionTy co' -> co'
+    _              -> co
+
+-- | Replace every Core annotation occurrence of a promoted runtime binder
+-- @target@ with @replacement@ throughout an expression.
+-- Precondition: @target@ has no free value occurrences in the expression.
+-- See Note [Promoting dead retained indices to type variables].
+replaceTermVarInExpr :: Id -> Type -> CoreExpr -> CoreExpr
+replaceTermVarInExpr target replacement = go
+  where
+    upd_ty = replaceTermVarInType target replacement
+    upd_co = replaceTermVarInCo target replacement
+
+    upd_bndr_ty v
+      | isTyVar v || isCoVar v = setVarType v (upd_ty (varType v))
+      | otherwise = setIdMult (setVarType v (upd_ty (varType v))) (upd_ty (idMult v))
+
+    upd_bndr v
+      | isTyVar v || isCoVar v = upd_bndr_ty v
+      | otherwise              = upd_unf (upd_bndr_ty v)
+
+    upd_occ v
+      | isGlobalId v || v == target = v
+      | otherwise                   = upd_bndr_ty v
+
+    upd_unf v = case realIdUnfolding v of
+      unf@(CoreUnfolding { uf_tmpl = tmpl })
+        -> setIdUnfolding v (unf { uf_tmpl = go tmpl })
+      DFunUnfolding { df_bndrs = bs, df_con = dc, df_args = args }
+        | target `elem` bs -> v
+        | otherwise ->
+            setIdUnfolding v (DFunUnfolding { df_bndrs = map upd_bndr bs
+                                            , df_con   = dc
+                                            , df_args  = map go args })
+      _ -> v
+
+    go (Var v) = Var (upd_occ v)
+    go e@(Lit _) = e
+    go (Type ty) = Type (upd_ty ty)
+    go (Coercion co) = Coercion (upd_co co)
+    go (App f a) = App (go f) (go a)
+    go (Lam b body)
+      | b == target = Lam (upd_bndr_ty b) body
+      | otherwise   = Lam (upd_bndr b) (go body)
+    go (Let (NonRec b rhs) body)
+      | b == target = Let (NonRec (upd_bndr_ty b) (go rhs)) body
+      | otherwise   = Let (NonRec (upd_bndr b) (go rhs)) (go body)
+    go (Let (Rec prs) body)
+      | any (\(b, _) -> b == target) prs
+      = Let (Rec [(upd_bndr_ty b, rhs) | (b, rhs) <- prs]) body
+      | otherwise
+      = Let (Rec [(upd_bndr b, go rhs) | (b, rhs) <- prs]) (go body)
+    go (Case scrut bndr ty alts)
+      | bndr == target
+      = Case (go scrut) (upd_bndr_ty bndr) (upd_ty ty) alts
+      | otherwise
+      = Case (go scrut) (upd_bndr bndr) (upd_ty ty) (map go_alt alts)
+    go (Cast e co) = Cast (go e) (upd_co co)
+    go (Tick t e) = Tick t (go e)
+    go (Pack schema witness payload)
+      = Pack (upd_ty schema) (upd_ty witness) (go payload)
+    go (Unpack witness bndr pkg body)
+      | bndr == target
+      = Unpack (upd_bndr_ty witness) (upd_bndr_ty bndr) (go pkg) body
+      | otherwise
+      = Unpack (upd_bndr witness) (upd_bndr bndr) (go pkg) (go body)
+
+    go_alt (Alt con bs rhs) =
+      let (bs', shadowed) = go_alt_bndrs bs
+      in Alt con bs' (if shadowed then rhs else go rhs)
+
+    go_alt_bndrs [] = ([], False)
+    go_alt_bndrs (b : bs)
+      | b == target = (upd_bndr_ty b : bs, True)
+      | otherwise   = let (bs', sh) = go_alt_bndrs bs in (upd_bndr b : bs', sh)
+
+-- | Peel promoted lambdas from the original function RHS and apply the
+-- remaining worker arguments.
+-- See Note [Promoting dead retained indices to type variables].
+applyWwSteps :: [WwCallStep] -> CoreExpr -> CoreExpr
+applyWwSteps [] expr = expr
+applyWwSteps steps expr
+  | not (any is_peel steps)
+  = mkApps expr [a | WwApplyArg a <- steps]
+  where
+    is_peel WwPeelPromote{} = True
+    is_peel WwApplyArg{}    = False
+applyWwSteps (WwPeelPromote repl : rest) (Lam b body)
+  = applyWwSteps rest (replaceTermVarInExpr b repl body)
+applyWwSteps (WwApplyArg arg : rest) (Lam b body)
+  | Type ty <- arg, isTyVar b
+  = let in_scope = mkInScopeSet (exprFreeVars body `unionVarSet` tyCoVarsOfType ty)
+        sub = extendTvSubst (mkEmptySubst in_scope) b ty
+    in applyWwSteps rest (substExpr sub body)
+  | Coercion co <- arg, isCoVar b
+  = let in_scope = mkInScopeSet (exprFreeVars body `unionVarSet` tyCoVarsOfCo co)
+        sub = extendCvSubst (mkEmptySubst in_scope) b co
+    in applyWwSteps rest (substExpr sub body)
+  | Var v <- arg, isId b
+  = let in_scope = mkInScopeSet (exprFreeVars body `unionVarSet` unitVarSet v
+                                 `unionVarSet` tyCoVarsOfType (varType v)
+                                 `unionVarSet` tyCoVarsOfType (idMult v))
+        sub = extendIdSubst (mkEmptySubst in_scope) b (Var v)
+    in applyWwSteps rest (substExpr sub body)
+  | isId b
+  = bindNonRec b arg (applyWwSteps rest body)
+applyWwSteps _ expr
+  = pprPanic "applyWwSteps: expected lambda for promoted argument" (ppr expr)
+
+{- Note [Promoting dead retained indices to type variables]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+A function with a retained @foreach@ binder can have zero runtime value uses
+of that binder while later argument types, the result type, or Core
+annotations still mention it. For example:
+
+  headVec :: forall a. foreach (n :: Nat) -> Vec a ('S n) -> a
+
+Demand analysis marks @n@ as absent, but 'mkWWstrKeeping' cannot simply drop
+@n@ because @Vec a ('S n)@ still refers to @n@ (and any absent filler such as
+@absentError @(Vec Int n)@ for a dead argument would also mention @n@).
+
+When a retained binder @n@ is absent, unrestricted, non-logical, and has no
+free value uses (or occurs only in promoted slots of saturated self-calls),
+worker/wrapper promotes @n@ to an erased 'TyVar' @n_tv@ in the worker:
+
+  headVec :: forall a. foreach (n :: Nat) -> Vec a ('S n) -> a
+  headVec @a n v = $wheadVec @a @(TermVarTy n) v
+
+  $wheadVec :: forall a (n_tv :: Nat). Vec a ('S n_tv) -> a
+  $wheadVec @a @n_tv v = ...
+
+In the worker body, 'applyWwSteps' peels the promoted lambda @n@ and rewrites
+annotation occurrences of @n@ to @n_tv@ with 'replaceTermVarInExpr'. Later
+arguments whose types mention @n@ keep their @TermVarTy n@ types in the
+wrapper and get updated @n_tv@ types in the worker; if such an argument is
+itself absent, its absent filler uses @n_tv@ and stays well-scoped. No
+'UnivCo' is introduced and Core Lint checks both wrapper and worker directly.
+-}
 
 mkWwBodies :: WwOpts
            -> Id             -- ^ The original function
            -> Arity          -- ^ Worker/wrapper arity
            -> [Var]          -- ^ Manifest args of original function
            -> VarSet         -- ^ Arguments whose identity must stay in scope
+           -> VarSet         -- ^ Absent retained arguments to promote to TyVars
            -> Type           -- ^ Result type of the original function,
                              --   after being stripped of args
            -> [Demand]       -- ^ Strictness of original function
@@ -217,7 +368,7 @@ mkWwBodies :: WwOpts
 -- and beta-redexes]), which allows us to apply the same split to function body
 -- and its unfolding(s) alike.
 --
-mkWwBodies opts fun_id ww_arity arg_vars kept_args res_ty demands res_cpr
+mkWwBodies opts fun_id ww_arity arg_vars kept_args promote_args res_ty demands res_cpr
   = do  { massertPpr arity_ok
                      (text "wrong wrapper arity" $$ ppr fun_id $$ ppr arg_vars $$ ppr res_ty $$ ppr demands)
 
@@ -232,35 +383,55 @@ mkWwBodies opts fun_id ww_arity arg_vars kept_args res_ty demands res_cpr
               init_str_marks = map (const NotMarkedStrict) cloned_arg_vars
               keep_indices = mkVarSet [new | (old, new) <- zip arg_vars cloned_arg_vars
                                           , old `elemVarSet` kept_args]
+              promote_indices = mkVarSet [new | (old, new) <- zip arg_vars cloned_arg_vars
+                                             , old `elemVarSet` promote_args]
 
-        ; (useful1, work_args_str, wrap_fn_str, fn_args)
-             <- -- pprTrace "mkWWbodies" (ppr fun_id $$ ppr (arg_vars `zip` cloned_arg_vars) $$ ppr demands) $
+        ; (useful1, work_args_str, work_call_exprs, wrap_fn_str, call_rhs, work_res_ty_in) <-
+            if isEmptyVarSet promote_indices
+            then do
+              (u1, w_args_str, w_fn, fn_args) <-
                 mkWWstrKeeping keep_indices opts cloned_arg_vars init_str_marks
+              return ( u1, w_args_str, map (varToCoreExpr . fst) w_args_str
+                     , w_fn, \fn_rhs -> mkApps fn_rhs fn_args, res_ty' )
+            else do
+              (u1, w_args_str, w_calls, w_fn, steps, res_ty_w) <-
+                mkWWstrPromoting keep_indices promote_indices opts cloned_arg_vars init_str_marks res_ty'
+              return ( u1, w_args_str, w_calls, w_fn, applyWwSteps steps, res_ty_w )
 
         ; let (work_args, work_marks) = unzip work_args_str
 
         -- Do CPR w/w.  See Note [Always do CPR w/w]
-        ; (useful2, work_res_ty, wrap_fn_cpr, work_fn_cpr) <- mkWWcpr_entry opts res_ty' res_cpr
+        ; (useful2_work, work_res_ty0, wrap_fn_cpr0, work_fn_cpr0)
+            <- mkWWcpr_entry opts work_res_ty_in res_cpr
+        ; (useful2, work_res_ty, wrap_fn_cpr, work_fn_cpr) <-
+            if useful2_work && not (isEmptyVarSet promote_indices)
+            then do
+              (useful2_wrap, _, wrap_fn_cpr_w, _) <- mkWWcpr_entry opts res_ty' res_cpr
+              if useful2_wrap
+                then return (usefulSplit, work_res_ty0, wrap_fn_cpr_w, work_fn_cpr0)
+                else return (boringSplit, work_res_ty_in, nop_fn, nop_fn)
+            else return (useful2_work, work_res_ty0, wrap_fn_cpr0, work_fn_cpr0)
 
-        ; let (work_lam_args, work_call_args, work_call_str)
-                | needsVoidWorkerArg fun_id arg_vars work_args
-                  || (wo_core_mode opts == RetainedCore &&
-                      needs_result_arg (reverse work_args) work_res_ty)
-                = addVoidWorkerArg work_args work_marks
+        ; let add_void = needsVoidWorkerArg fun_id arg_vars work_args
+                         || (wo_core_mode opts == RetainedCore &&
+                             needs_result_arg (reverse work_args) work_res_ty)
+              (work_lam_args, work_call_args, work_call_str)
+                | add_void
+                = addVoidWorkerArg work_args work_call_exprs work_marks
                 | otherwise
-                = (work_args, work_args, work_marks)
+                = (work_args, work_call_exprs, work_marks)
 
-              call_work work_fn  = mkVarApps (Var work_fn) work_call_args
-              call_rhs fn_rhs = mkApps fn_rhs fn_args
+              call_work work_fn  = mkApps (Var work_fn) work_call_args
                    -- See Note [Join points and beta-redexes] in GHC.Core.Lint
               wrapper_body = mkLams cloned_arg_vars . wrap_fn_cpr . wrap_fn_str . call_work
                    -- See Note [Call-by-value for worker args]
               work_seq_str_flds = mkStrictFieldSeqs (zip work_lam_args work_call_str)
               worker_body = mkLams work_lam_args . work_seq_str_flds . work_fn_cpr . call_rhs
-              worker_args_dmds= [ idDemandInfo v | v <- work_call_args, isId v]
+              worker_args_dmds = [ idDemandInfo v | v <- work_lam_args, isId v ]
+              work_ty = mkLamTypes work_lam_args work_res_ty
 
         ; if ((useful1 && not only_one_void_argument) || useful2)
-          then return (Just (worker_args_dmds, length work_call_args,
+          then return (Just (worker_args_dmds, length work_lam_args, work_ty,
                        wrapper_body, worker_body))
           else return Nothing
         }
@@ -420,13 +591,13 @@ needsVoidWorkerArg fn_id wrap_args work_args
 
 -- | Inserts a `Void#` arg as the last argument.
 -- Why last? See Note [Worker/wrapper needs to add void arg last]
-addVoidWorkerArg :: [Var] -> [StrictnessMark]
-                 -> ( [Var]     -- Lambda bound args
-                    , [Var]     -- Args at call site
+addVoidWorkerArg :: [Var] -> [CoreExpr] -> [StrictnessMark]
+                 -> ( [Var]        -- Lambda bound args
+                    , [CoreExpr]   -- Args at call site
                     , [StrictnessMark]) -- str semantics for the worker args
-addVoidWorkerArg work_args str_marks
+addVoidWorkerArg work_args call_args str_marks
   = ( work_args ++ [voidArgId]
-    , work_args ++ [voidPrimId]
+    , call_args ++ [Var voidPrimId]
     , str_marks ++ [NotMarkedStrict] )
 
 {-
@@ -1029,6 +1200,98 @@ mkWWstrKeeping keep_indices opts args str_marks
                     , wrap_fn1 . wrap_fn2
                     , wrap_arg:wrap_args ) }
     go _ _ = panic "mkWWstr: Impossible - str/arg length mismatch"
+
+-- | Like 'mkWWstrKeeping', but promotes binders in @promote_indices@ to erased
+-- 'TyVar's in the worker while passing @Type (TermVarTy arg)@ from the wrapper.
+-- See Note [Promoting dead retained indices to type variables].
+mkWWstrPromoting
+  :: VarSet
+  -> VarSet
+  -> WwOpts
+  -> [Var]
+  -> [StrictnessMark]
+  -> Type
+  -> UniqSM ( WwUse
+            , [(Var, StrictnessMark)]
+            , [CoreExpr]
+            , CoreExpr -> CoreExpr
+            , [WwCallStep]
+            , Type )
+mkWWstrPromoting keep_indices promote_indices opts orig_args orig_marks orig_res_ty
+  = go [] orig_args orig_marks orig_res_ty
+  where
+    apply_prom prom_map ty
+      = foldl' (\t (orig, repl) -> replaceTermVarInType orig repl t) ty prom_map
+
+    update_work_var prom_map v
+      | isTyVar v || isCoVar v = setVarType v (apply_prom prom_map (varType v))
+      | otherwise = setIdMult (setVarType v (apply_prom prom_map (varType v)))
+                              (apply_prom prom_map (idMult v))
+
+    mentions_prom prom_map v
+      = let fvs = tyCoVarsOfType (varType v)
+                  `unionVarSet` maybe emptyVarSet tyCoVarsOfType (varMultMaybe v)
+        in any (\(orig, _) -> orig `elemVarSet` fvs) prom_map
+
+    go prom_map [] _ res_ty_acc
+      = return (boringSplit, [], [], nop_fn, [], apply_prom prom_map res_ty_acc)
+    go prom_map (arg : args) (str : strs) res_ty_acc
+      | arg `elemVarSet` promote_indices
+      = do { u <- getUniqueM
+           ; let tv = mkTyVar (setNameUnique (idName arg) u) (apply_prom prom_map (varType arg))
+                 prom_map' = prom_map ++ [(arg, TyVarTy tv)]
+           ; (_, w_args, w_calls, wrap_fn2, steps2, res_ty2) <- go prom_map' args strs res_ty_acc
+           ; return ( usefulSplit
+                    , (tv, NotMarkedStrict) : w_args
+                    , Type (TermVarTy arg) : w_calls
+                    , wrap_fn2
+                    , WwPeelPromote (TyVarTy tv) : steps2
+                    , res_ty2 ) }
+      | isTyVar arg
+      = do { let arg_work = update_work_var prom_map arg
+           ; (useful2, w_args, w_calls, wrap_fn2, steps2, res_ty2) <- go prom_map args strs res_ty_acc
+           ; return ( useful2
+                    , (arg_work, NotMarkedStrict) : w_args
+                    , Type (TyVarTy arg) : w_calls
+                    , wrap_fn2
+                    , WwApplyArg (Type (TyVarTy arg_work)) : steps2
+                    , res_ty2 ) }
+      | arg `elemVarSet` keep_indices
+      = keep_unsplit prom_map arg str args strs res_ty_acc
+      | mentions_prom prom_map arg
+      = let arg_work = update_work_var prom_map arg
+        in if isAbsDmd (idDemandInfo arg_work) && varTermMode arg_work /= LogicalMode
+           then case mkAbsentFiller (wo_module opts) arg_work str of
+                  Just absent_filler -> do
+                    (_, w_args, w_calls, wrap_fn2, steps2, res_ty2) <- go prom_map args strs res_ty_acc
+                    return ( usefulSplit
+                           , w_args
+                           , w_calls
+                           , wrap_fn2
+                           , WwApplyArg absent_filler : steps2
+                           , res_ty2 )
+                  Nothing -> keep_unsplit prom_map arg str args strs res_ty_acc
+           else keep_unsplit prom_map arg str args strs res_ty_acc
+      | otherwise
+      = do { (useful1, args1, wrap_fn1, wrap_arg) <- mkWWstr_one opts arg str
+           ; (useful2, w_args, w_calls, wrap_fn2, steps2, res_ty2) <- go prom_map args strs res_ty_acc
+           ; return ( useful1 || useful2
+                    , args1 ++ w_args
+                    , map (varToCoreExpr . fst) args1 ++ w_calls
+                    , wrap_fn1 . wrap_fn2
+                    , WwApplyArg wrap_arg : steps2
+                    , res_ty2 ) }
+    go _ _ _ _ = panic "mkWWstrPromoting: Impossible - str/arg length mismatch"
+
+    keep_unsplit prom_map arg str args strs res_ty_acc = do
+      let arg_work = update_work_var prom_map arg
+      (useful2, w_args, w_calls, wrap_fn2, steps2, res_ty2) <- go prom_map args strs res_ty_acc
+      return ( useful2
+             , (arg_work, str) : w_args
+             , varToCoreExpr arg : w_calls
+             , wrap_fn2
+             , WwApplyArg (varToCoreExpr arg_work) : steps2
+             , res_ty2 )
 
 ----------------------
 -- mkWWstr_one wrap_var = (useful, work_args, wrap_fn, wrap_arg)

@@ -1347,3 +1347,7 @@ test('NativeSpecConstrStaticIndex',
      [only_ways(['normal']),
       extra_files(['NativeSpecConstrStaticIndex.hs'])],
      makefile_test, ['NativeSpecConstrStaticIndex'])
+test('NativeDeadForeachAndTagPrune',
+     [only_ways(['normal']),
+      extra_files(['NativeDeadForeachAndTagPrune.hs'])],
+     makefile_test, ['NativeDeadForeachAndTagPrune'])

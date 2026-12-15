@@ -27,11 +27,11 @@ import GHC.Core.Make        ( mkImpossibleExpr )
 import GHC.Core.Utils
 import GHC.Core.Opt.Arity   ( manifestArity )
 import GHC.Core.Coercion        ( mkUnivCo )
-import GHC.Core.Coercion.Axiom  ( Role (Representational) )
+import GHC.Core.Coercion.Axiom  ( Role (Nominal, Representational) )
 import GHC.Core.Type
 import GHC.Core.TyCo.FVs        ( anyFreeVarsOfType )
 import GHC.Core.TyCo.Rep        ( Type (..), UnivCoProvenance (PluginProv), scaledThing )
-import GHC.Core.Predicate   ( isCoVarType )
+import GHC.Core.Predicate   ( getEqPredTys_maybe, isCoVarType )
 import GHC.Core.TyCon
 import GHC.Core.DataCon
 
@@ -86,6 +86,7 @@ import GHC.Utils.Misc ( HasDebugCallStack, equalLength, lengthIs )
 import GHC.Utils.Panic
 import GHC.Data.FastString
 
+import Control.Applicative ( (<|>) )
 import Control.Monad (ap)
 import Data.Maybe ( isJust, isNothing )
 
@@ -579,7 +580,8 @@ coreToStgExpr (Case scrut bndr _ alts)
              coreToStgExpr rhs
            Nothing -> do
              { scrut2 <- coreToStgExpr scrut
-             ; alts2 <- extendVarEnvCts [(bndr, LambdaBound)] (mapM vars_alt alts)
+             ; alts1 <- pruneKnownIndexAlts scrut bndr alts
+             ; alts2 <- extendVarEnvCts [(bndr, LambdaBound)] (mapM vars_alt alts1)
              ; return (StgCase scrut2 bndr (mkStgAltType bndr alts) alts2) } }
   where
     vars_alt :: CoreAlt -> CtsM StgAlt
@@ -606,7 +608,8 @@ coreToStgExpr (Case scrut bndr _ alts)
               | otherwise
               = filterStgBinders binders
         in
-        extendVarEnvCts [(b, LambdaBound) | b <- binders'] $ do
+        extendVarEnvCts [(b, LambdaBound) | b <- binders'] $
+        extendKnownConsCts binders $ do
         rhs2 <- coreToStgExpr rhs
         return $! GenStgAlt{ alt_con   = con
                            , alt_bndrs = binders'
@@ -1032,6 +1035,7 @@ coreToMkStgRhs bndr expr = do
 newtype CtsM a = CtsM
     { unCtsM :: CoreToStgOpts
              -> IdEnv HowBound
+             -> IdEnv DataCon
              -> UniqSM a
     }
     deriving (Functor)
@@ -1073,19 +1077,19 @@ data LetInfo
 initCts :: CoreToStgOpts -> UniqSupply -> CtsM a -> a
 initCts opts us cts_m
   = initUs_ us $
-    unCtsM cts_m opts emptyVarEnv
+    unCtsM cts_m opts emptyVarEnv emptyVarEnv
 
 
 {-# INLINE thenCts #-}
 {-# INLINE returnCts #-}
 
 returnCts :: a -> CtsM a
-returnCts e = CtsM $ \_ _ -> return e
+returnCts e = CtsM $ \_ _ _ -> return e
 
 thenCts :: CtsM a -> (a -> CtsM b) -> CtsM b
-thenCts m k = CtsM $ \opts env ->
-              do { v <- unCtsM m opts env
-                 ; unCtsM (k v) opts env }
+thenCts m k = CtsM $ \opts env kc ->
+              do { v <- unCtsM m opts env kc
+                 ; unCtsM (k v) opts env kc }
 
 instance Applicative CtsM where
     pure = returnCts
@@ -1095,26 +1099,121 @@ instance Monad CtsM where
     (>>=)  = thenCts
 
 getPlatform :: CtsM Platform
-getPlatform = CtsM $ \opts _ -> return (coreToStg_platform opts)
+getPlatform = CtsM $ \opts _ _ -> return (coreToStg_platform opts)
 
 getEraseTotalProofs :: CtsM Bool
-getEraseTotalProofs = CtsM $ \opts _ -> return (coreToStg_eraseTotalProofs opts)
+getEraseTotalProofs = CtsM $ \opts _ _ -> return (coreToStg_eraseTotalProofs opts)
 
 -- Functions specific to this monad:
 
 setCtsEnv :: IdEnv HowBound -> CtsM a -> CtsM a
-setCtsEnv env thing = CtsM $ \opts _ -> unCtsM thing opts env
+setCtsEnv env thing = CtsM $ \opts _ kc -> unCtsM thing opts env kc
 
 getCtsEnv :: CtsM (IdEnv HowBound)
-getCtsEnv = CtsM $ \_ env -> return env
+getCtsEnv = CtsM $ \_ env _ -> return env
 
 getCtsUnique :: CtsM Unique
-getCtsUnique = CtsM $ \_ _ -> getUniqueM
+getCtsUnique = CtsM $ \_ _ _ -> getUniqueM
 
 extendVarEnvCts :: [(Id, HowBound)] -> CtsM a -> CtsM a
 extendVarEnvCts ids_w_howbound expr
-   =    CtsM $   \opts env
+   = CtsM $ \opts env kc
    -> unCtsM expr opts (extendVarEnvList env ids_w_howbound)
+                       (delVarEnvList kc (map fst ids_w_howbound))
+
+lookupKnownConCts :: Id -> CtsM (Maybe DataCon)
+lookupKnownConCts v = CtsM $ \_ _ kc -> return (lookupVarEnv kc v)
+
+-- | Record dynamic nominal constructor equalities @v ~# 'C ...@ from case
+-- alternative CoVars before STG strips coercion binders.
+-- See Note [Pruning impossible alternatives from index equalities].
+extendKnownConsCts :: [Var] -> CtsM a -> CtsM a
+extendKnownConsCts bndrs action = do
+  let raw = [ pair
+            | cv <- bndrs
+            , isCoVar cv
+            , Just (Nominal, lhs, rhs) <- [getEqPredTys_maybe (varType cv)]
+            , Just pair <- [extract lhs rhs <|> extract rhs lhs] ]
+  if null raw
+    then action
+    else do
+      resolved <- concat <$> mapM resolve_pair raw
+      CtsM $ \opts env kc ->
+        unCtsM action opts env (extendVarEnvList kc resolved)
+  where
+    extract var_side con_side
+      | TermVarTy v <- coreFullView var_side
+      , isLocalId v
+      , Just (ptc, _) <- splitTyConApp_maybe (coreFullView con_side)
+      , Just dc <- isPromotedDataCon_maybe ptc
+      , not (isNewDataCon dc)
+      , not (isUnboxedTupleDataCon dc)
+      , not (isUnboxedSumDataCon dc)
+      = Just (v, dc)
+      | otherwise = Nothing
+
+    resolve_pair (v, dc) = do
+      v' <- resolvePayloadAlias v
+      return $ if v' == v then [(v, dc)] else [(v, dc), (v', dc)]
+
+-- | Prune unreachable alternatives of a case expression on a variable whose
+-- constructor is already fixed by an enclosing nominal equality CoVar.
+-- See Note [Pruning impossible alternatives from index equalities].
+pruneKnownIndexAlts :: CoreExpr -> Id -> [CoreAlt] -> CtsM [CoreAlt]
+pruneKnownIndexAlts scrut bndr alts
+  | length alts > 1
+  , Var v <- strip_erased scrut
+  , Just (scrut_tc, _) <- splitTyConApp_maybe (unwrapType (idType bndr))
+  , isAlgTyCon scrut_tc
+  , not (isNewTyCon scrut_tc)
+  = do { mb_dc <- lookupKnownConCts v
+       ; mb_dc' <- case mb_dc of
+           Just _  -> return mb_dc
+           Nothing -> do
+             v' <- resolvePayloadAlias v
+             if v' == v then return Nothing else lookupKnownConCts v'
+       ; case mb_dc' of
+           Just dc
+             | dataConTyCon dc == scrut_tc
+             , Just alt <- findAlt (DataAlt dc) alts
+             -> case alt of
+                  Alt (DataAlt alt_dc) _ _ | alt_dc == dc -> return [alt]
+                  Alt DEFAULT [] _                        -> return [alt]
+                  _                                       -> return alts
+           _ -> return alts }
+  | otherwise
+  = return alts
+  where
+    strip_erased (Cast e _)   = strip_erased e
+    strip_erased (Pack _ _ e) = strip_erased e
+    strip_erased (Tick t e)
+      | not (tickishIsCode t) = strip_erased e
+    strip_erased e            = e
+
+{- Note [Pruning impossible alternatives from index equalities]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+A GADT or retained case alternative can bind a nominal CoVar of the form
+@v ~# 'C args@ (or @'C args ~# v@) for a local runtime variable @v@ and a
+non-newtype algebraic constructor @C@. Inside that branch, @v@ can only
+evaluate to @C@ (or diverge).
+
+Pruning unreachable branches of @case v of ...@ must happen after Core
+optimizations, Core Tidy, and CorePrep:
+
+* In Core, pruning @Z@ from @case v of { Z -> ...; S k -> ... }@ drops the
+  evidence dependency and lets FloatOut hoist the single-branch @S@ case above
+  the enclosing GADT match, which would read past a nullary constructor closure
+  when the other GADT branch is taken.
+* Core Tidy exports unfoldings to interface files, which must preserve all
+  branches required by Core Lint in importing modules.
+
+CoreToStg runs strictly after FloatOut, Core Lint, Core Tidy, and CorePrep,
+while DataAlt coercion binders are still present before STG strips them.
+'extendKnownConsCts' records @v |-> C@ in the lexical 'CtsM' environment
+(clearing shadowed Ids in 'extendVarEnvCts'), and 'pruneKnownIndexAlts' narrows
+multi-branch cases on @v@ to the matching constructor or DEFAULT alternative so
+StgToCmm emits no redundant tag switch.
+-}
 
 {- Note [Erasing a lexical existential]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -1283,7 +1382,7 @@ resolvePayloadAlias var = do
       _ -> return var
 
 lookupVarCts :: Id -> CtsM HowBound
-lookupVarCts v = CtsM $ \_ env -> return (lookupBinding env v)
+lookupVarCts v = CtsM $ \_ env _ -> return (lookupBinding env v)
 
 lookupBinding :: IdEnv HowBound -> Id -> HowBound
 lookupBinding env v = case lookupVarEnv env v of

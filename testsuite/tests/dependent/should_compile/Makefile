@@ -323,3 +323,16 @@ NativeSpecConstrStaticIndex:
 	! grep -Fq 'Univ(' spec.simpl
 	! grep -Fq 'plusZero3 = plusZero' spec.simpl
 	! grep -Fq 'repVec @Int' spec.simpl
+
+# Check that worker/wrapper promotes dead foreach indices to erased TyVars
+# without introducing UnivCo, and that CoreToStg prunes impossible alternatives
+# implied by enclosing nominal CoVars.
+NativeDeadForeachAndTagPrune:
+	'$(TEST_HC)' $(TEST_HC_OPTS) -v0 -O2 -fno-erase-total-proofs -fno-zap-coercions -dcore-lint -dstg-lint -dcmm-lint -ddump-simpl -dsuppress-uniques -dsuppress-module-prefixes -fforce-recomp -c NativeDeadForeachAndTagPrune.hs > dead_prune.simpl
+	! grep -Fq 'Univ(' dead_prune.simpl
+	grep -Fq '$$wheadVecDep' dead_prune.simpl
+	grep -Fq '$$wloopDeadIdx' dead_prune.simpl
+	grep -Fq '$$wloopGrow' dead_prune.simpl
+	grep -Fq '$$wloopRetainedVec' dead_prune.simpl
+	'$(TEST_HC)' $(TEST_HC_OPTS) -v0 -O2 -fno-erase-total-proofs -fno-zap-coercions -dcore-lint -dstg-lint -dcmm-lint -ddump-stg-final -dsuppress-uniques -dsuppress-module-prefixes -fforce-recomp -c NativeDeadForeachAndTagPrune.hs > dead_prune.stg
+	! grep -Fq 'patError' dead_prune.stg
