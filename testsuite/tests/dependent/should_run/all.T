@@ -1281,3 +1281,7 @@ test('NativeDepCoreOptRunO2',
       use_specs({'stdout': 'NativeDepCoreOptRun.stdout'})],
      multimod_compile_and_run,
      ['NativeDepCoreOptRun', '-v0 -O2 -fno-erase-total-proofs -fno-zap-coercions -dcore-lint -dstg-lint'])
+test('NativeWorkWrapStrictFieldRun',
+     [only_ways(['normal'])],
+     compile_and_run,
+     ['-O2 -fno-erase-total-proofs -fno-zap-coercions -dcore-lint -dstg-lint -dcmm-lint'])
