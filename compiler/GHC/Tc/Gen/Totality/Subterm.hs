@@ -147,11 +147,12 @@ isHoRecField fam_envs same_scc tc = go False False
       _                  -> False
 
 -- | Does @ty@ directly name a datatype in the same strictly positive inductive
--- SCC as @tc@ with no function arrows?
+-- SCC as @tc@ with no value arrows (allowing erased 'ForAllTy' quantifiers)?
 isFirstOrderRecField :: FamInstEnvs -> (TyCon -> TyCon -> Bool) -> TyCon -> Type -> Bool
 isFirstOrderRecField fam_envs same_scc tc = go False
   where
     go normed ty = case coreFullView ty of
+      ForAllTy _ _ res  -> go normed res
       CastTy inner _    -> go normed inner
       app@(AppTy {})
         | not normed

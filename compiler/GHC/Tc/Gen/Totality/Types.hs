@@ -23,6 +23,7 @@ module GHC.Tc.Gen.Totality.Types
   , dataConOf
   , stripTicksOnly
   , stripCasts
+  , stripCastsAndTypeArgs
   , peelCasts
   , stripSafeCasts
   , substCoreAndCheckCos
@@ -497,6 +498,17 @@ stripCasts e = case e of
   Cast inner _ -> stripCasts inner
   Tick _ inner -> stripCasts inner
   _            -> e
+
+-- | Strip outer casts, ticks, and erased type applications (@App e (Type _)@).
+-- Value and coercion arguments are never stripped.
+-- See Note [Erased type applications in structural subterms] in
+-- GHC.Tc.Gen.Totality.Walk.
+stripCastsAndTypeArgs :: CoreExpr -> CoreExpr
+stripCastsAndTypeArgs e = case e of
+  Cast inner _      -> stripCastsAndTypeArgs inner
+  Tick _ inner      -> stripCastsAndTypeArgs inner
+  App inner Type {} -> stripCastsAndTypeArgs inner
+  _                 -> e
 
 -- | Peel outer casts and ticks from a Core expression, returning the
 -- accumulated coercions together with the inner expression.

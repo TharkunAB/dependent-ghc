@@ -625,6 +625,7 @@ evalExprBudget non_pos is_safe_co lookup_sum = go
                   in go (delVarEnv go_aliases b) (delVarEnv lfuns b) b1 g1 (mkApps inner rest)
                 else
                   go (delVarEnv go_aliases b) (delVarEnv lfuns b) (budget - 1) (forgetValGraph [b] g) (mkApps inner rest)
+          | not (any isValArg args) -> go go_aliases lfuns (budget - 1) g fun
           | otherwise -> (budget - 1, topReachable)
       Let (NonRec b rhs) body
         | isJoinId b || not (null (fst (peelValLambdas is_safe_co rhs))) ->
@@ -689,6 +690,8 @@ evalExprBudget non_pos is_safe_co lookup_sum = go
       , length val_args == ssArity ss
       , not (null (ssResult ss) && null (ssProjs ss)) =
           evalSummaryApp go_aliases lfuns budget g ss val_args
+      | not (any isValArg args) =
+          (budget, varSizeInfo non_pos g v)
       | otherwise = (budget, topReachable)
 
     evalDataConApp go_aliases lfuns !budget g con_id dc args
