@@ -315,3 +315,11 @@ NativeKnownConRetainedFold:
 	! grep -Fq 'Univ(' folded.simpl
 	! grep -Fq 'case S ' folded.simpl
 	! grep -Fq 'case Z ' folded.simpl
+
+# Check that SpecConstr specializes and unrolls small closed static foreach
+# indices (plusZero3 and repVec3) to Refl / VCons without UnivCo.
+NativeSpecConstrStaticIndex:
+	'$(TEST_HC)' $(TEST_HC_OPTS) -v0 -O2 -fno-erase-total-proofs -fno-zap-coercions -dcore-lint -dstg-lint -dcmm-lint -ddump-simpl -dsuppress-uniques -dsuppress-module-prefixes -fforce-recomp -c NativeSpecConstrStaticIndex.hs > spec.simpl
+	! grep -Fq 'Univ(' spec.simpl
+	! grep -Fq 'plusZero3 = plusZero' spec.simpl
+	! grep -Fq 'repVec @Int' spec.simpl

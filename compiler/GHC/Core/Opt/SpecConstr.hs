@@ -26,15 +26,16 @@ import GHC.Core.Subst
 import GHC.Core.Utils
 import GHC.Core.Unfold
 import GHC.Core.Opt.Simplify.Inline
-import GHC.Core.FVs     ( exprsFreeVarsList, exprFreeVars, exprAnnotationFreeVars
-                        , hasFreeVarInCoreAnnotations )
+import GHC.Core.FVs     ( exprsFreeVarsList, exprFreeVars, exprFreeIds
+                        , exprAnnotationFreeVars, hasFreeVarInCoreAnnotations )
+import GHC.Core.SimpleOpt ( isPureConIndexExpr )
 import GHC.Core.Opt.Monad
 import GHC.Core.Opt.WorkWrap.Utils
 import GHC.Core.DataCon
 import GHC.Core.Class( classTyVars )
 import GHC.Core.Coercion hiding( substCo )
 import GHC.Core.Rules
-import GHC.Core.Predicate ( scopedSort, typeDeterminesValue )
+import GHC.Core.Predicate ( scopedSort, typeDeterminesValue, getEqPredTys_maybe )
 import GHC.Core.Type     hiding ( substTy )
 import GHC.Core.TyCo.Rep (Type(DepFunTy, DepDictTy, ForAllTy, FunTy), ft_arg, ft_res)
 import GHC.Core.TyCo.Compare ( eqType )
@@ -1562,12 +1563,13 @@ in the payload's type and both binders in the body. Check the package in
 the outer environment and combine the calls from both expressions.
 
 A retained case can bind a nominal proof after the constructor fields.
-Keep such a case intact. A constructor value describes only the fields
-and cannot supply that proof. Keep the constructor occurrence unknown
-when its alternative binds this evidence. Also keep a known-constructor
-case intact when the constructor has retained fields or when the case
-binder or field binders occur in annotations, because a ConVal can hold
-arbitrary non-index expressions that cannot be substituted into TermVarTy.
+For a vanilla promoted constructor with pure index field arguments, if
+substituting those fields makes the branch proof nominally reflexive, peel
+the case by binding the trailing CoVar to 'mkNomReflCo'. Otherwise keep
+such a case intact because a general ConVal describes only the fields and
+cannot supply a non-reflexive proof. Also keep a known-constructor case
+intact when the constructor has retained fields or when a non-indexable
+case or field binder occurs in annotations.
 For a retained application the argument domain is the
 type of the value binder. applyTypeToArgs substitutes the selected
 argument pattern in the rest of the telescope.
@@ -1593,6 +1595,10 @@ scExpr' env (Case scrut b ty alts)
                    -> sc_con_app con args scrut' ws
                      -- Don't duplicate work!!  #7865
                      -- See Note [ConVal work-free-ness] (1)
+                   | args_are_work_free
+                   , DataAlt dc <- con
+                   , Just act <- sc_native_index_con_app dc args scrut' ws
+                   -> act
                 _other -> sc_vanilla scrut_usg scrut' ws
         }
   where
@@ -1602,6 +1608,44 @@ scExpr' env (Case scrut b ty alts)
                 alt_env'     = extendScSubstList env ((b,scrut') : bs `zip` trimConArgs con args)
           ; (use',expr',ws_new) <- scExpr alt_env' rhs
           ; return (use',expr',ws ++ ws_new) }
+
+    -- Peel a known-constructor retained case when substituting pure constructor
+    -- field arguments makes the nominal branch proof reflexive.
+    -- See Note [Specialising dependent Core].
+    sc_native_index_con_app dc args scrut' ws
+      | isVanillaDataCon dc, not (isNewDataCon dc)
+      , null (dataConRepArgBinders dc)
+      , Just (Alt (DataAlt alt_dc) bs rhs) <- findAlt (DataAlt dc) alts
+      , alt_dc == dc
+      , isNativeIndexDataAlt dc bs
+      , Just (fields, cv) <- snocView bs
+      , isCoVar cv
+      , let actuals = trimConArgs (DataAlt dc) args
+      , fields `equalLength` actuals
+      , all (not . isTyCoArg) actuals
+      , all safe_index_field (zip fields actuals)
+      , not (b `elemVarSet` tyCoVarsOfType (varType cv)
+             || hasFreeVarInCoreAnnotations b rhs)
+        || (isManyTy (idMult b)
+            && isPureConIndexExpr scrut'
+            && maybe False
+                 (\idx -> typeKind idx `eqType` substTy (sc_subst env) (idType b))
+                 (exprToNativeIndex scrut'))
+      , let alt_env1 = extendScSubstList env ((b, scrut') : zip fields actuals)
+      , Just (Nominal, left, right) <- getEqPredTys_maybe (substTy (sc_subst alt_env1) (varType cv))
+      , left `eqType` right
+      = Just $ do
+          let alt_env2 = extendScSubst alt_env1 cv (Coercion (mkNomReflCo left))
+          (use', expr', ws_new) <- scExpr alt_env2 rhs
+          return (use', expr', ws ++ ws_new)
+      | otherwise = Nothing
+      where
+        safe_index_field (field, actual)
+          = isManyTy (idMult field)
+            && isPureConIndexExpr actual
+            && maybe False
+                 (\idx -> typeKind idx `eqType` substTy (sc_subst env) (varType field))
+                 (exprToNativeIndex actual)
 
     sc_vanilla scrut_usg scrut' ws -- Normal case
      = do { let (alt_env,b') = extendBndrWith RecArg env b
@@ -1646,6 +1690,12 @@ scExpr' env (Case scrut b ty alts)
                                   | not (binds_index_evidence alt)
                                   , not (single_alt && all deadArgOcc arg_occs)
                                   -> ScrutOcc (unitUFM dc arg_occs)
+                                  | isNativeIndexDataAlt dc bs2
+                                  , isVanillaDataCon dc, not (isNewDataCon dc)
+                                  , null (dataConRepArgBinders dc)
+                                  , Just (field_occs, _) <- snocView arg_occs
+                                  , not (single_alt && all deadArgOcc field_occs)
+                                  -> ScrutOcc (unitUFM dc field_occs)
                                _  -> UnkOcc
           ; return (usg', b_occ `combineOcc` scrut_occ, Alt con bs2 rhs', ws) }
 
@@ -2662,7 +2712,23 @@ trim_pats env fn (SI { si_n_specs = done_spec_count }) pats
   where
     n_pats         = length pats
     spec_count'    = n_pats + done_spec_count
-    mb_scc         = sc_count $ sc_opts env
+    mb_scc         = case sc_count (sc_opts env) of
+                       Just max_specs
+                         | has_dep_fun (idType fn)
+                         , all is_closed_dep_pat pats
+                         -> Just (max max_specs maxDepClosedIndexDepth)
+                       other -> other
+
+    has_dep_fun ty = case coreFullView ty of
+      ForAllTy _ _ res -> has_dep_fun res
+      DepFunTy {}      -> True
+      DepDictTy _ res  -> has_dep_fun res
+      FunTy { ft_res = res } -> has_dep_fun res
+      _                -> False
+
+    is_closed_dep_pat (CP { cp_qvars = qs, cp_args = ps })
+      = all isTyVar qs
+        && any (\p -> not (isTyCoArg p) && isPureConIndexExpr p && isEmptyVarSet (exprFreeIds p)) ps
 
     sorted_pats = map fst $
                   sortBy (comparing snd) $
@@ -2812,7 +2878,13 @@ argsToPats env in_scope val_env = go
                        -> do { pat <- wildCardPat arg_ty NotMarkedStrict
                              ; return (pat, strs') }
                  | str : strs' <- strs
-                       -> do { pat <- argToPat env in_scope val_env arg_ty arg occ str
+                       -> do { let arg_env
+                                     | is_dep_fun
+                                     , ScrutOcc _ <- occ
+                                     , isSmallClosedConIndex maxDepClosedIndexDepth arg
+                                     = scForce env True
+                                     | otherwise = env
+                             ; pat <- argToPat arg_env in_scope val_env arg_ty arg occ str
                              ; return (pat, strs') }
                  | otherwise
                        -> pprPanic "argsToPats: more value arguments than strictness marks"
@@ -2820,12 +2892,34 @@ argsToPats env in_scope val_env = go
            ; pats <- go (applyTypeToArgs fun_ty [sndOf3 pat]) args occs strs'
            ; return (pat : pats) }
       where
+        is_dep_fun  = case coreFullView fun_ty of
+                        DepFunTy {} -> True
+                        _           -> False
         is_dep_dict = case coreFullView fun_ty of
                         DepDictTy {} -> True
                         _            -> False
         arg_ty | DepFunTy _ binder _ <- coreFullView fun_ty = varType binder
                | DepDictTy binder _  <- coreFullView fun_ty = varType binder
                | otherwise = let (_, bndr, _) = splitPiTy fun_ty in piTyBinderType bndr
+
+-- | Maximum constructor depth for closed static 'DepFunTy' index unrolling
+-- (for example @S (S (S Z))@ has depth 4).
+maxDepClosedIndexDepth :: Int
+maxDepClosedIndexDepth = 4
+
+-- | Return 'True' when 'expr' is a closed pure promoted-constructor tree
+-- whose nesting depth does not exceed 'fuel'.
+isSmallClosedConIndex :: Int -> CoreExpr -> Bool
+isSmallClosedConIndex fuel expr
+  = isPureConIndexExpr expr
+    && isEmptyVarSet (exprFreeIds expr)
+    && go fuel expr
+  where
+    go d _ | d <= 0 = False
+    go d e = case collectArgs e of
+               (Var _, args) ->
+                 all (go (d - 1)) (filter (not . isTyCoArg) args)
+               _ -> False
 
 -- | 'argToPat' takes an actual argument, and returns an abstracted
 -- version, consisting of just the "constructor skeleton" of the
