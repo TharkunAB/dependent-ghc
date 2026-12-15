@@ -42,6 +42,7 @@ unsafe extern "C" {
 #[cfg(not(ghc_rts_profiling))]
 unsafe extern "C" {
     static stg_ap_2_upd_info: u8;
+    static stg_CHARLIKE_closure: u8;
     static stg_INTLIKE_closure: u8;
 }
 
@@ -601,9 +602,10 @@ unsafe extern "C" fn ghc_rust_rts_list_misc_roots(
 Note [RTS constructor allocation]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 The native nonprofiling constructor has one header word and one payload
-word. An application has two header words and two payload words. C checks
-these layouts before it calls Rust. The RTS allocator owns the heap. Rust
-stores the info pointer with relaxed atomic order, as SET_HDR does in C.
+word. The cached Char and Int closures use the same two-word stride. An
+application has two header words and two payload words. The RTS allocator
+owns the heap. Rust stores the info pointer with relaxed atomic order, as
+SET_HDR does in C.
 */
 
 /// Allocate a boxed value or return its precomputed closure.
@@ -635,6 +637,19 @@ unsafe extern "C" fn ghc_rust_rts_make_boxed(
             cached
         };
         closure.map_addr(|address| address | 1)
+    }
+}
+
+#[cfg(not(ghc_rts_profiling))]
+unsafe fn make_scalar<T>(cap: *mut c_void, info_index: usize, value: T) -> *mut c_void {
+    unsafe {
+        ghc_rust_rts_make_boxed(
+            cap,
+            crate::hs_iface::info(info_index),
+            (&raw const value).cast(),
+            core::mem::size_of::<T>(),
+            core::ptr::null_mut(),
+        )
     }
 }
 
@@ -682,6 +697,32 @@ unsafe extern "C" fn ghc_rust_rts_make_string(
 // use its one-word constructor header and two-word thunk header.
 #[cfg(not(ghc_rts_profiling))]
 #[unsafe(no_mangle)]
+unsafe extern "C" fn rts_mkChar(cap: *mut c_void, value: u32) -> *mut c_void {
+    let cached = if value <= 255 {
+        unsafe {
+            (&raw const stg_CHARLIKE_closure)
+                .cast::<u8>()
+                .add(value as usize * 2 * core::mem::size_of::<usize>())
+                .cast_mut()
+                .cast()
+        }
+    } else {
+        core::ptr::null_mut()
+    };
+    let word = value as usize;
+    unsafe {
+        ghc_rust_rts_make_boxed(
+            cap,
+            crate::hs_iface::info(crate::hs_iface::CZH_INFO),
+            (&raw const word).cast(),
+            core::mem::size_of::<usize>(),
+            cached,
+        )
+    }
+}
+
+#[cfg(not(ghc_rts_profiling))]
+#[unsafe(no_mangle)]
 unsafe extern "C" fn rts_mkInt(cap: *mut c_void, value: isize) -> *mut c_void {
     let cached = if (-16..=255).contains(&value) {
         unsafe {
@@ -703,6 +744,18 @@ unsafe extern "C" fn rts_mkInt(cap: *mut c_void, value: isize) -> *mut c_void {
             cached,
         )
     }
+}
+
+#[cfg(not(ghc_rts_profiling))]
+#[unsafe(no_mangle)]
+unsafe extern "C" fn rts_mkInt8(cap: *mut c_void, value: i8) -> *mut c_void {
+    unsafe { make_scalar(cap, crate::hs_iface::I8_INFO, value) }
+}
+
+#[cfg(not(ghc_rts_profiling))]
+#[unsafe(no_mangle)]
+unsafe extern "C" fn rts_mkInt16(cap: *mut c_void, value: i16) -> *mut c_void {
+    unsafe { make_scalar(cap, crate::hs_iface::I16_INFO, value) }
 }
 
 #[cfg(not(ghc_rts_profiling))]
@@ -735,6 +788,63 @@ unsafe extern "C" fn rts_mkInt32(cap: *mut c_void, value: i32) -> *mut c_void {
 
 #[cfg(not(ghc_rts_profiling))]
 #[unsafe(no_mangle)]
+unsafe extern "C" fn rts_mkInt64(cap: *mut c_void, value: i64) -> *mut c_void {
+    unsafe { make_scalar(cap, crate::hs_iface::I64_INFO, value) }
+}
+
+#[cfg(not(ghc_rts_profiling))]
+#[unsafe(no_mangle)]
+unsafe extern "C" fn rts_mkWord(cap: *mut c_void, value: usize) -> *mut c_void {
+    unsafe { make_scalar(cap, crate::hs_iface::WZH_INFO, value) }
+}
+
+#[cfg(not(ghc_rts_profiling))]
+#[unsafe(no_mangle)]
+unsafe extern "C" fn rts_mkWord8(cap: *mut c_void, value: u8) -> *mut c_void {
+    unsafe { make_scalar(cap, crate::hs_iface::W8_INFO, value) }
+}
+
+#[cfg(not(ghc_rts_profiling))]
+#[unsafe(no_mangle)]
+unsafe extern "C" fn rts_mkWord16(cap: *mut c_void, value: u16) -> *mut c_void {
+    unsafe { make_scalar(cap, crate::hs_iface::W16_INFO, value) }
+}
+
+#[cfg(not(ghc_rts_profiling))]
+#[unsafe(no_mangle)]
+unsafe extern "C" fn rts_mkWord32(cap: *mut c_void, value: u32) -> *mut c_void {
+    unsafe { make_scalar(cap, crate::hs_iface::W32_INFO, value) }
+}
+
+#[cfg(not(ghc_rts_profiling))]
+#[unsafe(no_mangle)]
+unsafe extern "C" fn rts_mkWord64(cap: *mut c_void, value: u64) -> *mut c_void {
+    unsafe { make_scalar(cap, crate::hs_iface::W64_INFO, value) }
+}
+
+#[cfg(not(ghc_rts_profiling))]
+#[unsafe(no_mangle)]
+unsafe extern "C" fn rts_mkFunPtr(
+    cap: *mut c_void,
+    value: Option<unsafe extern "C" fn()>,
+) -> *mut c_void {
+    unsafe { make_scalar(cap, crate::hs_iface::FUN_PTR_INFO, value) }
+}
+
+#[cfg(not(ghc_rts_profiling))]
+#[unsafe(no_mangle)]
+unsafe extern "C" fn rts_mkFloat(cap: *mut c_void, value: f32) -> *mut c_void {
+    unsafe { make_scalar(cap, crate::hs_iface::FZH_INFO, value) }
+}
+
+#[cfg(not(ghc_rts_profiling))]
+#[unsafe(no_mangle)]
+unsafe extern "C" fn rts_mkDouble(cap: *mut c_void, value: f64) -> *mut c_void {
+    unsafe { make_scalar(cap, crate::hs_iface::DZH_INFO, value) }
+}
+
+#[cfg(not(ghc_rts_profiling))]
+#[unsafe(no_mangle)]
 unsafe extern "C" fn rts_mkStablePtr(cap: *mut c_void, handle: *mut c_void) -> *mut c_void {
     unsafe {
         ghc_rust_rts_make_boxed(
@@ -747,16 +857,119 @@ unsafe extern "C" fn rts_mkStablePtr(cap: *mut c_void, handle: *mut c_void) -> *
     }
 }
 
+#[cfg(not(ghc_rts_profiling))]
+#[unsafe(no_mangle)]
+unsafe extern "C" fn rts_mkBool(_cap: *mut c_void, value: isize) -> *mut c_void {
+    unsafe {
+        ghc_rust_rts_mk_bool(
+            value as i64,
+            crate::hs_iface::closure(crate::hs_iface::FALSE_CLOSURE),
+            crate::hs_iface::closure(crate::hs_iface::TRUE_CLOSURE),
+        )
+    }
+}
+
+#[cfg(not(ghc_rts_profiling))]
+#[unsafe(no_mangle)]
+unsafe extern "C" fn rts_mkString(cap: *mut c_void, text: *mut c_char) -> *mut c_void {
+    unsafe {
+        ghc_rust_rts_make_string(
+            cap,
+            text,
+            crate::hs_iface::closure(crate::hs_iface::UNPACK_CSTRING_CLOSURE),
+        )
+    }
+}
+
 #[unsafe(no_mangle)]
 unsafe extern "C" fn rts_getInt32(closure: *mut c_void) -> i32 {
-    let header_size = if cfg!(ghc_rts_profiling) { 24 } else { 8 };
+    unsafe { read_scalar(scalar_payload(closure)) }
+}
+
+#[inline]
+unsafe fn scalar_payload(closure: *mut c_void) -> *const c_void {
+    let header_words = if cfg!(ghc_rts_profiling) { 3 } else { 1 };
     unsafe {
         closure
             .map_addr(|address| address & !7)
-            .byte_add(header_size)
-            .cast::<i32>()
-            .read()
+            .byte_add(header_words * core::mem::size_of::<usize>())
+            .cast_const()
     }
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn rts_getChar(closure: *mut c_void) -> u32 {
+    unsafe { read_scalar::<usize>(scalar_payload(closure)) as u32 }
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn rts_getInt(closure: *mut c_void) -> isize {
+    unsafe { read_scalar(scalar_payload(closure)) }
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn rts_getInt8(closure: *mut c_void) -> i8 {
+    unsafe { read_scalar(scalar_payload(closure)) }
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn rts_getInt16(closure: *mut c_void) -> i16 {
+    unsafe { read_scalar(scalar_payload(closure)) }
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn rts_getInt64(closure: *mut c_void) -> i64 {
+    unsafe { read_scalar(scalar_payload(closure)) }
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn rts_getWord(closure: *mut c_void) -> usize {
+    unsafe { read_scalar(scalar_payload(closure)) }
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn rts_getWord8(closure: *mut c_void) -> u8 {
+    unsafe { read_scalar(scalar_payload(closure)) }
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn rts_getWord16(closure: *mut c_void) -> u16 {
+    unsafe { read_scalar(scalar_payload(closure)) }
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn rts_getWord32(closure: *mut c_void) -> u32 {
+    unsafe { read_scalar(scalar_payload(closure)) }
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn rts_getWord64(closure: *mut c_void) -> u64 {
+    unsafe { read_scalar(scalar_payload(closure)) }
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn rts_getFloat(closure: *mut c_void) -> f32 {
+    unsafe { read_scalar(scalar_payload(closure)) }
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn rts_getDouble(closure: *mut c_void) -> f64 {
+    unsafe { read_scalar(scalar_payload(closure)) }
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn rts_getStablePtr(closure: *mut c_void) -> *mut c_void {
+    unsafe { read_scalar(scalar_payload(closure)) }
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn rts_getPtr(closure: *mut c_void) -> *mut c_void {
+    unsafe { read_scalar(scalar_payload(closure)) }
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn rts_getFunPtr(closure: *mut c_void) -> Option<unsafe extern "C" fn()> {
+    unsafe { read_scalar(scalar_payload(closure)) }
 }
 
 #[cfg(not(ghc_rts_profiling))]

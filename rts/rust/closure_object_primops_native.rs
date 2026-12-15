@@ -1,6 +1,7 @@
 #![no_std]
 #![cfg(not(ghc_rts_profiling))]
 
+use core::ffi::c_void;
 use core::ptr;
 use core::sync::atomic::{AtomicPtr, AtomicUsize, Ordering};
 
@@ -33,6 +34,23 @@ unsafe fn read<T: Copy>(base: *const u8, offset: usize) -> T {
 #[inline]
 unsafe fn write<T>(base: Ptr, offset: usize, value: T) {
     unsafe { base.add(offset).cast::<T>().write(value) }
+}
+
+/// Read a boxed Bool value from its closure tag or constructor info table.
+///
+/// # Safety
+/// `closure` must point to a live Bool constructor.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rts_getBool(closure: *mut c_void) -> isize {
+    let tag = closure.addr() & TAG_MASK_VALUE;
+    if tag != 0 {
+        return (tag - 1) as isize;
+    }
+    unsafe {
+        let untagged = closure.cast::<*mut u8>();
+        let info = untagged.read();
+        (info.sub(INFO_SRT_BACK).cast::<u32>().read() != 0) as isize
+    }
 }
 
 /// Copy the fields of a constructor into a reserved STG heap object.
