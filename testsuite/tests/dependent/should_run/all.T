@@ -1264,3 +1264,6 @@ test('HoleFitPluginCandOrder',
                    'HoleFitPluginCandOrderDepRigid.hs',
                    'HoleFitPluginCandOrderRigid.hs'])],
      compile_and_run, ['-package ghc'])
+test('NativeLiberateCaseIndexRun',
+     [only_ways(['normal'])],
+     compile_and_run, ['-O2 -dcore-lint -dstg-lint'])

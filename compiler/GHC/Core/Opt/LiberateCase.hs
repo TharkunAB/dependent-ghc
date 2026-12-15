@@ -154,9 +154,10 @@ progTypeTermIds = filterVarSet isId . unionVarSets . map bind_fvs
     expr_fvs (Unpack w p pkg body) =
       bndr_fvs w `unionVarSet` bndr_fvs p `unionVarSet` expr_fvs pkg `unionVarSet` expr_fvs body
 
--- | Check whether an expression binds retained constructor fields or native
--- index proof binders. Duplicating such a binding without cloning violates
--- Core Lint.
+-- | Check whether an expression binds retained constructor fields, native
+-- index alternatives (plain algebraic, indexed GADT, or strict retained
+-- record), or native index alias proofs. Duplicating any such binder without
+-- cloning violates Core Lint.
 hasRetainedCaseAlt :: CoreExpr -> Bool
 hasRetainedCaseAlt (Var _)              = False
 hasRetainedCaseAlt (Lit _)              = False
@@ -175,9 +176,9 @@ hasRetainedCaseAlt (Let b e)            = bind_has b || hasRetainedCaseAlt e
 hasRetainedCaseAlt (Case s _ _ alts)
   = hasRetainedCaseAlt s || any alt_has alts
   where
-    alt_has (Alt (DataAlt dc) bs r)
+    alt_has alt@(Alt (DataAlt dc) _ r)
       = not (null (dataConRepArgBinders dc))
-        || isNativeIndexedDataAlt dc bs
+        || isNativeIndexAlt alt
         || hasRetainedCaseAlt r
     alt_has alt@(Alt DEFAULT _ r)
       = isNativeIndexAliasAlt alt || hasRetainedCaseAlt r
