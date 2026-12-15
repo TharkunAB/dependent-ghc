@@ -21,3 +21,6 @@ test('ScopedAliasType',
 test('LogicalBreakpoint',
      extra_files(['LogicalBreakpoint.hs', 'LogicalProofBreakpoint.hs', 'LogicalPartialBreakpoint.hs']),
      ghci_script, ['LogicalBreakpoint.script'])
+test('PromptFamInstMultiple',
+     [extra_hc_opts('-package ghc-experimental')],
+     ghci_script, ['PromptFamInstMultiple.script'])

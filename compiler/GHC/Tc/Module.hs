@@ -5635,8 +5635,14 @@ Note [Interactive family instance visibility]
 The home family instance environment also contains instances from modules
 that GHCi has loaded but the prompt has not imported. Collect the family
 instance modules from each interactive import, just as rnImports does for
-a source module. Include instances from earlier prompt declarations. A
-type numeral in Vec Bool (n + 1) can then use a visible FromNatural instance.
+a source module. Do not add interactive prompt modules (interactive:Ghci<N>)
+to imp_finsts: those modules have no interface files on disk, and
+loadDependentFamInstModules loads every matching module in imp_finsts.
+Earlier prompt instances are already present in tcg_fam_inst_env via
+ic_finsts, and GHC.Tc.Gen.HsType.tcConvertedNumeral treats interactive
+prompt instances as visible when typechecking interactive inputs. A type
+numeral in Vec Bool (n + 1) can then use a visible FromNatural instance
+from either an interactive import or an earlier prompt declaration.
 See Note [Registered type numerals] in GHC.Tc.Gen.HsType.
 
 *********************************************************
@@ -5684,9 +5690,8 @@ runTcInteractive tcm_plugin_handling hsc_env thing_inside
 
        ; (home_insts, home_fam_insts) <- liftIO $ UnitEnv.hugAllInstances (hsc_unit_env hsc_env)
 
-       ; let prompt_finsts = map (nameModule . getName) ic_finsts
-             imports = emptyImportAvails { imp_orphs = orphs
-                                         , imp_finsts = moduleSetElts (mkModuleSet (prompt_finsts ++ finsts)) }
+       ; let imports = emptyImportAvails { imp_orphs = orphs
+                                         , imp_finsts = moduleSetElts (mkModuleSet finsts) }
 
              upd_envs (gbl_env, lcl_env) = (gbl_env', lcl_env')
 
