@@ -13,6 +13,7 @@ FIELD(REG_CURRENT_NURSERY, StgRegTable, rCurrentNursery, bdescr *);
 FIELD(REG_HP_ALLOC, StgRegTable, rHpAlloc, StgWord);
 FIELD(REG_HP_LIM, StgRegTable, rHpLim, StgPtr);
 FIELD(REG_RET, StgRegTable, rRet, StgWord);
+FIELD(REG_L1, StgRegTable, rL1, StgWord64);
 #if defined(PROFILING)
 FIELD(REG_CCCS, StgRegTable, rCCCS, CostCentreStack *);
 FIELD(TSO_CCCS, StgTSO, prof.cccs, CostCentreStack *);

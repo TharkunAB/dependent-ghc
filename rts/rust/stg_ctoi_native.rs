@@ -2,8 +2,12 @@
 
 include!(env!("CTOI_NATIVE_LAYOUT_RS"));
 
-// Note [Native interpreted tuple return]
-// ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+// Note [Native interpreted returns]
+// ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+// Scalar return entries save one STG register above a return frame. The void
+// entry pushes only the return frame. Each entry then yields to the interpreter.
+// L1 lives in the register table on x86-64.
+//
 // A native tuple return uses the STG registers and stack. The generic frame
 // reads its spill count from the TSO and restores the previous count. The
 // small frames encode counts zero through eight in their entry points.
@@ -21,6 +25,48 @@ core::arch::global_asm!(
     .type \name, @function
 \name:
     .endm
+
+    ctoi_info stg_ctoi_R1p_info
+    subq $16, %rbp
+    leaq stg_ret_p_info(%rip), %rax
+    movq %rax, (%rbp)
+    movq %rbx, 8(%rbp)
+    jmp stg_yield_to_interpreter@PLT
+
+    ctoi_info stg_ctoi_R1n_info
+    subq $16, %rbp
+    leaq stg_ret_n_info(%rip), %rax
+    movq %rax, (%rbp)
+    movq %rbx, 8(%rbp)
+    jmp stg_yield_to_interpreter@PLT
+
+    ctoi_info stg_ctoi_F1_info
+    subq $16, %rbp
+    leaq stg_ret_f_info(%rip), %rax
+    movq %rax, (%rbp)
+    movss %xmm1, 8(%rbp)
+    jmp stg_yield_to_interpreter@PLT
+
+    ctoi_info stg_ctoi_D1_info
+    subq $16, %rbp
+    leaq stg_ret_d_info(%rip), %rax
+    movq %rax, (%rbp)
+    movsd %xmm1, 8(%rbp)
+    jmp stg_yield_to_interpreter@PLT
+
+    ctoi_info stg_ctoi_L1_info
+    subq $16, %rbp
+    leaq stg_ret_l_info(%rip), %rax
+    movq %rax, (%rbp)
+    movq {long_reg}(%r13), %rax
+    movq %rax, 8(%rbp)
+    jmp stg_yield_to_interpreter@PLT
+
+    ctoi_info stg_ctoi_V_info
+    subq $8, %rbp
+    leaq stg_ret_v_info(%rip), %rax
+    movq %rax, (%rbp)
+    jmp stg_yield_to_interpreter@PLT
 
     ctoi_info stg_ctoi_t_info
     movq {current_tso}(%r13), %rax
@@ -180,6 +226,7 @@ core::arch::global_asm!(
 1:  jmp *(%rbp,%rcx,8)
 "#,
     current_tso = const REG_CURRENT_TSO,
+    long_reg = const REG_L1,
     spill = const TSO_TUPLE_SPILL,
     ret_bco = const RET_BCO_TYPE,
     options(att_syntax)

@@ -20,6 +20,23 @@ unsafe extern "C" {
     static stg_PAP_info: u8;
     static stg_ret_p_info: u8;
     static stg_ret_n_info: u8;
+    static stg_ctoi_R1p_info: u8;
+    static stg_ctoi_R1n_info: u8;
+    static stg_ctoi_F1_info: u8;
+    static stg_ctoi_D1_info: u8;
+    static stg_ctoi_L1_info: u8;
+    static stg_ctoi_V_info: u8;
+    static stg_ap_n_info: u8;
+    static stg_ap_v_info: u8;
+    static stg_ap_f_info: u8;
+    static stg_ap_d_info: u8;
+    static stg_ap_l_info: u8;
+    static stg_ap_p_info: u8;
+    static stg_ap_pp_info: u8;
+    static stg_ap_ppp_info: u8;
+    static stg_ap_pppp_info: u8;
+    static stg_ap_ppppp_info: u8;
+    static stg_ap_pppppp_info: u8;
     static stg_stack_underflow_frame_d_info: u8;
     static stg_stack_underflow_frame_v16_info: u8;
     static stg_stack_underflow_frame_v32_info: u8;
@@ -300,6 +317,54 @@ pub unsafe extern "C" fn interpretBCO(cap: *mut u8) -> *mut u8 {
                     }
                     sp = sp.sub(WORD_BYTES);
                     put_word(sp, 0, tagged.addr());
+                }
+                // Note [Native bytecode return frames]
+                // ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+                // An alternatives frame holds its info pointer and continuation
+                // BCO. Its native return entry saves the returned value on top
+                // and yields to the interpreter. An apply frame holds one info
+                // pointer before its argument words.
+                BCI_PUSH_ALTS_P | BCI_PUSH_ALTS_N | BCI_PUSH_ALTS_F | BCI_PUSH_ALTS_D
+                | BCI_PUSH_ALTS_L | BCI_PUSH_ALTS_V => {
+                    let index = code.arg(opcode);
+                    let frame: *const u8 = match usize::from(opcode) & 0xff {
+                        BCI_PUSH_ALTS_P => &raw const stg_ctoi_R1p_info,
+                        BCI_PUSH_ALTS_N => &raw const stg_ctoi_R1n_info,
+                        BCI_PUSH_ALTS_F => &raw const stg_ctoi_F1_info,
+                        BCI_PUSH_ALTS_D => &raw const stg_ctoi_D1_info,
+                        BCI_PUSH_ALTS_L => &raw const stg_ctoi_L1_info,
+                        _ => &raw const stg_ctoi_V_info,
+                    };
+                    sp = sp.sub(2 * WORD_BYTES);
+                    put_word(sp, 0, frame.addr());
+                    put_word(sp, 1, code.ptrs.add(index).read_unaligned().addr());
+                }
+                BCI_PUSH_APPLY_N
+                | BCI_PUSH_APPLY_V
+                | BCI_PUSH_APPLY_F
+                | BCI_PUSH_APPLY_D
+                | BCI_PUSH_APPLY_L
+                | BCI_PUSH_APPLY_P
+                | BCI_PUSH_APPLY_PP
+                | BCI_PUSH_APPLY_PPP
+                | BCI_PUSH_APPLY_PPPP
+                | BCI_PUSH_APPLY_PPPPP
+                | BCI_PUSH_APPLY_PPPPPP => {
+                    let frame: *const u8 = match usize::from(opcode) & 0xff {
+                        BCI_PUSH_APPLY_N => &raw const stg_ap_n_info,
+                        BCI_PUSH_APPLY_V => &raw const stg_ap_v_info,
+                        BCI_PUSH_APPLY_F => &raw const stg_ap_f_info,
+                        BCI_PUSH_APPLY_D => &raw const stg_ap_d_info,
+                        BCI_PUSH_APPLY_L => &raw const stg_ap_l_info,
+                        BCI_PUSH_APPLY_P => &raw const stg_ap_p_info,
+                        BCI_PUSH_APPLY_PP => &raw const stg_ap_pp_info,
+                        BCI_PUSH_APPLY_PPP => &raw const stg_ap_ppp_info,
+                        BCI_PUSH_APPLY_PPPP => &raw const stg_ap_pppp_info,
+                        BCI_PUSH_APPLY_PPPPP => &raw const stg_ap_ppppp_info,
+                        _ => &raw const stg_ap_pppppp_info,
+                    };
+                    sp = sp.sub(WORD_BYTES);
+                    put_word(sp, 0, frame.addr());
                 }
                 BCI_PUSH_UBX => {
                     let first = code.arg(opcode);

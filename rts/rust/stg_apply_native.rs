@@ -176,8 +176,12 @@ stg_ap_v_info:
     options(att_syntax)
 );
 
+// Note [Word and Long apply frames]
+// ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 // Pointer and non-pointer arguments share the entry code. Their return
 // frames have different bitmaps, so the collector scans each frame correctly.
+// L1 lives in the register table on x86-64. Copy it through R2 for the
+// shared entry path, and restore L1 before entering a function.
 #[cfg(not(ghc_rts_profiling))]
 core::arch::global_asm!(
     r#"
@@ -188,6 +192,14 @@ stg_ap_n_fast:
     leaq .Lapply_n_entry(%rip), %r11
     jmp .Lapply_word_fast
     .size stg_ap_n_fast, .-stg_ap_n_fast
+
+    .globl stg_ap_l_fast
+    .type stg_ap_l_fast, @function
+stg_ap_l_fast:
+    movq {long_reg}(%r13), %r14
+    leaq .Lapply_l_entry(%rip), %r11
+    jmp .Lapply_word_fast
+    .size stg_ap_l_fast, .-stg_ap_l_fast
 
     .globl stg_ap_p_fast
     .type stg_ap_p_fast, @function
@@ -207,6 +219,20 @@ stg_ap_n_info:
     leaq .Lapply_n_entry(%rip), %r11
     jmp .Lapply_word_ret
     .size stg_ap_n_info, .-stg_ap_n_info
+
+    .balign 8
+    .quad 65
+    .long 30
+    .long 0
+    .globl stg_ap_l_info
+    .type stg_ap_l_info, @object
+stg_ap_l_info:
+.Lapply_l_entry:
+    movq 8(%rbp), %rax
+    movq %rax, {long_reg}(%r13)
+    leaq .Lapply_l_entry(%rip), %r11
+    jmp .Lapply_word_ret
+    .size stg_ap_l_info, .-stg_ap_l_info
 
     .balign 8
     .quad 1
@@ -375,5 +401,6 @@ stg_ap_p_info:
 "#,
     hp_lim = const REG_HP_LIM,
     hp_alloc = const REG_HP_ALLOC,
+    long_reg = const REG_L1,
     options(att_syntax)
 );
