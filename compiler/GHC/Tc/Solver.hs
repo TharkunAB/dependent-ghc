@@ -1099,13 +1099,13 @@ tcNormaliseWithGivens orig mb_tok expand_scs givens ty
           in foldl' (\s (cv, c) -> Subst.extendCvSubst s cv c)
                     (Subst.mkEmptySubst in_scope) pairs
 
-        apply_memo :: VarEnv Coercion -> Type -> Type
+        apply_memo :: VarEnv TcCoercion -> Type -> Type
         apply_memo memo ty = Subst.substTy (mk_co_subst (tyCoVarsOfType ty) memo) ty
 
-        apply_memo_co :: VarEnv Coercion -> Coercion -> Coercion
+        apply_memo_co :: VarEnv TcCoercion -> TcCoercion -> TcCoercion
         apply_memo_co memo co = Subst.substCo (mk_co_subst (tyCoVarsOfCo co) memo) co
 
-        resolve_cv :: VarSet -> VarEnv Coercion -> Var -> Maybe (VarEnv Coercion)
+        resolve_cv :: VarSet -> VarEnv TcCoercion -> Var -> Maybe (VarEnv TcCoercion)
         resolve_cv stack memo cv
           | cv `elemVarEnv` memo  = Just memo
           | cv `elemVarSet` stack = Nothing

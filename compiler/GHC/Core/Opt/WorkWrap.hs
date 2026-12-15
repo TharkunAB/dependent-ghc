@@ -26,7 +26,7 @@ import GHC.Core.FVs (bindsAnnotationVars, exprAnnotationFreeVars, exprFreeVars, 
 import GHC.Core.Subst ( cloneBndr, cloneBndrsM, cloneRecIdBndrsM
                       , extendCvSubst, extendIdSubst, extendTvSubst
                       , lookupIdSubst, mkEmptySubst, substCo, substExpr, substTy )
-import GHC.Core.TyCo.FVs (tyCoVarsOfCo, tyCoVarsOfCos, tyCoVarsOfType)
+import GHC.Core.TyCo.FVs (tyCoVarsOfCo, tyCoVarsOfCos, tyCoVarsOfType, univCoDepsCoercions)
 import GHC.Core.Opt.WorkWrap.Utils
 import GHC.Core.SimpleOpt
 
@@ -839,7 +839,7 @@ splitFun ww_opts is_rec fn_id rhs
     do { let res_ty = exprType body
              kept_args = retainedArgs arg_vars body res_ty
              (promote_args, self_rec_promote) =
-               promotableRetainedArgs arg_vars kept_args body
+               promotableRetainedArgs arg_vars body kept_args
          ; mb_stuff <- mkWwBodies ww_opts fn_id ww_arity arg_vars kept_args promote_args res_ty wrap_dmds cpr
        ; case mb_stuff of
             Nothing -> -- No useful wrapper; leave the binding alone
@@ -1188,7 +1188,8 @@ unsupportedPromoteVars = go
     co_univ_deps (CoVarCo cv)          = ty_univ_deps (varType cv)
     co_univ_deps (AxiomCo _ cs)        = unionVarSets (map co_univ_deps cs)
     co_univ_deps (UnivCo { uco_lty = t1, uco_rty = t2, uco_deps = ds })
-      = ty_univ_deps t1 `unionVarSet` ty_univ_deps t2 `unionVarSet` tyCoVarsOfCos ds
+      = ty_univ_deps t1 `unionVarSet` ty_univ_deps t2
+        `unionVarSet` tyCoVarsOfCos (univCoDepsCoercions ds)
     co_univ_deps (SymCo c)             = co_univ_deps c
     co_univ_deps (TransCo c1 c2)       = co_univ_deps c1 `unionVarSet` co_univ_deps c2
     co_univ_deps (SelCo _ c)           = co_univ_deps c

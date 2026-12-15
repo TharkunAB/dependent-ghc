@@ -45,7 +45,7 @@ import GHC.Types.Id
 import GHC.Types.Id.Info
 import GHC.Types.Demand
 import GHC.Types.Cpr
-import GHC.Types.Var ( TerminationMode(LogicalMode), mkTyVar, setIdMult, setVarType, varMultMaybe, varTermMode )
+import GHC.Types.Var ( TerminationMode(LogicalMode), mkTyVar, setVarType, varMultMaybe, varTermMode )
 import GHC.Types.Var.Env
 import GHC.Types.Var.Set
 import GHC.Types.Basic

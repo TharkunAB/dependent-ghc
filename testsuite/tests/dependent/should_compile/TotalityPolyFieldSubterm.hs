@@ -3,7 +3,6 @@
 module TotalityPolyFieldSubterm where
 
 import Data.Kind (Type)
-import Prelude (Maybe (..))
 
 data N = Z | S N
 
@@ -60,17 +59,27 @@ letSize (Node k) =
   let y = k @Z
   in S (add (letSize y) (letSize y))
 
--- Size summary through a helper returning k @Z.
+-- Size summary through helpers returning k @Z (result and product projection).
 {-# TOTAL unwrap #-}
-unwrap :: Tree w -> Maybe (Tree Z)
-unwrap Leaf     = Nothing
-unwrap (Node k) = Just (k @Z)
+unwrap :: Tree w -> Tree Z
+unwrap Leaf     = Leaf
+unwrap (Node k) = k @Z
 
 {-# TOTAL viaUnwrap #-}
 viaUnwrap :: Tree w -> N
-viaUnwrap t = case unwrap t of
-  Nothing -> Z
-  Just u  -> S (viaUnwrap u)
+viaUnwrap Leaf     = Z
+viaUnwrap (Node k) = S (viaUnwrap (unwrap (k @Z)))
+
+{-# TOTAL splitPair #-}
+splitPair :: Tree w -> (Tree Z, Tree Z)
+splitPair Leaf     = (Leaf, Leaf)
+splitPair (Node k) = (k @Z, k @Z)
+
+{-# TOTAL viaPair #-}
+viaPair :: Tree w -> N
+viaPair Leaf     = Z
+viaPair (Node k) = case splitPair (k @Z) of
+  (l, _) -> S (viaPair l)
 
 -- Visible erased forall quantifier.
 {-# TOTAL visSize #-}

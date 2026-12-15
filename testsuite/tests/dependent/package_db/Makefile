@@ -4,6 +4,7 @@ include $(TOP)/mk/test.mk
 SHELL = /bin/bash
 
 HC_BASE = '$(TEST_HC)' $(TEST_HC_OPTS) -package-env -
+HC_SHARED = '$(TEST_HC)' $(filter-out -rtsopts, $(TEST_HC_OPTS)) -package-env -
 
 .PHONY: DepInstalledBootIfaceDb DepHoleFitsPackageDb DepPackageFacadeDb DepInstalledProofRecomp DepInstalledProofIncremental DepInstalledProofPatSyn DepInstalledProofClosedEval
 
@@ -311,6 +312,7 @@ DepInstalledProofClosedEval:
 	      | pkg --package-db db register - >/dev/null; \
 	  }; \
 	  hc() { $(HC_BASE) -v0 -O0 -i -hide-all-packages -package-id "$$base" -package-db db -fdiagnostics-color=never "$$@"; }; \
+	  hc_shared() { $(HC_SHARED) -v0 -O0 -i -hide-all-packages -package-id "$$base" -package-db db -fdiagnostics-color=never "$$@"; }; \
 	  \
 	  : "=== Hole B: direct ClosedEval without -fwrite-if-simplified-core ==="; \
 	  printf 'module ProvB (observeB) where\nobserveB :: Bool -> Bool\nobserveB True = True\nobserveB False = False\n' > provB_orig/ProvB.hs; \
@@ -319,7 +321,7 @@ DepInstalledProofClosedEval:
 	    hc -dynamic-too -this-unit-id provB-0.1 -fno-write-if-self-recomp \
 	      -fomit-interface-pragmas -fno-write-if-simplified-core -fno-write-source-equations \
 	      -outputdir "$$dir" -c "$$dir/ProvB.hs"; \
-	    hc -dynamic -shared -package-id "$$base" "$$dir/ProvB.dyn_o" \
+	    hc_shared -dynamic -shared -package-id "$$base" "$$dir/ProvB.dyn_o" \
 	      -o "$$dir/libHSprovB-0.1-ghc$$ghc_ver$(dllext)"; \
 	    "$$ar_cmd" rcs "$$dir/libHSprovB-0.1.a" "$$dir/ProvB.o"; \
 	    '$(TEST_HC)' --show-iface "$$dir/ProvB.hi" | grep -E 'ABI hash:|interface hash:' > "$$dir/hashes"; \
@@ -368,7 +370,7 @@ DepInstalledProofClosedEval:
 	    hc -dynamic-too -this-unit-id provA-0.1 -fno-write-if-self-recomp \
 	      -fomit-interface-pragmas -fwrite-if-simplified-core -fno-write-source-equations \
 	      -outputdir "$$dir" -c "$$dir/ProvA.hs"; \
-	    hc -dynamic -shared -package-id "$$base" "$$dir/ProvA.dyn_o" \
+	    hc_shared -dynamic -shared -package-id "$$base" "$$dir/ProvA.dyn_o" \
 	      -o "$$dir/libHSprovA-0.1-ghc$$ghc_ver$(dllext)"; \
 	    "$$ar_cmd" rcs "$$dir/libHSprovA-0.1.a" "$$dir/ProvA.o"; \
 	    '$(TEST_HC)' --show-iface "$$dir/ProvA.hi" | grep 'ABI hash:' > "$$dir/abi"; \
@@ -380,7 +382,7 @@ DepInstalledProofClosedEval:
 	  hc -dynamic-too -package-id provA-0.1 -this-unit-id midA-0.1 -fno-write-if-self-recomp \
 	    -fomit-interface-pragmas -fwrite-if-simplified-core -fno-write-source-equations \
 	    -outputdir midA -c midA/MidA.hs; \
-	  hc -dynamic -shared -package-id "$$base" -package-id provA-0.1 midA/MidA.dyn_o \
+	  hc_shared -dynamic -shared -package-id "$$base" -package-id provA-0.1 midA/MidA.dyn_o \
 	    -o "midA/libHSmidA-0.1-ghc$$ghc_ver$(dllext)"; \
 	  "$$ar_cmd" rcs midA/libHSmidA-0.1.a midA/MidA.o; \
 	  reg_lib midA MidA midA "$$base provA-0.1"; \
