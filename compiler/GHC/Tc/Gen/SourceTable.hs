@@ -9626,9 +9626,12 @@ to calls of the matcher @$mP@ and the builder @$bP@. Before
   (at @-O0@; see Note [Type-level evaluation bodies in interfaces] in
   GHC.Iface.Make). Every expanded Core template must satisfy
   @sameTemplateType@.
-* Soundness: expansion is bounded (at most 8 rounds and 4000 Core nodes),
+* Soundness: when pattern-synonym helpers are present, expansion is bounded
+  (at most 8 rounds and 4000 Core nodes before each expansion step),
   simplifies each step with @safeSimpleOptExpr@ and @pruneDeadNonRecLets@,
   and runs before @compileCoreEquations@ and @checkNominalCoreShapeWithSct@.
+  Functions without pattern-synonym helpers bypass the expansion node cap
+  so large ordinary functions keep their source tables.
   Partial matchers leave @patError@, strict builders leave explicit @Case@
   expressions, and uncertified view functions fail @matchGuardSpec@, so the
   existing nominal certifier rejects all unsound shapes automatically.
@@ -9826,14 +9829,12 @@ sourceTableTyCons local final_exports raw_binds = do
         expandPatSynCalls :: Core.CoreExpr -> TcM (Maybe (Core.CoreExpr, [Name]))
         expandPatSynCalls = go (8 :: Int) emptyNameSet
           where
-            go 0 acc expr
-              | null (find_ps_helpers expr) = pure (Just (expr, nameSetElemsStable acc))
-              | otherwise                   = pure Nothing
-            go !n acc expr
-              | exprWeightExceeds 4000 (const 1) expr = pure Nothing
-              | otherwise = case find_ps_helpers expr of
-                  [] -> pure (Just (expr, nameSetElemsStable acc))
-                  hs -> do
+            go !n acc expr = case find_ps_helpers expr of
+              [] -> pure (Just (expr, nameSetElemsStable acc))
+              hs
+                | n <= 0 -> pure Nothing
+                | exprWeightExceeds 4000 (const 1) expr -> pure Nothing
+                | otherwise -> do
                     mb_pairs <- forM hs $ \h -> fmap (h,) <$> fetchPatSynHelperCore h
                     case sequence mb_pairs of
                       Nothing -> pure Nothing

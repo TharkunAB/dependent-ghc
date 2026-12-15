@@ -1317,3 +1317,10 @@ test('TotalityKindPolyIndexNegPosO2',
      [only_ways(['normal']),
       extra_files(['TotalityKindPolyIndexNegPos.hs'])],
      multimod_compile, ['TotalityKindPolyIndexNegPos', '-v0 -O2 -Werror=non-total -fwrite-totality -ftotality-scope=all -dcore-lint -dstg-lint'])
+test('NativeSourceTableLargeNoPatSyn',
+     [extra_files(['NativeSourceTableLargeNoPatSynProv.hs'])],
+     multimod_compile, ['NativeSourceTableLargeNoPatSyn', '-v0 -O0 -dcore-lint -dstg-lint'])
+test('NativeSourceTableLargeNoPatSynO2',
+     [only_ways(['normal']),
+      extra_files(['NativeSourceTableLargeNoPatSyn.hs', 'NativeSourceTableLargeNoPatSynProv.hs'])],
+     multimod_compile, ['NativeSourceTableLargeNoPatSyn', '-v0 -O2 -dcore-lint -dstg-lint'])
