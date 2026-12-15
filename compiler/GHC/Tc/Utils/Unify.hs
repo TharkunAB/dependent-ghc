@@ -5509,8 +5509,13 @@ opaqueCallResult ok            = ok
 appSpineProblems :: Kind -> CheckTyEqResult -> [(Type, PuResult a Reduction)]
                  -> CheckTyEqResult
 appSpineProblems _ prob [] = prob
+appSpineProblems fun_kind prob [(_, res)]
+  = appOccursProblems fun_kind (prob S.<> rhsProblems res)
 appSpineProblems fun_kind prob ((arg, res):rest)
-  = appSpineProblems (piResultTy fun_kind arg) prob' rest
+  = case piResultTy_maybe fun_kind arg of
+      Just res_kind -> appSpineProblems res_kind prob' rest
+      Nothing       -> cterSetOccursCheckSoluble
+                         (foldl' (\p (_, r) -> p S.<> rhsProblems r) prob' rest)
   where
     prob' = appOccursProblems fun_kind (prob S.<> rhsProblems res)
 
@@ -5541,8 +5546,11 @@ does not change any other failure or the order of the checks.
 
 An oversaturated family is stored as one TyConApp. On failure, process
 its extra arguments in application order so a later matchable argument
-can still contribute an insoluble occurrence. Keep the existing bulk
-reduction when all the checks succeed.
+can still contribute an insoluble occurrence. If an intermediate spine
+kind is not yet a function or forall kind (for example, an unzonked
+metavariable or an unreduced kind family), fold the remaining argument
+failures and downgrade only the insoluble occurs bit. Keep the existing
+bulk reduction when all the checks succeed.
 
 The initial occurrence check follows variables into their kinds. For an
 indirect occurrence, keep the insoluble bit only if the occurrence in

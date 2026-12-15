@@ -87,7 +87,7 @@ module GHC.Core.Type (
         isNativeRetainedBinder, isNativeRetainedBinderType,
         isNativeRetainedField, isNativeRetainedFieldType,
         isNativeIndexedFieldDomain,
-        piResultTy, piResultTys,
+        piResultTy, piResultTy_maybe, piResultTys,
         applyTysX, dropForAlls,
         mkFamilyTyConApp,
         buildSynTyCon,
