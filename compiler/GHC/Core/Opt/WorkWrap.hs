@@ -15,7 +15,7 @@ import GHC.Prelude
 
 import GHC.Core
 import GHC.Core.Unfold.Make
-import GHC.Core.Utils  ( bindNonRec, exprType, exprIsHNF )
+import GHC.Core.Utils  ( bindNonRec, exprIsHNF, exprOkForSpeculation, exprType )
 import GHC.Core.Type
 import GHC.Core.Predicate ( isPredTy )
 import GHC.Core.TyCon ( tyConClass_maybe )
@@ -1259,6 +1259,8 @@ onlyInPromotedSelfCalls fn_id arg_vars prom_mask kept_mask body v = go body
       | isTyVar b = isTypeArg arg_e
       | isCoVar b = isCoArg arg_e
       | not (isManyTy (idMult b)) = False
+      | fn_id `elemVarSet` exprValueFreeIds arg_e = False
+      | isUnliftedType b_ty && not (exprOkForSpeculation arg_e) = False
       | is_dict_bndr
       = case termVar_maybe arg_e of
           Just w  -> isNativeClassDictionaryId w
@@ -1351,7 +1353,14 @@ rewriteSelfCalls fn_id arg_vars prom_mask kept_mask wrap_rhs = go
                                      `unionVarSet` tyCoVarsOfType (idMult v))
             sub = extendIdSubst (mkEmptySubst in_scope) b (Var v)
         in peel_wrap rest (substExpr sub body)
-      | is_kept, isId b, b `elemVarSet` exprAnnotationFreeVars body
+      -- Substitute every kept retained argument directly into the peeled
+      -- wrapper body instead of introducing a non-recursive let binding.
+      -- A kept argument passed to the worker in a foreach slot appears in
+      -- exprType body even when it does not appear in exprAnnotationFreeVars
+      -- body, so let-binding it fails Core Lint with an escaping runtime index.
+      -- Because mkWWstrPromoting routes every kept binder through keep_unsplit,
+      -- it occurs at most once in value position and never under a lambda.
+      | is_kept, isId b, not (isCoVar b)
       = let in_scope = mkInScopeSet (exprFreeVars body `unionVarSet` exprFreeVars arg_e)
             sub = extendIdSubst (mkEmptySubst in_scope) b arg_e
         in peel_wrap rest (substExpr sub body)
