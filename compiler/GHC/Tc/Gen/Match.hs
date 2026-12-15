@@ -1586,7 +1586,6 @@ tcDependentCaseWithMotiveNorm spec (Check result_ty) matches@(MG { mg_alts = L l
           has_fam_co = not (isReflCo fam_co)
           kind_dependent = mentionsKindDependentTyVar index
           depends ty = anyFreeVarsOfType (== index) ty && not (kind_dependent ty)
-          dep_givens = filter (depends . varType) <$> getNativeGivens
           lookup_case_names = do
             let nms = nameSetElemsStable (retainedCaseNames matches)
             catMaybes <$> forM nms (\nm -> do
@@ -1594,13 +1593,47 @@ tcDependentCaseWithMotiveNorm spec (Check result_ty) matches@(MG { mg_alts = L l
               pure $ case thing of
                 Just (ATcId { tct_id = v }) | isLocalId v, not (isCoVar v) -> Just (nm, v)
                 _ -> Nothing)
-          dep_captures gs = do
-            resolved <- lookup_case_names
-            let named = nub [v | (_, v) <- resolved, depends (varType v)]
-                types = [result_ty | depends result_ty] ++ map varType (gs ++ named)
+          -- See Note [Kind-dependent variables of a dependent case].
+          anchored_of resolved all_gs = do
+            tyvar_tys <- fmap catMaybes $ forM (nameSetElemsStable (retainedCaseNames matches)) $ \nm -> do
+              thing <- tcLookupLcl_maybe nm
+              case thing of
+                Just (ATyVar _ tv) -> Just <$> liftZonkM (zonkTcType (mkTyVarTy tv))
+                _                  -> pure Nothing
+            let kd_tys = [result_ty | kind_dependent result_ty]
+                         ++ [varType v | (_, v) <- resolved, kind_dependent (varType v)]
+                         ++ [varType g | g <- all_gs, kind_dependent (varType g)]
+                         ++ [ty | ty <- tyvar_tys, kind_dependent ty]
+                free_local_ids ty =
+                  [ f | f <- tyCoVarsOfTypeList ty
+                  , isId f, not (isCoVar f), isLocalId f, f /= index ]
+                seed = mkVarSet (concatMap free_local_ids kd_tys)
+                close acc =
+                  let more =
+                        [ u
+                        | (_, v) <- resolved
+                        , v /= index
+                        , v `elemVarSet` acc || anyFreeVarsOfType (`elemVarSet` acc) (varType v)
+                        , u <- v : free_local_ids (varType v)
+                        , not (u `elemVarSet` acc) ]
+                        ++ [ u
+                           | ty <- map varType all_gs ++ [result_ty]
+                           , anyFreeVarsOfType (`elemVarSet` acc) ty
+                           , u <- free_local_ids ty
+                           , not (u `elemVarSet` acc) ]
+                  in if null more then acc else close (extendVarSetList acc more)
+            pure (close seed)
+          dep_givens anchored all_gs =
+            let ok_g g = depends (varType g) && not (anyFreeVarsOfType (`elemVarSet` anchored) (varType g))
+            in filter ok_g all_gs
+          dep_captures anchored resolved gs =
+            let anchored_ty ty = anyFreeVarsOfType (`elemVarSet` anchored) ty
+                ok_cap v = depends (varType v) && not (v `elemVarSet` anchored) && not (anchored_ty (varType v))
+                named = nub [v | (_, v) <- resolved, ok_cap v]
+                types = [result_ty | depends result_ty && not (anchored_ty result_ty)] ++ map varType (gs ++ named)
                 extra = [ v | v <- tyCoVarsOfTypesList types, isId v, not (isCoVar v)
-                        , isLocalId v, depends (varType v), v `notElem` named ]
-            pure (resolved, scopedSort (named ++ extra))
+                        , isLocalId v, ok_cap v, v `notElem` named ]
+            in scopedSort (named ++ extra)
           use_application = do
             has_dep <- if dependent then pure True else tcHasDepImports
             if not has_dep || not (dependent || isNativeIndexId index || isStrictRetainedRecordId index || isNativeNewtypeId index)
@@ -1651,10 +1684,28 @@ tcDependentCaseWithMotiveNorm spec (Check result_ty) matches@(MG { mg_alts = L l
                     if not known
                       then pure False
                       else if dependent then pure True
-                           else (&&) <$> (null . snd <$> dep_captures []) <*> (null <$> dep_givens)
-      givens <- if dependent then dep_givens else pure []
-      (resolved_nms0, captures) <- if dependent then dep_captures givens else pure ([], [])
-      need_eqv0 <- if dependent then case_mentions kind_dependent else pure False
+                           else do
+                             resolved_app <- lookup_case_names
+                             gs_app <- dep_givens emptyVarSet <$> getNativeGivens
+                             pure (null (dep_captures emptyVarSet resolved_app gs_app) && null gs_app)
+      (resolved_nms0, all_native_givens, anchored) <-
+        if dependent
+        then do
+          res    <- lookup_case_names
+          all_gs <- getNativeGivens
+          anc    <- anchored_of res all_gs
+          pure (res, all_gs, anc)
+        else pure ([], [], emptyVarSet)
+      let givens   = if dependent then dep_givens anchored all_native_givens else []
+          captures = if dependent then dep_captures anchored resolved_nms0 givens else []
+          mentions_anchored ty = anyFreeVarsOfType (`elemVarSet` anchored) ty
+          anchored_prevented =
+            any (\(_, v) -> depends (varType v) && (v `elemVarSet` anchored || mentions_anchored (varType v)))
+                resolved_nms0
+            || (depends result_ty && mentions_anchored result_ty)
+      need_eqv0 <- if dependent
+                   then (|| anchored_prevented) <$> case_mentions kind_dependent
+                   else pure False
       has_let_view <- if dependent
                       then (index `elemVarEnv`) . tcl_source_let_views . tcl_lcl_ctxt <$> getLclEnv
                       else pure False
@@ -1744,7 +1795,8 @@ tcDependentCaseWithMotiveNorm spec (Check result_ty) matches@(MG { mg_alts = L l
                              ++ map RetainedConDict all_dicts
           checked <- maybe id (const (withMotiveScrutinee index)) eqv $
                      tcRetainedConEntryWithEnv lex_env [] arg_tys plan
-                       (mkCheckExpType (if kind_dependent result_ty_z then result_ty_z
+                       (mkCheckExpType (if kind_dependent result_ty_z || mentions_anchored result_ty_z
+                                        then result_ty_z
                                         else generalize result_ty_z)) matches'
           mapM_ (\v -> tcEmitBindingUsage (scaleUE (idMult v) (singleUsageUE v))) captures
           -- The checked alternatives keep their contexts. LamCases makes
@@ -1775,17 +1827,54 @@ tcDependentCaseWithMotiveNorm spec (Check result_ty) matches@(MG { mg_alts = L l
             | all (\v -> anyFreeVarsOfType (== v) ty) call_ids
             = retainedCallOccurs call_ty . (\(Reduction _ v) -> v) <$> family_view ty
             | otherwise = pure False
-      resolved_caps <- fmap catMaybes $ forM (nameSetElemsStable (retainedCaseNames matches)) $ \nm -> do
+      let call_nms = nameSetElemsStable (retainedCaseNames matches)
+      resolved_call_all <- fmap catMaybes $ forM call_nms $ \nm -> do
+        thing <- tcLookupLcl_maybe nm
+        pure $ case thing of
+          Just (ATcId { tct_id = v }) | isLocalId v, not (isCoVar v) -> Just (nm, v)
+          _ -> Nothing
+      call_tyvar_tys <- fmap catMaybes $ forM call_nms $ \nm -> do
         thing <- tcLookupLcl_maybe nm
         case thing of
-          Just (ATcId { tct_id = v }) | isLocalId v, not (isCoVar v) -> do
-            dep <- depends (varType v)
-            if not dep then pure Nothing else do
-              unless (isManyTy (idMult v)) $
-                failWithTc (TcRnRetainedQuantificationError (RetainedPatternType (varType v)))
-              pure (Just (nm, v))
-          _ -> pure Nothing
-      let captures = nub (map snd resolved_caps)
+          Just (ATyVar _ tv) -> Just <$> liftZonkM (zonkTcType (mkTyVarTy tv))
+          _                  -> pure Nothing
+      all_call_givens <- getNativeGivens
+      let call_kd_tys = [result_ty | kind_dependent result_ty]
+                        ++ [varType v | (_, v) <- resolved_call_all, kind_dependent (varType v)]
+                        ++ [varType g | g <- all_call_givens, kind_dependent (varType g)]
+                        ++ [ty | ty <- call_tyvar_tys, kind_dependent ty]
+          call_free_local_ids ty =
+            [ f | f <- tyCoVarsOfTypeList ty
+            , isId f, not (isCoVar f), isLocalId f ]
+          call_anc_seed = mkVarSet (concatMap call_free_local_ids call_kd_tys)
+          close_call_anc acc =
+            let more =
+                  [ u
+                  | (_, v) <- resolved_call_all
+                  , v `elemVarSet` acc || anyFreeVarsOfType (`elemVarSet` acc) (varType v)
+                  , u <- v : call_free_local_ids (varType v)
+                  , not (u `elemVarSet` acc) ]
+                  ++ [ u
+                     | ty <- map varType all_call_givens ++ [result_ty]
+                     , anyFreeVarsOfType (`elemVarSet` acc) ty
+                     , u <- call_free_local_ids ty
+                     , not (u `elemVarSet` acc) ]
+            in if null more then acc else close_call_anc (extendVarSetList acc more)
+          anchored_call = close_call_anc call_anc_seed
+          mentions_call_anchored ty = anyFreeVarsOfType (`elemVarSet` anchored_call) ty
+      resolved_caps_info <- forM resolved_call_all $ \(nm, v) -> do
+        dep <- depends (varType v)
+        if not dep
+          then pure (Nothing, False)
+          else if v `elemVarSet` anchored_call || mentions_call_anchored (varType v)
+          then pure (Nothing, True)
+          else do
+            unless (isManyTy (idMult v)) $
+              failWithTc (TcRnRetainedQuantificationError (RetainedPatternType (varType v)))
+            pure (Just (nm, v), False)
+      let resolved_caps = catMaybes (map fst resolved_caps_info)
+          anchored_call_cap_prevented = or (map snd resolved_caps_info)
+          captures = nub (map snd resolved_caps)
           -- Refine a complete case on a dependent call when a branch uses a
           -- GADT or retained constructor and the result or a referenced local
           -- mentions the call's variables (for example Sorted cmp (x : y : ys)
@@ -1818,10 +1907,14 @@ tcDependentCaseWithMotiveNorm spec (Check result_ty) matches@(MG { mg_alts = L l
                 | isLocalId v, not (isCoVar v)
                 -> any (\c -> anyFreeVarsOfType (== c) (varType v)) cids
               _ -> False
-      givens <- getNativeGivens >>= filterM (depends . varType)
+      givens <- filterM (\g ->
+        if mentions_call_anchored (varType g) then pure False else depends (varType g)) all_call_givens
       result_depends <- depends result_ty
       kind_trigger <- case_mentions kind_dependent
-      let existing_trigger = not (null captures) || not (null givens) || kind_trigger
+      let anchored_call_prevented =
+            anchored_call_cap_prevented || (result_depends && mentions_call_anchored result_ty)
+          existing_trigger = not (null captures) || not (null givens) || kind_trigger
+                             || anchored_call_prevented
                              || result_depends || hasCallTypeAnnotation fun indices matches
       metadata_trigger <- if existing_trigger
                           then pure False
@@ -1897,17 +1990,22 @@ tcDependentCaseWithMotiveNorm spec (Check result_ty) matches@(MG { mg_alts = L l
               check_common_preconditions
               constructors <- resolve_case_rows (Scaled ManyTy domain) False False
               (alias, proof) <- new_alias
-              result_co   <- if kind_dependent result_ty then pure (mkNomReflCo result_ty)
+              result_co   <- if kind_dependent result_ty || mentions_call_anchored result_ty
+                             then pure (mkNomReflCo result_ty)
                              else transport proof result_ty
               capture_cos <- mapM (transport proof . varType) captures
               given_cos   <- mapM (transport proof . varType) givens
               motive_idx  <- newSysLocalId (fsLit "call_motive") ManyTy domain
+              motive_proof <- newEvVar (mkNomEqPred (TermVarTy motive_idx) call_ty)
               let in_scope = mkInScopeSetList
-                    (alias : motive_idx : tyCoVarsOfTypesList
-                      (call_ty : result_ty : map varType (givens ++ captures)))
-                  subst0     = Subst.mkIdSubst in_scope (unitVarEnv alias (Var motive_idx))
+                    (alias : motive_idx : proof : motive_proof
+                      : concatMap tyCoVarsOfCoList (result_co : given_cos ++ capture_cos)
+                      ++ tyCoVarsOfTypesList
+                           (call_ty : result_ty : map varType (givens ++ captures)))
+                  subst0     = Subst.extendCvSubst
+                                 (Subst.mkIdSubst in_scope (unitVarEnv alias (Var motive_idx)))
+                                 proof (mkCoVarCo motive_proof)
                   generalize = Subst.substTy subst0 . pSnd . coercionKind
-              motive_proof     <- newEvVar (mkNomEqPred (TermVarTy motive_idx) call_ty)
               old_dictionaries <- newEvVars (map generalize given_cos)
               shared_names     <- mapM (newSysName . nameOccName . idName) captures
               let dictionaries = motive_proof : old_dictionaries
@@ -2116,14 +2214,25 @@ over @n@, and a branch refines it through a Given about @n@:
   which n ~# 'Z solves. The signature Q n t needs n ~ m, which the solver
   proves through 'Z. See Note [Paths through a constructor] in
   GHC.Tc.Solver.Irred.
+* Any local variable that appears free in an unabstracted kind-dependent type
+  (a mentioned local, Given, type variable, or result type) stays anchored to
+  the outer index too, closed undirectedly over free local identifiers of any
+  local, Given, or result type that mentions an anchored variable. Capturing
+  that local into a fresh motive copy would sever its identity from the
+  unabstracted value in the branch body. When anchoring prevents a capture,
+  emit @eqv :: n ~# m@ so the branch still receives the outer index equality.
 * The kind of t still mentions the outer n, whose name the motive rebinds.
   'withMotiveScrutinee' records n, and check_retained_index in
   GHC.Tc.Validity accepts the occurrence of n only for such a scrutinee.
   Another index whose name is not in scope stays an error.
 
 A dependent case on a call f xs ('DepCallScrut') has the same problem for a
-type variable whose kind mentions f xs. It does not abstract such values
-either, and its motive proof m ~# f xs already gives the branch Given.
+type or coercion variable whose kind mentions f xs. It does not abstract such
+values or locals anchored by them either, and its motive proof m ~# f xs
+already gives the branch Given. Generalising the transported types in
+'DepCallScrut' substitutes both @alias -> motive_idx@ and
+@proof -> motive_proof@ in 'CvSubstEnv' so any cast lifted along @proof@
+keeps matching kinds in the motive.
 
 A branch does not rewrite a type family call such as plus n m in such a type
 with the Given, because the Given is irreducible. The type checker still

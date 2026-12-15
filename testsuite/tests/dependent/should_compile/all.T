@@ -1324,3 +1324,10 @@ test('NativeSourceTableLargeNoPatSynO2',
      [only_ways(['normal']),
       extra_files(['NativeSourceTableLargeNoPatSyn.hs', 'NativeSourceTableLargeNoPatSynProv.hs'])],
      multimod_compile, ['NativeSourceTableLargeNoPatSyn', '-v0 -O2 -dcore-lint -dstg-lint'])
+test('NativeDependentCaseKindAnchor',
+     normal,
+     compile, ['-O0 -dcore-lint -dstg-lint'])
+test('NativeDependentCaseKindAnchorO2',
+     [only_ways(['normal']),
+      extra_files(['NativeDependentCaseKindAnchor.hs'])],
+     multimod_compile, ['NativeDependentCaseKindAnchor', '-v0 -O2 -dcore-lint -dstg-lint'])
