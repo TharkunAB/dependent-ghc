@@ -44,7 +44,8 @@ import GHC.Core.Utils
 import GHC.Core.Opt.Arity ( ArityType, exprArity, arityTypeBotSigs_maybe
                           , exprIsDeadEnd
                           , typeArity, arityTypeArity, etaExpandAT )
-import GHC.Core.SimpleOpt ( exprIsConAppFor_maybe, joinPointBinding_maybe, joinPointBindings_maybe )
+import GHC.Core.SimpleOpt ( exprIsConAppFor_maybe, joinPointBinding_maybe, joinPointBindings_maybe
+                          , isPureConIndexExpr )
 import qualified GHC.Core.Subst as CoreSubst
 import GHC.Core.Dependent ( mayHaveNativeDepFunType )
 import GHC.Core.FVs     ( mkRuleInfo, hasFreeVarInCoreAnnotationsWith, coreAnnotationVarSets
@@ -68,7 +69,7 @@ import GHC.Types.Basic
 import GHC.Types.Tickish
 import GHC.Types.Var    ( TerminationMode(LogicalMode), isNonCoVarId, isTyCoVar
                         , setVarType, varMultMaybe, varTermMode )
-import GHC.Types.Var.Set (VarSet, emptyVarSet, elemVarSet, unionVarSet)
+import GHC.Types.Var.Set (VarSet, emptyVarSet, isEmptyVarSet, elemVarSet, unionVarSet)
 
 import GHC.Builtin.WiredIn.Prim( realWorldStatePrimTy )
 import GHC.Builtin.KnownKeys( runRWKey, seqHashKey )
@@ -3916,10 +3917,115 @@ rebuildCase, reallyRebuildCase
 --      1. Eliminate the case if there's a known constructor
 --------------------------------------------------
 
-rebuildCase ctxt@(_,env) scrut case_bndr alts cont
+{- Note [Folding known-constructor retained cases]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+In RetainedCore mode, a retained case alternative binds nominal index evidence:
+
+  * DataAlt con (fields ++ [cv]) -> rhs   (where cv :: index(scrut) ~# 'con fields)
+  * DEFAULT [cv] -> rhs                   (where cv :: case_bndr ~# index(scrut))
+
+When the scrutinee reduces directly (with no floats) to a vanilla promoted
+constructor application whose field arguments are pure constructor trees,
+substitute each field via 'extendRetainedIdSubst'. If the substituted branch
+coercion 'cv' becomes reflexive ('left `eqType` right'), bind 'cv' to
+'mkNomReflCo left' and eliminate the case without emitting any 'UnivCo'.
+
+Apply the same reflexive rule to a DEFAULT alias case whose scrutinee is
+already in HNF and a pure constructor tree. Non-trivial non-closed constructor
+arguments are substituted only when the binder is dead or occurs once outside
+lambdas so folding never duplicates dynamic allocation. If the substituted
+endpoints do not match (for example when the scrutinee is a local variable
+whose unfolding is a constructor), fall back to 'reallyRebuildCase'.
+-}
+
+rebuildCase ctxt@(saf,env) scrut case_bndr alts cont
   | sm_core_mode (seMode env) == RetainedCore
   , any (\alt -> isNativeIndexAlt alt || isNativeIndexAliasAlt alt) alts
-  = reallyRebuildCase ctxt scrut case_bndr alts cont
+  = case try_native_alias_case of
+      Just act -> act
+      Nothing  -> case try_native_con_case of
+        Just act -> act
+        Nothing  -> reallyRebuildCase ctxt scrut case_bndr alts cont
+  where
+    no_alloc_dup bndr actual
+      = exprIsTrivial actual
+        || isEmptyVarSet (exprFreeIds actual)
+        || isDeadBinder bndr
+        || case idOccInfo bndr of
+             OneOcc { occ_in_lam = NotInsideLam, occ_n_br = 1 } -> True
+             _                                                  -> False
+
+    is_case_scrut_e (Case {})  = True
+    is_case_scrut_e (Cast e _) = is_case_scrut_e e
+    is_case_scrut_e (Tick _ e) = is_case_scrut_e e
+    is_case_scrut_e _          = False
+
+    try_native_alias_case
+      | [Alt DEFAULT [cv] rhs] <- alts
+      , isCoVar cv
+      , exprIsHNF scrut
+      , isManyTy (idMult case_bndr)
+      , isPureConIndexExpr scrut
+      , Just idx <- exprToNativeIndex scrut
+      , typeKind idx `eqType` substTy env (idType case_bndr)
+      , no_alloc_dup case_bndr scrut
+      , let env_alias = extendRetainedIdSubst env case_bndr scrut
+      , Just (Nominal, left, right) <- getEqPredTys_maybe (substTy env_alias (varType cv))
+      , left `eqType` right
+      = Just $ do
+          tick (KnownBranch case_bndr)
+          simplExprF (extendCvSubst env_alias cv (mkNomReflCo left)) rhs cont
+      | otherwise = Nothing
+
+    try_native_con_case
+      | seCaseCase env || not (is_case_scrut_e scrut)
+      , Just (in_scope', wfloats, con, _ty_args, other_args)
+          <- exprIsConAppFor_maybe RetainedCore (getUnfoldingInRuleMatch env) scrut
+      , isEmptyFloatBinds wfloats
+      , isVanillaDataCon con, not (isNewDataCon con)
+      , null (dataConRepArgBinders con)
+      , Just (Alt (DataAlt alt_dc) alt_bndrs rhs) <- findAlt (DataAlt con) alts
+      , alt_dc == con
+      , isNativeIndexDataAlt con alt_bndrs
+      , Just (fields, cv) <- snocView alt_bndrs
+      , isCoVar cv
+      , fields `equalLength` other_args
+      , all (not . isTyCoArg) other_args
+      , let env0 = setInScopeSet env in_scope'
+            bndr_in_ann = retainedAnnotationUse env0 case_bndr rhs
+      , not bndr_in_ann
+        || (isManyTy (idMult case_bndr)
+            && isPureConIndexExpr scrut
+            && case exprToNativeIndex scrut of
+                 Just idx -> typeKind idx `eqType` substTy env0 (idType case_bndr)
+                 Nothing  -> False
+            && no_alloc_dup case_bndr scrut)
+      , let env_bndr
+              | bndr_in_ann = extendRetainedIdSubst env0 case_bndr scrut
+              | otherwise   = env0
+      , Just env_fields <- bind_index_fields env_bndr fields other_args
+      , Just (Nominal, left, right) <- getEqPredTys_maybe (substTy env_fields (varType cv))
+      , left `eqType` right
+      = Just $ do
+          tick (KnownBranch case_bndr)
+          (floats1, env_final) <-
+            if bndr_in_ann
+            then return (emptyFloats env_fields, env_fields)
+            else simplAuxBind (saf, env_fields) case_bndr scrut
+          (floats2, expr') <-
+            simplExprF (extendCvSubst env_final cv (mkNomReflCo left)) rhs cont
+          return (floats1 `addFloats` floats2, expr')
+      | otherwise = Nothing
+
+    bind_index_fields env' [] [] = Just env'
+    bind_index_fields env' (field : fs) (actual : as)
+      | isManyTy (idMult field)
+      , isPureConIndexExpr actual
+      , Just idx <- exprToNativeIndex actual
+      , typeKind idx `eqType` substTy env' (varType field)
+      , no_alloc_dup field actual
+      = bind_index_fields (extendRetainedIdSubst env' field actual) fs as
+    bind_index_fields _ _ _ = Nothing
 
 rebuildCase (saf,env) scrut case_bndr alts cont
   | Lit lit <- scrut    -- No need for same treatment as constructors

@@ -307,3 +307,11 @@ TotalityEraseProofCore:
 	'$(TEST_HC)' $(TEST_HC_OPTS) -v0 -O1 -fno-erase-total-proofs -dcore-lint -dstg-lint -dcmm-lint -ddump-simpl -dsuppress-uniques -fforce-recomp -i -iprov -c TotalityEraseProofCore.hs > kept.simpl
 	grep -Fq 'plusZeroR' kept.simpl
 	grep -Fq 'symZeroR' kept.simpl
+
+# Check that known-constructor retained cases fold in Simplifier and SimpleOpt
+# without introducing UnivCo.
+NativeKnownConRetainedFold:
+	'$(TEST_HC)' $(TEST_HC_OPTS) -v0 -O2 -fno-erase-total-proofs -fno-zap-coercions -dcore-lint -dstg-lint -dcmm-lint -ddump-simpl -dsuppress-uniques -dsuppress-module-prefixes -fforce-recomp -c NativeKnownConRetainedFold.hs > folded.simpl
+	! grep -Fq 'Univ(' folded.simpl
+	! grep -Fq 'case S ' folded.simpl
+	! grep -Fq 'case Z ' folded.simpl

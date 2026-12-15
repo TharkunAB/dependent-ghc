@@ -17,6 +17,7 @@ module GHC.Core.SimpleOpt (
 
         -- ** Predicates on expressions
         exprIsConApp_maybe, exprIsConAppFor_maybe, exprIsLiteral_maybe, exprIsLambda_maybe,
+        isPureConIndexExpr,
 
     ) where
 
@@ -636,6 +637,10 @@ simple_opt_expr env expr = go expr
 
     go (Case e b ty as)
       | soe_native env
+      , Just body <- simple_native_alias_case env e' b as
+      = body
+
+      | soe_native env
       , any isNativeIndexAliasAlt as
       -- See Note [Restricted dependent simplification].
       = Case e' b' (substTyUnchecked subst ty) (map (go_native_alt env') as)
@@ -811,6 +816,64 @@ Use the same deep free variables as the scope check. No second occurrence
 analysis or constructor unfolding is needed.
 -}
 
+-- | Return 'True' when an expression is a pure promoted-constructor tree
+-- whose leaves are unrestricted lifted opaque local variables or vanilla data
+-- constructors (no unlifted locals, function calls, redexes, or retained-field
+-- constructors).
+isPureConIndexExpr :: CoreExpr -> Bool
+isPureConIndexExpr expr = case expr of
+  Var v
+    | isNativeOpaqueValueId v, isManyTy (idMult v) -> True
+    | Just dc <- isDataConWorkId_maybe v
+    , isVanillaDataCon dc, not (isNewDataCon dc)
+    , null (dataConRepArgBinders dc)
+    , null (dataConUnivTyVars dc)
+    , dataConRepArity dc == 0 -> True
+    | otherwise -> False
+  App{} -> case collectArgs expr of
+             (Var w, args)
+               | Just dc <- isDataConWorkId_maybe w
+               , isVanillaDataCon dc, not (isNewDataCon dc)
+               , null (dataConRepArgBinders dc)
+               , let (ty_args, val_args) = span isTypeArg args
+               , ty_args `equalLength` dataConUnivTyVars dc
+               , val_args `equalLength` dataConRepArgTys dc
+               , all (not . isTyCoArg) val_args
+               -> all isPureConIndexExpr val_args
+             _ -> False
+  _ -> False
+
+-- | Return 'True' when substituting 'actual' for 'bndr' cannot duplicate
+-- dynamic constructor allocation.
+noIndexAllocDup :: Id -> CoreExpr -> Bool
+noIndexAllocDup bndr actual
+  = exprIsTrivial actual
+    || isEmptyVarSet (exprFreeIds actual)
+    || isDeadBinder bndr
+    || case idOccInfo bndr of
+         OneOcc { occ_in_lam = NotInsideLam, occ_n_br = 1 } -> True
+         _                                                  -> False
+
+-- | Reduce a proof-bearing DEFAULT alias case when the scrutinee is already in
+-- HNF and substituting the case binder makes the alias proof reflexive.
+-- See Note [Folding known-constructor retained cases] in GHC.Core.Opt.Simplify.Iteration.
+simple_native_alias_case :: SimpleOptEnv -> OutExpr -> InId -> [InAlt]
+                         -> Maybe OutExpr
+simple_native_alias_case env scrut case_bndr [Alt DEFAULT [cv] rhs]
+  | isCoVar cv
+  , exprIsHNF scrut
+  , isManyTy (idMult case_bndr)
+  , isPureConIndexExpr scrut
+  , Just idx <- exprToNativeIndex scrut
+  , typeKind idx `eqType` substTyUnchecked (soe_subst env) (idType case_bndr)
+  , noIndexAllocDup case_bndr scrut
+  , let alias_subst = extendIdSubst (soe_subst env) case_bndr scrut
+  , Just (Nominal, left, right) <- getEqPredTys_maybe (substTyUnchecked alias_subst (varType cv))
+  , eqType left right
+  = let proof_env = env { soe_subst = extendCvSubst alias_subst cv (mkNomReflCo left) }
+    in Just (simple_opt_expr proof_env rhs)
+simple_native_alias_case _ _ _ _ = Nothing
+
 -- | Reduce a proof-bearing case on a known vanilla promoted DataCon scrutinee.
 simple_native_known_con_case :: SimpleOptEnv -> OutExpr -> InId -> InType
                              -> [InAlt] -> Maybe OutExpr
@@ -832,10 +895,14 @@ simple_native_known_con_case env scrut case_bndr result_ty alts
   , fields `equalLength` actuals
   , all canDropNativeLocalBinding fields
   , all safe_field (zip fields actuals)
-  , exprIsTrivial scrut
-    || not (case_bndr `elemVarSet` (exprFreeVars rhs `unionVarSet` tyCoVarsOfType result_ty))
-  , let base_subst | exprIsTrivial scrut = extendIdSubst subst case_bndr scrut
-                   | otherwise           = subst
+  , let bndr_used = case_bndr `elemVarSet` (exprFreeVars rhs `unionVarSet` tyCoVarsOfType result_ty)
+  , not bndr_used
+    || (isManyTy (idMult case_bndr)
+        && isPureConIndexExpr scrut
+        && typeKind index `eqType` substTyUnchecked subst (idType case_bndr)
+        && noIndexAllocDup case_bndr scrut)
+  , let base_subst | bndr_used = extendIdSubst subst case_bndr scrut
+                   | otherwise = subst
         field_subst = extendIdSubstList base_subst (zip fields actuals)
   , Just (Nominal, left, right) <- getEqPredTys_maybe (substTyUnchecked field_subst (varType cv))
   , eqType left right
@@ -846,12 +913,13 @@ simple_native_known_con_case env scrut case_bndr result_ty alts
   where
     subst = soe_subst env
 
-    safe_field (field, actual) = case actual of
-      Var v | isLocalId v, not (isJoinId v), isManyTy (idMult v)
-            -> idType v `eqType` substTyUnchecked subst (idType field)
-      _ | exprIsTrivial actual, Just idx <- exprToNativeIndex actual
-        -> typeKind idx `eqType` substTyUnchecked subst (idType field)
-      _ -> False
+    safe_field (field, actual)
+      | isManyTy (idMult field)
+      , isPureConIndexExpr actual
+      , Just idx <- exprToNativeIndex actual
+      , typeKind idx `eqType` substTyUnchecked subst (idType field)
+      = noIndexAllocDup field actual
+      | otherwise = False
 
 -- | Remove an adjacent ordinary constructor binding and its case.
 simple_native_con_case :: SimpleOptEnv -> Id -> CoreExpr -> Id -> Type
