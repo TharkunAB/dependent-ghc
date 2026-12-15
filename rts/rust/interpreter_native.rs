@@ -9,14 +9,25 @@ include!(env!("INTERPRETER_NATIVE_LAYOUT_RS"));
 
 const WORD_BYTES: usize = core::mem::size_of::<usize>();
 const _: () = assert!(WORD_BYTES == 8);
+const _: () = assert!(AP_WORDS * WORD_BYTES == AP_PAYLOAD);
+const _: () = assert!(PAP_WORDS * WORD_BYTES == PAP_PAYLOAD);
+const _: () = assert!(CONSTR_HEADER_WORDS * WORD_BYTES == CLOSURE_PAYLOAD);
 
 unsafe extern "C" {
     static stg_apply_interp_info: u8;
+    static stg_AP_info: u8;
+    static stg_AP_NOUPD_info: u8;
+    static stg_PAP_info: u8;
     static stg_ret_p_info: u8;
     static stg_ret_n_info: u8;
+    static stg_stack_underflow_frame_d_info: u8;
+    static stg_stack_underflow_frame_v16_info: u8;
+    static stg_stack_underflow_frame_v32_info: u8;
+    static stg_stack_underflow_frame_v64_info: u8;
     static mut g0: *mut u8;
     static large_alloc_lim: usize;
     fn getNewNursery(cap: *mut u8) -> bool;
+    fn allocate(cap: *mut u8, words: usize) -> *mut u8;
     fn threadPaused(cap: *mut c_void, tso: *mut c_void);
     fn barf(format: *const c_char, ...) -> !;
     fn errorBelch(format: *const c_char, ...);
@@ -41,6 +52,53 @@ unsafe fn word(sp: *const u8, offset: usize) -> usize {
 #[inline]
 unsafe fn put_word(sp: *mut u8, offset: usize, value: usize) {
     unsafe { write(sp, offset * WORD_BYTES, value) }
+}
+
+#[inline]
+unsafe fn info_type(info: *const u8) -> usize {
+    unsafe { info.sub(INFO_TYPE_BACK).cast::<u16>().read_unaligned() as usize }
+}
+
+#[inline]
+unsafe fn constructor_tag(info: *const u8) -> usize {
+    let tag = unsafe { info.sub(INFO_SRT_BACK).cast::<u32>().read_unaligned() } as usize;
+    (tag + 1).min(TAG_MASK_VALUE)
+}
+
+// Note [Interpreter stack reads]
+// ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+// A bytecode offset can refer to an older stack chunk. Follow the underflow
+// frame to find that chunk. Reads in the first chunk can use its final words.
+#[inline]
+unsafe fn stack_word(mut sp: *mut u8, mut stack: *mut u8, mut offset: usize) -> usize {
+    unsafe {
+        loop {
+            let end = stack.add(STACK_DATA + read::<u32>(stack, STACK_SIZE) as usize * WORD_BYTES);
+            let underflow = end.sub(UNDERFLOW_BYTES);
+            let source = sp.wrapping_add(offset.wrapping_mul(WORD_BYTES));
+            if source.addr() < underflow.addr() {
+                return source.cast::<usize>().read_unaligned();
+            }
+            let info = read::<*const u8>(underflow, 0);
+            if info == &raw const stg_stack_underflow_frame_d_info
+                || info == &raw const stg_stack_underflow_frame_v16_info
+                || info == &raw const stg_stack_underflow_frame_v32_info
+                || info == &raw const stg_stack_underflow_frame_v64_info
+            {
+                let words = (underflow.addr() - sp.addr()) / WORD_BYTES;
+                if offset < words {
+                    barf(c"interpretBCO: invalid stack offset".as_ptr());
+                }
+                stack = read(underflow, UNDERFLOW_NEXT);
+                sp = read(stack, STACK_SP);
+                offset -= words;
+            } else if source.addr() < end.addr() {
+                return source.cast::<usize>().read_unaligned();
+            } else {
+                barf(c"interpretBCO: stack offset out of bounds".as_ptr());
+            }
+        }
+    }
 }
 
 #[inline]
@@ -83,6 +141,7 @@ struct Code {
     len: usize,
     pc: usize,
     literals: *const usize,
+    ptrs: *const *mut u8,
 }
 
 impl Code {
@@ -110,10 +169,10 @@ impl Code {
 // Note [Bounded native bytecode entry]
 // ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 // The compiler build needs a real interpreter entry. This entry executes
-// stack and scalar-return bytecodes. It reports unsupported operations and
-// exits before it can change an unknown stack frame. Add an opcode with its
-// full stack and scheduler transitions; do not treat an unknown instruction
-// as success.
+// stack, closure construction, and scalar-return bytecodes. It reports
+// unsupported operations and exits before it can change an unknown stack
+// frame. Add an opcode with its full stack and scheduler transitions.
+// Do not treat an unknown instruction as success.
 /// Execute a BCO application that uses the supported scalar bytecodes.
 ///
 /// # Safety
@@ -174,11 +233,13 @@ pub unsafe extern "C" fn interpretBCO(cap: *mut u8) -> *mut u8 {
 
         let instr_array = read::<*const u8>(bco, BCO_INSTRS);
         let literal_array = read::<*const u8>(bco, BCO_LITERALS);
+        let pointer_array = read::<*const u8>(bco, BCO_PTRS);
         let mut code = Code {
             instrs: instr_array.add(ARR_PAYLOAD).cast(),
             len: read::<usize>(instr_array, ARR_BYTES) / 2,
             pc: 0,
             literals: literal_array.add(ARR_PAYLOAD).cast(),
+            ptrs: pointer_array.add(MUT_ARR_PAYLOAD).cast(),
         };
         loop {
             let opcode = code.next();
@@ -209,19 +270,36 @@ pub unsafe extern "C" fn interpretBCO(cap: *mut u8) -> *mut u8 {
                     let mut values = [0usize; 3];
                     for value in values.iter_mut().take(count) {
                         let offset = code.arg(opcode);
-                        let source = sp.wrapping_add(offset * WORD_BYTES);
-                        if source.addr() >= stack_end.addr() {
-                            errorBelch(
-                                c"interpretBCO: cross-chunk PUSH_L not yet supported".as_ptr(),
-                            );
-                            stg_exit(1);
-                        }
-                        *value = source.cast::<usize>().read_unaligned();
+                        *value = stack_word(sp, stack, offset);
                     }
                     sp = sp.sub(count * WORD_BYTES);
                     for (i, value) in values.iter().take(count).enumerate() {
                         put_word(sp, count - i - 1, *value);
                     }
+                }
+                BCI_PUSH_G => {
+                    let index = code.arg(opcode);
+                    let mut tagged = code.ptrs.add(index).read_unaligned();
+                    while tagged.addr() & TAG_MASK_VALUE == 0 {
+                        let info = read::<*const u8>(tagged, 0);
+                        match info_type(info) {
+                            TYPE_IND | TYPE_IND_STATIC => {
+                                tagged = AtomicPtr::from_ptr(
+                                    tagged.add(IND_INDIRECTEE).cast::<*mut u8>(),
+                                )
+                                .load(Ordering::Acquire);
+                            }
+                            TYPE_CONSTR | TYPE_CONSTR_1_0 | TYPE_CONSTR_0_1 | TYPE_CONSTR_2_0
+                            | TYPE_CONSTR_1_1 | TYPE_CONSTR_0_2 | TYPE_CONSTR_NOCAF => {
+                                let tag = constructor_tag(info);
+                                tagged = tagged.map_addr(|address| address | tag);
+                                break;
+                            }
+                            _ => break,
+                        }
+                    }
+                    sp = sp.sub(WORD_BYTES);
+                    put_word(sp, 0, tagged.addr());
                 }
                 BCI_PUSH_UBX => {
                     let first = code.arg(opcode);
@@ -240,6 +318,111 @@ pub unsafe extern "C" fn interpretBCO(cap: *mut u8) -> *mut u8 {
                     }
                     ptr::copy(sp, sp.add(by * WORD_BYTES), count * WORD_BYTES);
                     sp = sp.add(by * WORD_BYTES);
+                }
+                BCI_ALLOC_AP | BCI_ALLOC_AP_NOUPD => {
+                    let n_payload = code.arg(opcode) as u32 as usize;
+                    let ap = allocate(cap, AP_WORDS + n_payload);
+                    write(ap, AP_ARITY, 0u32);
+                    write(ap, AP_N_ARGS, n_payload as u32);
+                    let info = if usize::from(opcode) & 0xff == BCI_ALLOC_AP {
+                        &raw const stg_AP_info
+                    } else {
+                        &raw const stg_AP_NOUPD_info
+                    };
+                    write(ap, 0, info);
+                    sp = sp.sub(WORD_BYTES);
+                    put_word(sp, 0, ap.addr());
+                }
+                BCI_ALLOC_PAP => {
+                    let arity = code.arg(opcode) as u32;
+                    let n_payload = code.arg(opcode) as u32 as usize;
+                    let pap = allocate(cap, PAP_WORDS + n_payload);
+                    write(pap, PAP_ARITY, arity);
+                    write(pap, PAP_N_ARGS, n_payload as u32);
+                    write(pap, 0, &raw const stg_PAP_info);
+                    sp = sp.sub(WORD_BYTES);
+                    put_word(sp, 0, pap.addr());
+                }
+                BCI_MKAP => {
+                    let stack_offset = code.arg(opcode);
+                    let n_payload = code.arg(opcode) as u32 as usize;
+                    let ap = stack_word(sp, stack, stack_offset) as *mut u8;
+                    let fun = stack_word(sp, stack, 0) as *mut u8;
+                    if read::<u32>(ap, AP_N_ARGS) as usize != n_payload
+                        || info_type(read::<*const u8>(fun, 0)) != TYPE_BCO
+                        || read::<usize>(fun, BCO_BITMAP) != n_payload
+                    {
+                        barf(c"interpretBCO: invalid MKAP".as_ptr());
+                    }
+                    write(ap, AP_FUN, fun);
+                    for index in 0..n_payload {
+                        write(
+                            ap,
+                            AP_PAYLOAD + index * WORD_BYTES,
+                            stack_word(sp, stack, index + 1),
+                        );
+                    }
+                    sp = sp.add((n_payload + 1) * WORD_BYTES);
+                }
+                BCI_MKPAP => {
+                    let stack_offset = code.arg(opcode);
+                    let n_payload = code.arg(opcode) as u32 as usize;
+                    let pap = stack_word(sp, stack, stack_offset) as *mut u8;
+                    let fun = stack_word(sp, stack, 0) as *mut u8;
+                    if read::<u32>(pap, PAP_N_ARGS) as usize != n_payload
+                        || info_type(read::<*const u8>(fun, 0)) != TYPE_BCO
+                    {
+                        barf(c"interpretBCO: invalid MKPAP".as_ptr());
+                    }
+                    write(pap, PAP_FUN, fun);
+                    for index in 0..n_payload {
+                        write(
+                            pap,
+                            PAP_PAYLOAD + index * WORD_BYTES,
+                            stack_word(sp, stack, index + 1),
+                        );
+                    }
+                    sp = sp.add((n_payload + 1) * WORD_BYTES);
+                }
+                BCI_UNPACK => {
+                    let n_words = code.arg(opcode);
+                    let con = ptr::with_exposed_provenance_mut::<u8>(
+                        stack_word(sp, stack, 0) & !TAG_MASK_VALUE,
+                    );
+                    sp = sp.sub(n_words * WORD_BYTES);
+                    for index in 0..n_words {
+                        put_word(
+                            sp,
+                            index,
+                            read::<usize>(con, CLOSURE_PAYLOAD + index * WORD_BYTES),
+                        );
+                    }
+                }
+                BCI_PACK => {
+                    let literal_index = code.arg(opcode);
+                    let n_words = code.arg(opcode);
+                    let info = code.literals.add(literal_index).read_unaligned() as *const u8;
+                    let n_ptrs = info.sub(INFO_PTRS_BACK).cast::<u32>().read_unaligned() as usize;
+                    let n_nptrs = info.sub(INFO_NPTRS_BACK).cast::<u32>().read_unaligned() as usize;
+                    if n_ptrs + n_nptrs == 0
+                        || (n_ptrs + n_nptrs != n_words && !(n_ptrs == 0 && n_nptrs == 1))
+                    {
+                        barf(c"interpretBCO: invalid PACK layout".as_ptr());
+                    }
+                    let words = (CONSTR_HEADER_WORDS + n_ptrs + n_nptrs)
+                        .max(CONSTR_HEADER_WORDS + MIN_PAYLOAD_WORDS);
+                    let con = allocate(cap, words);
+                    for index in 0..n_words {
+                        write(
+                            con,
+                            CLOSURE_PAYLOAD + index * WORD_BYTES,
+                            stack_word(sp, stack, index),
+                        );
+                    }
+                    sp = sp.add(n_words * WORD_BYTES).sub(WORD_BYTES);
+                    write(con, 0, info);
+                    let tag = constructor_tag(info);
+                    put_word(sp, 0, con.map_addr(|address| address | tag).addr());
                 }
                 BCI_SWIZZLE => {
                     let offset = code.arg(opcode);
@@ -265,7 +448,7 @@ pub unsafe extern "C" fn interpretBCO(cap: *mut u8) -> *mut u8 {
                     );
                 }
                 BCI_RETURN_P => {
-                    let result = word(sp, 0);
+                    let result = stack_word(sp, stack, 0);
                     sp = sp.add(WORD_BYTES);
                     sp = sp.sub(2 * WORD_BYTES);
                     put_word(sp, 0, (&raw const stg_ret_p_info).addr());

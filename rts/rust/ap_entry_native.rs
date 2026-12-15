@@ -10,7 +10,8 @@ const _: () = assert!(TAG_MASK_VALUE == 7);
 // Check the stack before installing the update frame. A failed check enters
 // the AP again after collection because the AP may become a blackhole.
 // Copy the AP payload above the update frame. A BCO needs an interpreter
-// frame in addition to the update frame and copied arguments.
+// frame in addition to the update frame and copied arguments. AP_NOUPD uses
+// the same function dispatch without installing an update frame.
 core::arch::global_asm!(
     r#"
     .text
@@ -42,6 +43,7 @@ stg_AP_info:
     rep movsq
     movq {ap_fun}(%r10), %rbx
 
+.Lap_entry_dispatch:
     movq %rbx, %rax
     andq $-8, %rax
     movq (%rax), %rax
@@ -70,6 +72,31 @@ stg_AP_info:
 .Lap_entry_stack_gc:
     jmp __stg_gc_enter_1@PLT
     .size stg_AP_info, .-stg_AP_info
+
+    .balign 8
+    .quad 0
+    .long {ap_type}
+    .long 0
+    .globl stg_AP_NOUPD_info
+    .type stg_AP_NOUPD_info, @function
+stg_AP_NOUPD_info:
+    movslq {ap_n_args}(%rbx), %rax
+    leaq 16(,%rax,8), %r11
+    movq %rbp, %r10
+    subq %r11, %r10
+    cmpq %r15, %r10
+    jb .Lap_entry_stack_gc
+
+    movq %rbx, %r10
+    leaq (,%rax,8), %r11
+    subq %r11, %rbp
+    movq %rax, %rcx
+    leaq {ap_payload}(%r10), %rsi
+    movq %rbp, %rdi
+    rep movsq
+    movq {ap_fun}(%r10), %rbx
+    jmp .Lap_entry_dispatch
+    .size stg_AP_NOUPD_info, .-stg_AP_NOUPD_info
 "#,
     ap_type = const AP_TYPE,
     ap_n_args = const AP_N_ARGS,
