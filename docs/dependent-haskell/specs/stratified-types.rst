@@ -647,8 +647,8 @@ Currently, ``dependent-haskell-core`` stratifies logical types into two fixed
 levels: ``Level = L0 | L1`` in ``DHCore.Dep.Logical.Typing``,
 ``ULevel = UL0 | UL1`` in ``DHCore.Dep.SystemDE.Syntax``, and two semantic
 layers ``Red0`` / ``Red1`` in ``DHCore.Dep.Logical.NbE``, alongside Hurkens'
-counterexample in ``DHCore.Dep.Logical.Girard`` (noting Gödel's incompleteness
-boundary in ``Note [Universe stratification and Godel's incompleteness boundary]``).
+counterexample in ``DHCore.Dep.Logical.Girard`` (which documents Gödel's
+incompleteness boundary for universe stratification).
 
 The mechanization upgrades this fixed two-level ``NoTypeInType`` layer to full
 universe polymorphism in five steps:
