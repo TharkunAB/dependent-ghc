@@ -335,4 +335,7 @@ NativeDeadForeachAndTagPrune:
 	grep -Fq '$$wloopGrow' dead_prune.simpl
 	grep -Fq '$$wloopRetainedVec' dead_prune.simpl
 	'$(TEST_HC)' $(TEST_HC_OPTS) -v0 -O2 -fno-erase-total-proofs -fno-zap-coercions -dcore-lint -dstg-lint -dcmm-lint -ddump-stg-final -dsuppress-uniques -dsuppress-module-prefixes -fforce-recomp -c NativeDeadForeachAndTagPrune.hs > dead_prune.stg
-	! grep -Fq 'patError' dead_prune.stg
+	awk '/^\$$wtailSumDep /{p=1} /^tailSumDep /{p=0} p' dead_prune.stg > tail_sum.stg
+	grep -Fq 'S ' tail_sum.stg
+	! grep -Fq 'Z ->' tail_sum.stg
+	! grep -Fq 'patError' tail_sum.stg

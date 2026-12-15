@@ -1,4 +1,4 @@
-{-# LANGUAGE DataKinds, DependentTypes, GADTs, TypeOperators #-}
+{-# LANGUAGE AllowAmbiguousTypes, DataKinds, DependentTypes, GADTs, TypeOperators #-}
 module ZonkCoVarOccNoTcTyVarTarget where
 
 import Data.Proxy (Proxy (..))

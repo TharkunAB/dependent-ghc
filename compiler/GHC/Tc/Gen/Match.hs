@@ -1818,7 +1818,7 @@ tcDependentCaseWithMotiveNorm spec (Check result_ty) matches@(MG { mg_alts = L l
             ct_loc <- getCtLocM PatCheckOrigin Nothing
             runTcSEqualities (rewriteFamilyAxioms ct_loc ty')
           -- See Note [Kind-dependent variables of a dependent case].
-          kind_dependent ty = any (\v -> isTyCoVar v && retainedCallOccurs call_ty (varType v))
+          kind_dependent ty = any (\v -> retainedCallOccurs call_ty (varType v))
                                   (tyCoVarsOfTypeList ty)
           depends ty
             | kind_dependent ty = pure False

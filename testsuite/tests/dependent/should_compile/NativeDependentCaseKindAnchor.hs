@@ -1,4 +1,4 @@
-{-# LANGUAGE DataKinds, DependentTypes, GADTs, ScopedTypeVariables, StandaloneKindSignatures, TypeFamilies, TypeOperators #-}
+{-# LANGUAGE DataKinds, DependentTypes, EmptyCase, GADTs, ScopedTypeVariables, StandaloneKindSignatures, TypeFamilies, TypeOperators #-}
 -- | Regression test: a dependent case on an index must anchor any local
 -- referenced by an unabstracted kind-dependent value, and DepCallScrut must
 -- substitute its alias proof CoVar in CvSubstEnv when generalizing transported
@@ -53,8 +53,9 @@ fooSF b k t Refl =
         TA -> w
         TB -> MkWrap
 
--- 3. DepCallScrut with a captured kind-indexed value whose type lifts along proof.
+-- 3. DepCallScrut with a kind-dependent runtime binder t :: Ty (idBox b).
 fooCall :: foreach (b :: Box) (t :: Ty (idBox b)) -> (t :~: TA) -> Wrap (forget t) -> Wrap Z
 fooCall b t eq w = case idBox b of
-  MkBox _ -> case eq of
-    Refl -> w
+  MkBox _ -> case t of
+    TA -> w
+    TB -> case eq of {}
