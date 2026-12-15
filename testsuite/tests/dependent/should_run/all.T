@@ -1271,3 +1271,13 @@ test('ZonkCoVarOccNoTcTyVar',
      [req_host_target_ghc, extra_run_opts(f'"{config.libdir}"'), only_ways(['normal']),
       extra_files(['ZonkCoVarOccNoTcTyVarTarget.hs'])],
      compile_and_run, ['-package ghc'])
+test('NativeDepCoreOptRun',
+     normal,
+     compile_and_run,
+     ['-O0 -dcore-lint -dstg-lint'])
+test('NativeDepCoreOptRunO2',
+     [only_ways(['normal']),
+      extra_files(['NativeDepCoreOptRun.hs']),
+      use_specs({'stdout': 'NativeDepCoreOptRun.stdout'})],
+     multimod_compile_and_run,
+     ['NativeDepCoreOptRun', '-v0 -O2 -fno-erase-total-proofs -fno-zap-coercions -dcore-lint -dstg-lint'])
