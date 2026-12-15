@@ -12,9 +12,11 @@ import Context
 import qualified Data.List as List
 import Expression hiding (way, package, stage)
 import Oracles.ModuleFiles
+import Oracles.Setting (rtsRustCompiler)
 import Packages
 import Rules.Gmp
 import Rules.Register
+import Rules.Rts (rtsRustObjects)
 import Settings
 import Target
 import Utilities
@@ -154,19 +156,33 @@ buildPackage root fp = do
 
 -- * Helpers
 
+-- Note [Select one RTS implementation]
+-- ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+-- GHC links the wired-in unit named rts. The package name and unit ID stay
+-- the same for both implementations. Stage0 uses C to build the next compiler.
+-- Later stages use Rust when configure selects it. Do not mix C, Cmm, or
+-- assembly runtime objects into that Rust library.
+
 -- | Return all the non-Haskell object files for the given library context
 -- (object files built from C, C-- and sometimes other things).
+-- See Note [Select one RTS implementation].
 nonHsObjects :: Context -> Action [FilePath]
 nonHsObjects context = do
-    asmSrcs <- interpretInContext context (getContextData asmSrcs)
-    asmObjs <- mapM (objectPath context) asmSrcs
-    cObjs   <- cObjects context
-    cxxObjs <- cxxObjects context
-    jsObjs  <- jsObjects context
-    cmmSrcs <- interpretInContext context (getContextData cmmSrcs)
-    cmmObjs <- mapM (objectPath context) cmmSrcs
-    eObjs   <- extraObjects context
-    return $ asmObjs ++ cObjs ++ cxxObjs ++ cmmObjs ++ jsObjs ++ eObjs
+    rustc <- if package context == rts
+             then rtsRustCompiler (stage context)
+             else pure ""
+    if not (null rustc)
+    then rtsRustObjects (stage context) (way context)
+    else do
+        asmSrcs <- interpretInContext context (getContextData asmSrcs)
+        asmObjs <- mapM (objectPath context) asmSrcs
+        cObjs   <- cObjects context
+        cxxObjs <- cxxObjects context
+        jsObjs  <- jsObjects context
+        cmmSrcs <- interpretInContext context (getContextData cmmSrcs)
+        cmmObjs <- mapM (objectPath context) cmmSrcs
+        eObjs   <- extraObjects context
+        return $ asmObjs ++ cObjs ++ cxxObjs ++ cmmObjs ++ jsObjs ++ eObjs
 
 -- | Return all the Cxx object files needed to build the given library context.
 cxxObjects :: Context -> Action [FilePath]

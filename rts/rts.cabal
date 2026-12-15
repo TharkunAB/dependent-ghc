@@ -14,6 +14,9 @@ build-type: Configure
 extra-source-files:
     configure
     configure.ac
+    rust/*.rs
+    rust/*.c
+    rust/*.h
 
 extra-tmp-files:
     autom4te.cache

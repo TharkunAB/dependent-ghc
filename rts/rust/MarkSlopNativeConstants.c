@@ -1,0 +1,38 @@
+#include "ClosureLayout.h"
+#include "RtsFlags.h"
+
+/* Measure closure and flag fields for the selected RTS way. */
+FIELD(CLOSURE_INFO, StgClosure, header.info, const StgInfoTable *);
+FIELD(FLAGS_SANITY, RTS_FLAGS, DebugFlags.sanity, bool);
+FIELD(FLAGS_NONMOVING, RTS_FLAGS, GcFlags.useNonmoving, bool);
+#if defined(TABLES_NEXT_TO_CODE)
+OFFSET(INFO_BIAS, sizeof(StgInfoTable));
+#else
+OFFSET(INFO_BIAS, 0);
+#endif
+OFFSET(THUNK_HEADER_WORDS, sizeofW(StgThunkHeader));
+
+#if defined(PROFILING)
+FIELD(INFO_TYPE, StgInfoTable, type, uint32_t);
+TAG(TSO);
+TAG(STACK);
+TAG(MVAR_CLEAN);
+TAG(MVAR_DIRTY);
+TAG(TVAR);
+TAG(MUT_ARR_PTRS_CLEAN);
+TAG(MUT_ARR_PTRS_DIRTY);
+TAG(MUT_ARR_PTRS_FROZEN_CLEAN);
+TAG(MUT_ARR_PTRS_FROZEN_DIRTY);
+TAG(SMALL_MUT_ARR_PTRS_CLEAN);
+TAG(SMALL_MUT_ARR_PTRS_DIRTY);
+TAG(SMALL_MUT_ARR_PTRS_FROZEN_CLEAN);
+TAG(SMALL_MUT_ARR_PTRS_FROZEN_DIRTY);
+TAG(ARR_WORDS);
+TAG(WEAK);
+TAG(MUT_VAR_CLEAN);
+TAG(MUT_VAR_DIRTY);
+TAG(BCO);
+TAG(PRIM);
+TAG(MUT_PRIM);
+TAG(TREC_CHUNK);
+#endif
