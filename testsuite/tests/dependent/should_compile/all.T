@@ -1354,6 +1354,9 @@ test('NativeDeadForeachAndTagPrune',
 test('NativeWorkWrapKeptSelfCall',
      [only_ways(['normal'])],
      compile, ['-O2 -fno-erase-total-proofs -fno-zap-coercions -dcore-lint -dstg-lint'])
+test('NativeWorkWrapDeepCoVarDag',
+     [only_ways(['normal'])],
+     compile, ['-O2 -fno-erase-total-proofs -fno-zap-coercions -dcore-lint -dstg-lint'])
 test('TotalityPolyFieldSubterm',
      normal,
      compile, ['-XGHC2024 -O0 -Werror=non-total -fwrite-totality -dcore-lint -dstg-lint'])
