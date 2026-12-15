@@ -167,7 +167,7 @@ fn pointer_apply_info(n: usize) -> *const u8 {
         4 => &raw const stg_ap_pppp_info,
         5 => &raw const stg_ap_ppppp_info,
         6 => &raw const stg_ap_pppppp_info,
-        _ => unreachable!(),
+        _ => unsafe { barf(c"interpretBCO: invalid pointer apply arity".as_ptr()) },
     }
 }
 
@@ -371,7 +371,10 @@ fn scalar_return_layout(frame: *const u8) -> Option<(usize, *const u8)> {
 unsafe fn return_scalar(cap: *mut u8, tso: *mut u8, stack: *mut u8, sp: *mut u8) -> ScalarReturn {
     unsafe {
         let frame = word(sp, 0) as *const u8;
-        let (offset, ctoi) = scalar_return_layout(frame).unwrap();
+        let (offset, ctoi) = match scalar_return_layout(frame) {
+            Some(layout) => layout,
+            None => barf(c"interpretBCO: invalid scalar return frame".as_ptr()),
+        };
         if word(sp, offset) != ctoi.addr() {
             return ScalarReturn::Yield(return_to_scheduler(
                 cap,
