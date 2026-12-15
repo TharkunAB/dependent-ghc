@@ -6,6 +6,7 @@ use core::ptr::null_mut;
 pub static mut GHC_HS_IFACE: *mut c_void = null_mut();
 
 // Match the native HsIface field order in rts/include/rts/RtsToHsIface.h.
+pub(super) const UNIT_CLOSURE: usize = 3;
 pub(super) const TRUE_CLOSURE: usize = 4;
 pub(super) const FALSE_CLOSURE: usize = 5;
 pub(super) const UNPACK_CSTRING_CLOSURE: usize = 6;

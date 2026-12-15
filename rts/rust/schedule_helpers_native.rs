@@ -8,6 +8,13 @@ use core::sync::atomic::{AtomicPtr, AtomicU32, AtomicUsize, Ordering};
 
 include!(env!("SCHEDULE_HELPERS_LAYOUT_RS"));
 
+#[repr(C)]
+struct PutMVar {
+    mvar: *mut c_void,
+    value: *mut c_void,
+    link: *mut PutMVar,
+}
+
 #[unsafe(no_mangle)]
 pub static mut allocLimitKill: bool = true;
 #[unsafe(no_mangle)]
@@ -148,6 +155,12 @@ unsafe fn want_gc(cap: *mut u8) -> bool {
 // The capability lock transfers each inbox list to this Task. Release the
 // lock before executing messages. Another Task can then publish more work.
 
+// Note [Native external putMVar queue]
+// ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+// The queue record has the same layout as PutMVar in rts_api.rs. Both fields
+// are stable pointers. Resolve the value after acquiring a capability, then
+// release both handles after the putMVar attempt.
+
 /// Drain messages and putMVar requests from the owned capability.
 ///
 /// # Safety
@@ -179,14 +192,13 @@ pub unsafe extern "C" fn ghc_rust_schedule_process_inbox(cap_slot: *mut *mut u8)
                 message = next;
             }
             while !put.is_null() {
-                let next = read::<*mut u8>(put, PUT_MVAR_LINK);
-                let handle = read::<*mut c_void>(put, PUT_MVAR_HANDLE);
-                performTryPutMVar(
-                    cap.cast(),
-                    deRefStablePtr(handle),
-                    iface_closure(IFACE_UNIT).cast(),
-                );
+                let entry = put.cast::<PutMVar>();
+                let next = (*entry).link.cast::<u8>();
+                let handle = (*entry).mvar;
+                let value = (*entry).value;
+                performTryPutMVar(cap.cast(), deRefStablePtr(handle), deRefStablePtr(value));
                 freeStablePtr(handle);
+                freeStablePtr(value);
                 stgFree(put.cast());
                 put = next;
             }

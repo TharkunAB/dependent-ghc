@@ -1,5 +1,7 @@
 use core::ffi::{c_char, c_int, c_void};
-use core::sync::atomic::{AtomicPtr, Ordering};
+use core::sync::atomic::{AtomicPtr, AtomicU32, Ordering};
+
+include!(env!("RTS_API_LAYOUT_RS"));
 
 unsafe extern "C" {
     fn freeMyTask();
@@ -25,6 +27,15 @@ unsafe extern "C" {
     fn setThreadNode(node: u32);
     fn performTryPutMVar(cap: *mut c_void, mvar: *mut c_void, value: *mut c_void) -> bool;
     fn freeStablePtr(mvar: *mut c_void);
+    fn getStablePtr(value: *mut c_void) -> *mut c_void;
+    fn deRefStablePtr(handle: *mut c_void) -> *mut c_void;
+    fn getMyTask() -> *mut u8;
+    fn releaseCapability(cap: *mut c_void);
+    fn pthread_mutex_lock(mutex: *mut c_void) -> c_int;
+    fn pthread_mutex_unlock(mutex: *mut c_void) -> c_int;
+    fn barf(format: *const c_char, ...) -> !;
+    static mut capabilities: *mut *mut c_void;
+    static enabled_capabilities: u32;
     fn threadStableNameTable(
         callback: unsafe extern "C" fn(*mut c_void, *mut *mut c_void),
         user: *mut c_void,
@@ -70,8 +81,6 @@ core::arch::global_asm!(
     ".hidden ghc_rust_rts_eval_incall",
     ".hidden ghc_rust_rts_eval_stable_io",
     ".hidden ghc_rust_rts_list_threads",
-    ".hidden ghc_rust_rts_choose_putmvar_capability",
-    ".hidden ghc_rust_rts_try_putmvar",
     ".hidden ghc_rust_rts_lock",
     ".hidden ghc_rust_rts_unlock",
     ".hidden ghc_rust_rts_pause_token_capability",
@@ -318,93 +327,83 @@ struct PutMVar {
     link: *mut PutMVar,
 }
 
-/// Select the requested or preferred capability for an external putMVar.
-#[unsafe(no_mangle)]
-extern "C" fn ghc_rust_rts_choose_putmvar_capability(
-    requested: c_int,
-    preferred: c_int,
-    enabled: u32,
-) -> u32 {
-    let number = if requested >= 0 {
-        requested
-    } else {
-        preferred.max(0)
-    };
-    let Some(enabled) = core::num::NonZeroU32::new(enabled) else {
-        return 0;
-    };
-    (number as u32) % enabled
-}
-
-unsafe fn deref_stable_ptr(handle: *mut c_void, table_slot: *mut *mut *mut c_void) -> *mut c_void {
-    if handle.is_null() {
-        return core::ptr::null_mut();
-    }
-    unsafe {
-        let table = AtomicPtr::from_ptr(table_slot.cast::<*mut c_void>())
-            .load(Ordering::Acquire)
-            .cast::<*mut c_void>();
-        AtomicPtr::from_ptr(table.add(handle.addr() - 1)).load(Ordering::Acquire)
-    }
-}
-
 /*
 Note [External putMVar ownership]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-The caller transfers its MVar stable pointer to the RTS. C creates a stable
-pointer for the value before it enters the capability lock. Rust releases both
+The caller transfers its MVar stable pointer to the RTS. Rust creates a stable
+pointer for the value before it enters the capability lock. It releases both
 handles after an immediate putMVar. When the capability is busy, Rust stores
-both handles in the deferred queue. C holds the capability lock through that
-publication. The scheduler releases both handles after it processes the entry.
+both handles in the deferred queue. The scheduler releases both handles after
+it processes the entry. See Note [Native external putMVar queue] in
+schedule_helpers_native.rs.
 */
 
-/// Put an external value into an MVar now or queue its stable pointer.
+/// Try to put the unit value into an MVar from an external thread.
 ///
 /// # Safety
-///
-/// `task` belongs to the calling OS thread. C supplies live field pointers
-/// and lock callbacks for this RTS way. The stable pointer table is live.
+/// `mvar` is a live stable pointer. The caller transfers its ownership.
 #[unsafe(no_mangle)]
-unsafe extern "C" fn ghc_rust_rts_try_putmvar(
-    task: *mut c_void,
-    cap: *mut c_void,
+unsafe extern "C" fn hs_try_putmvar(capability: c_int, mvar: *mut c_void) {
+    let unit = unsafe { super::hs_iface::closure(super::hs_iface::UNIT_CLOSURE) }
+        .map_addr(|addr| addr | 1);
+    unsafe { hs_try_putmvar_with_value(capability, mvar, unit) };
+}
+
+/// Try to put a value into an MVar from an external thread.
+///
+/// # Safety
+/// `mvar` is a live stable pointer. The caller transfers its ownership.
+/// `value` is a live Haskell closure.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn hs_try_putmvar_with_value(
+    capability: c_int,
     mvar: *mut c_void,
     value: *mut c_void,
-    value_ptr: *mut c_void,
-    stable_table: *mut *mut *mut c_void,
-    running_task: *mut *mut c_void,
-    task_cap: *mut *mut c_void,
-    queue: *mut *mut PutMVar,
-    threaded: bool,
-    acquire: unsafe extern "C" fn(*mut c_void),
-    release: unsafe extern "C" fn(*mut c_void),
-    release_cap: unsafe extern "C" fn(*mut c_void),
 ) {
     unsafe {
-        if !threaded {
-            let target = deref_stable_ptr(mvar, stable_table);
+        let task = getMyTask();
+        let preferred = task.add(TASK_PREFERRED).cast::<c_int>().read();
+        let requested = if capability >= 0 {
+            capability
+        } else {
+            preferred.max(0)
+        };
+        let enabled = AtomicU32::from_ptr((&raw const enabled_capabilities).cast_mut())
+            .load(Ordering::Relaxed);
+        let cap = AtomicPtr::from_ptr(capabilities.add(requested as usize % enabled as usize))
+            .load(Ordering::Relaxed);
+
+        if !cfg!(ghc_rts_threaded) {
+            let target = deRefStablePtr(mvar);
             let _ = performTryPutMVar(cap, target, value);
             freeStablePtr(mvar);
             return;
         }
 
-        acquire(cap);
-        let running = AtomicPtr::from_ptr(running_task);
+        let value_ptr = getStablePtr(value);
+        let running = AtomicPtr::from_ptr(cap.byte_add(CAP_RUNNING_TASK).cast::<*mut c_void>());
+        let task_cap = task.add(TASK_CAP).cast::<*mut c_void>();
+        if pthread_mutex_lock(cap.byte_add(CAP_LOCK)) != 0 {
+            barf(c"hs_try_putmvar: capability lock failed".as_ptr());
+        }
         if running.load(Ordering::Relaxed).is_null() {
-            running.store(task, Ordering::Relaxed);
+            running.store(task.cast(), Ordering::Relaxed);
             let old_cap = task_cap.read();
             task_cap.write(cap);
-            release(cap);
+            if pthread_mutex_unlock(cap.byte_add(CAP_LOCK)) != 0 {
+                barf(c"hs_try_putmvar: capability unlock failed".as_ptr());
+            }
 
-            let target = deref_stable_ptr(mvar, stable_table);
-            let _ = performTryPutMVar(cap, target, value);
+            let target = deRefStablePtr(mvar);
+            let _ = performTryPutMVar(cap, target, deRefStablePtr(value_ptr));
             freeStablePtr(mvar);
             freeStablePtr(value_ptr);
-            release_cap(cap);
+            releaseCapability(cap);
             task_cap.write(old_cap);
         } else {
             let entry = stgMallocBytes(core::mem::size_of::<PutMVar>(), c"hs_try_putmvar".as_ptr())
                 .cast::<PutMVar>();
+            let queue = cap.byte_add(CAP_PUT_MVARS).cast::<*mut PutMVar>();
             let head = AtomicPtr::from_ptr(queue).load(Ordering::Relaxed);
             entry.write(PutMVar {
                 mvar,
@@ -412,7 +411,9 @@ unsafe extern "C" fn ghc_rust_rts_try_putmvar(
                 link: head,
             });
             AtomicPtr::from_ptr(queue).store(entry, Ordering::Relaxed);
-            release(cap);
+            if pthread_mutex_unlock(cap.byte_add(CAP_LOCK)) != 0 {
+                barf(c"hs_try_putmvar: capability unlock failed".as_ptr());
+            }
         }
     }
 }

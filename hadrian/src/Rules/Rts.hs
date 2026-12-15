@@ -162,6 +162,7 @@ rtsRules = priority 3 $ do
                   , ("atomically-thunk-native", "atomically_thunk_native", "AtomicallyThunkConstants", "ATOMICALLY_THUNK_LAYOUT_RS")
                   , ("dummy-ret-native", "dummy_ret_native", "DummyRetConstants", "DUMMY_RET_LAYOUT_RS")
                   , ("stats-native", "stats_native_impl", "StatsNativeConstants", "STATS_NATIVE_LAYOUT_RS")
+                  , ("rts-api-native", "rts_api", "RtsApiNativeConstants", "RTS_API_LAYOUT_RS")
                   , ("misc-primops-native", "misc_primops_native", "MiscPrimopsNativeConstants", "MISC_PRIMOPS_LAYOUT_RS")
                   , ("stack-invariants-native", "stack_invariants_native", "StackInvariantsConstants", "STACK_INVARIANTS_LAYOUT_RS")
                   , ("ipe-native", "ipe_native", "IpeNativeConstants", "IPE_NATIVE_LAYOUT_RS")
@@ -226,7 +227,7 @@ rtsRules = priority 3 $ do
                         [line | line <- lines symbols, "ghc_rust_" `isPrefixOf` line]
                     when (null constants) $ fail $ "No Rust layout constants in " ++ probe
                     writeFileAtomic output (unlines constants)
-                when (stem `notElem` ["primops-mutable-native", "stats-native"]) $ rustObject %> \output -> do
+                when (stem `notElem` ["primops-mutable-native", "stats-native", "rts-api-native"]) $ rustObject %> \output -> do
                     need [layout]
                     layoutPath <- liftIO $ makeAbsolute layout
                     let modules = case stem of
@@ -367,14 +368,17 @@ rtsRules = priority 3 $ do
                 largeAddressSpace <- rtsConfigDefines buildPath "USE_LARGE_ADDRESS_SPACE"
                 version <- setting ProjectVersion
                 let statsLayout = buildPath -/- ("stats-native-layout-" ++ show rtsWay ++ ".rs")
-                need [statsLayout]
+                    apiLayout = buildPath -/- ("rts-api-native-layout-" ++ show rtsWay ++ ".rs")
+                need [statsLayout, apiLayout]
                 statsLayoutPath <- liftIO $ makeAbsolute statsLayout
+                apiLayoutPath <- liftIO $ makeAbsolute apiLayout
                 let rustCfg = if largeAddressSpace then ["--cfg", "ghc_use_large_address_space"] else []
                     wayCfg = rustRtsWayCfg rtsWay
                 buildRustRtsWithEnv
                     [ AddEnv "GHC_RTS_VERSION" version
                     , AddEnv "GHC_RTS_WAY" ("rts_" ++ show rtsWay)
                     , AddEnv "STATS_NATIVE_LAYOUT_RS" statsLayoutPath
+                    , AddEnv "RTS_API_LAYOUT_RS" apiLayoutPath
                     ] stage "ghc_rts" "rts/rust/lib.rs"
                     [ "rts/rust/adjustor.rs"
                     , "rts/rust/adjustor_slots.rs"
