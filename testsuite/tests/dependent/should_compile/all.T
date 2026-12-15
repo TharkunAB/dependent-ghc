@@ -1368,3 +1368,7 @@ test('TotalityPolyFieldSubtermO2',
      [only_ways(['normal']),
       extra_files(['TotalityPolyFieldSubterm.hs'])],
      multimod_compile, ['TotalityPolyFieldSubterm', '-v0 -XGHC2024 -O2 -Werror=non-total -fwrite-totality -dcore-lint -dstg-lint'])
+test('MatchabilityTypeSynonyms',
+     [extra_files(['MatchabilityTypeSynonymsExplicit.hs', 'MatchabilityTypeSynonymsSized.hs'])],
+     multimod_compile,
+     ['MatchabilityTypeSynonyms', '-v0 -package ghc-experimental -package ghc-prim -Wunticked-promoted-constructors -Werror'])

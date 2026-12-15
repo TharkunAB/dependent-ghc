@@ -517,11 +517,11 @@ trMany :: TypeRep 'Many
 trMany = typeRep
 
 -- | The matchability of an ordinary runtime arrow.
-trUnmatchable :: TypeRep 'Unmatchable
+trUnmatchable :: TypeRep Unmatchable
 trUnmatchable = typeRep
 
 -- | The matchability of a constructor kind arrow.
-trMatchable :: TypeRep 'Matchable
+trMatchable :: TypeRep Matchable
 trMatchable = typeRep
 
 -- | Construct a representation for a type application that is
