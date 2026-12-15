@@ -64,7 +64,7 @@ module GHC.Internal.Types (
 
         -- * Multiplicity types
         Multiplicity(..), MultMul,
-        Matchability(..), TerminationMode(..),
+        Matchability(..), type Matchable, type Unmatchable, TerminationMode(..),
 
         -- * Runtime type representation
         Module(..), TrName(..), TyCon(..), TypeLitSort(..),
@@ -294,6 +294,12 @@ type ZeroBitType = TYPE ZeroBitRep
 -- | Matchability of an arrow in a type or kind.
 -- See Note [Ordinary arrow matchability] in GHC.Core.TyCo.Rep.
 data Matchability = Matchable | Unmatchable
+
+-- | Type-namespace synonym for the matchable arrow tag.
+type Matchable = 'Matchable
+
+-- | Type-namespace synonym for the unmatchable arrow tag.
+type Unmatchable = 'Unmatchable
 
 -- | Argument termination modes. The indices have no runtime constructors.
 type data TerminationMode = Logical | Programmatic

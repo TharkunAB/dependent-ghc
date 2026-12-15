@@ -3569,6 +3569,8 @@ module GHC.Base where
   data MVar# a b
   type Matchability :: *
   data Matchability = Matchable | Unmatchable
+  type Matchable :: Matchability
+  type Matchable = 'Matchable
   type Maybe :: * -> *
   data Maybe a = Nothing | Just a
   type Module :: *
@@ -3681,6 +3683,8 @@ module GHC.Base where
   type UnliftedRep = BoxedRep Unlifted
   type UnliftedType :: *
   type UnliftedType = TYPE UnliftedRep
+  type Unmatchable :: Matchability
+  type Unmatchable = 'Unmatchable
   type VecCount :: *
   data VecCount = Vec2 | Vec4 | Vec8 | Vec16 | Vec32 | Vec64
   type VecElem :: *
@@ -5737,6 +5741,8 @@ module GHC.Exts where
   data MVar# a b
   type Matchability :: *
   data Matchability = Matchable | Unmatchable
+  type Matchable :: Matchability
+  type Matchable = 'Matchable
   type MultMul :: Multiplicity -> Multiplicity -> Multiplicity
   type family MultMul a b where
     forall (x :: Multiplicity). MultMul One x = x
@@ -5811,6 +5817,8 @@ module GHC.Exts where
   type UnliftedRep = BoxedRep Unlifted
   type UnliftedType :: *
   type UnliftedType = TYPE UnliftedRep
+  type Unmatchable :: Matchability
+  type Unmatchable = 'Unmatchable
   type VecCount :: *
   data VecCount = Vec2 | Vec4 | Vec8 | Vec16 | Vec32 | Vec64
   type VecElem :: *
@@ -8536,8 +8544,12 @@ module GHC.Matchability where
   type M = Matchable
   type Matchability :: *
   data Matchability = Matchable | Unmatchable
+  type Matchable :: Matchability
+  type Matchable = 'Matchable
   type U :: Matchability
   type U = Unmatchable
+  type Unmatchable :: Matchability
+  type Unmatchable = 'Unmatchable
 
 module GHC.Maybe where
   -- Safety: Safe-Inferred

@@ -6025,6 +6025,8 @@ module GHC.PrimOps where
   data MVar# a b
   type Matchability :: *
   data Matchability = Matchable | Unmatchable
+  type Matchable :: Matchability
+  type Matchable = 'Matchable
   MkSolo# :: forall (k :: RuntimeRep) (a :: TYPE k). a -> (# a #)
   type MultMul :: Multiplicity -> Multiplicity -> Multiplicity
   type family MultMul a b where
@@ -6098,6 +6100,8 @@ module GHC.PrimOps where
   type UnliftedRep = BoxedRep Unlifted
   type UnliftedType :: *
   type UnliftedType = TYPE UnliftedRep
+  type Unmatchable :: Matchability
+  type Unmatchable = 'Unmatchable
   type VecCount :: *
   data VecCount = Vec2 | Vec4 | Vec8 | Vec16 | Vec32 | Vec64
   type VecElem :: *

@@ -3969,6 +3969,8 @@ module GHC.Types where
   data List a = ...
   type Matchability :: *
   data Matchability = Matchable | Unmatchable
+  type Matchable :: Matchability
+  type Matchable = 'Matchable
   type Module :: *
   data Module = Module TrName TrName
   type MultMul :: Multiplicity -> Multiplicity -> Multiplicity
@@ -6983,6 +6985,8 @@ module GHC.Types where
   type UnliftedRep = BoxedRep Unlifted
   type UnliftedType :: *
   type UnliftedType = TYPE UnliftedRep
+  type Unmatchable :: Matchability
+  type Unmatchable = 'Unmatchable
   type UnusedType :: forall k0. Symbol -> k0
   type family UnusedType k1 where
   type VecCount :: *

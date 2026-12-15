@@ -1596,7 +1596,7 @@ concatMap f             =  foldr ((++) . f) []
 
 -- | Apply a function to the elements of a promoted list and append the results.
 -- The compiler uses this family for type-level list comprehensions.
-type ConcatMap :: (a %('Unmatchable) -> List b) -> List a -> List b
+type ConcatMap :: (a %Unmatchable -> List b) -> List a -> List b
 type family ConcatMap f xs where
   ConcatMap _ '[] = '[]
   ConcatMap f (x ': xs) = Append (f x) (ConcatMap f xs)
