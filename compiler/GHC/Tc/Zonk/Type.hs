@@ -55,8 +55,7 @@ import GHC.Tc.Zonk.Env
 import GHC.Tc.Zonk.TcType
     ( tcInitTidyEnv, tcInitOpenTidyEnv
     , writeMetaTyVarRef
-    , checkCoercionHole
-    , zonkCoVar )
+    , checkCoercionHole )
 
 import GHC.Core.Coercion
 import GHC.Core.ConLike
@@ -518,10 +517,13 @@ commitFlexi ro DefaultFlexi tv zonked_kind
 zonkCoVarOcc :: CoVar -> ZonkTcM Coercion
 zonkCoVarOcc cv
   = do { ZonkEnv { ze_tv_env = tyco_env } <- getZonkEnv
-         -- don't look in the knot-tied env
+         -- Do not look in the knot-tied ze_id_env, which holds EvBind binders.
+         -- Fall back to zonkEvBndr so the occurrence stays in ZonkTcM
+         -- (applying ze_tv_env, ze_meta_tv_env, and commitFlexi) and matches
+         -- its zonkEvBind binder without leaking raw TcTyVars into Core.
        ; case lookupVarEnv tyco_env cv of
           Just cv' -> return $ mkCoVarCo cv'
-          _        -> mkCoVarCo <$> (lift $ liftZonkM $ zonkCoVar cv) }
+          _        -> mkCoVarCo <$> zonkEvBndr cv }
 
 zonkCoHole :: CoercionHole -> ZonkTcM Coercion
 zonkCoHole hole@(CH { ch_ref = ref, ch_name = nm, ch_role = role, ch_lhs = lhs, ch_rhs = rhs })

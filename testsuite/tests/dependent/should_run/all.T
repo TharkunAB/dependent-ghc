@@ -1267,3 +1267,7 @@ test('HoleFitPluginCandOrder',
 test('NativeLiberateCaseIndexRun',
      [only_ways(['normal'])],
      compile_and_run, ['-O2 -dcore-lint -dstg-lint'])
+test('ZonkCoVarOccNoTcTyVar',
+     [req_host_target_ghc, extra_run_opts(f'"{config.libdir}"'), only_ways(['normal']),
+      extra_files(['ZonkCoVarOccNoTcTyVarTarget.hs'])],
+     compile_and_run, ['-package ghc'])
