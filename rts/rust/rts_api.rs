@@ -474,12 +474,12 @@ unsafe extern "C" fn ghc_rust_rts_unlock(
 /*
 Note [RTS pause ownership]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~
-C checks the current task and holds the nonmoving-mark barrier before this
-call. Rust checks pause preconditions, stops all capabilities, and publishes
-the pausing task with a relaxed atomic store. C uses relaxed atomic reads in
-the mixed RTS. The atomic state supports concurrent state queries. Capability
-stop and release maintain scheduler ownership. C passes the threaded
-functions so the same Rust object can link into nonthreaded RTS libraries.
+The public Rust entry point finds the current task and passes the nonmoving
+mark barrier. This function checks pause preconditions, holds the barrier,
+stops all capabilities, and publishes the pausing task with a relaxed atomic
+store. The atomic state supports concurrent state queries. Capability stop and
+release maintain scheduler ownership. The entry point passes the threaded
+functions so this Rust object can link into nonthreaded RTS libraries.
 */
 
 /// Read the capability stored in a pause token.
@@ -492,12 +492,12 @@ unsafe extern "C" fn ghc_rust_rts_pause_token_capability(token: *const *mut c_vo
     unsafe { token.read() }
 }
 
-/// Pause the threaded RTS after C blocks concurrent nonmoving marking.
+/// Pause the threaded RTS after checking the caller and blocking marking.
 ///
 /// # Safety
 ///
-/// `task` is current. The two slots are live. `stop_all` stops every
-/// capability before this function writes `pausing_task`.
+/// `task` is current. The two slots are live. `block_mark` blocks concurrent
+/// marking and `stop_all` stops every capability before publication.
 #[unsafe(no_mangle)]
 unsafe extern "C" fn ghc_rust_rts_pause(
     task: *mut c_void,
@@ -505,7 +505,8 @@ unsafe extern "C" fn ghc_rust_rts_pause(
     task_cap_slot: *mut *mut c_void,
     owns_cap: bool,
     in_haskell: bool,
-    stop_all: unsafe extern "C" fn(*mut *mut c_void, *mut c_void),
+    block_mark: unsafe extern "C" fn(),
+    stop_all: unsafe extern "C" fn(*mut *mut c_void, *mut c_void) -> u32,
 ) -> *mut c_void {
     unsafe {
         if AtomicPtr::from_ptr(pausing_task).load(Ordering::Relaxed) == task {
@@ -526,8 +527,9 @@ unsafe extern "C" fn ghc_rust_rts_pause(
             }
             stg_exit(1);
         }
+        block_mark();
         let bound_task = newBoundTask();
-        stop_all(core::ptr::null_mut(), bound_task);
+        stop_all(task_cap_slot, bound_task);
         AtomicPtr::from_ptr(pausing_task).store(bound_task, Ordering::Relaxed);
         let token = stgMallocBytes(core::mem::size_of::<*mut c_void>(), c"rts_pause".as_ptr());
         token.cast::<*mut c_void>().write(task_cap_slot.read());

@@ -42,6 +42,7 @@ unsafe extern "C" {
     fn releaseCapability(cap: *mut u8);
     fn interruptAllCapabilities();
     fn ghc_rust_schedule_signal_sync_finished();
+    fn sched_yield() -> i32;
     fn moreCapabilities(from: u32, to: u32);
     fn storageAddCapabilities(from: u32, to: u32);
     fn tracingAddCapabilities(from: u32, to: u32);
@@ -90,14 +91,20 @@ unsafe fn stop_all_capabilities(cap: &mut *mut u8, task: *mut u8) -> u32 {
                 break;
             }
             while !pending.load(Ordering::SeqCst).is_null() {
-                yieldCapability(cap, task, true);
+                if (*cap).is_null() {
+                    sched_yield();
+                } else {
+                    yieldCapability(cap, task, true);
+                }
             }
         }
         interruptAllCapabilities();
         let count =
             AtomicU32::from_ptr((&raw const n_capabilities).cast_mut()).load(Ordering::Relaxed);
+        let mut last = ptr::null_mut();
         for index in 0..count {
             let mut other = cap_at(index);
+            last = other;
             if other != *cap {
                 write(task, TASK_CAP, other);
                 waitForCapability(&raw mut other, task);
@@ -105,6 +112,9 @@ unsafe fn stop_all_capabilities(cap: &mut *mut u8, task: *mut u8) -> u32 {
                     barf(c"setNumCapabilities: acquired wrong capability".as_ptr());
                 }
             }
+        }
+        if (*cap).is_null() {
+            *cap = last;
         }
         write(task, TASK_CAP, *cap);
         pending.store(ptr::null_mut(), Ordering::Release);
@@ -144,6 +154,21 @@ unsafe fn release_other_capabilities(cap: *mut u8, task: *mut u8, count: u32) {
         }
         write(task, TASK_CAP, cap);
     }
+}
+
+/// Release every capability except `keep_cap` after a global stop.
+///
+/// # Safety
+///
+/// `task` owns all `count` capabilities. `keep_cap` is null or one of them.
+#[cfg(ghc_rts_threaded)]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ghc_rust_release_all_capabilities(
+    count: u32,
+    keep_cap: *mut u8,
+    task: *mut u8,
+) {
+    unsafe { release_other_capabilities(keep_cap, task, count) }
 }
 
 // Note [Native capability resize]

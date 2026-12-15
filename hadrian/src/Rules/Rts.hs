@@ -240,6 +240,14 @@ rtsRules = priority 3 $ do
                         stage ("ghc_rts_" ++ crate) ("rts/rust/" ++ crate ++ ".rs") modules
                         (if stem `elem` ["poll-vanilla-native", "idle-gc-vanilla-native"]
                          then rustRtsWayCfg rtsWay else wayCfg) output
+            let pauseLayout = buildPath -/- ("caps-resize-native-layout-" ++ show rtsWay ++ ".rs")
+                pauseObject = buildPath -/- ("rust-rts-rts-pause-native-" ++ show rtsWay ++ ".o")
+            pauseObject %> \output -> do
+                need [pauseLayout]
+                layoutPath <- liftIO $ makeAbsolute pauseLayout
+                buildRustRtsWithEnv [AddEnv "CAPS_RESIZE_NATIVE_LAYOUT_RS" layoutPath]
+                    stage "ghc_rts_pause_native" "rts/rust/rts_pause_native.rs" []
+                    (rustRtsWayCfg rtsWay) output
             let heapLayout = buildPath -/- ("heapstack-layout-" ++ show rtsWay ++ ".rs")
                 heapProbe = buildPath -/- ("c/rust/HeapStackConstants.") ++ osuf rtsWay
                 heapObject = buildPath -/- ("rust-rts-heapstack-native-" ++ show rtsWay ++ ".o")
@@ -690,6 +698,7 @@ rtsRustObjects stage way = do
             ++ [path -/- "rust-rts-gc-worker-roots-native-" ++ show way ++ ".o" | Threaded `wayUnit` way && not (Profiling `wayUnit` way)]
             ++ [path -/- "rust-rts-continuation-native-" ++ show way ++ ".o" | not (Profiling `wayUnit` way)]
             ++ [path -/- "rust-rts-caps-resize-native-" ++ show way ++ ".o"]
+            ++ [path -/- "rust-rts-rts-pause-native-" ++ show way ++ ".o"]
             ++ [path -/- "rust-rts-fork-process-native-" ++ show way ++ ".o" | Threaded `wayUnit` way && not (Profiling `wayUnit` way)]
             ++ [path -/- "rust-rts-nonmoving-sweep-large-native-" ++ show way ++ ".o" | Threaded `wayUnit` way && not (Profiling `wayUnit` way)]
             ++ [path -/- "rust-rts-gc-finish-nonmoving-native-" ++ show way ++ ".o" | Threaded `wayUnit` way && not (Profiling `wayUnit` way)]
