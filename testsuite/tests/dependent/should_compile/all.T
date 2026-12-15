@@ -1339,3 +1339,7 @@ test('NativeEmptyScrutineeGivenEvBindsO2',
      [only_ways(['normal']),
       extra_files(['NativeEmptyScrutineeGivenEvBinds.hs'])],
      multimod_compile, ['NativeEmptyScrutineeGivenEvBinds', '-v0 -O2 -dcore-lint -dstg-lint'])
+test('NativeKnownConRetainedFold',
+     [only_ways(['normal']),
+      extra_files(['NativeKnownConRetainedFold.hs'])],
+     makefile_test, ['NativeKnownConRetainedFold'])
