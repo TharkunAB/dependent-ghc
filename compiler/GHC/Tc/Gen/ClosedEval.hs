@@ -88,6 +88,7 @@ import GHC.Iface.Syntax
   ( IfaceDecl(..), IfaceIdDetails(..), IfaceInfoItem(..), IfaceTypeEvalBodies(..)
   , IfaceUnfolding(..), freeNamesIfExpr )
 import GHC.Linker.Loader (executableDependenciesAvailable)
+import GHC.Linker.Types (LoadedPkgInfo(loaded_pkg_uid), PkgsLoaded)
 import GHC.Rename.Env (DeprecationWarnings(..), addUsedGREs)
 import GHC.Runtime.Context (extendInteractiveContextWithIds)
 import GHC.Runtime.Interpreter (Interp, evalStringInterruptible)
@@ -96,11 +97,11 @@ import GHC.Unit.Home (isHomeModule)
 import GHC.Unit.Home.Graph (lookupHugByModule)
 import GHC.Unit.Home.ModInfo (hm_iface)
 import GHC.Unit.Module (Module, getModuleInstantiation, isHoleModule, isInteractiveModule, moduleUnit)
-import GHC.Unit.Module.Deps (dep_trusted_pkgs, imp_mods)
+import GHC.Unit.Module.Deps (dep_direct_mods, dep_direct_pkgs, dep_trusted_pkgs, imp_mods)
 import GHC.Unit.Module.Imported (imv_is_safe, importedByUser)
 import GHC.Unit.Module.ModIface (ModIface, mi_decls, mi_deps, mi_hsc_src, mi_trust, mi_trust_pkg)
-import GHC.Unit.State (isUnitIdTrusted, isUnitTrusted)
-import GHC.Unit.Types (moduleUnitId)
+import GHC.Unit.State (GenericUnitInfo(unitDepends), isUnitIdTrusted, isUnitTrusted, lookupUnitId)
+import GHC.Unit.Types (Definite(Definite), GenUnit(RealUnit), GenWithIsBoot(gwib_mod), UnitId, mkModule, moduleUnitId)
 import GHC.Data.Maybe (MaybeErr(..))
 
 import GHC.Types.Error (errorsOrFatalWarningsFound, singleMessage)
@@ -112,7 +113,7 @@ import GHC.Types.Name.Reader
 import GHC.Types.Name.Set
 import GHC.Types.SourceFile (isHsBootOrSig)
 import GHC.Types.SrcLoc
-import GHC.Types.Unique.DFM (emptyUDFM, plusUDFM)
+import GHC.Types.Unique.DFM (eltsUDFM, emptyUDFM, plusUDFM)
 import GHC.Types.Unique.Supply (getUniquesM)
 import GHC.Types.Var
 import GHC.Types.Var.Env (emptyInScopeSet, emptyVarEnv, extendVarEnv, lookupVarEnv)
@@ -1047,11 +1048,14 @@ tcPrepareClosedResult name result_kind = do
     -- See Note [ClosedEval ground-call memoization].
     cached <- lookupClosedEvalCache gbl_env cache_key call
     case cached of
-      Just (cached_ty, proof_deps, reach_names, local_bco_names) -> do
+      Just (cached_ty, proof_deps, reach_names, local_bco_names, eval_uids) -> do
         rewriting <- goptM Opt_EnableRewriteRules
         unless (null local_bco_names) $
           updTcRef (tcg_source_check gbl_env) $ \s ->
             s { scs_evaluated_uses = extendNameSetList (scs_evaluated_uses s) local_bco_names }
+        unless (null eval_uids) $
+          updTcRef (tcg_source_check gbl_env) $ \s ->
+            s { scs_closed_eval_units = Set.union (scs_closed_eval_units s) (Set.fromList eval_uids) }
         _ <- recordClosedCallProof name loc proof_deps
         when (rewriting && not (null reach_names)) $
           updTcRef (tcg_source_check gbl_env) $ \s ->
@@ -1096,6 +1100,12 @@ tcPrepareClosedResult name result_kind = do
           pure (value, local_links ++ links, plusUDFM local_pkgs packages)
         (value, links, packages) <- either (bad . displayException) pure compiled
         recordThNeededRuntimeDeps links packages
+        eval_uids <- liftIO $
+          closedEvalExternalUnits hsc_env (tcg_semantic_mod gbl_env)
+            (full_expr : map snd local_bco_binds) packages
+        unless (Set.null eval_uids) $
+          updTcRef (tcg_source_check gbl_env) $ \s ->
+            s { scs_closed_eval_units = Set.union (scs_closed_eval_units s) eval_uids }
         -- See Note [No time limit for closed calls].
         logger <- getLogger
         rendered <- either bad pure =<<
@@ -1103,7 +1113,8 @@ tcPrepareClosedResult name result_kind = do
         platform <- targetPlatform <$> getDynFlags
         case decodeClosedCallResult platform shape rendered of
           Just ty | typeKind ty `tcEqType` result_kind -> do
-            insertClosedEvalCache gbl_env cache_key call (ty, proof_deps, reach_names, local_bco_names)
+            insertClosedEvalCache gbl_env cache_key call
+              (ty, proof_deps, reach_names, local_bco_names, Set.toList eval_uids)
             return ty
           _ -> bad "The value returned by the interpreter does not match the checked result type."
   where
@@ -1120,6 +1131,69 @@ tcPrepareClosedResult name result_kind = do
             inner' = extendCoreMap inner call_expr entry
         in s { scs_closed_eval_cache = Map.insert key inner' (scs_closed_eval_cache s) }
 
+-- | Collect the external non-boot installed units that a closed evaluation
+-- can execute: every unit linked into the interpreter, every external unit
+-- reachable from the evaluated expression and its same-module BCO bindings
+-- (including through home-unit dependency interfaces), and the transitive
+-- 'unitDepends' closure of those units.
+-- See Note [Installed proof dependencies] in GHC.Iface.Make.
+closedEvalExternalUnits :: HscEnv -> Module -> [Core.CoreExpr] -> PkgsLoaded -> IO (Set.Set UnitId)
+closedEvalExternalUnits hsc_env this_mod exprs packages = do
+    home_pkg_uids <- walk_home Set.empty [] home_mods
+    pure (go_units Set.empty (home_pkg_uids ++ ext_unit_roots))
+  where
+    units     = hsc_units hsc_env
+    home_uids = hsc_all_home_unit_ids hsc_env
+    expr_mods =
+      [ m
+      | expr <- exprs
+      , v <- exprSomeFreeVarsList isId expr
+      , Just m <- [nameModule_maybe (idName v)]
+      , not (isInteractiveModule m) ]
+    home_mods = [ m | m <- expr_mods, m /= this_mod, moduleUnitId m `Set.member` home_uids ]
+    ext_unit_roots =
+      [ loaded_pkg_uid pkg | pkg <- eltsUDFM packages ] ++
+      [ moduleUnitId m | m <- expr_mods, moduleUnitId m `Set.notMember` home_uids ]
+
+    load_home_iface m = do
+      cached <- lookupIfaceByModuleHsc hsc_env m
+      case cached of
+        Just iface -> pure (Just iface)
+        Nothing -> case getModuleInstantiation m of
+          (installed, Nothing) -> do
+            res <- findAndReadIface hsc_env (text "closed evaluation home dependency") installed m NotBoot
+            pure $ case res of
+              Succeeded (iface, _) -> Just iface
+              Failed _             -> Nothing
+          _ -> pure Nothing
+
+    walk_home _ acc [] = pure acc
+    walk_home seen acc (m : ms)
+      | m == this_mod || m `Set.member` seen = walk_home seen acc ms
+      | otherwise = do
+          let seen' = Set.insert m seen
+          mb_iface <- load_home_iface m
+          case mb_iface of
+            Nothing -> walk_home seen' acc ms
+            Just iface ->
+              let deps     = mi_deps iface
+                  pkg_uids = [ uid | (_, uid) <- Set.toList (dep_direct_pkgs deps) ]
+                  sub_mods = [ mkModule (RealUnit (Definite uid)) (gwib_mod gwib)
+                             | (_, uid, gwib) <- Set.toList (dep_direct_mods deps)
+                             , uid `Set.member` home_uids ]
+              in walk_home seen' (pkg_uids ++ acc) (sub_mods ++ ms)
+
+    is_tracked uid =
+      uid `Set.notMember` home_uids
+      && not (bootRuleUnit units uid)
+
+    go_units seen [] = seen
+    go_units seen (u : us)
+      | not (is_tracked u) || u `Set.member` seen = go_units seen us
+      | otherwise =
+          let deps = maybe [] unitDepends (lookupUnitId units u)
+          in go_units (Set.insert u seen) (deps ++ us)
+
 {- Note [ClosedEval ground-call memoization]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 Repeated ground closed-call applications (for example, evaluating 'fib 15'
@@ -1129,12 +1203,12 @@ same module) previously re-ran 'checkClosedCallRules', 'closedCallRenderer',
 and 'decodeClosedCallResult' on every occurrence.
 
 'scs_closed_eval_cache' in 'SourceCheckState' memoizes the decoded result
-type together with its rule-proof dependencies, reached names, and same-module
-local BCO names per module, keyed by @(sizeNameEnv local_open_defs, length
-tcg_rules)@ and the call 'CoreExpr' via 'CoreMap'. Cache hits replay
-'recordClosedCallProof', 'scs_closed_reach', and 'scs_evaluated_uses' for the
-new call site without re-running rule traversal, rendering, compilation, or
-bytecode execution.
+type together with its rule-proof dependencies, reached names, same-module
+local BCO names, and linked external non-boot installed units per module, keyed
+by @(sizeNameEnv local_open_defs, length tcg_rules)@ and the call 'CoreExpr'
+via 'CoreMap'. Cache hits replay 'recordClosedCallProof', 'scs_closed_reach',
+'scs_evaluated_uses', and 'scs_closed_eval_units' for the new call site without
+re-running rule traversal, rendering, compilation, or bytecode execution.
 
 Entries are inserted only after 'evalStringInterruptible' and
 'decodeClosedCallResult' both succeed, so failing evaluations are never cached and in-flight

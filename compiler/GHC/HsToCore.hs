@@ -89,7 +89,7 @@ import GHC.Data.FastString (mkFastStringShortText)
 import GHC.HsToCore.Types (DsGblEnv(..))
 
 import GHC.Iface.Load (KnownEntitySource(..), lookupKnownKeyName)
-import GHC.Iface.Make (mkRecompUsageInfo)
+import GHC.Iface.Make (mkInstalledProofUnits, mkRecompUsageInfo)
 
 import GHC.Runtime.Interpreter (interpreterProfiled)
 
@@ -337,6 +337,7 @@ deSugar hsc_env
         ; safe_mode <- finalSafeMode dflags tcg_env
 
         ; usages <- mkRecompUsageInfo hsc_env tcg_env
+        ; proof_units <- mkInstalledProofUnits hsc_env tcg_env
 
         -- id_mod /= mod when we are processing an hsig, but hsigs
         -- never desugared and compiled (there's no code!)
@@ -373,6 +374,7 @@ deSugar hsc_env
                 mg_loc          = mkFileSrcSpan mod_loc,
                 mg_exports      = exports,
                 mg_usages       = usages,
+                mg_proof_units  = proof_units,
                 mg_deps         = deps,
                 mg_rdr_env      = rdr_env,
                 mg_fix_env      = fix_env,

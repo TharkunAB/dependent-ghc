@@ -20,6 +20,7 @@ module GHC.Iface.Binary (
         putIfaceWithExtFields,
         sourceTableLocations,
         installedProofDeps,
+        installedProofUnits,
         getWithUserData,
         putWithUserData,
 
@@ -53,7 +54,7 @@ import GHC.Unit.Module.ModIface
 import GHC.Platform.Profile
 import GHC.Platform
 import GHC.Settings.Constants
-import GHC.Iface.Ext.Fields ( readFieldWith, writeFieldWith, deleteField, charTablesField, installedProofDepsField )
+import GHC.Iface.Ext.Fields ( readFieldWith, writeFieldWith, deleteField, charTablesField, installedProofDepsField, installedProofUnitsField )
 import GHC.Utils.Fingerprint (Fingerprint)
 import GHC.Iface.Syntax ( IfaceAxBranch(..), IfaceCharTable(..), IfaceCharTableKind(..)
                         , IfaceDecl(..) )
@@ -125,6 +126,13 @@ instance Outputable CompressionIFace where
 installedProofDeps :: NameCache -> ModIface_ phase -> IO [(Module, Fingerprint)]
 installedProofDeps nc iface =
     maybe [] id <$> readFieldWith installedProofDepsField (getWithUserData nc) (mi_ext_fields iface)
+
+-- | Read the installed unit library hashes recorded for closed-call proofs
+-- in this interface and its imports.
+-- See Note [Installed proof dependencies] in GHC.Iface.Make.
+installedProofUnits :: NameCache -> ModIface_ phase -> IO [(UnitId, Fingerprint)]
+installedProofUnits nc iface =
+    maybe [] id <$> readFieldWith installedProofUnitsField (getWithUserData nc) (mi_ext_fields iface)
 
 -- | Read an interface file header, checking the magic number, version, and
 -- way. Returns a BinHandle which points at the start of the rest of the

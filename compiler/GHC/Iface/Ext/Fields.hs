@@ -14,6 +14,7 @@ module GHC.Iface.Ext.Fields
    , sourceRuleHeadsField
    , typeEvalBodiesField
    , installedProofDepsField
+   , installedProofUnitsField
    , charTablesField
    )
 where
@@ -114,6 +115,12 @@ typeEvalBodiesField = "ghc.type-eval-bodies.v1"
 -- See Note [Installed proof dependencies] in GHC.Iface.Make.
 installedProofDepsField :: FieldName
 installedProofDepsField = "ghc.installed-proof-deps.v1"
+
+-- | Installed units whose compiled libraries were linked by compile-time
+-- closed evaluation in types, even without self-recompilation data.
+-- See Note [Installed proof dependencies] in GHC.Iface.Make.
+installedProofUnitsField :: FieldName
+installedProofUnitsField = "ghc.installed-proof-units.v1"
 
 -- | Extensible interface field storing delta/run-length encoded large unary
 -- Char closed type-family axioms.
