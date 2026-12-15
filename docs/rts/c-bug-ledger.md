@@ -4,6 +4,12 @@ The [mixed RTS bug ledger](https://github.com/TharkunAB/dependent-ghc/blob/3477b
 
 For each new bug, record the affected function and RTS way, exact input, observed C result, expected result, and a runnable reproduction. Keep the C correction separate from the Rust implementation. Do not treat a Rust/C difference as a C bug until the expected result has independent support.
 
+## Observed: queued external MVar puts discard the supplied value
+
+In the threaded C RTS, call `hs_try_putmvar_with_value(-1, mvar, value)` through an unsafe FFI call while the target capability is running. `rts/RtsAPI.c` queues only the MVar stable pointer, and `rts/Schedule.c` later puts `Unit_closure`. A public probe on the saved threaded RTS put `True` but read `False`; the corrected C path read `True`. The API promises to put the supplied value. The earlier mixed-RTS correction is `c109d986db`.
+
+To reproduce with a C RTS build, apply the `hs_try_putmvar001` test changes from `c109d986db` to this branch and run that test with the C compiler. Its unsafe C callback calls `hs_try_putmvar_with_value(-1, mvar, rts_mkInt(cap, 37))`; the expected added output line is `37`. Keep the value in a stable pointer until the queued request runs, then free both stable pointers. This branch's default C RTS has not been rerun with the patched test.
+
 ## Source-documented race: adjacent blocks in `freeGroup`
 
 `rts/sm/BlockAlloc.c:939-956` documents a C11 data race, tracked upstream as #18913. During parallel GC, `freeGroup` reads `next->free` and `prev->free` without owning those adjacent descriptors (`BlockAlloc.c:1007-1036`). Another collector can update either field. The source assumes that a torn value will not look like the free marker. No failing local run has been observed.
