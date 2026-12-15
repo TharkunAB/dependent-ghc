@@ -1476,12 +1476,19 @@ simplExprF1 env (Case scrut bndr _ alts) cont
         has_idx_alt   = has_idx_alias || any isNativeIndexAlt alts
   , has_idx_alt
   , let scrut' = CoreSubst.substExpr (getFullSubst (getInScope env) env) scrut
-  , (has_idx_alias && isJust (nativeSourceCallIndex scrut'))
+        is_alias_call e =
+          isJust (nativeSourceCallIndex e)
+          || isJust (nativeComputedIndex e)
+          || isJust (nativeClassSelectorIndex e)
+          || case exprToNativeCaseIndex (snd (peelNewtypeUnwrapCast e)) of
+               Just idx -> isJust (nativeCallSpine_maybe idx)
+               Nothing  -> False
+  , (has_idx_alias && is_alias_call scrut')
     || hasNamedOpaqueValue scrut'
   -- See Note [Keep checked source calls in retained arguments].
-  -- Check the substituted scrutinee so beta-reducing a retained lambda onto a
-  -- global INLINE alias (e.g. idTermAlias = idTerm) keeps the alias scrutinee
-  -- aligned with the case alternative's indexed constructor proof.
+  -- Check the substituted scrutinee so beta-reduction onto an INLINE alias
+  -- or a rewrite rule (such as SpecConstr) on a call scrutinee does not
+  -- rewrite the scrutinee out from under the nominal alias proof.
   = rebuild env scrut'
       (Select { sc_bndr = bndr, sc_alts = alts
               , sc_env = UnSimplified env, sc_cont = cont })
