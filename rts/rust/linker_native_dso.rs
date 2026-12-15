@@ -45,6 +45,13 @@ static LINKER_INIT_DONE: AtomicBool = AtomicBool::new(false);
 static RETAIN_CAFS: AtomicBool = AtomicBool::new(true);
 
 unsafe extern "C" {
+    #[cfg(not(ghc_rts_profiling))]
+    static stg_upd_frame_info: u8;
+    static stg_INTLIKE_closure: u8;
+    #[cfg(not(ghc_rts_profiling))]
+    static stg_ap_p_fast: u8;
+    fn newRetainedCAF(reg: *mut u8, caf: *mut u8) -> *mut u8;
+    fn newGCdCAF(reg: *mut u8, caf: *mut u8) -> *mut u8;
     fn pthread_once(once: *mut c_int, init: extern "C" fn()) -> c_int;
     fn pthread_mutex_init(mutex: *mut Mutex, attr: *const c_void) -> c_int;
     fn pthread_mutex_lock(mutex: *mut Mutex) -> c_int;
@@ -286,22 +293,48 @@ pub unsafe extern "C" fn initLinker() {
     unsafe { initLinker_(1) };
 }
 
-/// Resolve one name from loaded shared objects or the process image.
+// Note [Native RTS symbols in GHCi]
+// ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+// Static RTS symbols can be present in the process symbol table but absent
+// from its dynamic symbol table. dlsym cannot find those names. Return the
+// addresses of RTS providers that loaded objects reference. The CAF name
+// follows the selected retention policy, as it does in the C RTS linker.
+unsafe fn builtin_rts_symbol(name: *const c_char) -> *mut c_void {
+    unsafe {
+        if strcmp(name, c"stg_INTLIKE_closure".as_ptr()) == 0 {
+            return (&raw const stg_INTLIKE_closure).cast_mut().cast();
+        }
+        if strcmp(name, c"newCAF".as_ptr()) == 0 {
+            return if RETAIN_CAFS.load(Ordering::Relaxed) {
+                newRetainedCAF as *mut c_void
+            } else {
+                newGCdCAF as *mut c_void
+            };
+        }
+        #[cfg(not(ghc_rts_profiling))]
+        {
+            if strcmp(name, c"stg_upd_frame_info".as_ptr()) == 0 {
+                return (&raw const stg_upd_frame_info).cast_mut().cast();
+            }
+            if strcmp(name, c"stg_ap_p_fast".as_ptr()) == 0 {
+                return (&raw const stg_ap_p_fast).cast_mut().cast();
+            }
+        }
+        null_mut()
+    }
+}
+
+/// Resolve one name from the RTS, loaded shared objects, or process image.
 ///
 /// This is the dynamic half of the native object linker's symbol lookup.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn ghc_rust_lookup_dynamic_symbol(name: *const c_char) -> *mut c_void {
     unsafe {
         lock();
-        if strcmp(name, c"newCAF".as_ptr()) == 0 {
-            let target = if RETAIN_CAFS.load(Ordering::Relaxed) {
-                c"newRetainedCAF".as_ptr()
-            } else {
-                c"newGCdCAF".as_ptr()
-            };
-            let result = dlsym(null_mut(), target);
+        let builtin = builtin_rts_symbol(name);
+        if !builtin.is_null() {
             unlock();
-            return result;
+            return builtin;
         }
         let mut object = NATIVE_OBJECTS;
         while !object.is_null() {
