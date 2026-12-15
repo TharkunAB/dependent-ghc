@@ -15,6 +15,7 @@ const _: () = assert!(CONSTR_HEADER_WORDS * WORD_BYTES == CLOSURE_PAYLOAD);
 
 unsafe extern "C" {
     static stg_apply_interp_info: u8;
+    static stg_enter_info: u8;
     static stg_AP_info: u8;
     static stg_AP_NOUPD_info: u8;
     static stg_PAP_info: u8;
@@ -153,6 +154,168 @@ unsafe fn need_gc(cap: *mut u8) -> bool {
     }
 }
 
+#[inline]
+fn pointer_apply_info(n: usize) -> *const u8 {
+    match n {
+        1 => &raw const stg_ap_p_info,
+        2 => &raw const stg_ap_pp_info,
+        3 => &raw const stg_ap_ppp_info,
+        4 => &raw const stg_ap_pppp_info,
+        5 => &raw const stg_ap_ppppp_info,
+        6 => &raw const stg_ap_pppppp_info,
+        _ => unreachable!(),
+    }
+}
+
+enum PointerReturn {
+    Run(*mut u8, *mut u8),
+    Yield(*mut u8),
+}
+
+// Note [Returned native apply frames]
+// ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+// A return may enter an interpreted BCO or construct a PAP. Keep the apply
+// frame in place when a compiled function must run in the scheduler. A new
+// PAP returns to the next frame, which can be another apply frame.
+unsafe fn return_pointer(
+    cap: *mut u8,
+    tso: *mut u8,
+    stack: *mut u8,
+    sp_lim: *mut u8,
+    mut sp: *mut u8,
+    mut tagged: usize,
+) -> PointerReturn {
+    unsafe {
+        loop {
+            let frame = word(sp, 0) as *const u8;
+            let (n, m) = if frame == &raw const stg_ap_v_info {
+                (1, 0)
+            } else if frame == &raw const stg_ap_f_info
+                || frame == &raw const stg_ap_d_info
+                || frame == &raw const stg_ap_l_info
+                || frame == &raw const stg_ap_n_info
+                || frame == &raw const stg_ap_p_info
+            {
+                (1, 1)
+            } else if frame == &raw const stg_ap_pp_info {
+                (2, 2)
+            } else if frame == &raw const stg_ap_ppp_info {
+                (3, 3)
+            } else if frame == &raw const stg_ap_pppp_info {
+                (4, 4)
+            } else if frame == &raw const stg_ap_ppppp_info {
+                (5, 5)
+            } else if frame == &raw const stg_ap_pppppp_info {
+                (6, 6)
+            } else {
+                sp = sp.sub(2 * WORD_BYTES);
+                put_word(sp, 0, (&raw const stg_ret_p_info).addr());
+                put_word(sp, 1, tagged);
+                return PointerReturn::Yield(return_to_scheduler(
+                    cap,
+                    tso,
+                    stack,
+                    sp,
+                    THREAD_RUN_GHC_VALUE as u16,
+                    THREAD_YIELDING_VALUE,
+                    false,
+                ));
+            };
+            let obj = ptr::with_exposed_provenance_mut::<u8>(tagged & !TAG_MASK_VALUE);
+            let kind = info_type(read::<*const u8>(obj, 0));
+            if kind == TYPE_BCO || kind == TYPE_PAP {
+                let (arity, n_args, fun) = if kind == TYPE_PAP {
+                    let fun = read::<usize>(obj, PAP_FUN);
+                    let untagged = ptr::with_exposed_provenance_mut::<u8>(fun & !TAG_MASK_VALUE);
+                    if info_type(read::<*const u8>(untagged, 0)) != TYPE_BCO {
+                        (0, 0, ptr::null_mut())
+                    } else {
+                        (
+                            read::<u32>(obj, PAP_ARITY) as usize,
+                            read::<u32>(obj, PAP_N_ARGS) as usize,
+                            untagged,
+                        )
+                    }
+                } else {
+                    (read::<u32>(obj, BCO_ARITY) as usize, 0, obj)
+                };
+                if !fun.is_null() && arity > 0 {
+                    if kind == TYPE_PAP
+                        && sp.wrapping_sub((n_args + 1) * WORD_BYTES).addr() < sp_lim.addr()
+                    {
+                        sp = sp.sub(2 * WORD_BYTES);
+                        put_word(sp, 0, (&raw const stg_enter_info).addr());
+                        put_word(sp, 1, tagged);
+                        return PointerReturn::Yield(return_to_scheduler(
+                            cap,
+                            tso,
+                            stack,
+                            sp,
+                            THREAD_INTERPRET_VALUE as u16,
+                            STACK_OVERFLOW_VALUE,
+                            true,
+                        ));
+                    }
+                    sp = sp.add(WORD_BYTES);
+                    if arity < n {
+                        for i in 0..arity {
+                            put_word(sp.sub(WORD_BYTES), i, word(sp, i));
+                        }
+                        put_word(sp, arity - 1, pointer_apply_info(n - arity).addr());
+                        sp = sp.sub(WORD_BYTES);
+                    } else if arity > n {
+                        let pap = allocate(cap, PAP_WORDS + n_args + m);
+                        write(pap, PAP_ARITY, (arity - n) as u32);
+                        write(pap, PAP_N_ARGS, (n_args + m) as u32);
+                        write(
+                            pap,
+                            PAP_FUN,
+                            if kind == TYPE_PAP {
+                                read::<usize>(obj, PAP_FUN)
+                            } else {
+                                obj.addr()
+                            },
+                        );
+                        for i in 0..n_args {
+                            write(
+                                pap,
+                                PAP_PAYLOAD + i * WORD_BYTES,
+                                read::<usize>(obj, PAP_PAYLOAD + i * WORD_BYTES),
+                            );
+                        }
+                        for i in 0..m {
+                            write(pap, PAP_PAYLOAD + (n_args + i) * WORD_BYTES, word(sp, i));
+                        }
+                        write(pap, 0, &raw const stg_PAP_info);
+                        sp = sp.add(m * WORD_BYTES);
+                        tagged = pap.addr();
+                        continue;
+                    }
+                    if kind == TYPE_PAP {
+                        sp = sp.sub(n_args * WORD_BYTES);
+                        for i in 0..n_args {
+                            put_word(sp, i, read::<usize>(obj, PAP_PAYLOAD + i * WORD_BYTES));
+                        }
+                    }
+                    return PointerReturn::Run(fun, sp);
+                }
+            }
+            sp = sp.sub(2 * WORD_BYTES);
+            put_word(sp, 0, (&raw const stg_enter_info).addr());
+            put_word(sp, 1, tagged);
+            return PointerReturn::Yield(return_to_scheduler(
+                cap,
+                tso,
+                stack,
+                sp,
+                THREAD_RUN_GHC_VALUE as u16,
+                THREAD_YIELDING_VALUE,
+                false,
+            ));
+        }
+    }
+}
+
 struct Code {
     instrs: *const u16,
     len: usize,
@@ -162,6 +325,21 @@ struct Code {
 }
 
 impl Code {
+    unsafe fn for_bco(bco: *mut u8) -> Self {
+        unsafe {
+            let instr_array = read::<*const u8>(bco, BCO_INSTRS);
+            let literal_array = read::<*const u8>(bco, BCO_LITERALS);
+            let pointer_array = read::<*const u8>(bco, BCO_PTRS);
+            Self {
+                instrs: instr_array.add(ARR_PAYLOAD).cast(),
+                len: read::<usize>(instr_array, ARR_BYTES) / 2,
+                pc: 0,
+                literals: literal_array.add(ARR_PAYLOAD).cast(),
+                ptrs: pointer_array.add(MUT_ARR_PAYLOAD).cast(),
+            }
+        }
+    }
+
     unsafe fn next(&mut self) -> u16 {
         if self.pc >= self.len {
             unsafe { barf(c"interpretBCO: bytecode ran past instruction array".as_ptr()) }
@@ -180,6 +358,41 @@ impl Code {
             value = (value << 16) | usize::from(unsafe { self.next() });
         }
         value
+    }
+}
+
+unsafe fn check_bco(
+    cap: *mut u8,
+    tso: *mut u8,
+    stack: *mut u8,
+    sp_lim: *mut u8,
+    sp: *mut u8,
+    bco: *mut u8,
+) -> Option<*mut u8> {
+    unsafe {
+        let reason = if need_gc(cap) {
+            HEAP_OVERFLOW_VALUE
+        } else if sp
+            .wrapping_sub(INTERP_STACK_CHECK_WORDS * WORD_BYTES)
+            .addr()
+            < sp_lim.addr()
+        {
+            STACK_OVERFLOW_VALUE
+        } else {
+            return None;
+        };
+        let frame = sp.sub(2 * WORD_BYTES);
+        put_word(frame, 0, (&raw const stg_apply_interp_info).addr());
+        put_word(frame, 1, bco.addr());
+        Some(return_to_scheduler(
+            cap,
+            tso,
+            stack,
+            frame,
+            THREAD_INTERPRET_VALUE as u16,
+            reason,
+            true,
+        ))
     }
 }
 
@@ -213,51 +426,13 @@ pub unsafe extern "C" fn interpretBCO(cap: *mut u8) -> *mut u8 {
             errorBelch(c"interpretBCO: unsupported entry frame".as_ptr());
             stg_exit(1);
         }
-        let bco = word(sp, 1) as *mut u8;
+        let mut bco = word(sp, 1) as *mut u8;
         sp = sp.add(2 * WORD_BYTES);
-        if need_gc(cap) {
-            sp = sp.sub(2 * WORD_BYTES);
-            put_word(sp, 0, (&raw const stg_apply_interp_info).addr());
-            put_word(sp, 1, bco.addr());
-            return return_to_scheduler(
-                cap,
-                tso,
-                stack,
-                sp,
-                THREAD_INTERPRET_VALUE as u16,
-                HEAP_OVERFLOW_VALUE,
-                true,
-            );
-        }
-        if sp
-            .wrapping_sub(INTERP_STACK_CHECK_WORDS * WORD_BYTES)
-            .addr()
-            < sp_lim.addr()
-        {
-            sp = sp.sub(2 * WORD_BYTES);
-            put_word(sp, 0, (&raw const stg_apply_interp_info).addr());
-            put_word(sp, 1, bco.addr());
-            return return_to_scheduler(
-                cap,
-                tso,
-                stack,
-                sp,
-                THREAD_INTERPRET_VALUE as u16,
-                STACK_OVERFLOW_VALUE,
-                true,
-            );
+        if let Some(cap) = check_bco(cap, tso, stack, sp_lim, sp, bco) {
+            return cap;
         }
 
-        let instr_array = read::<*const u8>(bco, BCO_INSTRS);
-        let literal_array = read::<*const u8>(bco, BCO_LITERALS);
-        let pointer_array = read::<*const u8>(bco, BCO_PTRS);
-        let mut code = Code {
-            instrs: instr_array.add(ARR_PAYLOAD).cast(),
-            len: read::<usize>(instr_array, ARR_BYTES) / 2,
-            pc: 0,
-            literals: literal_array.add(ARR_PAYLOAD).cast(),
-            ptrs: pointer_array.add(MUT_ARR_PAYLOAD).cast(),
-        };
+        let mut code = Code::for_bco(bco);
         loop {
             let opcode = code.next();
             match usize::from(opcode) & 0xff {
@@ -515,18 +690,18 @@ pub unsafe extern "C" fn interpretBCO(cap: *mut u8) -> *mut u8 {
                 BCI_RETURN_P => {
                     let result = stack_word(sp, stack, 0);
                     sp = sp.add(WORD_BYTES);
-                    sp = sp.sub(2 * WORD_BYTES);
-                    put_word(sp, 0, (&raw const stg_ret_p_info).addr());
-                    put_word(sp, 1, result);
-                    return return_to_scheduler(
-                        cap,
-                        tso,
-                        stack,
-                        sp,
-                        THREAD_RUN_GHC_VALUE as u16,
-                        THREAD_YIELDING_VALUE,
-                        false,
-                    );
+                    match return_pointer(cap, tso, stack, sp_lim, sp, result) {
+                        PointerReturn::Run(next_bco, next_sp) => {
+                            bco = next_bco;
+                            sp = next_sp;
+                            if let Some(cap) = check_bco(cap, tso, stack, sp_lim, sp, bco) {
+                                return cap;
+                            }
+                            code = Code::for_bco(bco);
+                            continue;
+                        }
+                        PointerReturn::Yield(cap) => return cap,
+                    }
                 }
                 BCI_CASEFAIL => barf(c"interpretBCO: hit a CASEFAIL".as_ptr()),
                 other => {

@@ -17,6 +17,7 @@ OFFSET(STACK_DATA, offsetof(StgStack, stack));
 FIELD(BCO_INSTRS, StgBCO, instrs, StgArrBytes *);
 FIELD(BCO_LITERALS, StgBCO, literals, StgArrBytes *);
 FIELD(BCO_PTRS, StgBCO, ptrs, StgMutArrPtrs *);
+FIELD(BCO_ARITY, StgBCO, arity, StgHalfWord);
 FIELD(ARR_BYTES, StgArrBytes, bytes, StgWord);
 OFFSET(ARR_PAYLOAD, offsetof(StgArrBytes, payload));
 OFFSET(MUT_ARR_PAYLOAD, offsetof(StgMutArrPtrs, payload));
@@ -41,6 +42,7 @@ OFFSET(INFO_PTRS_BACK, sizeof(StgInfoTable) - offsetof(StgInfoTable, layout.payl
 OFFSET(INFO_NPTRS_BACK, sizeof(StgInfoTable) - offsetof(StgInfoTable, layout.payload.nptrs));
 OFFSET(TAG_MASK_VALUE, TAG_MASK);
 OFFSET(TYPE_BCO, BCO);
+OFFSET(TYPE_PAP, PAP);
 OFFSET(TYPE_IND, IND);
 OFFSET(TYPE_IND_STATIC, IND_STATIC);
 OFFSET(TYPE_CONSTR, CONSTR);
