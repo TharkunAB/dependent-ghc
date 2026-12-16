@@ -360,17 +360,25 @@ fibrant type ``a``::
     type Glue :: forall (u :: Level) (phi :: Face) (a :: HType u).
                  Partial phi (Sigma (HType u) (\t -> Equiv t a)) -> HType u
 
-    glue   :: forall (u :: Level) (phi :: Face) (a :: HType u)
-                     (ts :: Partial phi (Sigma (HType u) (\t -> Equiv t a))).
-              (t :: Partial phi (fst (ts))) -> Sub a phi (applyEquiv ts t)
-           -> Glue phi a ts
+To introduce ``glue t a0``, restrict ``ts`` to the face context
+``G, phi``. Its projections give a type ``T`` and an equivalence
+``e :: Equiv T a`` in that context. The section ``t`` has type ``T``
+in ``G, phi``. The base ``a0 :: a`` is defined in ``G`` and must
+agree with ``e t`` in ``G, phi``. Here ``e t`` applies the forward
+function of ``e``. These premises give ``glue t a0 :: Glue phi a ts``
+in ``G``.
 
-    unglue :: forall (u :: Level) (phi :: Face) (a :: HType u)
-                     (ts :: Partial phi (Sigma (HType u) (\t -> Equiv t a))).
-              Glue phi a ts -> a
+In ``G, phi``, ``Glue phi a ts`` is definitionally equal to ``T``,
+and ``glue t a0`` is definitionally equal to ``t``. Given
+``z :: Glue phi a ts`` in ``G``, ``unglue z :: a`` in ``G``.
+Under the face assumption, ``unglue z === e z``. The global computation
+rule is ``unglue (glue t a0) === a0``. These judgments follow Figure 4
+and Section 7.2 of the `CCHM paper`_.
 
-with definitional face reduction ``Glue F1 a (t, e) === t`` and
-``unglue (glue t a0) === a0``.
+For a full face and ``ts`` supplying ``(BoolH, notEquiv)``,
+``TrueH`` has type ``Glue F1 BoolH ts`` by conversion. Applying
+``unglue`` to this point must compute to ``FalseH``. This uses the
+face rule on ``TrueH`` without requiring an explicit ``glue`` term.
 
 **Computational Univalence (``ua``).** Using ``Glue`` over the boundary face
 ``FOr (FEq0 i) (FEq1 i)``, univalence is a **defined combinator**, not an
@@ -671,11 +679,8 @@ Effect and Interactions
 Core, System FC, Runtime, and Codegen Design
 --------------------------------------------
 
-Unlike ``-XSizedTypes`` and ``-XStratifiedTypes``—which add zero Core
-``Expr`` constructors and erase completely before STG—``-XCubicalTypes``
-introduces genuine computational primitives and a non-trivial conversion
-checker. An honest engineering breakdown separates what reuses existing GHC
-infrastructure from what requires new compiler machinery:
+Size and universe level evidence can erase before STG. Cubical operations
+require computational primitives and face-restricted conversion.
 
 What reuses existing GHC infrastructure
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~

@@ -279,20 +279,23 @@ Following Lean 4 (Carneiro 2019), ``-XStratifiedTypes`` uses explicit lifting
 rather than implicit universe cumulativity in its core design::
 
     type ULift :: forall (u :: Level) (v :: Level). U u -> U (LMax u v)
-    newtype ULift a = MkULift { unULift :: a }
+    data ULift @u @v a = MkULift a
 
-Because ``ULift`` is a ``newtype`` (zero runtime overhead in STG), wrapping a
-value of type ``a :: U u`` as ``MkULift x :: ULift @u @v a`` allocates zero
-heap words.
+    unULift :: forall (u :: Level) (v :: Level) (a :: U u).
+               ULift @u @v a -> a
+    unULift (MkULift x) = x
 
-Using explicit ``ULift`` keeps GHC's unification-based type inference
-(``GHC.Core.Unify`` and ``GHC.Tc.Solver.Equality``) and symmetric System FC
-coercions intact without introducing non-symmetric kind subtyping ``U u <: U v``.
-Note that ``LMax u v`` normalizes ``ULift @L0 @u a :: U u`` directly because
+The lift preserves the payload type and requires no subtyping rule between
+universes. For example, ``ULift @L0 @u a :: U u`` because
 ``LMax L0 u === u``.
 
-(See `Alternatives and Unresolved Questions`_ for optional directional
-``coerceLevel# :: (u <=# v) => U u -> U v`` as a future ergonomic extension.)
+Use a data constructor for the logical lift. If the two universe levels
+are distinct FC kinds, applying ``KindCo`` to an ordinary System FC newtype
+axiom across those kinds would equate them nominally. For a lift from
+``L0`` to ``LUp L0``, a kind cast could then place ``U L0`` in
+``U L0``. The implementation must preserve the logical universe check
+independently of the runtime representation. A runtime-transparent
+implementation remains open.
 
 ``ModeP -> ModeL`` boundary guard
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -367,6 +370,7 @@ Expose ``GHC.Level`` from ``ghc-internal`` / ``ghc-experimental`` (following
       , type (<=#)
       , U
       , ULift (..)
+      , unULift
       , PUnit (..)
       , PEmpty
       , PProd (..)
@@ -386,10 +390,14 @@ Expose ``GHC.Level`` from ``ghc-internal`` / ``ghc-experimental`` (following
     -- | Stratified predicative universe of lifted logical types at level @u@.
     type U :: Level -> Type
 
-    -- | Zero-cost explicit lift from @U u@ to @U (LMax u v)@.
+    -- | Explicit lift from @U u@ to @U (LMax u v)@.
     type ULift :: forall (u :: Level) (v :: Level). U u -> U (LMax u v)
-    newtype ULift a = MkULift { unULift :: a }
+    data ULift @u @v a = MkULift a
     type role ULift nominal nominal representational
+
+    unULift :: forall (u :: Level) (v :: Level) (a :: U u).
+               ULift @u @v a -> a
+    unULift (MkULift x) = x
 
     -- | Universe-polymorphic unit, empty, product, and sum datatypes.
     type PUnit :: forall (u :: Level). U u
@@ -545,9 +553,9 @@ Effect and Interactions
   and incur zero compile-time or runtime cost. ``U u`` erases to ordinary
   ``TYPE LiftedRep`` in STG.
 * **``Data.Coerce`` and roles.** ``Level`` parameters always have role
-  ``Nominal``. ``ULift`` has roles ``nominal nominal representational``, so
-  ``coerce`` works on the payload inside ``ULift @u @v`` while never forging a
-  level change.
+  ``Nominal``. A representational coercion on the payload of
+  ``ULift @u @v`` must preserve the logical universe of the payload and
+  satisfy the logical coercion checks. Both level arguments remain nominal.
 * **Separate compilation.** Interfaces serialize ``Level`` expressions and
   ``U`` applications using standard ``IfaceType`` constructors, plus a cached
   predicative-level summary on ``IfaceData`` to avoid re-scanning transitive
@@ -596,7 +604,9 @@ Following ``-XSizedTypes`` (``GHC.Builtin.WiredIn.Size`` and ``GHC.Core.Size``),
    * ``LevelLe#`` has kind ``CONSTRAINT ZeroBitRep``, so ``GHC.Stg.Unarise``
      drops ``LevelLe#`` constructor fields and ``GHC.CoreToStg`` lowers
      ``level*#`` evidence arguments to ``levelToken# :: VoidRep``.
-   * ``ULift`` is a ``newtype``, compiling to the identity at zero runtime cost.
+   * Erasing the ``ULift`` wrapper requires a lowering that preserves
+     its logical typing and observable behavior. Keep the data wrapper
+     until this lowering is justified.
 6. **Interface format (``GHC.Iface.Syntax``, ``GHC.Settings.Constants``).**
    Because ``Level``, ``U``, and ``LevelLe#`` are wired-in known-key
    ``TyCon`` definitions, ``IfaceType``, ``IfaceCoercion``, and ``IfaceExpr``
@@ -761,12 +771,10 @@ Alternatives
   whenever ``u <= v``. In GHC, System FC coercions are symmetric, so implicit
   kind subtyping would require directional kind coercions throughout
   ``GHC.Tc.Utils.Unify.tcSubType``, ``GHC.Core.Unify``, and Core Lint. Explicit
-  ``ULift`` avoids these changes in the MVP. As a possible Phase 2 extension
-  (mirroring ``coerceSize#`` and ``SizeSub#`` in ``sized-types.rst``), GHC
-  could add an optional directional cast
-  ``coerceLevel# :: (u <=# v) => a -> b`` (backed by ``LevelSub#``) that lowers
-  to the identity in ``CoreToStg`` for programmers who want zero-wrapper casts
-  between lifted containers.
+  ``ULift`` avoids these changes in the MVP. Any future subsumption rule
+  must relate the source and target payload types as well as their levels.
+  A regression test must reject a cast from ``PUnit @L0`` to
+  ``PEmpty @L0`` even with the bound ``L0 <=# L0``.
 * **Global inferred universe constraints (deferred).**
   The draft starts with explicit local ``Level`` parameters and borrows
   graph checks for difference bounds from ``-XSizedTypes``. The relative
