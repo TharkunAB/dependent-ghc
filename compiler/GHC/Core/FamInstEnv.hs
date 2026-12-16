@@ -1421,9 +1421,11 @@ lazily builds a single-position head index on the first lookup:
    'NameEnv' for generative 'TyCon' names) plus a sorted list of wildcard
    branches whose pattern at 'disc_pos' is not a concrete head.
 3. On lookup of 'target_tys':
-   * If 'target_tys !! disc_pos' has no concrete head (a type variable,
-     type family, application, or cast), return @(False, assocs arr)@ so
-     ordinary linear matching and apartness checks run unchanged.
+   * If the target is a bare type variable and all branch heads at
+     'disc_pos' are concrete, return no candidates. Matching binds only
+     template variables. This result carries no apartness information.
+   * For all other inputs without a concrete head, keep the full branch
+     list and the ordinary matching and apartness checks.
    * If 'target_tys !! disc_pos' has concrete key 'k', merge the bucket for
      'k' with the wildcard list in ascending 'BranchIndex' order and return
      @(True, cands)@. Every omitted branch has a concrete head disjoint from
@@ -1512,6 +1514,7 @@ buildClosedBranchDispatch n arity all_assocs
 
     lookup_cands target_tys = case nthMaybe disc_pos target_tys of
       Nothing -> (False, all_assocs)
+      Just (TyVarTy {}) | null wilds -> (False, [])
       Just ty -> case branchHeadKey ty of
         BHK_Char c -> (True, mergeByIndex (IntMap.findWithDefault [] (ord c) char_map) wilds)
         BHK_Nat  k -> (True, mergeByIndex (Map.findWithDefault [] k nat_map) wilds)
