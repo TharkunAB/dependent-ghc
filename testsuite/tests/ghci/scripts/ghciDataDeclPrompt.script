@@ -7,6 +7,15 @@ data HasValue = Target deriving Show
 print (data Target)
 data Param a
 :kind Param
+data (:+)
+:kind (:+)
+data Prelude.True
+data ()
+data []
+let x = True
+(data Just) x
+(data (,)) x False
+(data True) :: Bool
 :set -XNoExplicitNamespaces
 data Plain
 :kind Plain

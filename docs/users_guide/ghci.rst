@@ -665,9 +665,11 @@ including ``data``, ``type``, ``newtype``, ``class``, ``instance``,
     instance Ord T -- Defined at <interactive>:2:34
     instance Show T -- Defined at <interactive>:2:39
 
-With :extension:`EmptyDataDecls`, GHCi reads a bare ``data T`` at the
-prompt as an empty datatype declaration. To evaluate the expression with
-a data herald, write ``(data T)`` and enable :extension:`ExplicitNamespaces`.
+With :extension:`EmptyDataDecls`, GHCi reads an ambiguous bare ``data T``
+at the prompt as an empty datatype declaration if ``T`` is an unqualified
+binder. With :extension:`ExplicitNamespaces`, inputs such as
+``data Prelude.True`` and ``data ()`` are data herald expressions.
+To evaluate an unqualified herald, write ``(data T)``.
 
 As with ordinary variable bindings, later definitions shadow earlier
 ones, so you can re-enter a declaration to fix a problem with it or
