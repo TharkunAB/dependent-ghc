@@ -2274,10 +2274,9 @@ expand them. Other raw shapes require the typed lifted-value check. Keep the
 stricter structural and function-endpoint prechecks at their existing callers.
 Opaque identity does not grant native call permission.
 
-Check promoted constructor applications that contain runtime indices against
-their complete structural parent and instantiated fields. Checking each local
-Id alone would permit an Int cons to contain a Bool head. Ordinary promoted
-applications without runtime dependencies keep their existing import path.
+Check both the kinds of the promoted constructor arguments and the local Ids.
+Checking the Ids alone would permit an Int cons to contain a Bool head.
+See Note [Promoted constructors with runtime arguments in interfaces].
 -}
 
 tcIfaceType :: IfaceType -> IfL Type
@@ -2424,17 +2423,20 @@ tcIfaceType = go
                  | let rest_args = fromMaybe tks' (stripPromotedDataConMatchabilityArgs con tks')
                        (tys, fields) = splitAt (length (dataConUnivTyVars con)) rest_args
                  , any has_id fields ->
-                 -- See Note [Unsaturated promoted constructors in interfaces].
+                 -- See Note [Promoted constructors with runtime arguments in interfaces].
                  if length fields < dataConSourceArity con
                  then do { check_iface_retained_args (ppr tc) (tyConKind tc') tks'
                          ; unless (all (\f -> not (has_id f) || isNativeOpaqueValueType (typeKind f)) fields) $
                              failIfM (text "Invalid retained constructor fields in interface:"
                                       <+> ppr tc) }
                  else do { checkAcyclicIfaceTypes (ppr tc) tks'
-                         ; let valid = (isJust (nativeIndexDataConTyArgs (mkTyConApp (dataConTyCon con) tys) con)
-                                        || isJust (nativeNewtypeConTyArgs (mkTyConApp (dataConTyCon con) tys) con))
-                                    && nativeIndexArgKinds con tys fields
-                         ; unless valid $
+                         ; let parent = mkTyConApp (dataConTyCon con) tys
+                               structural = (isJust (nativeIndexDataConTyArgs parent con)
+                                             || isJust (nativeNewtypeConTyArgs parent con))
+                                         && nativeIndexArgKinds con tys fields
+                               opaque = isVanillaDataCon con
+                                     && isNativeConstructedGadtIndex (mkTyConApp tc' tks')
+                         ; unless (structural || opaque) $
                              failIfM (text "Invalid retained constructor fields in interface:"
                                       <+> ppr tc) }
                _ | any (call_operand False) args ->
@@ -2547,7 +2549,7 @@ tcIfaceType = go
     -- append arguments using AppTy. Both forms use the promoted telescope.
     -- Stop at the end of the supplied arguments, so valid prefixes remain
     -- valid. Each preceding argument determines the next dependent kind.
-    -- See Note [Unsaturated promoted constructors in interfaces].
+    -- See Note [Promoted constructors with runtime arguments in interfaces].
     check_iface_retained_args name = check_iface_arg_kinds name
       (text "Invalid retained constructor fields in interface:" <+> name)
     check_iface_arg_kinds name diagnostic kind args
@@ -2565,8 +2567,8 @@ tcIfaceType = go
                        $$ text "Actual argument kind:" <+> ppr actual)
           | otherwise = Just (text "The type has no binder for this argument.")
 
-{- Note [Unsaturated promoted constructors in interfaces]
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+{- Note [Promoted constructors with runtime arguments in interfaces]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 An exported unfolding can pass a partially applied promoted data constructor
 that mentions a retained binder (for example @'Node t@ of kind @Nat -> T@
 when @Node :: Nat -> Nat -> T@).
@@ -2578,6 +2580,13 @@ When all fields are supplied, validate the saturated application with
 promoted constructor's kind with 'check_iface_retained_args' and check that
 every field containing a runtime identifier has a valid native opaque value
 domain. Over-applied or ill-kinded applications remain rejected.
+
+Core also supports opaque indices headed by lazy ordinary constructors.
+Use the Core builder's check for these applications. It validates the
+promoted matchability argument, the exact arity, the kinds in the promoted
+telescope, and the result kind. The promoted telescope can have higher-kinded
+parameters or a different binder order from the parent type constructor.
+This path does not provide evidence for case branches.
 -}
 
 -- | Check a forall annotation before its binder enters scope.

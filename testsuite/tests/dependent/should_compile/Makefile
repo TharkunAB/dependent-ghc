@@ -377,3 +377,17 @@ NativeWorkWrapDropDeadPromoted:
 	test "$$(grep -o ':: Nat' w_rec_swap.sig | wc -l)" -eq 2
 	awk '/^\$$wkeepLivePromoted /{p=1} /^\[/{if(p) exit} p' drop_prom.simpl > w_keep_live.sig
 	grep -Fq ':: Nat' w_keep_live.sig
+
+opaque_promoted_hc = '$(TEST_HC)' $(TEST_HC_OPTS) -package-env - -i -v0 -O2 -dcore-lint -dstg-lint
+
+.PHONY: OpaquePromotedCtorIface
+OpaquePromotedCtorIface:
+	mkdir -p reordered written-order provider
+	cp OpaquePromotedCtorIfaceDefs.hs provider/
+	$(opaque_promoted_hc) -outputdir reordered -c provider/OpaquePromotedCtorIfaceDefs.hs
+	$(opaque_promoted_hc) -DWRITTEN_ORDER -outputdir written-order -c provider/OpaquePromotedCtorIfaceDefs.hs
+	mv provider/OpaquePromotedCtorIfaceDefs.hs provider/OpaquePromotedCtorIfaceDefs.hidden
+	$(opaque_promoted_hc) -ireordered -outputdir reordered -ddump-inlinings -c OpaquePromotedCtorIface.hs > reordered/inlinings
+	$(opaque_promoted_hc) -iwritten-order -outputdir written-order -ddump-inlinings -c OpaquePromotedCtorIface.hs > written-order/inlinings
+	grep -Fq 'Inlining done: OpaquePromotedCtorIfaceDefs.criticalPair' reordered/inlinings
+	grep -Fq 'Inlining done: OpaquePromotedCtorIfaceDefs.criticalPair' written-order/inlinings
