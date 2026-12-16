@@ -32,14 +32,14 @@ programmatic partiality (``%P``), and non-computable classical choice
 Motivation
 ----------
 
-``-XLogicalTypes``, ``-XPropTypes``, and ``-XStratifiedTypes`` provide a
-sound, stratified constructive logic with proof-irrelevant equality ``EqP``
-and nominal System FC equality ``(~#)``. Four mathematical and verification
-capabilities remain out of reach in that strict intensional layer:
+``-XPropTypes`` and ``-XStratifiedTypes`` propose a stratified constructive
+logic with strict, proof-irrelevant equality ``EqP``. Any conversion to
+nominal System FC equality ``(~#)`` must satisfy the coercion restrictions
+in ``prop-types.rst``. Four capabilities motivate a separate cubical layer:
 
 1. **Axiom-free computational function extensionality.**
-   In ``-XPropTypes``, ``Data.Prop.Classical.funExt`` is an axiom with no
-   reduction rule. In cubical type theory (Cohen, Coquand, Huber, and
+   The ``-XPropTypes`` draft leaves unrestricted extensionality outside
+   strict ``EqP``. In cubical type theory (Cohen, Coquand, Huber, and
    Mörtberg, TYPES 2015 / 2018), function extensionality is a one-line
    definition ``\i x -> h x i`` that computes directly when applied to an
    argument.

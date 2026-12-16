@@ -20,8 +20,8 @@ a four-mode lattice indexed by soundness and executability alongside ``%L``
 Inside ``%NC``, mathematicians can invoke ``choice :: forall (u :: Level) (a :: U u). Squash a %NC -> a``
 to construct classical objects such as Hilbert's ``epsilon`` operator, Zorn's
 Lemma elements, and Hamel bases. A strict execution wall in the typechecker,
-Core Lint, and ``GHC.CoreToStg`` rejects any flow from ``%NC`` into ``%L`` or
-``%P`` and emits zero executable STG/Cmm/machine code for ``%NC`` bindings.
+Core Lint, and ``GHC.CoreToStg`` must reject computational dependence on
+``%NC`` in ``%L`` or ``%P``. Code generation must omit ``%NC`` bindings.
 A strict soundness wall continues to block ``%P`` bottoms from entering
 ``%L``, ``%NC``, or ``Prop``. This proposal also includes a companion
 ergonomic fix changing ``Matchability`` in ``GHC.Internal.Types`` to a
@@ -50,7 +50,7 @@ proving their existence in ``Prop``:
    (or a piecewise function branching on an undecidable proposition ``p``)
    requires extracting a Boolean decision from ``lem @p``.
 2. **Hilbert's ``epsilon`` operator.**
-   Selecting a canonical witness ``epsilon h p :: a`` satisfying
+   Selecting a witness ``epsilon h p :: a`` satisfying
    ``ExistsP a p -> p (epsilon h p)`` is standard across real analysis,
    topology, and algebra.
 3. **Zorn's Lemma returning a maximal element.**
@@ -64,11 +64,10 @@ proving their existence in ``Prop``:
    basis object and proving its linear-independence and spanning laws in
    ``Prop``.
 
-Lean 4 resolves this tension with ``noncomputable`` definitions (Carneiro
-2019): classical definitions using ``Classical.choice`` typecheck as total
-mathematics, participate in specifications and proofs, and never generate
-executable runtime code. ``-XNonComputableTypes`` provides the same
-guarantee in Dependent Haskell through the mode system.
+Lean 4 allows definitions that depend computationally on ``Classical.choice``
+to be marked ``noncomputable`` and used in specifications and proofs.
+``-XNonComputableTypes`` proposes an explicit mode judgment and a separate
+erasure proof for Dependent Haskell.
 
 The four-mode lattice
 ~~~~~~~~~~~~~~~~~~~~~
@@ -204,28 +203,28 @@ provides one primitive axiom of choice::
     choice :: forall (u :: Level) (a :: U u). Squash a %NC -> a
 
 ``choice`` accepts a proof-irrelevant witness ``Squash a :: Prop`` that ``a``
-is inhabited and produces a total non-computable inhabitant of ``a`` inside
-``%NC``.
+is inhabited and selects an inhabitant of ``a`` inside ``%NC``. There is no
+reduction rule ``choice (Squash x) = x``.
 
 Because ``choice`` has a ``%NC`` arrow:
 
 * Invoking ``choice s`` is permitted only inside a ``%NC`` body (a declaration
   marked ``:: %NC`` / ``{-# NONCOMPUTABLE #-}``, or the body of a ``%NC``
   arrow) or inside an erased ``Prop`` index position (via ``%NC -> Prop``).
-* All standard classical eliminators derive directly from ``choice`` without
-  additional primitive axioms:
 
-  * **Diaconescu's theorem (Diaconescu 1975):** ``choice`` plus ``propExt``
-    and ``funExt`` implies excluded middle ``lem :: forall (p :: Prop). OrP p (NotP p)``.
-  * **Classical proposition decision:** ``propDecidable :: forall (p :: Prop) %NC -> Bool``
-    (the dependent-binder form of ``Prop %NC -> Bool``) maps true propositions
-    to ``True`` and false propositions to ``False``.
-  * **Hilbert's ``epsilon`` operator:** selects an element satisfying a
-    predicate ``p :: a %U -> Prop`` whenever one exists, falling back to a
-    default ``Squash a`` witness otherwise.
-  * **Classical extraction from ``OrP`` and ``ExistsP``:** converts
-    ``OrP p q`` into ``Either p q`` (in ``%NC``) and ``ExistsP a p`` into a
-    strong ``Sigma`` pair ``(x, h)`` (in ``%NC``).
+The chosen type must express the required property. Choice on ``Squash Bool``
+promises an element of ``Bool``. To decide ``p``, choose from a subset of
+``Bool`` whose ``True`` member carries a proof of ``p`` and whose ``False``
+member carries a proof of ``NotP p``. To select a witness satisfying ``p``,
+choose from ``Subset a p``, with both the witness and its proof.
+
+The decision and epsilon examples below assume the opt-in ``lem`` from
+``Data.Prop.Classical``. Diaconescu's theorem gives excluded middle in a
+topos with choice. A corresponding derivation in this calculus remains
+open. The indicated constructions require checked introductions of squash
+around proof-carrying subsets, including a subset formed from a witness
+bound by ``ExistsP``. The typing of that erased introduction and of proof
+projection into ``Prop`` from a chosen ``%NC`` subset remain open.
 
 Strict execution and codegen wall
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -248,9 +247,10 @@ terms can never execute at runtime:
      executable bindings, and Template Haskell compile-time splices always
      check in ``ProgrammaticMode`` (or ``LogicalMode``), so none can call a
      ``%NC`` definition.
-   * Converting a ``%NC`` term into ``Prop`` via ``squashNC :: forall (u :: Level) (a :: U u). a %NC -> Squash a``
-     or mentioning a ``%NC`` term in an ``EqP`` or ``Prop`` index is permitted
-     because ``Prop`` erases unconditionally to zero bits.
+   * The design admits ``squashNC`` and erased specifications that mention
+     ``%NC`` indices. An executable cast that depends on such evidence
+     requires a proof of type-preserving erasure and observation preservation.
+     The cast's zero-bit representation alone is insufficient.
 2. **Core Lint (``GHC.Core.Lint``).**
    ``lintCoreExpr`` independently verifies that no ``LogicalMode`` or
    ``ProgrammaticMode`` top-level binding, lambda body, or case branch
@@ -260,8 +260,8 @@ terms can never execute at runtime:
 
    * During ``CoreToStg``, GHC drops all ``NonComputableMode`` top-level
      bindings after Core Lint and interface generation finish.
-   * ``%NC`` bindings emit **zero STG, zero Cmm, and zero machine code** across
-     all backends (native x86_64/AArch64, LLVM, WebAssembly, JavaScript).
+   * After the execution wall has been checked through erasure, ``%NC``
+     bindings must emit no STG, Cmm, or machine code.
    * If a live executable STG expression ever references a
      ``NonComputableMode`` ``Id``, ``GHC.CoreToStg`` aborts with a compiler
      panic (invariant violation) rather than silently emitting a runtime crash.
@@ -317,8 +317,12 @@ Update ``GHC.TerminationMode`` in ``base``::
     type P  = Programmatic
     type NC = NonComputable
 
-Expose ``Data.Classical.Choice`` (backed by wired-in
-``GHC.Internal.NonComputable``)::
+The following interface is schematic. The classical operations besides
+``choice`` and ``squashNC`` require the proof obligations above. Here
+``If True p q = p`` and ``If False p q = q`` select a proposition.
+``Subset`` denotes the universe-indexed form of the refinement pair in
+``prop-types.rst``. Ordinary ``Either`` expects arguments of kind ``Type``.
+The proposed module is ``Data.Classical.Choice``::
 
     module Data.Classical.Choice
       ( choice
@@ -343,7 +347,7 @@ Expose ``Data.Classical.Choice`` (backed by wired-in
     propDecidable :: forall (p :: Prop) %NC -> Bool
 
     -- | Proof-carrying classical decision in %NC.
-    decideP :: forall (p :: Prop) %NC -> Either p (NotP p)
+    decideP :: forall (p :: Prop) %NC -> Subset Bool (\b -> If b p (NotP p))
 
     -- | Hilbert's epsilon operator in %NC.
     epsilon :: forall (u :: Level) (a :: U u).
@@ -356,44 +360,46 @@ Expose ``Data.Classical.Choice`` (backed by wired-in
 
     -- | Extract a witness and proof from ExistsP in %NC.
     chooseExists :: forall (u :: Level) (a :: U u) (p :: a %U -> Prop).
-                    ExistsP a p %NC -> Sigma a (\x -> p x)
+                    ExistsP a p %NC -> Subset a p
 
     -- | Extract a branch from OrP in %NC.
     chooseOr :: forall (p :: Prop) (q :: Prop).
-                OrP p q %NC -> Either p q
+                OrP p q %NC -> Subset Bool (\b -> If b p q)
 
 Examples
 --------
 
-Example 1: ``propDecidable`` and Hilbert's ``epsilon`` in ``%NC``::
+Example 1: ``propDecidable`` and Hilbert's ``epsilon`` in ``%NC``
 
-    {-# LANGUAGE DependentTypes, LogicalTypes, NonComputableTypes,
-                 PropTypes, StratifiedTypes #-}
+Given the premises above, the intended construction is as follows.
 
-    import Data.Classical.Choice
-    import Data.Prop
-    import Data.Prop.Classical (lem)
-    import GHC.Level
+1. Eliminate ``lem @p`` into the squashed decision subset. In each branch,
+   introduce the corresponding Boolean together with the proof from that
+   branch. ``decideP`` applies ``choice`` to that squash, and
+   ``propDecidable`` takes the Boolean from the result.
+2. Use ``decideP`` on ``ExistsP a p``. In the inhabited branch, introduce
+   ``Squash (Subset a p)`` from the existence proof. Choose from that subset
+   and return its witness. The same selection supplies the proof for
+   ``epsilonSpec``. In the empty branch, choose from the default
+   ``Squash a``. An existence proof rules out this branch.
 
-    -- | Classical decision of an arbitrary proposition in %NC.
-    -- Uses lem :: OrP p (NotP p) and choice to construct a Bool in %NC.
-    {-# NONCOMPUTABLE propDecidableImpl #-}
-    propDecidableImpl :: forall (p :: Prop) %NC -> Bool
-    propDecidableImpl p =
-      choice (orElimP (\_ -> squash True) (\_ -> squash False) (lem @p))
+For the decision regression, ``TrueP`` and ``FalseP`` require opposite
+results. The discarded implementation gave ``choice`` either the proof
+``Squash True`` or the proof ``Squash False`` at the single type
+``Squash Bool``. These inputs are definitionally equal, so the two calls
+cannot implement different decisions.
 
-    -- | Hilbert's epsilon operator derived from choice and lem.
-    {-# NONCOMPUTABLE hilbertEpsilon #-}
-    hilbertEpsilon :: forall (u :: Level) (a :: U u).
-                      Squash a -> (a %U -> Prop) %NC -> a
-    hilbertEpsilon def p =
-      choice (orElimP
-        (\(MkExistsP @x _) -> squash x)
-        (\_                -> def)
-        (lem @(ExistsP a p)))
+For the epsilon regression, fix the same default at ``a = Bool``. The
+predicates ``\b -> EqP b True`` and ``\b -> EqP b False`` both have a
+witness. Choosing directly from ``Squash Bool`` after discarding each
+predicate again gives definitionally equal inputs. If ``epsilonSpec`` held
+for that implementation, it would equate the common result with both
+``True`` and ``False``. With predicate-indexed subsets, the two selected
+types record the two different obligations.
 
 Example 2: Zorn's Lemma returning a maximal element and Hamel basis
-construction::
+construction. This schema assumes the classical witness operations above
+and the separately proved mathematical lemmas, including ``zornExistsP``::
 
     {-# LANGUAGE DependentTypes, LogicalTypes, NonComputableTypes,
                  PropTypes, StratifiedTypes #-}
@@ -419,7 +425,7 @@ construction::
             -> (forall (c :: a %U -> Prop). Chain le c -> ExistsP a (UpperBound le c))
             %NC -> a
     zornMax _ cb =
-      hilbertEpsilon (emptyChainInhabited cb) (Maximal le)
+      epsilon (emptyChainInhabited cb) (Maximal le)
 
     -- | The maximality property lives in Prop, indexing the %NC object zornMax.
     zornMaxIsMaximal
@@ -464,18 +470,16 @@ Effect and Interactions
 -----------------------
 
 * **Proof-irrelevant propositions (``-XPropTypes``).** ``%NC`` and ``Prop``
-  compose directly: ``%NC`` can extract values from ``Prop`` via ``choice``,
-  and ``Prop`` can state and prove theorems about ``%NC`` objects (for example
-  ``hamelBasisIsBasis``) because ``%NC -> Prop`` is permitted and ``Prop`` is
-  erased.
+  compose through ``choice`` on ``Squash`` and through erased specifications
+  of ``%NC`` objects. For example, ``hamelBasisIsBasis`` requires the checked
+  introduction and projection rules described above.
 * **Universe stratification (``-XStratifiedTypes``).** ``%NC`` uses the exact
   same ``U u`` universe hierarchy as ``%L``. Without stratification,
   ``Type :: Type`` inside ``%NC`` would make ``%NC`` inconsistent even before
   adding ``choice``.
-* **Logical modality (``-XLogicalTypes``, ``-XLogical``).** ``%L`` embeds into
-  ``%NC`` at zero cost, while ``%NC`` never flows into ``%L``. Every closed
-  ``%L`` program remains constructive and compiles to native ``-O2``,
-  WebAssembly, AVX-512, and GPU backends.
+* **Logical modality (``-XLogicalTypes``, ``-XLogical``).** The mode preorder
+  embeds ``%L`` into ``%NC``. Executable ``%L`` code must remain independent
+  of ``%NC`` after erasure, including when a type mentions an erased index.
 * **Sized types (``-XSizedTypes``).** Recursive ``%NC`` constructions (such as
   transfinite or structural inductions in classical math) can use
   ``-XSizedTypes`` to discharge totality obligations.
@@ -578,8 +582,8 @@ The implementation adds the following GHC Note to
          datatype, or unstratified Type::Type term may enter a
          NonComputableMode binding.
 
-    Because %NC cannot flow into %L, closed %L terms preserve constructive
-    normalization and canonicity without inspecting %NC definitions.
+    The execution wall must also hold through erasure and nominal coercions.
+    A source mode check alone cannot establish constructive canonicity.
     -}
 
 Metatheory and ``dependent-haskell-core`` Mechanization Plan
@@ -588,8 +592,8 @@ Metatheory and ``dependent-haskell-core`` Mechanization Plan
 Adjoint-logic and set-theoretic metatheory
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-The four-mode system ``{ModeL, ModeP, ModeNC, Prop}`` uses three formal
-results:
+The four-mode system ``{ModeL, ModeP, ModeNC, Prop}`` has these model and
+erasure obligations:
 
 1. **Adjoint framing and Ghost Doubling.**
    Following adjoint logic foundations (Reed 2009; Licata, Shulman, and Riley
@@ -606,14 +610,13 @@ results:
      ``%NC`` term).
    * **Ghost Doubling (``M_G``):** duplicates a computational mode ``L`` into
      an executable copy ``L`` and a non-executable ghost copy ``NC`` with a
-     one-way embedding ``L <= NC`` and no return morphism ``NC ≰ L``. Because
-     no shift returns from the ghost copy to the executable copy, adding
-     classical choice solely inside the ghost mode ``NC`` preserves phase
-     separation automatically.
-2. **Set-theoretic soundness of ``ModeNC`` + ``choice``.**
-   Following Carneiro's model of Lean 4 (Carneiro 2019), the total fragment
-   ``{ModeL, ModeNC, Prop}`` with ``-XStratifiedTypes`` interprets into ZFC
-   extended with inaccessible cardinals (Grothendieck universes ``V_{κ_u}``):
+     one-way embedding ``L <= NC`` and no return morphism ``NC ≰ L``.
+     This motivates the source judgment. The compiler must also check
+     indirect uses through indices, elimination, and coercions.
+2. **Candidate set-theoretic interpretation of ``ModeNC`` and ``choice``.**
+   Following Carneiro's model of Lean (2019), a candidate interpretation
+   for the total fragment uses ZFC with inaccessible cardinals
+   (Grothendieck universes ``V_{κ_u}``):
 
    * Each stratified universe ``U u`` interprets as ``V_{κ_u}``.
    * ``Prop`` interprets as the two-element truth-value set ``{∅, {∅}}``.
@@ -622,18 +625,18 @@ results:
    * ``choice :: Squash a %NC -> a`` interprets via ZFC's Axiom of Choice
      selecting a member of any nonempty set ``⟦a⟧``.
 
-   Because ``⟦FalseP⟧ = ∅`` and ``⟦Void⟧ = ∅``, this model establishes relative
-   consistency: no closed ``ModeNC`` or ``Prop`` term inhabits ``FalseP`` or
-   ``Void``.
-3. **Preservation of constructive canonicity in ``ModeL``.**
-   By the execution wall (Ghost Doubling separation, ``ModeNC ≰ ModeL``), no
-   typing derivation of a closed ``ModeL`` term can contain a ``ModeNC``
-   sub-derivation or a call to ``choice`` in a computational position.
-   Therefore every closed ``ModeL`` term lives purely inside the constructive
-   fragment already proved weakly normalizing and canonical by
-   ``DHCore.Dep.Logical.NbE`` and ``DHCore.Dep.Logical.Consistency``. In
-   particular, every closed ``ModeL`` expression of type ``Bool`` reduces to
-   ``True`` or ``False``, and ``True /= False`` holds unconditionally.
+   The truth-value interpretation identifies ``Squash Bool`` with
+   ``Squash ()``, so equality of those denotations cannot justify
+   nominal FC equality with injective projection.
+   Relative consistency requires an interpretation of all typing,
+   conversion, and elimination rules that preserves emptiness of
+   ``FalseP`` and ``Void``. The assignments above leave that proof open.
+3. **Erasure and constructive canonicity.**
+   Erasure must preserve types and executable observations, including
+   through ``EqP`` elimination, family reduction, and layout selection.
+   Source canonicity for closed ``%L`` terms in the extended calculus
+   requires a separate argument. The existing normalization results for
+   the constructive fragment do not include these additional rules.
 
 ``dependent-haskell-core`` mechanization plan
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -704,7 +707,7 @@ Lint, Cmm Lint at ``-O0`` and ``-O2``, and the full GHC testsuite:
    ABI fingerprinting in ``GHC.Iface.Recomp`` under a coordinated ``hiVersion``
    bump, and reject ``%NC`` evaluation directly in GHCi.
 4. **Stage 4: End-to-end validation.**
-   Verify ``propDecidable``, ``hilbertEpsilon``, ``zornMax``, and
+   Verify ``propDecidable``, ``epsilon``, ``zornMax``, and
    ``hamelBasis`` with ``-dcore-lint`` at ``-O0`` and ``-O2`` across separate
    compilation; inspect generated STG/assembly to confirm zero codegen for
    ``%NC`` symbols; verify negative tests rejecting ``%NC -> %L``,
@@ -771,8 +774,11 @@ References
 
 * Mario Carneiro, *The Type Theory of Lean*, Master's thesis, Carnegie Mellon
   University, 2019.
+* Lean 4, `Init.Classical <https://github.com/leanprover/lean4/blob/master/src/Init/Classical.lean>`_
+  (choice from a decision type and a predicate-indexed subtype).
 * Radu Diaconescu, *Axiom of Choice and Complementation*, Proceedings of the
   American Mathematical Society 51(1):176–178, 1975.
+  `DOI <https://doi.org/10.1090/S0002-9939-1975-0373893-X>`_.
 * David Hilbert and Paul Bernays, *Grundlagen der Mathematik*, Vol. II,
   Springer, 1939 (Hilbert's ``epsilon`` operator).
 * Jason Reed, *A Judgmental Deconstruction of Modal Logic*, Technical Report,

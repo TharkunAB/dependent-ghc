@@ -17,9 +17,9 @@ Introduce ``-XPropTypes``. This extension adds ``Prop :: Type``, a third
 top-level term-classifying sort alongside ``TYPE r`` and ``CONSTRAINT r``.
 Unlike ``TYPE r`` and ``CONSTRAINT r``, ``Prop`` takes no ``RuntimeRep``
 parameter: every inhabitant of a ``Prop``-kinded type has mandatory ``%0``
-usage and unconditional zero-bit (``ZeroBitRep``) runtime erasure. Any two
-terms of the same ``Prop`` type are definitionally equal in ``GHC.Core.TyCo.Compare``
-and ``GHC.Core.Unify``. A strict elimination wall in ``GHC.Tc.Gen.Match`` and
+usage and zero-bit (``ZeroBitRep``) runtime erasure. The proposed conversion
+rule equates well-typed proofs of the same proposition, subject to the
+congruence restrictions below. A strict elimination wall in ``GHC.Tc.Gen.Match`` and
 ``GHC.Core.Lint`` restricts pattern matching on ``Prop`` values into ``TYPE r``
 and ``CONSTRAINT r`` to empty datatypes and propositional equality ``EqP``.
 Totality checking in ``GHC.Tc.Gen.Totality`` and ``GHC.Core.Termination``
@@ -181,6 +181,9 @@ Source syntax and ``data ... :: Prop`` declarations
 
 1. ``-XPropTypes`` is an opt-in language extension. It implies
    ``-XStandaloneKindSignatures``, ``-XPolyKinds``, and ``-XLogicalTypes``.
+   The proposed logical fragment assumes the predicative universe rules in
+   ``stratified-types.rst``. The interaction with modules that omit
+   ``-XStratifiedTypes`` remains open.
    Importing a module that exports ``Prop`` datatypes or functions whose types
    mention ``Prop`` does not require the client to enable ``-XPropTypes``
    unless the client defines a new ``Prop`` datatype, writes ``Prop`` in a
@@ -240,9 +243,10 @@ propositional truncation operator ``Squash``:
   The constructor ``Squash`` requires a logical (``%L``) argument so that a
   programmatic bottom such as ``undefined :: Void`` cannot construct
   ``Squash Void``. The argument has usage ``%0`` because ``Squash a`` stores no
-  bits at runtime. Matching ``case s of Squash x -> body`` is allowed only when
-  ``body`` has kind ``Prop`` (or inside ``%NC`` via ``choice`` under
-  ``-XNonComputableTypes``), and ``x`` enters scope at ``%0 %L``.
+  bits at runtime. In ``case s of Squash x -> body``, ``body`` must have kind
+  ``Prop`` and ``x`` enters scope at ``%0 %L``. The proposed ``%NC``
+  operation ``choice`` selects some inhabitant of the carrier type. It
+  supplies no rule that recovers the constructor argument from ``Squash x``.
 * **Falsity (``FalseP``) and truth (``TrueP``).**
   ``FalseP :: Prop`` has zero constructors and supports elimination into any
   type via ``absurdP :: forall {r :: RuntimeRep} (a :: TYPE r). FalseP -> a``.
@@ -288,15 +292,15 @@ Every type ``P :: Prop`` satisfies the definitional proof-irrelevance rule:
                        --------------------------------------------
                        G |- p === q :: P
 
-GHC implements this rule across type comparison, unification, and Core
-coercions:
+This rule is for proofs ``p`` and ``q``. It gives no conversion rule between
+logically equivalent propositions. Before adding it to type comparison,
+unification, or Core, specify a common congruence for all three:
 
 1. **Type equality (``GHC.Core.TyCo.Compare``).**
-   ``eqType``, ``tcEqType``, and ``eqTypeX`` check whether two compared type
-   arguments ``t1`` and ``t2`` have the same ``Prop``-kinded type
-   ``P :: Prop``. When ``isPropTy (typeKind t1)`` and
-   ``eqType (typeKind t1) (typeKind t2)``, the comparison returns ``True``
-   immediately without inspecting the structure of ``t1`` or ``t2``.
+   A comparison may skip the structure of two well-typed proof arguments
+   once it establishes that their types are definitionally equal and have
+   sort ``Prop``. This shortcut requires every permitted context to respect
+   proof conversion, including family reduction.
 2. **Deterministic ordering and type maps (``GHC.Core.TyCo.Compare``,
    ``GHC.Core.Map.Type``).**
    To maintain the invariant ``eqType t1 t2 ==> nonDetCmpType t1 t2 == EQ``,
@@ -304,19 +308,31 @@ coercions:
    ``typeKind t1`` and ``typeKind t2`` only. ``TypeMap`` collapses any
    ``Prop``-typed key to a canonical ``PropKey (typeKind t)`` entry.
 3. **Unification and matching (``GHC.Core.Unify``, ``GHC.Tc.Solver.Equality``).**
-   When unifying ``t1 ~ t2`` at type ``P :: Prop``, ``GHC.Core.Unify`` and
-   ``GHC.Tc.Solver.Equality`` first unify the propositional types ``P1 ~ P2``
-   and then succeed immediately without equating the internal proof terms
-   ``t1`` and ``t2``. Meta-variables of type ``P :: Prop`` are never solved by
-   arbitrary proof-term matching; they are discharged by proof construction or
-   left irrelevant.
+   The solver must establish definitional equality of the proposition types
+   before it treats their proofs as equal. Proof irrelevance does not
+   discharge a proof metavariable. Matching, apartness, and family equations
+   must agree with conversion. Promoted constructors and coercion projections
+   must also preserve it. For example, the following equations must be
+   rejected because they distinguish two proofs of the same proposition::
+
+       type family ObserveProof (p :: OrP TrueP TrueP) :: Type where
+         ObserveProof (InlP TrivialP) = Bool
+         ObserveProof (InrP TrivialP) = ()
+
+   Congruence would equate both applications of ``ObserveProof``, while the
+   equations give distinct results. Likewise, if promotion admits
+   ``Squash True`` and ``Squash False`` as indices at ``Squash Bool``, proof
+   irrelevance equates them. GHC must either forbid the promotion or
+   prevent nominal projection of the erased witness from that equality.
+   The exact restrictions on proof-indexed families and promoted
+   constructor decomposition remain open. GHC Proposal #242 explains the
+   nominal decomposition assumptions these restrictions must preserve.
 4. **Core coercions (``GHC.Core.TyCo.Rep``).**
-   Extend ``ProofIrrelProv`` (or add a sibling ``PropIrrelProv`` constructor to
-   ``UnivCoProvenance``) to justify nominal coercions ``p ~# q`` whenever
-   ``typeKind p`` and ``typeKind q`` are definitionally equal types of kind
-   ``Prop``. Core Lint checks a ``PropIrrelProv`` coercion in ``O(1)`` by
-   checking ``isPropKind (typeKind P)`` and verifying the kind coercion
-   between ``typeKind p`` and ``typeKind q``.
+   ``PropIrrelProv`` is a candidate representation of proof conversion after
+   those restrictions are specified. Core Lint must check that its endpoints
+   are well-typed inhabitants of definitionally equal propositions and that
+   the kind coercion witnesses that equality. Logical equivalence supplies
+   neither kind equality nor a nominal coercion.
 
 Strict elimination wall
 ~~~~~~~~~~~~~~~~~~~~~~~
@@ -348,7 +364,7 @@ rejected at two stages:
   ``Prop``. This ensures Core plugins, desugaring, and Simplifier passes never
   synthesize an illegal elimination.
 
-**Why this wall prevents Herbelin's collapse and preserves ``True /= False``.**
+**Why this wall forbids inspecting a proof to produce data.**
 Suppose ``OrP TrueP TrueP`` could eliminate into ``Bool`` via::
 
     bad :: OrP TrueP TrueP -> Bool
@@ -359,16 +375,15 @@ By definitional proof irrelevance, ``InlP TrivialP`` and ``InrP TrivialP`` are
 definitionally equal inhabitants of ``OrP TrueP TrueP``. Applying ``bad`` to
 both yields ``True === bad (InlP TrivialP) === bad (InrP TrivialP) === False``,
 collapsing ``Bool`` and proving ``FalseP``. Similarly, eliminating
-``ExistsP Nat (\_ -> TrueP)`` into ``Nat`` extracts ``0 === 1``. Herbelin
-(2005) showed the same degeneracy when proof irrelevance or classical control
-combines with unrestricted strong elimination of sums and existentials.
+``ExistsP Nat (\_ -> TrueP)`` into ``Nat`` would equate distinct witnesses.
+Herbelin (2005) gives a separate degeneration result for dependent sums and
+equality with a classical control operator that has computation rules.
 
 Restricting elimination into ``TYPE r`` to empty datatypes and ``EqP``
-(matching Rocq's ``SProp`` discipline in Gilbert, Cockx, Sozeau, and Tabareau,
-POPL 2019) blocks every multi-constructor and payload-extracting escape from
-``Prop`` into ``Type``. In axiom-free ``ModeL``, closed ``FalseP`` is
-uninhabited and closed ``EqP x y`` normalizes to ``ReflP``, so ``ModeL``
-retains full constructive canonicity and ``True /= False``.
+blocks those two examples. This is a fixed list of exceptions. Gilbert,
+Cockx, Sozeau, and Tabareau (2019) give a more general criterion for
+elimination. Consistency and canonicity for this draft also require the
+conversion and coercion rules, totality, and the predicative universe rules.
 
 Mandatory ``%0`` usage and zero-bit erasure
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -432,29 +447,34 @@ Opt-in classical axioms and plugin certificates
 rely on ``Prop`` without assuming excluded middle or extensionality.
 
 1. **Opt-in ``Data.Prop.Classical`` module.** Programmers who want classical
-   higher-order logic import ``Data.Prop.Classical``, which exports five
-   explicitly audited axioms in ``Prop``::
+   higher-order logic import ``Data.Prop.Classical``, which would expose these
+   audited principles in ``Prop``::
 
        lem     :: forall (p :: Prop). OrP p (NotP p)
        dne     :: forall (p :: Prop). NotP (NotP p) -> p
-       funExt  :: forall {k1 k2 :: Type} (f :: k1 %U -> k2) (g :: k1 %U -> k2).
-                  (forall (x :: k1). EqP (f x) (g x)) -> EqP f g
-       propExt :: forall (p :: Prop) (q :: Prop).
-                  (p -> q) -> (q -> p) -> EqP p q
        acProp  :: forall (a :: Type) (b :: a %U -> Type)
                          (r :: forall (x :: a) -> b x %U -> Prop).
                   (forall (x :: a). ExistsP (b x) (r x))
                -> ExistsP (foreach (x :: a) -> b x) (\f -> forall (x :: a). r x (f x))
 
-   Because ``lem``, ``dne``, and ``acProp`` target ``OrP`` and ``ExistsP`` in
-   ``Prop``, the elimination wall prevents them from constructing non-canonical
-   ``Bool`` or function values inside ``%L``. Extracting classical data into a
-   function requires ``-XNonComputableTypes`` (``%NC``), not ``%L``. When
-   ``funExt`` or ``propExt`` inhabits ``EqP`` without a closed ``ReflP`` normal
-   form, ``EqP`` still casts safely in Core, while constructive canonicity of
-   ``%L`` is scoped to axiom-free derivations (matching Lean 4 and Rocq).
+   Their results live in ``Prop``. The elimination wall disallows direct
+   extraction of a branch or witness into executable data. Any use of
+   classical evidence through ``EqP`` also needs a sound coercion argument.
    Using ``Data.Prop.Classical`` records classical-axiom provenance on the
    module's ``TotalityAssumptions`` so ``-Wclassical-axioms`` can audit it.
+
+   Propositional equivalence must remain distinct from nominal FC equality.
+   As a regression example, consider the constant maps from ``Squash Bool``
+   to ``Squash ()`` returning ``Squash ()``, and from ``Squash ()`` to
+   ``Squash Bool`` returning ``Squash False``. Giving these maps to a hypothetical
+   ``propExt`` that returns ``EqP (Squash Bool) (Squash ())`` would let an
+   ``EqP`` match bind ``Squash Bool ~# Squash ()``. Nominal TyCon projection
+   would then yield ``Bool ~# ()``. Erasure cannot make this cast sound.
+   Retain the implications as logical evidence. An unrestricted
+   ``propExt`` or pointwise ``funExt`` that yields nominal ``EqP`` is outside
+   this draft. Any future extensional equality needs its own elimination
+   and compatibility rules.
+
 2. **External solver plugin certificates.** Typechecker plugins in
    ``dependent-plugins``—specifically ``dependent-refined`` (Z3 SMT
    refinements), ``dependent-eqsat`` (equality saturation),
@@ -464,6 +484,9 @@ rely on ``Prop`` without assuming excluded middle or extensionality.
    zero-bit certificate ``propCert# @P "plugin-name"`` that erases to
    ``propToken#`` in ``CoreToStg`` and records the plugin's name in
    ``TotalityProvenance`` (``PluginTotalityProv``) for auditability.
+   Plugin provenance alone does not justify a nominal coercion. Any
+   certificate used to eliminate ``EqP`` must establish the same nominal
+   equality required of other FC evidence.
 
 Proposed Library Change Specification
 -------------------------------------
@@ -562,8 +585,6 @@ Expose opt-in classical axioms from ``Data.Prop.Classical``::
     module Data.Prop.Classical
       ( lem
       , dne
-      , funExt
-      , propExt
       , acProp
       ) where
 
@@ -630,16 +651,16 @@ Example 2: Elimination wall in action (accepted vs. rejected matches)::
 
 Example 3: Classical axioms and SMT/plugin-discharged ``Prop`` refinements::
 
-    {-# LANGUAGE DependentTypes, LogicalTypes, PropTypes #-}
+    {-# LANGUAGE DependentTypes, EmptyCase, LogicalTypes, PropTypes #-}
 
     import Data.Prop
-    import Data.Prop.Classical (lem, dne)
+    import Data.Prop.Classical (lem)
 
-    -- | Double-negation elimination inside Prop stays constructive in %L outputs.
+    -- | Prove Peirce's law in Prop using excluded middle.
     peirceP :: forall (p :: Prop) (q :: Prop). ((p -> q) -> p) -> p
     peirceP f = case lem @p of
       InlP hp  -> hp
-      InrP hnp -> f (\hp -> absurdP (hnp hp))
+      InrP hnp -> f (\hp -> case hnp hp of {})
 
     -- | Zero-cost bounds proof discharged by a solver plugin such as dependent-refined.
     -- At runtime, readSafe compiles to the bare unchecked array read.
@@ -696,10 +717,10 @@ Core, System FC, Interface, and Codegen Design
    ``FTF_C_T``, ``FTF_C_C``, and ``FTF_Logical`` unchanged.
 3. **Definitional irrelevance and Core coercions (``GHC.Core.TyCo.Compare``,
    ``GHC.Core.TyCo.Rep``, ``GHC.Core.Unify``).**
-   Update ``eqType``, ``tcEqType``, ``nonDetCmpType``, ``TypeMap``, and
-   ``tcUnifyTy`` to short-circuit on equal ``Prop`` types. Add ``PropIrrelProv``
-   (or generalize ``ProofIrrelProv``) to ``UnivCoProvenance`` so Core carries
-   explicit, checkable irrelevance coercions.
+   Subject to the congruence restrictions above, use proof conversion
+   consistently in ``eqType``, ``tcEqType``, ``nonDetCmpType``, ``TypeMap``,
+   and ``tcUnifyTy``. A candidate ``PropIrrelProv`` coercion can witness
+   conversion between proofs of the same proposition.
 4. **Core Lint (``GHC.Core.Lint``).**
    Verify four invariants in ``GHC.Core.Lint``:
 
@@ -736,10 +757,12 @@ The implementation adds the following GHC Note to ``compiler/GHC/Core/Lint.hs``:
     CONSTRAINT r. Every type P :: Prop has fixed representation ZeroBitRep
     (typePrimRep P == []) and zero runtime usage (%0).
 
-    Four compiler invariants enforce soundness together:
+    The proposed soundness argument requires these invariants:
       1. Definitional irrelevance: GHC.Core.TyCo.Compare.eqType, nonDetCmpType,
          TypeMap, and GHC.Core.Unify treat any two terms of the same Prop type
-         as definitionally equal, justified in Core by PropIrrelProv.
+         as definitionally equal. Families and projections preserve this
+         conversion. PropIrrelProv supplies no nominal equality between
+         propositions from an implication in each direction.
       2. Elimination wall: GHC.Tc.Gen.Match and GHC.Core.Lint permit a Case on
          e :: P (with P :: Prop) ONLY when (a) the Case result has kind Prop,
          (b) P is a 0-constructor Prop datatype, or (c) P is wired-in EqP.
@@ -755,8 +778,8 @@ Metatheory and ``dependent-haskell-core`` Mechanization Plan
 Adjoint-logic and hyperdoctrine metatheory
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-The metatheory of ``-XPropTypes`` uses two established semantic results and
-one adjoint-logic mode theory:
+These results motivate the design. A model for the proposed compiler sort
+must interpret its formation, conversion, and elimination rules together:
 
 1. **Three-mode dual HOL mode theory (``v >= c >= d``).**
    Aram Hăvărneanu (*Adjoint Logic*, manuscript, December 2026) embeds
@@ -770,29 +793,19 @@ one adjoint-logic mode theory:
    * Mode ``c`` is self-dual (``c̄ = c``) with both weakening and contraction,
      representing proof-irrelevant propositions (``Prop``).
    * Mode ``d`` is the linear dual refutation mode (``v̄ = d``).
-   * The upward adjoint shift from ``v`` to ``c`` corresponds directly to
-     ``Squash :: TYPE r -> Prop``. Because no unrestricted downward shift maps
-     ``c`` back to ``v``, the adjoint independence principle directly enforces
-     the elimination wall from ``Prop`` into ``TYPE r``.
-2. **Automatic proof irrelevance from Lafont's critical pair.**
-   Lafont (1995) demonstrated that when weakening and contraction interact in a
-   classical self-dual sequent calculus (a cut between a weakened proof and a
-   contracted refutation), cut elimination identifies arbitrary proofs of the
-   same formula. Inside mode ``c`` (where ``c̄ = c`` and ``σ(c) = {W, C}``),
-   Lafont's critical pair forces all proofs of a proposition ``P`` to collapse
-   into one equivalence class. Definitional proof irrelevance in ``Prop`` is
-   the syntactic counterpart of this collapse, while mode ``v`` remains
-   intuitionistic and proof-relevant (preserving ``True /= False``).
+   * Adjoint shifts motivate ``Squash`` and its restricted elimination.
+     The mode theory leaves the compiler's coercion rules to be justified.
+2. **Lafont's critical pair.**
+   Appendix B.1 of *Proofs and Types* exhibits a cut with weakened premises
+   that reduces to either of two classical proofs of the same conclusion.
+   The library formalizes this as an explicit proof-equivalence relation.
+   The compiler's definitional conversion rule is a separate obligation.
 3. **Tripos and hyperdoctrine bridge.**
-   Following Hyland, Johnstone, and Pitts (1980) and Pitts (1981), ``Prop``
-   forms a tripos (a first-order hyperdoctrine with a generic predicate) over
-   the base category of ``ModeL`` types and total functions. For each type
-   ``A``, the fiber ``A -> Prop`` is a Heyting prealgebra (or Boolean
-   prealgebra under ``Data.Prop.Classical``), ``Squash`` is left adjoint to
-   weakening, and ``ExistsP`` / ``forall`` are left and right adjoints to
-   reindexing along projections. This bridge guarantees that impredicative
-   quantification in ``Prop`` is sound over a predicative base of ``U u``
-   types without needing ``Type :: Type``.
+   Tripos theory (Hyland, Johnstone, and Pitts 1980) gives conditions for
+   a model of higher-order logic. A model of this draft must exhibit the
+   predicate fibers, generic predicate, and quantifier adjoints over a
+   predicative base. The library's tripos bridge packages an existing
+   tripos and a nucleus. It does not interpret the proposed GHC sort.
 
 ``dependent-haskell-core`` mechanization plan
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -846,7 +859,8 @@ testsuite:
    Implement ``Squash``, ``FalseP``, ``TrueP``, ``AndP``, ``OrP``, ``ExistsP``,
    and ``EqP`` in ``GHC.Internal.Prop`` and ``Data.Prop``.
 2. **Stage 2: Definitional proof irrelevance.**
-   Implement ``Prop`` short-circuiting in ``GHC.Core.TyCo.Compare``
+   Specify congruence for proof indices and check the regression examples
+   above before implementing short-circuiting in ``GHC.Core.TyCo.Compare``
    (``eqType``, ``tcEqType``, ``nonDetCmpType``), ``GHC.Core.Map.Type``,
    ``GHC.Core.Unify``, and ``GHC.Tc.Solver.Equality``. Add ``PropIrrelProv``
    to ``UnivCoProvenance`` and check it in Core Lint. Add positive tests for
@@ -858,8 +872,8 @@ testsuite:
    ``Prop``. Serialize ``ifIsProp``, ``PropIrrelProv``, and proof provenance in
    ``GHC.Iface.Syntax`` with a coordinated ``hiVersion`` bump.
 4. **Stage 4: ``Data.Prop.Classical`` and plugin certificate hook.**
-   Add ``Data.Prop.Classical`` (``lem``, ``dne``, ``funExt``, ``propExt``,
-   ``acProp``) with ``-Wclassical-axioms`` provenance tracking, and expose the
+   Add ``Data.Prop.Classical`` (``lem``, ``dne``, ``acProp``) with
+   ``-Wclassical-axioms`` provenance tracking, and expose the
    ``PropCheckPlugin`` hook for ``dependent-refined``, ``dependent-eqsat``,
    ``dependent-proof-search``, and ``dependent-obs-eq``.
 
@@ -891,9 +905,8 @@ Alternatives
   fields are all in ``Prop`` (including ``Acc``) into ``Type``. Supporting
   general subsingleton elimination requires checking index dependencies and
   recursive accessibility computation rules in Core. Restricting elimination
-  into ``TYPE r`` to 0-constructor types and ``EqP`` (matching Rocq's
-  ``SProp``) keeps Core Lint and ``CoreToStg`` simple, because ``-XSizedTypes``
-  already covers well-founded recursion.
+  into ``TYPE r`` to 0-constructor types and ``EqP`` limits the
+  proposed Core Lint and ``CoreToStg`` obligations.
 * **Irrelevant binder modifier ``%Irr`` instead of a ``Prop`` sort (rejected).**
   A binder modifier does not establish impredicative quantification, does not
   prevent ``seq`` or ``Typeable`` on proof types, and does not propagate
@@ -928,9 +941,9 @@ References
   University, 2019.
 * Hugo Herbelin, *On the Degeneracy of Σ-Types in Presence of Computational
   Classical Logic*, TLCA 2005, LNCS 3461, pp. 209–220, 2005.
-* Yves Lafont, *From Proof Nets to Interaction Nets*, in *Advances in Linear
-  Logic*, London Mathematical Society Lecture Note Series 222, Cambridge
-  University Press, 1995.
+* Jean-Yves Girard, Paul Taylor, and Yves Lafont,
+  `Proofs and Types <https://www.paultaylor.eu/stable/Proofs%252BTypes.html>`_,
+  Cambridge University Press, 1989, Appendix B.1.
 * J. M. E. Hyland, P. T. Johnstone, and A. M. Pitts, *Tripos Theory*,
   Mathematical Proceedings of the Cambridge Philosophical Society
   88(2):205–231, 1980.
