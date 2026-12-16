@@ -60,10 +60,9 @@ mathematics and reusable dependently typed libraries:
    ``U u``) requires returning ``U u`` from a logical function and storing the
    resulting container in ``U (LUp u)``.
 3. **Self-hosted metatheory and semantic models.**
-   Proving normalization or adequacy for an object calculus at level ``u``
-   requires defining its logical-relations interpretation inside ``U (LUp u)``
-   (obeying Gödel's second incompleteness boundary). With fixed ``L0``/``L1``,
-   each new meta-layer cannot exceed ``L1``.
+   A semantic interpretation that quantifies over ``U u`` needs a higher
+   universe by the product rule below. Fixed levels limit how far this
+   construction can be iterated.
 4. **Parity with Lean 4 and Agda without changing ordinary Haskell.**
    Lean 4 (``Sort u`` / ``Type u``; Carneiro 2019), Agda (``Set ℓ`` / ``Level``),
    and Rocq (``Type@{u}``; Sozeau and Tabareau, ITP 2014) all provide
@@ -80,9 +79,7 @@ relevance. One might ask whether universe levels ``U L0, U L1, U L2, ...``
 could be encoded as a chain of modes ``m0 <= m1 <= m2 <= ...`` inside an
 adjoint mode theory instead of introducing an explicit ``Level`` index kind.
 
-Proposition 9.26 of Aram Hăvărneanu (*Adjoint Logic*, manuscript, December
-2026) proves that universe hierarchies cannot be encoded as mode-order
-gaps:
+The design uses a separate level algebra for two reasons:
 
 * **Mode shifts alter computational discipline, not size.** Each mode edge
   ``m <= n`` introduces an adjoint shift pair that governs structural rules,
@@ -91,10 +88,8 @@ gaps:
 * **No algebraic join or level polymorphism.** Universe polymorphism requires
   schematic quantification over level variables ``u, v :: Level`` and a binary
   join ``LMax u v`` for dependent products ``Pi (x :: A) -> B`` where
-  ``A :: U u`` and ``B :: U v``. A fixed mode preorder has no object-level
-  level variables and no join operation across arbitrary unknown modes without
-  collapsing mode independence or introducing an unbounded family of distinct
-  shift connectives.
+  ``A :: U u`` and ``B :: U v``. The existing mode preorder has no such
+  variables or operations.
 
 Universe levels are therefore orthogonal to the termination mode preorder,
 just as ``Size`` in ``-XSizedTypes`` is orthogonal to termination modes.
@@ -103,10 +98,9 @@ Why the solver mirrors ``-XSizedTypes``
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 The algebraic structure ``(Level, L0, LUp, LMax, <=#)`` is a join-semilattice
-with a bottom element ``L0`` and an injective successor ``LUp``. This is the
-exact bounded-ordinal fragment already implemented by ``-XSizedTypes`` in
-``GHC.Internal.Size``, ``GHC.Builtin.WiredIn.Size``, ``GHC.Core.Size``, and
-``GHC.Tc.Solver.Irred``:
+with a bottom element ``L0`` and an injective successor ``LUp``. The proposed
+implementation borrows the local solver architecture from ``-XSizedTypes``
+in ``GHC.Core.Size`` and ``GHC.Tc.Solver.Irred``:
 
 * ``Level`` is a wired-in abstract ``PrimTyCon`` of kind ``Type`` with no
   runtime constructors, mandatory ``Nominal`` role, and parametric
@@ -114,14 +108,14 @@ exact bounded-ordinal fragment already implemented by ``-XSizedTypes`` in
 * ``(<=#)`` is an unboxed zero-bit constraint of kind
   ``Level -> Level -> CONSTRAINT ZeroBitRep`` backed by wired-in zero-bit
   evidence combinators that erase to a zero-width token in ``GHC.CoreToStg``.
-* Local ``Given`` and ``Wanted`` level constraints form a small weighted
-  directed graph solved in ``O(|V| * |E|)`` time via Bellman-Ford closure,
-  detecting cyclic inequalities such as ``LUp u <=# u`` immediately.
+* Difference bounds between shifted atoms fit a weighted directed graph.
+  Bellman-Ford can detect inconsistent cycles such as ``LUp u <=# u`` in
+  this fragment.
 
-Reusing this established GHC architecture avoids introducing global universe
-constraint graphs (which slow down whole-module compilation in Coq/Rocq;
-Harper and Pollack 1991; Sozeau and Tabareau, ITP 2014) and introduces zero
-new constructors in ``GHC.Core.Expr`` or ``GHC.Core.Coercion``.
+The proof-producing treatment of maxima and the cost of solving a full set
+of level constraints remain open. The proposed graph is local to a set of
+constraints and can reuse zero-bit evidence from the existing interface
+design.
 
 Proposed Change Specification
 -----------------------------
@@ -149,7 +143,10 @@ denotes a natural number under any assignment of natural numbers to free
 ``Level`` variables. Every ``Level`` term normalizes canonically to a finite
 join of shifted atoms ``max(c0, v1 + c1, ..., vk + ck)`` where ``c0 >= 0``,
 each ``vi`` is a distinct ``Level`` ``TyVar``, and ``ci >= 0`` counts nested
-``LUp`` applications (matching Lean 4 and Agda). ``GHC.Core.TyCo.Compare``
+``LUp`` applications. Take ``c0`` to be the value when all variables are
+zero, so ``max(0, v + 1)`` and ``max(1, v + 1)`` have the same normal form.
+This algebra is a fragment of Lean's level language, which also has
+``imax`` for impredicative products. ``GHC.Core.TyCo.Compare``
 and ``GHC.Core.Unify`` normalize ``Level`` terms under the associative,
 commutative, idempotent, and distributive semilattice laws:
 
@@ -190,11 +187,18 @@ the following sound rules:
                  ---------------------------
                  G |- LMax u v <=# w
 
-Each atomic inequality normalizes to a difference constraint
-``a + c1 <= b + c2`` over ``Level`` variables and ``L0``. Bellman-Ford closure
-runs in ``O(|V| * |E|)`` time, synthesizes explicit zero-bit ``level*#`` Core
-evidence terms, and rejects any negative cycle (such as ``LUp u <=# u``) as a
-compile-time universe-inconsistency error.
+A bound ``a + c1 <= b + c2`` between shifted atoms is a difference
+constraint. Bellman-Ford checks the resulting graph for negative cycles
+in ``O(|V| * |E|)`` with all vertices initially reachable. This bound
+covers one run. The implementation must justify each inferred constraint
+with zero-bit ``level*#`` evidence.
+
+A maximum on the left gives a conjunction of bounds. A maximum on the
+right can give a disjunction. As a regression test, ``LUp L0 <=# LMax u v``
+holds at ``(u, v) = (1, 0)`` and ``(0, 1)``, and fails at ``(0, 0)``. A
+solver must not require both bounds or pick one disjunct as a consequence
+of this Given. Leave a Wanted unresolved unless the implemented rules
+derive it. Complete entailment under arbitrary Givens remains open.
 
 Stratified universe family ``U :: Level -> Type``
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -251,7 +255,7 @@ top-level sort invariant remains uniform. Inside the logical judgment
    the declaration's ``Level`` context (or ``F :: Prop`` when ``-XPropTypes``
    is active). For a datatype whose header omits a fixed ``u``, GHC infers the
    least ``LMax`` expression over its field levels.
-6. **Strong ``Sigma`` rule (blocking Hook--Howe, Remark 9.25).**
+6. **Strong ``Sigma`` rule.**
    For a strong dependent pair ``Sigma (x :: A) (B x)`` (``GHC.Sigma.Sigma``,
    supporting ``fst`` and ``snd`` projections) with ``A :: U u`` and
    ``x :: A |- B x :: U v``::
@@ -263,11 +267,10 @@ top-level sort invariant remains uniform. Inside the logical judgment
    ``U (LMax (LUp u) v)``—strictly at least ``U (LUp u)`` and **never**
    ``U u``. Hook and Howe (1986) proved that placing strong ``Sigma`` over a
    universe inside the same universe is equivalent in strength to
-   ``Type :: Type`` and derives Girard's paradox. Remark 9.25 of Hăvărneanu
-   (*Adjoint Logic*, manuscript, December 2026) highlights the same hazard in
-   dependent adjoint type theory. Placing strong ``Sigma`` over ``U u`` in
-   ``U (LUp u)`` (while keeping weak non-projectable ``ExistsP`` in ``Prop``)
-   blocks the paradox by construction.
+   ``Type :: Type`` in their system with dependent products, admitting
+   Girard's paradox. This formation rule rejects that impredicative strong
+   pair. The separate ``ExistsP`` elimination wall must preserve the weak
+   existential.
 
 Explicit universe lifting (``ULift``)
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -334,7 +337,13 @@ Source syntax and scope
 3. **Mandatory ``Nominal`` role.** Role inference in ``GHC.Tc.TyCl.Utils``
    forces role ``Nominal`` on every ``Level`` parameter of every datatype and
    newtype (blocking ``Data.Coerce.coerce`` from coercing ``U (LUp u)`` to
-   ``U u``).
+   ``U u`` by representational coercion on the parameter). Nominal
+   decomposition also has to respect level conversion. For example,
+   ``LMax L0 (LUp L0)`` and ``LMax (LUp L0) (LUp L0)`` denote the same level.
+   Projecting nominal equality of their first arguments would equate
+   ``L0`` with ``LUp L0``. The representation of ``LMax`` must prevent such
+   projection and prevent unification and apartness from using it. See GHC
+   Proposal #242 for the matchability distinction.
 4. **Relationship to ``Type`` inside ``-XStratifiedTypes``.** In a module with
    ``-XStratifiedTypes``, writing ``U L0``, ``U u``, ``U (LUp u)`` selects
    explicit stratified universes in ``ModeL``. Bare ``Type`` in a ``%L``
@@ -566,10 +575,11 @@ Following ``-XSizedTypes`` (``GHC.Builtin.WiredIn.Size`` and ``GHC.Core.Size``),
    expressions by their canonical normal form.
 3. **Semilattice solver (``GHC.Core.Level``, ``GHC.Tc.Solver.Irred``).**
    Add ``tryLevelSolver`` next to ``trySizeSolver`` in ``GHC.Tc.Solver.Irred``.
-   Build the weighted difference graph from ``Given`` ``LevelLe#`` constraints,
-   run Bellman-Ford shortest-path closure in ``O(|V| * |E|)``, emit explicit
-   zero-bit ``level*#`` Core evidence terms, and flag negative cycles
-   (``LUp u <=# u``) as insoluble universe errors.
+   Build a weighted graph from the difference bounds justified by the
+   ``Given`` ``LevelLe#`` constraints. Use Bellman-Ford for this subproblem,
+   retain evidence for inferred bounds, and flag inconsistent cycles.
+   A right-hand maximum does not in general justify an edge to either
+   operand.
 4. **Core Lint and ``GHC.Core.Termination``.**
 
    * Generalize ``LogicalLevel`` and ``checkLogicalTypePredicative`` in
@@ -604,12 +614,12 @@ The implementation adds the following GHC Note to
     @ULift@, and zero-bit @level*#@ evidence combinators into GHC following
     Note [Wired-in sized type primitives] in GHC.Builtin.WiredIn.Size.
 
-    Four invariants preserve logical soundness without affecting ModeP:
+    The logical soundness argument requires four invariants:
       1. Canonical normal form: GHC.Core.Level normalizes Level expressions to
          max(c0, v1 + c1, ..., vk + ck) so eqType and tcUnifyTy respect ACUI
          semilattice laws.
       2. No self-typing or cycles: U u :: U (LUp u) in ModeL/ModeNC, and
-         Bellman-Ford closure rejects LUp u <=# u.
+         cycle detection rejects LUp u <=# u.
       3. Strong Sigma stratification: Sigma over U u inhabits at least U (LUp u),
          blocking Hook-Howe (1986).
       4. ModeP -> ModeL guard: GHC.Core.Termination checks imported ModeP
@@ -629,26 +639,32 @@ The predicative hierarchy follows Martin-Löf's universe hierarchy
 (ITP 2014), and Carneiro's formalization of Lean's universe system with
 impredicative ``Prop`` and ``ULift`` (Carneiro 2019).
 
-Two specific negative results shape the design:
+Two restrictions shape the design:
 
-* **Hook--Howe strong-``Sigma`` boundary (Hook and Howe 1986; Hăvărneanu,
-  December 2026, Remark 9.25).** Impredicative strong ``Sigma`` over a universe
+* **Hook--Howe strong-``Sigma`` boundary (Hook and Howe 1986).**
+  Impredicative strong ``Sigma`` over a universe
   inside the same universe reduces to ``Type :: Type`` and derives Girard's
   paradox (Girard 1972; Coquand 1986; Hurkens 1995). Placing
   ``Sigma (a :: U u) (B a)`` in ``U (LMax (LUp u) v)`` closes this loophole.
-* **Universe-vs-mode separation (Hăvărneanu, December 2026, Proposition 9.26).**
-  Modes and universe levels are independent axes: ``Level`` is a dedicated
-  algebraic index sort orthogonal to ``ModeL``, ``ModeP``, and ``ModeNC``.
+* **Separate level and mode judgments.** The library's strict-gap result
+  assumes a particular duality and gap-compatibility relation. The draft
+  keeps ``Level`` separate from ``ModeL``, ``ModeP``, and ``ModeNC``.
 
 ``dependent-haskell-core`` mechanization plan
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 Currently, ``dependent-haskell-core`` stratifies logical types into two fixed
-levels: ``Level = L0 | L1`` in ``DHCore.Dep.Logical.Typing``,
+levels: ``Level = L0 | L1`` in ``DHCore.Dep.Logical.Universe``,
 ``ULevel = UL0 | UL1`` in ``DHCore.Dep.SystemDE.Syntax``, and two semantic
 layers ``Red0`` / ``Red1`` in ``DHCore.Dep.Logical.NbE``, alongside Hurkens'
-counterexample in ``DHCore.Dep.Logical.Girard`` (which documents Gödel's
-incompleteness boundary for universe stratification).
+counterexample in ``DHCore.Dep.Logical.Girard`` under explicit encoding and
+beta-law premises.
+
+``Data.Logic.Adjoint.Level.Dependent`` in ``dependent-math`` proves
+normalization and entailment for level expressions under all natural-number
+valuations. Its ``ModePCode`` checker covers a finite grammar of descriptors.
+These results leave the compiler's contextual Givens, FC coercions, and
+source-boundary correspondence to be proved.
 
 The mechanization upgrades this fixed two-level ``NoTypeInType`` layer to full
 universe polymorphism in five steps:
@@ -674,9 +690,8 @@ universe polymorphism in five steps:
    Generalize ``Red0`` / ``Red1`` to an indexed family of reducibility
    candidates ``RedU :: Nat -> ...`` parameterized by a finite object-level
    bound ``k`` (cumulative/indexed Grothendieck-style ``Type_u`` interpretation
-   for all ``u < k``, interpreted in a strictly stronger meta-level per Abel,
-   Vezzosi, and Winterhalter, ICFP 2017, and Gödel's second incompleteness
-   theorem). Prove the fundamental theorem, weak-head normalization, and
+   for all ``u < k`` in a metatheory that supports the required levels).
+   Prove the fundamental theorem, weak-head normalization, and
    uninhabitedness of ``DVoid`` for every finite universe bound ``k`` in
    ``DHCore.Dep.Logical.Consistency``.
 4. **ModeP boundary theorem (``DHCore.Dep.Logical.ModeCheck``).**
@@ -752,12 +767,10 @@ Alternatives
   ``coerceLevel# :: (u <=# v) => a -> b`` (backed by ``LevelSub#``) that lowers
   to the identity in ``CoreToStg`` for programmers who want zero-wrapper casts
   between lifted containers.
-* **Global inferred universe graphs (Coq/Rocq style, rejected).**
-  Inferring floating universe variables and solving a module-global inequality
-  graph produces brittle error messages when constraints fail across distant
-  definitions and increases compile time. Explicit local ``Level`` parameters
-  with ``O(|V| * |E|)`` local difference-constraint solving match Lean 4 and
-  GHC's ``-XSizedTypes``.
+* **Global inferred universe constraints (deferred).**
+  The draft starts with explicit local ``Level`` parameters and borrows
+  graph checks for difference bounds from ``-XSizedTypes``. The relative
+  inference cost and diagnostic quality require measurements.
 * **Fixed ``L0``/``L1`` forever (Variant A only, rejected).**
   Fixed two-level stratification cannot express universe-polymorphic
   categories, generic universe encodings, or multi-level metatheory proofs
@@ -791,7 +804,7 @@ References
   1986.
 * James G. Hook and Douglas J. Howe, *Impredicative Strong Existential
   Equivalent to Type:Type*, Technical Report TR 86-760, Cornell University,
-  1986.
+  1986. `Report <https://ecommons.cornell.edu/entities/publication/387f6588-70b2-45e7-86d6-fa3248a64740>`_.
 * Robert Harper and Robert Pollack, *Type Checking with Universes*, Theoretical
   Computer Science 89(1):107–136, 1991.
 * Antonius J. C. Hurkens, *A Simplification of Girard's Paradox*, TLCA 1995,
@@ -802,6 +815,7 @@ References
   Evaluation for Sized Dependent Types*, PACMPL 1(ICFP):33, 2017.
 * Mario Carneiro, *The Type Theory of Lean*, Master's thesis, Carnegie Mellon
   University, 2019.
+* `Lean Language Reference: Universes <https://lean-lang.org/doc/reference/latest/The-Type-System/Universes/>`_.
 * Yiyun Liu and Stephanie Weirich, *Dependently-Typed Programming with Logical
   Equality Reflection* (System DE), PACMPL 7(ICFP):202, 2023.
 * Aram Hăvărneanu, *Adjoint Logic*, manuscript, December 2026 (Proposition 9.26
