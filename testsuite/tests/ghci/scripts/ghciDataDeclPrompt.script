@@ -1,0 +1,15 @@
+:set -XGHC2024 -XEmptyDataDecls -XExplicitNamespaces
+data HasValue = Target deriving Show
+{- declaration before a value with the same name -} data Target
+:kind Target
+:type data Target
+(data Target)
+print (data Target)
+data Param a
+:kind Param
+:set -XNoExplicitNamespaces
+data Plain
+:kind Plain
+:set -XExplicitNamespaces -XNoEmptyDataDecls
+data HasDisabled = Disabled deriving Show
+data Disabled
