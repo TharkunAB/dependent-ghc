@@ -84,6 +84,7 @@ import GHC.Builtin.KnownOccs( ghciStepIoMOcc, stringTyCon_RDR, compose_RDR )
 import GHC.Builtin.KnownKeys( ioTyConOcc )
 import GHC.Types.Name.Reader as RdrName
 import GHC.Types.SrcLoc as SrcLoc
+import qualified GHC.Parser as Parser
 import qualified GHC.Parser.Lexer as Lexer
 import GHC.Parser.Header ( toArgs )
 import qualified GHC.Parser.Header as Header
@@ -1558,6 +1559,29 @@ enqueueCommands cmds = do
   cmds `deepseq` return ()
   modifyGHCiState $ \st -> st{ cmdqueue = cmds ++ cmdqueue st }
 
+{- Note [Empty data declarations at the GHCi prompt]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+A bare @data T@ also parses as an explicit data herald expression.
+In the REPL with EmptyDataDecls, prefer the declaration. Write @(data T)@
+to evaluate the expression. Leave expression mode (-e) unchanged.
+Probe the first token so ordinary statements skip the declaration parser.
+-}
+
+-- | Recognize the ambiguous declaration described in Note
+-- [Empty data declarations at the GHCi prompt].
+isEmptyDataDecl :: Lexer.ParserOpts -> String -> Bool
+isEmptyDataDecl pflags input =
+  case Lexer.unP (Lexer.lexer True pure) initial_state of
+    Lexer.POk _ (L _ Lexer.ITdata) ->
+      case Lexer.unP Parser.parseDeclaration initial_state of
+        Lexer.POk _ (L _ (TyClD _ (DataDecl { tcdDataDefn = HsDataDefn
+                    { dd_cons = DataTypeCons False [] } }))) -> True
+        _ -> False
+    _ -> False
+  where
+    loc = mkRealSrcLoc (fsLit "<interactive>") 1 1
+    initial_state = Lexer.initParserState pflags (stringToStringBuffer input) loc
+
 -- | Entry point to execute some haskell code from user.
 -- The return value True indicates success, as in `runOneCommand`.
 runStmt :: GhciMonad m => String -> SingleStep -> m (Maybe RunResult)
@@ -1576,7 +1600,8 @@ runStmt input step = do
   -- Add any LANGUAGE/OPTIONS_GHC pragmas we find.
   set_pragmas pflags sec (supportedLanguagePragmas dflags)
 
-  if | GHC.isStmt pflags input -> do
+  if | GHC.isStmt pflags input
+     , ghc_e st || not (xopt LangExt.EmptyDataDecls dflags && isEmptyDataDecl pflags input) -> do
          hsc_env <- GHC.getSession
          mb_stmt <- liftIO (runInteractiveHsc hsc_env (hscParseStmtWithLocation source line input))
          case mb_stmt of

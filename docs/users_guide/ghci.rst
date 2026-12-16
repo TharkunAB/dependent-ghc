@@ -665,6 +665,10 @@ including ``data``, ``type``, ``newtype``, ``class``, ``instance``,
     instance Ord T -- Defined at <interactive>:2:34
     instance Show T -- Defined at <interactive>:2:39
 
+With :extension:`EmptyDataDecls`, GHCi reads a bare ``data T`` at the
+prompt as an empty datatype declaration. To evaluate the expression with
+a data herald, write ``(data T)`` and enable :extension:`ExplicitNamespaces`.
+
 As with ordinary variable bindings, later definitions shadow earlier
 ones, so you can re-enter a declaration to fix a problem with it or
 extend it. But there's a gotcha: when a new type declaration shadows an
