@@ -1562,8 +1562,11 @@ enqueueCommands cmds = do
 {- Note [Empty data declarations at the GHCi prompt]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 A bare @data T@ also parses as an explicit data herald expression.
-In the REPL with EmptyDataDecls, prefer the declaration. Write @(data T)@
-to evaluate the expression. Leave expression mode (-e) unchanged.
+In the REPL with EmptyDataDecls, prefer the declaration for an unqualified
+binder. The declaration parser also accepts qualified and wired-in names
+in headers, but the renamer rejects those bindings. Use the expression
+parse for those names. Write @(data T)@ to evaluate an unqualified herald.
+Leave expression mode (-e) unchanged.
 Probe the first token so ordinary statements skip the declaration parser.
 -}
 
@@ -1574,8 +1577,9 @@ isEmptyDataDecl pflags input =
   case Lexer.unP (Lexer.lexer True pure) initial_state of
     Lexer.POk _ (L _ Lexer.ITdata) ->
       case Lexer.unP Parser.parseDeclaration initial_state of
-        Lexer.POk _ (L _ (TyClD _ (DataDecl { tcdDataDefn = HsDataDefn
-                    { dd_cons = DataTypeCons False [] } }))) -> True
+        Lexer.POk _ (L _ (TyClD _ (DataDecl { tcdLName = L _ name
+                    , tcdDataDefn = HsDataDefn { dd_cons = DataTypeCons False [] } })))
+          -> RdrName.isUnqual name
         _ -> False
     _ -> False
   where
