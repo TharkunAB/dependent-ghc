@@ -191,8 +191,8 @@ Inside ``ModeL``, ``HType u`` obeys the same predicative hierarchy as ``U u``:
 * Explicit fibrant lifting ``HLift :: forall (u :: Level) (v :: Level). HType u -> HType (LMax u v)``
   parallels ``ULift`` in ``-XStratifiedTypes``.
 
-Four boundary rules enforce Two-Level Type Theory soundness in
-``GHC.Tc.Gen.Match``, ``GHC.Core.Termination``, and ``GHC.Core.Lint``:
+The compiler design requires four boundary checks in ``GHC.Tc.Gen.Match``,
+``GHC.Core.Termination``, and ``GHC.Core.Lint``:
 
 1. **Fibrant-to-exo inclusion (``Exo``).**
    A wired-in zero-cost inclusion embeds every fibrant type into the outer
@@ -209,11 +209,17 @@ Four boundary rules enforce Two-Level Type Theory soundness in
    Pattern matching on a strict exo-level equality witness (``(~#)``,
    ``(:~:)``, or ``-XPropTypes`` ``EqP``) is **forbidden** when the target
    motive has kind ``HType u`` (proposed diagnostic
-   ``TcRnStrictEqElimIntoHType``). Permitting ``EqP`` or ``(~#)`` to eliminate
-   into ``HType u`` would allow proving UIP inside ``HType u`` and deriving a
-   contradiction with ``ua notEquiv /= reflPath``. Similarly, exo-level GADTs
-   carrying non-definitional ``(~#)`` equality constraints cannot inhabit
-   ``HType u``.
+   ``TcRnStrictEqElimIntoHType``). This restriction is specific to the
+   proposed FC integration. The 2LTT models below use their own rules
+   for strict equality elimination.
+
+   As a boundary regression, check a function that casts ``Exo a`` to
+   ``Exo b`` using outer equality, then calls ``exoOut`` at ``b``. A
+   restriction on the immediate result of ``case`` alone does not check this
+   use. The draft still needs a rule accounting for strict evidence through
+   wrappers, GADT constraints, and Core casts. A conversion of inner paths
+   to proof-irrelevant strict equality that preserves and recovers their
+   transport would collapse distinct transports.
 3. **No ``ModeP`` partiality in ``HType u``.**
    ``undefined``, ``error``, partial matches, unguarded general recursion,
    ``IO``, ``seq``, ``Typeable``, ``unsafeCoerce#``, and unstratified
@@ -225,8 +231,8 @@ Four boundary rules enforce Two-Level Type Theory soundness in
    Constructive fibrant ``HType u`` forbids ``%NC`` and ``choice``. By the
    execution wall of ``-XNonComputableTypes`` (Ghost Doubling ``M_G``;
    Hăvărneanu, December 2026), classical constructions over fibrant types must
-   remain marked ``%NC`` (non-executable, zero codegen) so constructive
-   ``HType u`` retains cubical canonicity (Huber 2019).
+   remain marked ``%NC``. Preserving fibrant canonicity requires checking
+   this separation through conversion, elimination, and erasure.
 
 Path types (``PathP`` and ``Path``)
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -287,17 +293,18 @@ provides partial elements and the two primitive Kan operations of Cubical Agda
    ``emptySys :: Partial F0 a`` is trivially well-typed.
 
 2. **Generalized transport (``transp``).**
-   Given a line of fibrant types ``a :: I %U -> HType u`` and a face ``phi``
-   on which ``a`` is constant along ``i``::
+   Given ``a :: I %U -> HType u`` and ``x :: a I0``, the primitive
+   ``transp a phi x`` has type ``a I1`` when the type line is judgmentally
+   constant under the face. The schematic premise is::
 
-       transp :: forall (u :: Level) (a :: I %U -> HType u) (phi :: Face).
-                 (IsOne phi -> forall (i :: I). EqP (a i) (a I0))
-              -> a I0 -> a I1
+       G, i : I, phi |- a i === a I0 : HType u
 
-   Note that the constancy side condition is a proof-irrelevant ``Prop``
-   obligation from ``-XPropTypes``. Key cubical computation rules:
+   The checker must establish this premise by conversion in the face
+   context. For example, reject transport at ``F1`` along a nonconstant
+   ``ua e`` between distinct equivalent types, even with endpoint
+   equivalence. Encoding the judgment in GHC Core remains open.
 
-   * **Face reduction:** ``transp a F1 _ x === x`` definitionally.
+   * **Face reduction:** ``transp a F1 x === x`` after the constancy check.
    * **``Pi`` types:** transports a function ``f :: a I0 -> b I0`` by
      pre-composing reverse transport along ``a`` and post-composing forward
      transport along ``b``.
@@ -305,7 +312,7 @@ provides partial elements and the two primitive Kan operations of Cubical Agda
      second component along ``b`` indexed by the intermediate transport path.
    * **``PathP`` types:** transports path endpoints and applies ``hcomp`` to
      adjust boundaries.
-   * **Inductive types (``BoolH``, ``NatH``):** ``transp (\_ -> NatH) phi _ n``
+   * **Inductive types (``BoolH``, ``NatH``):** ``transp (\_ -> NatH) phi n``
      reduces structurally on constructors (``ZeroH -> ZeroH``,
      ``SuccH k -> SuccH (transp ... k)``).
 
@@ -376,16 +383,19 @@ axiom::
         (sys [ (FEq0 i, (a, e))
              , (FEq1 i, (b, idEquiv b)) ]))
 
-Transporting a value ``x :: a`` along ``ua e`` computes directly:
-``transport (ua e) x`` reduces via the ``Glue`` transport rule to ``fst e x``
-(up to identity transport on ``b``).
+The ``Glue`` transport rule reduces ``transport (ua e) x`` to transport
+in the constant family ``b`` applied to ``fst e x``. In Cubical Agda
+the general computation rule ``uaβ`` is a path to ``fst e x``. Specific
+closed types and values can compute further by their own rules.
 
-**Structure Identity Principle (SIP).** Given any structure predicate
-``S :: HType u -> HType v`` (such as ``Monoid``, ``Group``, or ``Ring``) and
-an equivalence ``e :: Equiv a b`` that preserves operations, ``ua e`` lifts
-directly to a path ``Path (Sigma (HType u) S) (a, sa) (b, sb)``. Any theorem
-or derived operation proved for ``(a, sa)`` transports to ``(b, sb)`` by
-``transp`` and computes directly in terms of ``e``.
+**Structure Identity Principle (SIP).** For ``S :: HType u -> HType v``,
+a path between the structured types ``(a, sa)`` and ``(b, sb)`` over
+``ua e`` requires a dependent path between ``sa`` and ``sb`` in
+``\i -> S (pathApp (ua e) i)``. A SIP theorem for a particular structure
+must convert its chosen preservation evidence into this dependent path.
+For example, the identity equivalence on ``BoolH`` fails to preserve the
+point between the structures pointed at ``TrueH`` and ``FalseH``. A
+structured path then permits transport of laws that mention the structure.
 
 Higher Inductive Types (HITs), h-levels, and set-quotients
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -417,7 +427,10 @@ constructors** targeting ``PathP``/``Path`` over ``D``:
 
    Unlike ``-XPropTypes``'s strict outer-layer ``Squash :: TYPE r -> Prop``,
    ``TruncP`` lives inside ``HType u`` and eliminates into any fibrant
-   ``isProp`` type (a type with all paths equal up to a higher path).
+   ``IsProp`` type, in which any two elements are connected by a path.
+   The condition that any two parallel paths are connected is ``IsSet``.
+   For example, ``BoolH`` is a set but fails the target condition for
+   truncation elimination.
 
 4. **Homotopy level (h-level) predicates:** ::
 
@@ -441,9 +454,9 @@ constructors** targeting ``PathP``/``Path`` over ``D``:
    * Every point and path constructor has a clause, and each path-constructor
      clause's endpoints match the corresponding point-constructor clauses
      definitionally at ``I0`` and ``I1``.
-   * For recursive HITs (such as ``TruncP`` and ``Quot``), the compiler
-     generates the canonical ``hcomp`` clause automatically (following Cubical
-     Agda; Vezzosi, Mörtberg, and Abel, ICFP 2019).
+   * The planned eliminators preserve formal ``hcomp``. Cubical Agda
+     provides a precedent. The supported declarations and their checked
+     elaboration rules remain to be specified.
 
 Interaction with ``-XPropTypes``
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -451,9 +464,9 @@ Interaction with ``-XPropTypes``
 ``-XCubicalTypes`` composes with ``-XPropTypes`` rather than duplicating a
 strict-proposition layer:
 
-* Face validity ``IsOne phi :: Prop``, constancy side conditions on ``transp``,
-  and partial-system overlap obligations live in ``Prop`` with definitional
-  proof irrelevance and zero-bit erasure.
+* Face evidence ``IsOne phi :: Prop`` is proof-irrelevant and erased.
+  Checking ``transp`` constancy and partial-system overlaps requires
+  conversion under face assumptions.
 * ``Prop`` stays strictly in the outer exo layer (``Prop :: U L0``): a
   ``Prop`` type is not a fibrant ``HType u``, though any fibrant ``a :: HType u``
   can be strictly truncated into ``Prop`` via ``Squash (Exo a) :: Prop``.
@@ -533,7 +546,7 @@ Expose ``Data.Cubical`` (backed by wired-in ``GHC.Internal.Cubical``)::
 Examples
 --------
 
-Example 1: Axiom-free computational ``funExtH`` and ``ua notEquiv``::
+Example 1: Axiom-free ``funExtH`` and a computation goal for ``ua notEquiv``::
 
     {-# LANGUAGE CubicalTypes, DependentTypes, LogicalTypes,
                  PropTypes, StratifiedTypes #-}
@@ -561,9 +574,8 @@ Example 1: Axiom-free computational ``funExtH`` and ``ua notEquiv``::
     notPath :: Path (HType L0) BoolH BoolH
     notPath = ua notEquiv
 
-    -- | Transporting TrueH along (ua notEquiv) computes to FalseH.
+    -- Regression goal. Use the ua computation path, specialized to notEquiv.
     negatedTrue :: Path BoolH (transport notPath TrueH) FalseH
-    negatedTrue = reflPath FalseH
 
 Example 2: Circle ``S1`` and the winding number (``pi1(S1) ~= IntH`` sketch)::
 
@@ -586,9 +598,8 @@ Example 2: Circle ``S1`` and the winding number (``pi1(S1) ~= IntH`` sketch)::
     winding :: Path S1 Base Base -> IntH
     winding p = transport (pathLam (\i -> helix (pathApp p i))) zeroIntH
 
-    -- | winding Loop computes to +1; winding (symPath Loop) computes to -1.
+    -- Regression goal. Use the ua computation path for succEquiv.
     windingLoop :: Path IntH (winding (pathLam (\i -> Loop @ i))) oneIntH
-    windingLoop = reflPath oneIntH
 
 Example 3: Computing set-quotients (``IntQ``) and SIP transport::
 
@@ -613,22 +624,25 @@ Example 3: Computing set-quotients (``IntQ``) and SIP transport::
       addIntQRespectsL
       addIntQRespectsR
 
-    -- | SIP transport: given an equivalence intEquiv :: Equiv IntQ IntH preserving
-    -- addition, any algebraic law proved on IntQ transports to IntH along ua intEquiv.
+    -- | Carrier path for the transport of addition, assuming intEquiv.
     intPath :: Path (HType L0) IntQ IntH
     intPath = ua intEquiv
 
-    -- | Transporting addIntQ along intPath computes to addition on IntH.
-    addViaSIP :: IntH -> IntH -> IntH
-    addViaSIP = transport (pathLam (\i -> let t = pathApp intPath i in t -> t -> t)) addIntQ
+    -- | Transport addition along intPath.
+    addTransported :: IntH -> IntH -> IntH
+    addTransported = transport (pathLam (\i -> let t = pathApp intPath i in t -> t -> t)) addIntQ
+
+The agreement between ``addTransported`` and the existing addition on ``IntH``
+requires an addition-preservation proof. Transport along the carrier path
+alone gives the transported operation.
 
 Effect and Interactions
 -----------------------
 
 * **Proof-irrelevant propositions (``-XPropTypes``).** ``Prop`` hosts face
-  validity ``IsOne``, ``transp`` constancy obligations, and partial-system
-  overlap checks. ``EqP`` cannot eliminate into ``HType u`` because of the
-  2LTT boundary wall.
+  validity ``IsOne``. Constancy and overlap checks use face-restricted
+  conversion. The proposed boundary restricts ``EqP`` elimination into
+  ``HType u``.
 * **Stratified universes (``-XStratifiedTypes``).** ``HType u`` reuses the
   exact ``Level`` algebra (``L0``, ``LUp``, ``LMax``, ``LevelLe#``) and
   semilattice solver of ``-XStratifiedTypes`` so ``HType u :: HType (LUp u)``
@@ -640,9 +654,9 @@ Effect and Interactions
   ``-XCubicalTypes``.
 * **Non-computable classical mode (``-XNonComputableTypes``).** ``%NC``
   definitions may invoke ``choice`` on ``HType u`` types (for example,
-  proving classical theorems about fibrant spaces), but the execution wall
-  quarantines ``%NC`` away from constructive ``HType u`` so constructive
-  canonicity stays intact.
+  proving classical theorems about fibrant spaces). The execution wall
+  must preserve constructive observations, including through the
+  ``Exo`` interface.
 * **Sized types (``-XSizedTypes``).** ``Size`` and ``ExtSize`` remain
   orthogonal to ``I`` and ``HType u``. Sized recursion can certify termination
   of recursive functions over ``HType u`` inductive types and HITs.
@@ -694,8 +708,8 @@ What ``-XCubicalTypes`` adds to Core, Conversion, and Runtime
    must be represented as computational Core primitives (or dedicated
    ``Expr`` forms) with custom type-and-boundary checking in
    ``GHC.Core.Lint``. Unlike ``coerceSize#``, ``transp#`` and ``hcomp#``
-   cannot erase to the identity: ``transport (ua notEquiv) TrueH`` must
-   actually execute ``notH TrueH`` to produce ``FalseH``.
+   must preserve computation. On ``transport (ua notEquiv) TrueH``, a
+   lowering to the identity gives ``TrueH`` instead of ``FalseH``.
 3. **Runtime lowering and erasure strategy (``GHC.CoreToStg``,
    ``GHC.Stg.Unarise``).**
 
@@ -730,17 +744,17 @@ The implementation adds the following GHC Note to
     -XCubicalTypes adds a fibrant cubical layer HType :: Level -> Type inside
     GHC's outer strict (exo) layer (Type, U u, ~#, Prop, Size, Level).
 
-    Four compiler invariants enforce 2LTT soundness together:
+    A soundness argument for the proposed compiler needs these invariants:
       1. De Morgan interval and face algebra: I and Face are abstract index
          kinds with mandatory Nominal roles, parametric non-inspection, and
          De Morgan normalization in GHC.Core.Cubical.
       2. Strict 2LTT boundary wall: GHC.Tc.Gen.Match and GHC.Core.Lint reject
-         eliminating strict exo-equalities (~#, :~:, EqP) into HType u,
-         preventing UIP from collapsing non-trivial paths such as ua notEquiv.
+         direct elimination of strict exo-equalities into HType u.
+         The boundary proof must cover indirect uses through Exo and casts.
       3. Totality and %NC quarantine: ModeP partiality cannot enter HType u,
          and %NC classical choice stays isolated outside constructive HType u.
       4. Boundary checking: Core Lint verifies Partial overlap coherence,
-         transp constancy side conditions (in Prop), Glue equivalence fibers,
+         transp constancy by face-restricted conversion, Glue equivalence fibers,
          and HIT path-constructor endpoint agreement.
     -}
 
@@ -750,32 +764,33 @@ Metatheory and ``dependent-haskell-core`` Mechanization Plan
 Cubical and 2LTT metatheory
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-The design uses three established results in published literature:
+Three results motivate separate proof obligations for this design:
 
 1. **De Morgan cubical sets and Kan fibrations (Cohen, Coquand, Huber, and
    Mörtberg, TYPES 2015 / 2018; Vezzosi, Mörtberg, and Abel, ICFP 2019).**
-   The inner fibrant layer ``HType u`` interprets into presheaves over the
-   De Morgan cube category ``Cube`` equipped with uniform Kan composition
-   (``transp`` and ``hcomp``). ``Glue`` types satisfy the Kan condition and
-   validate computational univalence ``ua`` without axioms.
+   Cohen et al. interpret their composition and ``Glue`` rules in
+   De Morgan cubical sets, giving a constructive account of univalence.
+   Cubical Agda uses a variant with ``transp`` and ``hcomp``. The
+   proposed ``HType u`` and its FC integration still need an interpretation.
 2. **Canonicity for cubical type theory (Huber, JAR 2019).**
-   Every closed term of type ``NatH`` or ``BoolH`` in the constructive
-   fibrant layer reduces definitionally to a canonical numeral or Boolean
-   constructor, even in the presence of ``ua``, ``Glue``, and HITs.
+   Corollary 1 proves judgmental equality of a natural number to a unique
+   numeral in a context containing only interval variables. Section 5
+   treats the circle and propositional truncation as particular extensions.
+   Canonicity for this draft's ``NatH`` and ``BoolH`` with its proposed HITs
+   remains a goal, as does agreement with execution after erasure.
 3. **Two-Level Type Theory soundness (Voevodsky 2013; Annenkov, Capriotti,
    Kraus, and Sattler, MSCS 2023).**
-   Interpreting the outer strict layer ``U u`` / ``Prop`` as arbitrary
-   presheaves (validating UIP) and the inner fibrant layer ``HType u`` as
-   Kan-fibrant presheaves validates ``Exo :: HType u -> U u`` while proving
-   that strict outer equality and inner univalence coexist consistently.
+   Annenkov et al. give models with distinct outer and inner equalities
+   and prove conservativity for specified 2LTT systems. Their result leaves
+   this draft's FC casts, ``Exo``, erasure, and programmatic boundary to be
+   justified together.
 
 ``dependent-haskell-core`` mechanization plan
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-Because cubical syntax, conversion, and presheaf semantics are orthogonal to
-GHC's strict System FC kernel, the mechanization in ``dependent-haskell-core``
-adds a dedicated, self-contained cubical module layer ``DHCore.Dep.Cubical.*``
-built on top of the stratified logical layer:
+The planned ``DHCore.Dep.Cubical.*`` modules would build on the proposed
+stratified logical layer. They must show that cubical conversion and
+elimination remain sound in the presence of the outer rules:
 
 1. **De Morgan cube category (``DHCore.Dep.Cubical.Cube``).**
    Formalize the De Morgan cube category ``Cube`` (contexts of interval
@@ -788,9 +803,9 @@ built on top of the stratified logical layer:
    together with ``Exo``, ``pathLam``, ``pathApp``, ``sys``, ``transp``, and
    ``hcomp``. Prove interval and term substitution commutation laws.
 3. **Typing and 2LTT boundary wall (``DHCore.Dep.Cubical.Typing``).**
-   Formalize the exo and fibrant typing judgments and prove the 2LTT boundary
-   theorem: strict outer ``EqP`` / UIP cannot be eliminated into ``HType u``,
-   and ``ua notEquiv`` is provably distinct from ``reflPath``.
+   Formalize the exo and fibrant typing judgments and prove the boundary
+   property for outer evidence, including indirect uses. Prove that
+   transport distinguishes ``ua notEquiv`` from ``reflPath``.
 4. **Cubical reduction and conversion (``DHCore.Dep.Cubical.Reduce``).**
    Formalize face-restricted conversion and the computational rules for
    ``pathApp``, ``transp``, ``hcomp``, ``Glue``, and HIT eliminators (``S1``,
@@ -799,7 +814,7 @@ built on top of the stratified logical layer:
    (``DHCore.Dep.Cubical.Presheaf``, ``DHCore.Dep.Cubical.Canonicity``).**
    Build the presheaf model over ``Cube`` in ``dependent-haskell-core``
    validating Kan operations, ``Glue`` univalence, and 2LTT exo/fibrant
-   soundness, followed by a sconing / computability proof (Huber 2019)
+   soundness, followed by a computability proof (Huber 2019)
    establishing closed ``NatH`` and ``BoolH`` canonicity in constructive
    ``HType L0``.
 
@@ -901,11 +916,17 @@ References
 * Cyril Cohen, Thierry Coquand, Simon Huber, and Anders Mörtberg, *Cubical
   Type Theory: A Constructive Interpretation of the Univalence Axiom*, TYPES
   2015, LIPIcs 69, pp. 5:1–5:34, 2018.
+  `CCHM paper <https://drops.dagstuhl.de/entities/document/10.4230/LIPIcs.TYPES.2015.5>`_.
 * Simon Huber, *Canonicity for Cubical Type Theory*, Journal of Automated
   Reasoning 63(2):173–210, 2019.
+  `Canonicity paper <https://link.springer.com/article/10.1007/s10817-018-9469-1>`_.
 * Andrea Vezzosi, Anders Mörtberg, and Andreas Abel, *Cubical Agda: A
   Dependently Typed Programming Language with Univalence and Higher Inductive
   Types*, PACMPL 3(ICFP):87, pp. 1–29, 2019; journal version JFP 31:e8, 2021.
+  `Journal version <https://doi.org/10.1017/S0956796821000034>`_ and
+  `transport rules <https://agda.readthedocs.io/en/stable/language/cubical.html#transport>`_.
+* `Cubical Agda SIP library <https://github.com/agda/cubical/blob/master/Cubical/Foundations/SIP.agda>`_,
+  definition ``UnivalentStr``.
 * Gaëtan Gilbert, Jesper Cockx, Matthieu Sozeau, and Nicolas Tabareau,
   *Definitional Proof-Irrelevance without K*, PACMPL 3(POPL):3, pp. 1–28,
   2019.
@@ -918,6 +939,7 @@ References
 * Danil Annenkov, Paolo Capriotti, Nicolai Kraus, and Christian Sattler,
   *Two-Level Type Theory and Applications*, Mathematical Structures in
   Computer Science 33(8):688–743, 2023.
+  `2LTT paper <https://doi.org/10.1017/S0960129523000130>`_, Sections 2.4–2.6.
 * Aram Hăvărneanu, *Adjoint Logic*, manuscript, December 2026 (Ghost Doubling
   ``M_G`` modal quarantine).
 * GHC Proposals: `#106 (Type Data) <https://ghc-proposals.readthedocs.io/en/latest/proposals/0106-type-data.html>`_,
