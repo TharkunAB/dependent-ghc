@@ -5,6 +5,7 @@ A library for the ``worker\/wrapper'' back-end to the strictness analyser
 -}
 
 
+{-# LANGUAGE MagicHash #-}
 {-# LANGUAGE ViewPatterns #-}
 
 module GHC.Core.Opt.WorkWrap.Utils
@@ -50,6 +51,7 @@ import GHC.Types.Var ( TerminationMode(LogicalMode), mkTyVar, setVarType, setVar
 import GHC.Types.Var.Env
 import GHC.Types.Var.Set
 import GHC.Types.Basic
+import GHC.Types.Unique.MemoFun ( memoiseUniqueFun )
 import GHC.Types.Unique.Supply
 import GHC.Types.Name ( getOccFS, setNameUnique )
 
@@ -64,6 +66,7 @@ import GHC.Utils.Misc
 import GHC.Utils.Outputable
 import GHC.Utils.Panic
 
+import GHC.Base ( reallyUnsafePtrEquality# )
 import Control.Applicative ( (<|>) )
 import Control.Monad ( zipWithM )
 import Data.List ( unzip5 )
@@ -2036,6 +2039,31 @@ combineIRDCRs :: [IsRecDataConResult] -> IsRecDataConResult
 combineIRDCRs = foldl' combineIRDCR NonRecursiveOrUnsure
 {-# INLINE combineIRDCRs #-}
 
+-- | The field structure relevant to the recursion search. Constructor
+-- arguments remain lazy, as the search may finish before it needs them.
+data RecFieldShape
+  = RecFieldTyCon TyCon [RecFieldShape]
+  | RecFieldApp RecFieldShape RecFieldShape
+  | RecFieldOther
+
+-- | Keep the field list lazy when the memo table evaluates its value to WHNF.
+data RecFieldShapes = RecFieldShapes DataCon [RecFieldShape]
+
+{- Note [Sharing constructor field shapes]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+The searches in one analysis pass share a family instance environment.
+They inspect worker fields as declared. Reuse their one-step family reductions
+across roots. The search still decides for each root when to follow constructor
+arguments and fields.
+
+The boot fallback can leave different representations for the same name in
+one type environment. See Note [Knot-tying fallback on boot] in GHC.Iface.Load.
+A field-cache lookup by Unique only finds a candidate entry. Check that the
+entry has the same DataCon object before reusing its shapes. On a pointer
+comparison miss, compute the shapes from the current DataCon. The result
+memo for the root constructor retains its existing key.
+-}
+
 -- | @isRecDataCon _ fuel dc@, where @tc = dataConTyCon dc@ returns
 --
 --   * @DefinitelyRecursive@ if the analysis found that @tc@ is reachable
@@ -2058,70 +2086,75 @@ combineIRDCRs = foldl' combineIRDCR NonRecursiveOrUnsure
 -- See Note [Detecting recursive data constructors] for which recursive DataCons
 -- we want to flag.
 isRecDataCon :: FamInstEnvs -> IntWithInf -> DataCon -> IsRecDataConResult
-isRecDataCon fam_envs fuel orig_dc
-  | isTupleDataCon orig_dc || isUnboxedSumDataCon orig_dc
-  = NonRecursiveOrUnsure
-  | otherwise
-  = -- pprTraceWith "isRecDataCon" (\answer -> ppr dc <+> dcolon <+> ppr (dataConRepType dc) $$ ppr fuel $$ ppr answer) $
-    go_dc fuel emptyTyConSet orig_dc
+isRecDataCon fam_envs fuel = memoiseUniqueFun go_root
   where
-    go_dc :: IntWithInf -> TyConSet -> DataCon -> IsRecDataConResult
-    go_dc fuel visited_tcs dc =
-      combineIRDCRs [ go_arg_ty fuel visited_tcs arg_ty
-                    | arg_ty <- map scaledThing (dataConRepArgTys dc) ]
+    -- See Note [Sharing constructor field shapes].
+    cached_dc_shapes :: DataCon -> RecFieldShapes
+    cached_dc_shapes = memoiseUniqueFun $ \dc -> RecFieldShapes dc (arg_shapes dc)
 
-    go_arg_ty :: IntWithInf -> TyConSet -> Type -> IsRecDataConResult
-    go_arg_ty fuel visited_tcs ty = -- pprTrace "arg_ty" (ppr ty) $
+    dc_shapes dc = case cached_dc_shapes dc of
+      RecFieldShapes cached_dc shapes
+        | 1# <- reallyUnsafePtrEquality# cached_dc dc -> shapes
+        | otherwise -> arg_shapes dc
+
+    arg_shapes dc = map (arg_shape . scaledThing) (dataConRepArgTys dc)
+
+    arg_shape :: Type -> RecFieldShape
+    arg_shape ty =
       case coreFullView ty of
-        TyConApp tc tc_args -> go_tc_app fuel visited_tcs tc tc_args
+        TyConApp tc tc_args
+          | Just (HetReduction (Reduction _ rhs) _) <- topReduceTyFamApp_maybe fam_envs tc tc_args
+          -> arg_shape rhs
+          | otherwise
+          -> RecFieldTyCon tc (map arg_shape tc_args)
           -- See Note [Detecting recursive data constructors], points (B) and (C)
 
-        ForAllTy _ _ ty' -> go_arg_ty fuel visited_tcs ty'
+        ForAllTy _ _ ty' -> arg_shape ty'
           -- See Note [Detecting recursive data constructors], point (A)
 
-        CastTy ty' _ -> go_arg_ty fuel visited_tcs ty'
+        CastTy ty' _ -> arg_shape ty'
 
-        AppTy f a -> go_arg_ty fuel visited_tcs f `combineIRDCR` go_arg_ty fuel visited_tcs a
+        AppTy f a -> RecFieldApp (arg_shape f) (arg_shape a)
           -- See Note [Detecting recursive data constructors], point (D)
 
-        FunTy{} -> NonRecursiveOrUnsure
-          -- See Note [Detecting recursive data constructors], point (1)
+        _ -> RecFieldOther
+          -- See Note [Detecting recursive data constructors], points (1) and (2)
 
-        -- (TyVarTy{} | LitTy{} | CastTy{})
-        _ -> NonRecursiveOrUnsure
+    go_root orig_dc
+      | isTupleDataCon orig_dc || isUnboxedSumDataCon orig_dc
+      = NonRecursiveOrUnsure
+      | otherwise
+      = go_dc fuel emptyTyConSet orig_dc
+      where
+        go_dc fuel visited_tcs dc =
+          combineIRDCRs [ go_field fuel visited_tcs shape | shape <- dc_shapes dc ]
 
-    go_tc_app :: IntWithInf -> TyConSet -> TyCon -> [Type] -> IsRecDataConResult
-    go_tc_app fuel visited_tcs tc tc_args =
-      case tyConDataCons_maybe tc of
-        ---_ | pprTrace "tc_app" (vcat [ppr tc, ppr tc_args]) False -> undefined
-        _ | Just (HetReduction (Reduction _ rhs) _) <- topReduceTyFamApp_maybe fam_envs tc tc_args
-          -- This is the only place where we look at tc_args, which might have
-          -- See Note [Detecting recursive data constructors], point (C) and (5)
-          -> go_arg_ty fuel visited_tcs rhs
+        go_field fuel visited_tcs shape =
+          case shape of
+            RecFieldTyCon tc args -> go_tc_app fuel visited_tcs tc args
+            RecFieldApp f a ->
+              go_field fuel visited_tcs f `combineIRDCR` go_field fuel visited_tcs a
+            RecFieldOther -> NonRecursiveOrUnsure
 
-        _ | tc == dataConTyCon orig_dc
-          -> DefinitelyRecursive -- loop found!
+        go_tc_app fuel visited_tcs tc args =
+          case tyConDataCons_maybe tc of
+            _ | tc == dataConTyCon orig_dc
+              -> DefinitelyRecursive
 
-        Just dcs
-          | DefinitelyRecursive <- combineIRDCRs [ go_arg_ty fuel visited_tcs' ty | ty <- tc_args ]
-              -- Check tc_args, See Note [Detecting recursive data constructors], point (5)
-              -- The new visited_tcs', so that we don't recursively check tc,
-              -- promising that we will check it below.
-              -- Do the tc_args check *before* the dcs check below, otherwise
-              -- we might miss an obvious rec occ in tc_args when we run out of
-              -- fuel and respond NonRecursiveOrUnsure instead
-          -> DefinitelyRecursive
+            Just dcs
+              | DefinitelyRecursive <- combineIRDCRs [ go_field fuel visited_tcs' arg | arg <- args ]
+                  -- Check the arguments first, even if the fuel has run out.
+                  -- See Note [Detecting recursive data constructors], point (5).
+              -> DefinitelyRecursive
 
-          | fuel >= 0
-              -- See Note [Detecting recursive data constructors], point (4)
-          , not (tc `elemTyConSet` visited_tcs)
-              -- only need to check tc if we haven't visited it already. NB: original visited_tcs
-          -> combineIRDCRs [ go_dc (subWithInf fuel 1) visited_tcs' dc | dc <- dcs ]
-              -- Finally: check ds
+              | fuel >= 0
+              , not (tc `elemTyConSet` visited_tcs)
+                  -- See Note [Detecting recursive data constructors], point (4).
+              -> combineIRDCRs [ go_dc (subWithInf fuel 1) visited_tcs' dc | dc <- dcs ]
 
-        _ -> NonRecursiveOrUnsure
-        where
-          visited_tcs' = extendTyConSet visited_tcs tc
+            _ -> NonRecursiveOrUnsure
+          where
+            visited_tcs' = extendTyConSet visited_tcs tc
 
 {-
 ************************************************************************

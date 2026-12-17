@@ -22,7 +22,6 @@ import GHC.Types.Id.Info
 import GHC.Types.InlinePragma ( activeInFinalPhase, isOpaquePragma )
 import GHC.Types.Demand
 import GHC.Types.Cpr
-import GHC.Types.Unique.MemoFun
 
 import GHC.Core
 import GHC.Core.FamInstEnv
@@ -719,7 +718,7 @@ emptyAnalEnv fam_envs
   { ae_sigs = SE emptyUnVarSet emptyVarEnv
   , ae_virgin = True
   , ae_fam_envs = fam_envs
-  , ae_rec_dc = memoiseUniqueFun (isRecDataCon fam_envs fuel)
+  , ae_rec_dc = isRecDataCon fam_envs fuel
   } where
     fuel = 3 -- If we can unbox more than 3 constructors to find a
              -- recursive occurrence, then we can just as well unbox it
