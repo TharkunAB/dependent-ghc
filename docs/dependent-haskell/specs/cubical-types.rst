@@ -4,15 +4,17 @@ Two-level cubical types for Haskell
 .. highlight:: haskell
 .. header:: Local proposal draft for the experimental dependent Haskell compiler.
 .. sectnum::
-.. contents::
 
 .. note::
 
-   **Status:** Not implemented (future research project). This document
-   specifies a long-term research proposal for the experimental dependent
-   Haskell compiler, staged after ``-XPropTypes`` and ``-XStratifiedTypes``.
-   None of the language flags, wired-in primitives, cubical solvers, or
-   library modules described below are implemented yet.
+   **UNFINISHED**. This research proposal depends on ``-XPropTypes`` and
+   ``-XStratifiedTypes``. GHC does not implement it.
+
+   **TODO** Specify how Core checks that a type line is constant under
+   a face assumption. Show that the rule rejects ``transp`` at ``F1``
+   along a nonconstant line.
+
+.. contents::
 
 Introduce ``-XCubicalTypes``. This extension adds a fibrant cubical layer
 ``HType :: Level -> Type`` inside ``-XLogicalTypes`` and ``-XStratifiedTypes``

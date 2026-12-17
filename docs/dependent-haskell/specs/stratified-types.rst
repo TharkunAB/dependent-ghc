@@ -4,14 +4,19 @@ Stratified universe polymorphism for logical Haskell
 .. highlight:: haskell
 .. header:: Local proposal draft for the experimental dependent Haskell compiler.
 .. sectnum::
-.. contents::
 
 .. note::
 
-   **Status:** Not implemented. This document specifies a proposed extension
-   for the experimental dependent Haskell compiler. None of the language
-   flags, wired-in primitives, solver rules, or library modules described
-   below are implemented yet.
+   **UNFINISHED**. GHC does not implement this proposal.
+
+   **TODO** Decide which level inequalities follow from arbitrary Givens.
+   Test a maximum on the right where neither bound follows on its own.
+
+   See ``DHCore.Dep.Stratified.Context`` and
+   ``DHCore.Dep.Stratified.LowerBound`` in ``dependent-haskell-core`` for
+   restricted models of level constraints.
+
+.. contents::
 
 Introduce ``-XStratifiedTypes``. This extension adds explicit predicative
 universe polymorphism inside ``-XLogicalTypes`` (``ModeL``) while leaving
