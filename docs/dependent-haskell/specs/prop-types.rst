@@ -4,14 +4,19 @@ Proof-irrelevant propositions for Haskell
 .. highlight:: haskell
 .. header:: Local proposal draft for the experimental dependent Haskell compiler.
 .. sectnum::
-.. contents::
 
 .. note::
 
-   **Status:** Not implemented. This document specifies a proposed extension
-   for the experimental dependent Haskell compiler. None of the language
-   flags, wired-in primitives, solver rules, or library modules described
-   below are implemented yet.
+   **UNFINISHED**. GHC does not implement this proposal.
+
+   **TODO** Specify when a type family may inspect a proof index.
+   Check that the rule rejects the definition of
+   ``ObserveProof`` below because it distinguishes proofs.
+
+   See ``DHCore.Dep.Prop.Elimination`` in ``dependent-haskell-core`` for
+   a model of proof erasure and elimination.
+
+.. contents::
 
 Introduce ``-XPropTypes``. This extension adds ``Prop :: Type``, a third
 top-level term-classifying sort alongside ``TYPE r`` and ``CONSTRAINT r``.

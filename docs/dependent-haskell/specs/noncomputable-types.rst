@@ -4,14 +4,20 @@ Non-computable classical mode for Haskell
 .. highlight:: haskell
 .. header:: Local proposal draft for the experimental dependent Haskell compiler.
 .. sectnum::
-.. contents::
 
 .. note::
 
-   **Status:** Not implemented. This document specifies a proposed extension
-   for the experimental dependent Haskell compiler. None of the language
-   flags, wired-in primitives, solver rules, or library modules described
-   below are implemented yet.
+   **UNFINISHED**. GHC does not implement this proposal.
+
+   **TODO** Prove that evaluation of an extracted logical term preserves
+   its result when a boxed ``%NC`` witness changes. Check that the proof
+   covers nested case expressions.
+
+   See ``DHCore.Dep.NonComputable.BoxErasure`` and
+   ``DHCore.Dep.Prop.Elimination`` in ``dependent-haskell-core`` for models
+   of extraction and erasure.
+
+.. contents::
 
 Introduce ``-XNonComputableTypes``. This extension adds ``NonComputable``
 (short modifier ``%NC``) to ``GHC.Internal.Types.TerminationMode``, completing
