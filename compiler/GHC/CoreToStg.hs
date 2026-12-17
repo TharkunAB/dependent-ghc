@@ -1351,11 +1351,24 @@ tryBetaReduceStgLet f rhs body
       extendVarEnvCts [(b, PayloadAlias p')] (apply_args rest action)
     apply_args (Just (Right (NonRec b arg)) : rest) action = do
       arg' <- if exprIsTrivial arg then return arg else nameComputedOperands arg
-      rhs2 <- coreToStgRhs (b, arg')
-      body2 <- extendVarEnvCts [(b, LetBound NestedLet (manifestArity arg'))]
+      -- See Note [Fresh bindings for STG beta reduction].
+      uniq <- getCtsUnique
+      let cell = setIdUnique b uniq
+      rhs2 <- coreToStgRhs (cell, arg')
+      body2 <- extendVarEnvCts [(b, PayloadAlias cell), (cell, LetBound NestedLet (manifestArity arg'))]
                                (apply_args rest action)
-      return (StgLet noExtFieldSilent (StgNonRec b rhs2) body2)
+      return (StgLet noExtFieldSilent (StgNonRec cell rhs2) body2)
     apply_args (Just (Right b) : _) _ = pprPanic "tryBetaReduceStgLet: unexpected Rec" (ppr b)
+
+{- Note [Fresh bindings for STG beta reduction]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+CorePrep can eta-expand after cloning. The new lambda parameters only have
+lexically fresh uniques. STG beta reduction can turn them into lazy let
+binders whose info tables need distinct labels throughout the module. Use a
+fresh code generation unique for each let binder and redirect the original
+occurrences to it. Keep the let arity on the fresh binder. Source notes on
+the argument can survive in the closure and belong to that info table.
+-}
 
 -- | Return 'True' when @expr@ is a pure zero-bit size evidence expression
 -- composed only of size evidence binders and wired-in @size*#@ combinators.
