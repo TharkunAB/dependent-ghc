@@ -7,6 +7,7 @@ import GHC.Prelude
 import GHC.Core (CoreRule, CoreExpr, RuleName)
 import GHC.Core.DataCon
 import GHC.Core.ConLike
+import GHC.Core.Termination (LogicalIndexedFailure)
 import GHC.Core.Type
 import GHC.Driver.DynFlags (DynFlags, xopt)
 import GHC.Driver.Flags (WarningFlag)
@@ -14,8 +15,9 @@ import GHC.Hs
 import GHC.HsToCore.Pmc.Solver.Types
 import GHC.Types.Error
 import GHC.Types.Id
-import GHC.Types.InlinePragma (ActivationGhc)
+import GHC.Types.InlinePragma (ActivationGhc, InlineSpec)
 import GHC.Types.Name (Name)
+import GHC.Unit.Module (ModuleName)
 import qualified GHC.LanguageExtensions as LangExt
 
 import GHC.Generics (Generic)
@@ -97,7 +99,7 @@ data DsMessage
   | DsNonExhaustivePatterns !HsMatchContextRn
                             !ExhaustivityCheckType
                             !MaxUncoveredPatterns
-                            [Id]
+                            [(Id, Type)] -- Match variables and their display types
                             [Nabla]
 
   | DsTopLevelBindsNotAllowed !BindsType !(HsBindLR GhcTc GhcTc)
@@ -133,6 +135,7 @@ data DsMessage
   | DsLazyPatCantBindVarsOfUnliftedType [Var]
 
   | DsNotYetHandledByTH !ThRejectionReason
+  | DsLogicalDefinition !Name !(Maybe LogicalIndexedFailure)
 
   | DsAggregatedViewExpressions [[LHsExpr GhcTc]]
 
@@ -171,6 +174,46 @@ data DsMessage
                                ![ConLike]  -- ^ The partial constructors
                                !Int        -- ^ The max number of constructors reported
 
+  -- | The unfolding of an ordinary signature still contains retained Core.
+  | DsRetainedInlinePragma !Name !InlineSpec
+
+  -- | Separate equations would match a linear retained package more than once.
+  | DsLinearRetainedPackageRows
+
+  -- A data or newtype declaration has a non-strictly-positive recursive occurrence.
+  | DsNonPositiveDatatype !Name
+
+  -- A top-level binding could not be verified as total, with the reason.
+  | DsNonTotalBinding !Name !SDoc
+
+  -- A top-level binding relies on TERMINATING pragmas, or carries a
+  -- TERMINATING pragma while still failing totality verification (with reason).
+  | DsAssumedTermination !Name ![Name] !(Maybe SDoc)
+
+  -- A module, datatype, or top-level binding relies on TRUSTED pragmas, or
+  -- carries a TRUSTED pragma while still failing totality verification.
+  | DsAssumedTrusted !TrustedSubject ![Name] !(Maybe SDoc)
+
+  -- A top-level binding with a TOTAL pragma could not be verified as total.
+  | DsTotalPragmaFailed !Name !SDoc
+
+  -- A proof that funext uses could not be verified.
+  -- See Note [Function extensionality] in GHC.Tc.Gen.App.
+  | DsFunExtProofFailed !SDoc
+
+  -- | A bang would shadow a linear binder still used as a runtime index.
+  | DsLinearRetainedIndexBang
+
+  -- | A logical operand carries a counting coverage tick.
+  | DsLogicalHpcOperand
+
+  deriving Generic
+
+-- | Subject reported by 'DsAssumedTrusted'.
+data TrustedSubject
+  = TrustedModule  !ModuleName
+  | TrustedTyCon   !Name
+  | TrustedBinding !Name
   deriving Generic
 
 -- The positional number of the argument for an expression (first, second, third, etc)
@@ -185,6 +228,12 @@ data ThRejectionReason
   | ThForeignExport !(LForeignDecl GhcRn)
   | ThMinimalPragmas
   | ThSCCPragmas
+  | ThTerminatingPragmas
+  | ThTotalPragmas
+  | ThPartialPragmas
+  | ThCoinductivePragmas
+  | ThTrustedPragmas
+  | ThProgrammaticPragmas
   | ThNoUserInline
   | ThExoticFormOfType !(HsType GhcRn)
   | ThAmbiguousRecordSelectors !(HsExpr GhcRn)
@@ -202,8 +251,11 @@ data ThRejectionReason
   | ThSplicesWithinDeclBrackets
   | ThNonLinearDataCon
   | ThDataConVisibleForall
+  | ThErasedBinderModifier
+  | ThUnclassifiedArrowModifier (LHsModifier GhcRn)
   | ThUnexpectedModifier [LHsModifier GhcRn]
   | ThUnexpectedModifierExpr [LHsModifierOf (LocatedA (HsExpr GhcRn)) GhcRn]
+  | ThTypeCase
 
 -- | Why is a @SPECIALISE@ pragmas useless?
 data UselessSpecialisePragmaReason

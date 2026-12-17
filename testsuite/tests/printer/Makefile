@@ -8,6 +8,18 @@ clean:
 	rm -f *.o *.hi *.ppr.hs
 	rm Ppr003 Ppr004
 
+.PHONY: RetainedPrint
+RetainedPrint:
+	$(CHECK_PPR)   $(LIBDIR) RetainedPrint.hs
+	$(CHECK_EXACT) $(LIBDIR) RetainedPrint.hs
+	$(CHECK_EXACT) $(LIBDIR) RetainedPrintUnicode.hs
+
+.PHONY: LogicalDeclMode
+LogicalDeclMode:
+	$(CHECK_PPR)   $(LIBDIR) LogicalDeclMode.hs
+	$(CHECK_EXACT) $(LIBDIR) LogicalDeclMode.hs
+	'$(TEST_HC)' $(TEST_HC_OPTS) -fno-code -v0 LogicalDeclMode.hs
+
 .PHONY: ppr001
 ppr001:
 	$(CHECK_PPR)   $(LIBDIR) Ppr001.hs

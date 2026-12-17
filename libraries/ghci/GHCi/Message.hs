@@ -256,6 +256,8 @@ data Message a where
   -- their own interpreter which understands additional commands.
   CustomMessage :: Word8 -> ByteString -> Message ByteString
 
+  HasSymbol :: !BS.ShortByteString -> Message Bool
+
 deriving instance Show (Message a)
 
 -- | Used to dynamically create a data constructor's info table at
@@ -622,6 +624,7 @@ getMessage = do
       42 -> Msg <$> (CustomMessage <$> get <*> get)
       43 -> Msg <$> PurgeObj <$> get
       44 -> Msg <$> RemoveSptEntry <$> get
+      45 -> Msg <$> HasSymbol <$> get
       _  -> error $ "Unknown Message code " ++ (show b)
 
 putMessage :: Message a -> Put
@@ -672,6 +675,7 @@ putMessage m = case m of
   CustomMessage tag payload   -> putWord8 42 >> put tag >> put payload
   PurgeObj str                -> putWord8 43 >> put str
   RemoveSptEntry fpr          -> putWord8 44 >> put fpr
+  HasSymbol str               -> putWord8 45 >> put str
 
 {-
 Note [Parallelize CreateBCOs serialization]
