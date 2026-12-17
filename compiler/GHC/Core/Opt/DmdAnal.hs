@@ -38,7 +38,6 @@ import GHC.Builtin.PrimOps
 import GHC.Builtin.WiredIn.Prim ( realWorldStatePrimTy )
 
 import GHC.Types.Unique.Set
-import GHC.Types.Unique.MemoFun
 import GHC.Types.RepType
 import GHC.Types.ForeignCall ( isSafeForeignCall )
 import GHC.Types.Id
@@ -2664,7 +2663,7 @@ emptyAnalEnv opts fam_envs
          , ae_sigs         = emptySigEnv
          , ae_virgin       = True
          , ae_fam_envs     = fam_envs
-         , ae_rec_dc       = memoiseUniqueFun (isRecDataCon fam_envs 3)
+         , ae_rec_dc       = isRecDataCon fam_envs 3
          }
 
 -- | Unset the 'dmd_strict_dicts' flag if any of the given bindings is a DFun
