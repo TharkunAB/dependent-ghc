@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Change one function body in a home module and check what GHC recompiles.
-# Usage: run.sh CASE. HC is the compiler and HC_OPTS are its options.
+# Usage: run.sh CASE. HC is the compiler, HC_OPTS are its options and GHC_PKG is
+# the package tool.
 #
 # Each case writes some modules and one edit of the module A. The script builds
 # the old modules, applies the edit, builds again, and compares the result with
@@ -14,11 +15,12 @@
 #   reject  these modules must fail after the edit. A module that GHC skips by
 #           mistake keeps its old interface, so it does not fail;
 #   again   GHC must compile these modules again;
-#   keep    GHC must not compile these modules again.
+#   keep    GHC must not compile these modules again;
+#   unit    these modules are another package, which the script builds in place.
 set -euo pipefail
 case_name=$1
 work=$PWD/body_uses_$case_name
-opts="0 1" order= reject= again= keep=
+opts="0 1" order= unit= reject= again= keep=
 rm -rf "$work"; mkdir -p "$work/src"
 
 mod() { cat > "$work/src/$1.hs"; order="$order $1"; }
@@ -264,10 +266,13 @@ t :: Proxy False
 t = k
 EOF
     ;;
-  optimised)
+  optimised|other-unit)
     # Z only uses Box. The simplifier reduces the type of the field in Z and
     # unpacks its value. The interface of M stays the same.
+    # A package that is built in place keeps its unit ID, and the interface of C
+    # in it stays the same too.
     chain "$dependent"; edit=$edit_big opts=1 again=Z
+    if [ $case_name = other-unit ]; then unit="A B C"; fi
     mod M <<EOF
 $dependent
 module M where
@@ -483,33 +488,61 @@ EOF
 esac
 
 hc() { "$HC" $HC_OPTS -O"$opt" "$@"; }
+in_unit() { case " $unit " in *" $1 "*) ;; *) false;; esac; }
+# The modules of the other package are in the directory unit.
+at() { if in_unit "$1"; then echo "unit/$1"; else echo "$1"; fi; }
+# The options of a module. Static: a dynamic GHC wants other interface files from
+# a package, and this case runs no compiled code.
+flags() {
+  if [ -z "$unit" ]; then echo "-i."
+  elif in_unit "$1"; then echo "-static -this-unit-id other-0.1 -i -iunit"
+  else echo "-static -i -i. -package-db db -package-id other-0.1"; fi
+}
+register() {
+  local libdir pkg base
+  libdir=$("$HC" --print-libdir)
+  pkg() { "$GHC_PKG" --global-package-db "$libdir/package.conf.d" --no-user-package-db "$@"; }
+  base=$(pkg field base id --simple-output)
+  pkg init db
+  printf 'name: other\nversion: 0.1\nid: other-0.1\nkey: other-0.1\nexposed: True\nexposed-modules: %s\nimport-dirs: "%s/unit"\ndepends: %s\n' \
+    "$unit" "$PWD" "$base" |
+    pkg --package-db db register --force - > /dev/null 2>&1   # it has no interfaces yet
+}
 # Compile the modules in $order. Write the log of module M to M.log.
 # Remove the output of a module that fails.
 build() {
   local m
   rm -f ./*.log
+  if [ -n "$unit" ] && ! [ -e db ]; then register; fi
   if [ "$mode" = make ]; then
-    hc -v1 --make -no-link -fkeep-going $order > make.out 2>&1 || true
+    : > make.out
+    local mine= theirs=
+    for m in $order; do
+      if in_unit "$m"; then theirs="$theirs $(at "$m").hs"; else mine="$mine $m.hs"; fi
+    done
+    if [ -n "$theirs" ]; then hc $(flags A) -v1 --make -no-link -fkeep-going $theirs >> make.out 2>&1 || true; fi
+    hc $(flags "") -v1 --make -no-link -fkeep-going $mine >> make.out 2>&1 || true
     for m in $order; do
       { grep -E "^\[.*Compiling $m( |\$)" make.out || true
-        grep -A8 "^$m\.hs:.*error" make.out || true; } > "$m.log"
+        grep -A8 "^$(at "$m")\.hs:.*error" make.out || true; } > "$m.log"
     done
   else
-    for m in $order; do hc -v1 -c "$m.hs" > "$m.log" 2>&1 || true; done
+    for m in $order; do hc $(flags "$m") -v1 -c "$(at "$m").hs" > "$m.log" 2>&1 || true; done
   fi
   for m in $order; do
-    if fails "$m"; then rm -f "$m.hi" "$m.o" "$m.iface"
+    if fails "$m"; then rm -f "$(at "$m").hi" "$(at "$m").o" "$m.iface"
     else
       # GHC compiles a module again if its object file is older than its
       # interface. The clock of a virtual machine can step back between the two
       # writes. Give both files the same time.
-      touch -r "$m.hi" "$m.o"
-      hc --show-iface "$m.hi" > "$m.dump"
+      touch -r "$(at "$m").hi" "$(at "$m").o"
+      hc --show-iface "$(at "$m").hi" > "$m.dump"
       sed -E -e '/^Self-Recomp/,/^  orphan hash/d' -e 's/\b[0-9a-f]{32}\b//g' "$m.dump" > "$m.iface"
     fi
   done
 }
-fails() { grep -q "error" "$1.log" || ! [ -e "$1.hi" ]; }
+# fails M [DIR]
+fails() { grep -q "error" "${2:-.}/$1.log" || ! [ -e "${2:-.}/$(at "$1").hi" ]; }
 compiled() {
   if [ "$mode" = make ]; then grep -q Compiling "$1.log"
   else ! grep -q 'compilation IS NOT required' "$1.log"; fi
@@ -520,7 +553,7 @@ compare() {
   local m now want
   for m in $order; do
     if fails "$m"; then now=fails; else now=compiles; fi
-    if fails "$1/$m"; then want=fails; else want=compiles; fi
+    if fails "$m" "$1"; then want=fails; else want=compiles; fi
     if [ $now != $want ]; then problem "$m $now, but $2 it $want"
     elif [ $now = compiles ] && ! diff "$m.iface" "$1/$m.iface" > "$m.diff"; then
       problem "the interface of $m is not the one $2"; head -20 "$m.diff" >&2
@@ -535,17 +568,20 @@ problem() { echo "$case_name $mode -O$opt: $*" >&2; status=1; }
 for opt in $opts; do for mode in make oneshot; do
   inc=$work/$mode$opt
   mkdir "$inc" "$inc.clean" "$inc.old"
-  cp "$work"/src/*.hs "$inc"; cd "$inc"; build
+  cp "$work"/src/*.hs "$inc"; cd "$inc"
+  if [ -n "$unit" ]; then mkdir unit; for m in $unit; do mv "$m.hs" unit/; done; fi
+  build
   for m in $order; do
     if fails "$m"; then problem "the old $m does not compile"; cat "$m.log" >&2; fi
   done
-  cp ./* "$inc.old"
-  sed -i -E "$edit" A.hs
-  if cmp -s A.hs ../src/A.hs; then problem "the edit changes nothing"; fi
-  cp ./*.hs "$inc.clean"; ( cd "$inc.clean"; build )
+  cp -r ./* "$inc.old"
+  sed -i -E "$edit" "$(at A).hs"
+  if cmp -s "$(at A).hs" ../src/A.hs; then problem "the edit changes nothing"; fi
+  for m in $order; do mkdir -p "$(dirname "$inc.clean/$(at "$m")")"; cp "$(at "$m").hs" "$inc.clean/$(at "$m").hs"; done
+  ( cd "$inc.clean"; build )
   build
   compare "$inc.clean" "in a clean build"
-  for m in $reject; do fails "$inc.clean/$m" || problem "a clean build accepts $m"; done
+  for m in $reject; do fails "$m" "$inc.clean" || problem "a clean build accepts $m"; done
   for m in $again; do compiled "$m" || problem "GHC did not compile $m again"; done
   for m in $keep; do if compiled "$m"; then problem "GHC compiled $m again"; fi; done
   # One-shot mode does not print the reason.
@@ -554,7 +590,7 @@ for opt in $opts; do for mode in make oneshot; do
       problem "GHC compiled $m again for another reason"; cat "$m.log" >&2
     fi
   done; fi
-  cp ../src/A.hs .; build
+  cp ../src/A.hs "$(at A).hs"; build
   compare "$inc.old" "before the edit"
 done; done
 exit $status
