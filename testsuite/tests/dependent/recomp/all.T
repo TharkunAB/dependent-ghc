@@ -113,3 +113,8 @@ body_uses_test('DepRecompBodyArity', 'arity')
 # The edit also changes the certificate of a finite result in the interface.
 body_uses_test('DepRecompBodyCertificate', 'certificate')
 body_uses_test('DepRecompBodyCertificateLogical', 'certificate-logical')
+
+test('DepDefinitionStamps',
+     [req_host_target_ghc, only_ways(['normal']),
+      extra_files(['definition_stamps/Stamps.hs', 'definition_stamps/run.sh'])],
+     makefile_test, ['DepDefinitionStamps'])

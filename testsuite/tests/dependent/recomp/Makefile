@@ -9,7 +9,7 @@ HC_BASE = '$(TEST_HC)' $(TEST_HC_OPTS) -package-env -
         DepRecompSourceUpgrade DepRecompMapRules DepRecompLocalOpen \
         DepRecompImplicitExistential DepRecompClosedEval \
         DepRecompClosedProjection DepRecompClosedNested DepRecompClosedSum \
-        DepRecompClosedOptimised DepRecompBodyUses
+        DepRecompClosedOptimised DepRecompBodyUses DepDefinitionStamps
 
 # 1a. Home-rule interface-hash invalidation.
 DepRecompHomeRules:
@@ -309,3 +309,7 @@ DepRecompClosedOptimised:
 #    See recomp_body_uses/run.sh.
 DepRecompBodyUses:
 	@HC='$(TEST_HC)' HC_OPTS='$(TEST_HC_OPTS) $(ghcThWayFlags) -package-env -' GHC_PKG='$(GHC_PKG)' ./run.sh '$(CASE)'
+
+# 5. Stamp definitions for a stored proof, change them and check the stamps.
+DepDefinitionStamps:
+	@HC='$(TEST_HC)' HC_OPTS='$(TEST_HC_OPTS) $(ghcThWayFlags) -package-env -' ./run.sh

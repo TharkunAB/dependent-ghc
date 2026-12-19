@@ -46,6 +46,7 @@ import GHC.Data.Bag ( listToBag )
 import GHC.Iface.Warnings
 import GHC.Iface.Decl
 import GHC.Iface.Syntax
+import GHC.Iface.DefinitionStamp (DefinitionStamps, noDefinitionStamps, writeDefinitionStamps)
 import GHC.Iface.Recomp
 import GHC.Iface.Recomp.Tables
 import GHC.Iface.Load
@@ -161,12 +162,13 @@ mkPartialIface :: HscEnv
                -> ModGuts
                -> IO PartialModIface
 mkPartialIface hsc_env core_prog mod_details mod_summary import_decls guts =
-  mkPartialIfaceWithRuleHeads hsc_env core_prog mod_details mod_summary import_decls guts emptyNameSet Nothing emptyNameSet
+  mkPartialIfaceWithRuleHeads hsc_env core_prog mod_details mod_summary import_decls guts emptyNameSet Nothing emptyNameSet noDefinitionStamps
 
 -- | Variant of 'mkPartialIface' preserving typechecked source-rule heads even
--- when interface pragmas are omitted. The last argument contains the
+-- when interface pragmas are omitted. The second 'NameSet' contains the
 -- functions whose bodies the export list withholds ('tcg_withheld_bodies').
--- See Note [Exporting function bodies] in "GHC.Tc.Gen.SourceTable".
+-- See Note [Exporting function bodies] in "GHC.Tc.Gen.SourceTable". The last
+-- argument has the definitions that the stored proofs of the module use.
 mkPartialIfaceWithRuleHeads
   :: HscEnv
   -> CoreProgram
@@ -177,6 +179,7 @@ mkPartialIfaceWithRuleHeads
   -> NameSet
   -> Maybe NameSet
   -> NameSet
+  -> DefinitionStamps
   -> IO PartialModIface
 mkPartialIfaceWithRuleHeads hsc_env core_prog mod_details mod_summary import_decls
   ModGuts{ mg_module       = this_mod
@@ -192,11 +195,12 @@ mkPartialIfaceWithRuleHeads hsc_env core_prog mod_details mod_summary import_dec
          , mg_docs         = docs
          , mg_modBreaks    = modBreaks
          }
-  source_rule_owners withheld_bodies trusted_tcs
+  source_rule_owners withheld_bodies trusted_tcs definition_stamps
   = do
       self_recomp <- traverse (mkSelfRecomp hsc_env this_mod (ms_hs_hash mod_summary)) usages
       mkIface_ hsc_env this_mod core_prog hsc_src deps rdr_env import_decls fix_env warns self_trust
                 safe_mode self_recomp proof_units docs mod_details modBreaks source_rule_owners withheld_bodies trusted_tcs
+                definition_stamps
 
 -- | Warn about each published body that calls a function whose body the
 -- interface withholds: -Wexported-body-uses-withheld.
@@ -372,6 +376,7 @@ mkIfaceTc hsc_env safe_mode mod_details mod_summary mb_program mb_modBreaks
                    (sourceRuleOwners (tcg_rules tc_result))
                    (tcg_withheld_bodies tc_result)
                    trusted_tcs
+                   noDefinitionStamps
 
           mkFullIface hsc_env partial_iface Nothing Nothing NoStubs []
 
@@ -545,7 +550,6 @@ mkRecompUsageInfo hsc_env tc_result = do
     else do
      let home_rule_deps = scs_home_rule_deps scs
          used_names = mkUsedNames tc_result `unionNameSet` body_names
-                      `unionNameSet` scs_definition_uses scs
      dep_files <- (readIORef (tcg_dependent_files tc_result))
      dep_dirs  <- (readIORef (tcg_dependent_dirs tc_result))
      (needed_links, needed_pkgs) <- readIORef (tcg_th_needed_deps tc_result)
@@ -587,6 +591,7 @@ mkIface_ :: HscEnv -> Module -> CoreProgram -> HscSource
          -> NameSet
          -> Maybe NameSet
          -> NameSet
+         -> DefinitionStamps
          -> IO PartialModIface
 mkIface_ hsc_env
          this_mod core_prog hsc_src deps rdr_env import_decls fix_env src_warns
@@ -608,6 +613,7 @@ mkIface_ hsc_env
         source_rule_owners
         withheld_bodies
         trusted_tcs
+        definition_stamps
   = do
     iface_rules <- traverse (coreRuleToIfaceRule hsc_env type_env) rules
     for_ withheld_bodies $ \withheld -> warnWithheldBodyUses hsc_env this_mod withheld type_env
@@ -699,10 +705,11 @@ mkIface_ hsc_env
       then pure fields1
       else writeFieldWith installedProofDepsField
              (\bh -> putWithUserData QuietBinIFace NormalCompression bh proof_deps) fields1
-    fields <- if null proof_units
+    fields3 <- if null proof_units
       then pure fields2
       else writeFieldWith installedProofUnitsField
              (\bh -> putWithUserData QuietBinIFace NormalCompression bh proof_units) fields2
+    fields <- writeDefinitionStamps definition_stamps fields3
     direct_dep_flags <- forM (Set.toList (dep_direct_mods deps)) $ \(_, uid, gwib) -> do
       let mod = mkModule (RealUnit (Definite uid)) (gwib_mod gwib)
       maybe (False, False) (\i -> (mi_has_dep_constructs i, mi_has_logical_constructs i))

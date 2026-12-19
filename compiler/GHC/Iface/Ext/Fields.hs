@@ -122,6 +122,11 @@ installedProofDepsField = "ghc.installed-proof-deps.v1"
 installedProofUnitsField :: FieldName
 installedProofUnitsField = "ghc.installed-proof-units.v1"
 
+-- | The definitions that the stored proofs of a module use, with fingerprints.
+-- See Note [Definition stamps] in GHC.Iface.DefinitionStamp.
+definitionStampsField :: FieldName
+definitionStampsField = "ghc.definition-stamps.v1"
+
 -- | Extensible interface field storing delta/run-length encoded large unary
 -- Char closed type-family axioms.
 -- See Note [Compact character tables in interfaces] in GHC.Iface.Binary.
