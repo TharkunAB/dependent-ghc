@@ -4,7 +4,7 @@
 --
 -- See Note [Certifying source equations from Core].
 module GHC.Tc.Gen.SourceTable
-  ( recordSourceUses, recordUnfoldedSourceUses, recordDefinitionUses, sourceTableTyCons, certifyLocalSourceTable, sourceCaseTables, uninterpEquationTables
+  ( recordSourceUses, recordUnfoldedSourceUses, recordDefinitionUses, recordReadBodies, sourceTableTyCons, certifyLocalSourceTable, sourceCaseTables, uninterpEquationTables
   , clearCheckedSourceUseCache, lookupLocalSourceCaptures
   , CaseTableScope(..), caseTablesFromCore
   , sourceMapperType, sourceMapperTable, sourceCharacterTables, sourceRetainedWitnessTables
@@ -425,8 +425,18 @@ the functions that evaluation in types used: 'scs_table_uses' and
 
 * 'rewriteCertifiedDictCalls' copies the body of an instance method into the
   equations of the function that calls the method.
+* The check of a user rule evaluates both sides of the rule and follows the
+  functions that they reach ('mkRuleDefinitionProvider'). A proof about the head
+  of the rule depends on all these bodies.
+* Open evaluation can fail after it read some bodies ('readOpenIdInfo' in
+  GHC.Tc.Gen.OpenTypeEval). GHC then keeps the call, or runs compiled code. With
+  other bodies, the evaluation could succeed.
 
-It records the function in 'scs_read_bodies' with 'recordReadBodies'.
+This code records the function in 'scs_read_bodies' with 'recordReadBodies'.
+
+The type checker can discard an attempt and restore the old state. It keeps the
+names of the functions whose bodies the attempt read ('restoreSourceCheck' in
+GHC.Tc.Utils.Monad).
 -}
 
 {- Note [Constructors with an equality specification in tables]
@@ -1859,6 +1869,7 @@ readRuleIfaceUnfolding v
   | not (isGlobalId v) = pure Nothing
   | WithheldBodyId <- idDetails v = pure Nothing
   | Just mod <- nameModule_maybe (idName v) = do
+      recordReadBodies [idName v]
       hsc_env <- getTopEnv
       tcg_env <- getGblEnv
       dflags <- getDynFlags
@@ -1909,6 +1920,7 @@ mkRuleDefinitionProvider local_defs = do
   cache_ref <- newTcRef emptyVarEnv
   pure $ \v _ -> do
     cache <- readTcRef cache_ref
+    when (isExternalName (idName v) && not (v `elemVarEnv` cache)) (recordReadBodies [idName v])
     case lookupVarEnv cache v of
       Just rhs -> pure (Just rhs)
       Nothing

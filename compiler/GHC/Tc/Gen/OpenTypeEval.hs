@@ -60,7 +60,7 @@ import GHC.Iface.Syntax (IfaceBindingX(..), IfaceDecl(..), IfaceExpr(..), IfaceI
 import GHC.IfaceToCore (tcIfaceExpr, tcIfaceGlobal)
 import GHC.Rename.Env (DeprecationWarnings(NoDeprecationWarnings), addUsedGREs)
 import GHC.Tc.Gen.SourceTable (groundFirstHead, isImportedTableWithoutEquations, ordinaryRecordSelectorMultiplicity,
-                               readCachedTypeEvalBodies, sameTemplateType, sourceTableCoreTemplate)
+                               readCachedTypeEvalBodies, recordReadBodies, sameTemplateType, sourceTableCoreTemplate)
 import GHC.Tc.Types (IfL, SourceCheckState(..), TypeEvalResult(..), TypeEvalStep)
 import GHC.Tc.Types.Constraint (ExpectedSourceDFun(..))
 import GHC.Tc.Utils.Env (tcGetInstEnvs, tcLookupGlobal)
@@ -911,6 +911,7 @@ readOpenIdInfo identifier = do
         , not (isInteractiveModule mod)
         , (installed, Nothing) <- getModuleInstantiation mod
         , not (isBootImport tcgEnv installed) -> do
+            recordReadBodies [requested]
             let can_cache = not (isInteractiveModule (tcg_mod tcgEnv))
             cached <- if can_cache
                         then Map.lookup mod . scs_open_eval_ifaces <$> readTcRef (tcg_source_check tcgEnv)

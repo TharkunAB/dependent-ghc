@@ -38,7 +38,7 @@ import GHC.Driver.Errors.Types ( GhcMessage(GhcTcRnMessage) )
 import GHC.Driver.Config.Diagnostic ( initDiagOpts, initPrintConfig )
 import GHC.Iface.Env ( lookupNameCache )
 import GHC.Core.Termination ( logicalConstructorFnSig_maybe, totalityInfoAssumesPragmas )
-import GHC.Core.TyCon ( TyConBndrVis(..), tyConName, isAlgTyCon, isClassTyCon, isNewTyCon, tyConDataCons )
+import GHC.Core.TyCon ( TyConBndrVis(..), closedFamilyTyConCoAxiom_maybe, synTyConRhs_maybe, tyConKind, tyConName, isAlgTyCon, isClassTyCon, isNewTyCon, tyConDataCons )
 import GHC.Utils.Error ( mkMsgEnvelope )
 import GHC.Types.Error ( mkMessages )
 import GHC.Data.Bag ( listToBag )
@@ -47,6 +47,7 @@ import GHC.Iface.Warnings
 import GHC.Iface.Decl
 import GHC.Iface.Syntax
 import GHC.Iface.Recomp
+import GHC.Iface.Recomp.Tables
 import GHC.Iface.Load
 import GHC.Iface.Ext.Fields
 import GHC.HsToCore.Breakpoints.Types (ModBreaks)
@@ -57,8 +58,8 @@ import GHC.Core
 import GHC.Core.Class
 import GHC.Core.Coercion (coercionSize)
 import GHC.Core.Coercion.Axiom
-import GHC.Core.ConLike (ConLike(PatSynCon))
-import GHC.Core.DataCon (classDataCon, dataConRepArgTys, dataConExTyCoVars)
+import GHC.Core.ConLike (ConLike(PatSynCon, RealDataCon))
+import GHC.Core.DataCon (classDataCon, dataConRepArgTys, dataConExTyCoVars, dataConWorkId)
 import GHC.Core.Dependent (hasExistentialExpr, hasNativeDepFunType, hasNativeDependentProgram, hasRetainedRuleHead)
 import GHC.Core.FVs (exprSomeFreeVars)
 import GHC.Core.InstEnv
@@ -68,7 +69,7 @@ import GHC.Core.Ppr
 import GHC.Core.Predicate (classMethodInstTy, getClassPredTys_maybe, isCoVarType)
 import GHC.Core.RoughMap ( RoughMatchTc(..) )
 import GHC.Core.TyCo.Rep (Type(ForAllTy, FunTy, DepFunTy, DepDictTy), scaledThing)
-import GHC.Core.Type (splitTyConApp_maybe)
+import GHC.Core.Type (splitTyConApp_maybe, tyConsOfTypes)
 import GHC.Core.Utils (exprWeightExceeds)
 
 import GHC.Builtin.KnownKeys (ioTyConKey, trTyConTyConKey)
@@ -420,6 +421,34 @@ then have a different type. Even a fresh compiler can accept False :~: True.
   in 'checkVersions' during home-module recompilation.
 -}
 
+-- | The function tables of other modules that the declarations of this module
+-- reach through a type.
+-- See Note [Fresh hashes of function tables] in GHC.Iface.Recomp.Tables.
+tablesInTypes :: HscEnv -> TcGblEnv -> IO NameSet
+tablesInTypes hsc_env env = do
+  has_dep_imports <- readIORef (tcg_has_dep_imports env)
+  let is_table tc = isJust (functionTable_maybe (getOccName tc))
+      things = typeEnvElts (tcg_type_env env)
+      axiom_types ax = [ ty | br <- fromBranches (coAxiomBranches ax), ty <- coAxBranchRHS br : coAxBranchLHS br ]
+      types (AnId v) = [idType v]
+      types (AConLike (RealDataCon con)) = [idType (dataConWorkId con)]
+      types (AConLike (PatSynCon ps)) = let (_, ty, _) = patSynMatcher ps in [ty]
+      types (ACoAxiom ax) | is_table (coAxiomTyCon ax) = []
+                          | otherwise = axiom_types ax
+      types (ATyCon tc)
+        | is_table tc = []
+        | otherwise = tyConKind tc : maybeToList (synTyConRhs_maybe tc)
+                      ++ maybe [] axiom_types (closedFamilyTyConCoAxiom_maybe tc)
+      mentioned = nonDetEltsUniqSet $ tyConsOfTypes $
+        concatMap types things
+        ++ map (idType . instanceDFunId) (tcg_insts env)
+        ++ concatMap (axiom_types . toBranchedAxiom . famInstAxiom) (tcg_fam_insts env)
+      foreign_table tc = is_table tc && not (nameIsLocalOrFrom (tcg_semantic_mod env) (tyConName tc))
+  pure $ if xopt LangExt.DependentTypes (hsc_dflags hsc_env) || has_dep_imports
+    then mkNameSet [ tyConName tc | tc <- reachedFamilies (followsTable hsc_env) (filter is_table mentioned)
+                                  , foreign_table tc ]
+    else emptyNameSet
+
 -- | Collect the body-level Names whose defining modules justify proofs or
 -- published source tables in this module.
 proofBodyNames :: HscEnv -> TcGblEnv -> IO NameSet
@@ -445,7 +474,9 @@ proofBodyNames hsc_env tc_result = do
         , CheckedClosureSourceTableId _ _ hs <- [idDetails fn]
         , h <- hs
         , is_patsyn_helper_occ (nameOccName h) ]
+  type_tables <- tablesInTypes hsc_env tc_result
   pure (scs_table_uses scs `unionNameSet` scs_evaluated_uses scs `unionNameSet` scs_read_bodies scs
+        `unionNameSet` type_tables
         `unionNameSet` patsyn_helpers `unionNameSet` imported_patsyn_deps)
 
 -- | Collect the installed interfaces that justify this module's proofs.
