@@ -425,4 +425,4 @@ DepInstalledProofClosedEval:
 # Replace an installed provider and check which installed proofs stay valid.
 # CASE names the change. See definition_hashes/run.sh.
 DepDefinitionHash:
-	@HC='$(TEST_HC) $(TEST_HC_OPTS) -package-env -' GHC_PKG='$(GHC_PKG)' ./run.sh $(CASE)
+	@HC='$(TEST_HC)' HC_OPTS='$(TEST_HC_OPTS) -package-env -' GHC_PKG='$(GHC_PKG)' ./run.sh '$(CASE)'
