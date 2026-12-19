@@ -386,6 +386,10 @@ then have a different type. Even a fresh compiler can accept False :~: True.
   Leave the ABI of an ordinary function alone. A term use of f still needs
   only the ABI. See Note [Source tables of imported functions] in
   GHC.Tc.Gen.ImportedTable.
+* Include the rule heads of 'sourceRuleHeadsField' in this hash too. With
+  -fomit-interface-pragmas, the interface has no other trace of a user
+  rule. GHC rejects a proof that uses a function with such a rule, so an
+  added rule must invalidate an old proof.
 * A proof records the full interface hashes of the installed modules
   whose tables or bodies it uses. This includes callees of a table.
   Carry these hashes through imports, even if an intermediate module

@@ -70,10 +70,9 @@ definition_hash_test('DepDefinitionHashOpaqueSwap', 'opaque-swap')
 definition_hash_test('DepDefinitionHashMethod', 'method')
 
 # The proof uses a fact that an addition changes.
-# The interface hash misses a rule that -O0 drops from the interface.
-definition_hash_test('DepDefinitionHashRule', 'rule', expect_broken(94237))
-definition_hash_test('DepDefinitionHashHelperRule', 'helper-rule', expect_broken(94237))
-definition_hash_test('DepDefinitionHashOrphanRule', 'orphan-rule', expect_broken(94237))
+definition_hash_test('DepDefinitionHashRule', 'rule')
+definition_hash_test('DepDefinitionHashHelperRule', 'helper-rule')
+definition_hash_test('DepDefinitionHashOrphanRule', 'orphan-rule')
 definition_hash_test('DepDefinitionHashPublish', 'publish')
 definition_hash_test('DepDefinitionHashWithhold', 'withhold')
 definition_hash_test('DepDefinitionHashAppears', 'appears')
