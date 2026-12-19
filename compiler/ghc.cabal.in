@@ -630,6 +630,7 @@ Library
         GHC.Iface.Binary
         GHC.Iface.Decl
         GHC.Iface.Env
+        GHC.Iface.DefinitionStamp
         GHC.Iface.Errors
         GHC.Iface.Errors.Types
         GHC.Iface.Errors.Ppr

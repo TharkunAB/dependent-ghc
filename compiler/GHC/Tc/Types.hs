@@ -655,6 +655,11 @@ data SourceCheckState = SourceCheckState
     -- See Note [Source table usage fingerprints] in GHC.Unit.Module.ModIface.
   , scs_evaluated_uses :: !NameSet
     -- ^ Definitions and constructors used in compile-time type evaluation.
+  , scs_read_bodies    :: !NameSet
+    -- ^ Imported functions whose bodies GHC read for another reason.
+  , scs_definition_uses :: !NameSet
+    -- ^ Imported definitions that a stored proof uses.
+    -- See Note [Definition stamps] in GHC.Iface.DefinitionStamp.
   , scs_closed_eval_units :: !(Set UnitId)
     -- ^ External non-boot installed units whose compiled libraries were linked
     -- by closed compile-time evaluation in types.
@@ -723,6 +728,8 @@ emptySourceCheckState :: SourceCheckState
 emptySourceCheckState = SourceCheckState
   { scs_table_uses     = emptyNameSet
   , scs_evaluated_uses = emptyNameSet
+  , scs_read_bodies    = emptyNameSet
+  , scs_definition_uses = emptyNameSet
   , scs_closed_eval_units = S.empty
   , scs_rule_uses      = emptySourceRuleUses
   , scs_home_rule_deps = M.empty

@@ -4,7 +4,7 @@
 --
 -- See Note [Certifying source equations from Core].
 module GHC.Tc.Gen.SourceTable
-  ( recordSourceUses, recordUnfoldedSourceUses, sourceTableTyCons, certifyLocalSourceTable, sourceCaseTables, uninterpEquationTables
+  ( recordSourceUses, recordUnfoldedSourceUses, recordDefinitionUses, sourceTableTyCons, certifyLocalSourceTable, sourceCaseTables, uninterpEquationTables
   , clearCheckedSourceUseCache, lookupLocalSourceCaptures
   , CaseTableScope(..), caseTablesFromCore
   , sourceMapperType, sourceMapperTable, sourceCharacterTables, sourceRetainedWitnessTables
@@ -122,6 +122,7 @@ import GHC.HsToCore.Monad (DsM, initDsTc, updPmNablas)
 import GHC.HsToCore.Pmc.Utils (allPmCheckWarnings)
 import GHC.HsToCore.Types (LdiNablas(NoPmc))
 import GHC.Iface.Binary (getWithUserData)
+import GHC.Iface.DefinitionStamp (DefinitionStamp, DefinitionUse(..), StampedPart(..), stampDefinition)
 import GHC.Iface.Env (lookupOrig)
 import GHC.Iface.Ext.Fields (readFieldWith, typeEvalBodiesField)
 import GHC.Iface.Load (findAndReadIface, loadInterfaceForName)
@@ -169,7 +170,8 @@ import GHC.Types.InlinePragma (ActivationX(ActiveAfter, ActiveBefore), PhaseNum,
 import GHC.Types.Name
   ( Name, OccName, SourceProofArg(..), SourceProofArgs, SourceProofRule, isExternalName, isFieldOcc, isVarOcc
   , isDerivedOccName, mkDataOcc, mkInstTyCoOcc, nameIsLocalOrFrom, mkSourceFstOcc, mkSourceSndOcc, mkSourceTableOcc, mkTcOcc, mkTyVarOcc, mkVarOcc, nameModule, nameModule_maybe
-  , nameOccName, nameSrcSpan, nameStableString, occNameString, setOccNameSpace, sourceTableTermOcc, stableNameCmp, tidyNameOcc, tvName )
+  , nameOccName, nameSrcSpan, nameStableString, occNameString, setOccNameSpace, sourceTableTermOcc, stableNameCmp, tidyNameOcc, tvName
+  , isWiredInName, uninterpretedTermOcc )
 import GHC.Types.Name.Env (NameEnv, delFromNameEnv, elemNameEnv, emptyNameEnv, extendNameEnv, extendNameEnv_C, isEmptyNameEnv, lookupNameEnv, mkNameEnv, nonDetNameEnvElts, plusNameEnv, plusNameEnv_C)
 import GHC.Types.Name.Reader (GlobalRdrElt, GlobalRdrEnv, gre_imp, isLocalGRE, is_decl, is_isboot, lookupGRE_Name)
 import GHC.Types.Name.Set
@@ -208,6 +210,7 @@ import Control.Monad (filterM, foldM, forM, forM_, guard, unless, when, zipWithM
 import Control.Monad.IO.Class (liftIO)
 import Data.Char (isUpper)
 import Data.Data (Data, cast, gmapQ)
+import Data.Either (isRight)
 import Data.Functor.Const (Const(..))
 import Data.Functor.Identity (Identity(..))
 import Data.Foldable (asum)
@@ -3677,6 +3680,77 @@ recordSourceUses ops = do
 
 recordUnfoldedSourceUses :: [(Id, Maybe Name)] -> TcM ()
 recordUnfoldedSourceUses = recordSourceUses . map (\(v, a) -> (if isFinalCoreIdentity v then setIdDetails v VanillaId else v, a))
+
+-- | Record definitions that stored proofs use. Each one becomes a usage of this
+-- module, so that --make compiles the module again when it changes. Return their
+-- stamps. See Note [Definition stamps] in GHC.Iface.DefinitionStamp.
+--
+-- * Each name of a declaration in an interface is valid: a function, datatype,
+--   constructor, synonym, family, class, method, field or pattern synonym. The
+--   family `T:f` or `U:f` of a checked type stands for the function `f`.
+-- * 'BodyUse' gives a stamp for each imported function that the equations reach.
+--   So the result can contain names that are not in the argument.
+-- * One call gives one stamp for each definition. Make one call for all proofs of
+--   a module, so that the interface stores a shared function once.
+-- * 'Left' gives the first name without a fingerprint, or without equations for
+--   a 'BodyUse'. Do not store the proof then. Do not try the name again as a
+--   'DeclarationUse': equations can appear later while the ABI hash of the
+--   module stays the same.
+-- * A definition of this module gets no stamp. The interface that stores the
+--   stamps declares it, so both change together. A 'BodyUse' of it still gives
+--   the stamps of the imported functions that it reaches.
+-- * The stamp of a wired-in name always matches.
+-- * A closed call that runs compiled code is not covered.
+--
+-- Call this before the end of the desugarer. GHC computes the usages there.
+recordDefinitionUses :: [(Name, DefinitionUse)] -> TcM (Either Name [DefinitionStamp])
+recordDefinitionUses uses = do
+    env <- getGblEnv
+    hsc_env <- getTopEnv
+    let here = nameIsLocalOrFrom (tcg_semantic_mod env)
+        function name
+          | Just occ <- sourceEquationOwnerOcc (nameOccName name) <|> uninterpretedTermOcc (nameOccName name)
+          , Just mod <- nameModule_maybe name = lookupOrig mod occ
+          | otherwise = pure name
+        -- The definitions that a use covers, with the part that it covers.
+        definitions (name0, use) = do
+          name <- function name0
+          case use of
+            DeclarationUse -> pure (Just [(name, StampedDeclaration)])
+            BodyUse -> do
+              owner <- if here name
+                then pure $ case lookupTypeEnv (tcg_type_env env) name of { Just (AnId v) -> Just v; _ -> Nothing }
+                else lookupImportedOwner name >>= traverse (currentImportedId env)
+              case owner >>= \v -> (v,) <$> sourceTableId_maybe v of
+                Nothing -> pure Nothing
+                Just (v, table) ->
+                  sourceTableDependencies table >>= traverse (mapM (body . idName) . (v :))
+        body name
+          | here name || isWiredInName name = pure (name, StampedBody)
+          | otherwise = do
+              iface <- loadInterfaceForName (text "stamped definition") name
+              let declared = isJust (mi_hash_fn iface (mkSourceTableOcc (nameOccName name)))
+                  home = moduleUnitId (nameModule name) `elem` hsc_all_home_unit_ids hsc_env
+              pure (name, if declared || home then StampedBody else StampedInterface)
+        go seen stamps [] = pure (seen, Right (reverse stamps))
+        go seen stamps (use@(listed, _) : rest) = definitions use >>= \case
+          Nothing -> pure (seen, Left listed)
+          Just ds -> add listed seen stamps ds rest
+        add _ seen stamps [] rest = go seen stamps rest
+        add listed seen stamps ((name, part) : ds) rest
+          | here name, isExternalName name = add listed seen stamps ds rest
+          | Just parts <- lookupNameEnv seen name, part `elem` parts = add listed seen stamps ds rest
+          | otherwise = liftIO (stampDefinition hsc_env listed part name) >>= \case
+              Nothing -> pure (seen, Left listed)
+              Just s  -> add listed (extendNameEnv_C (++) seen name [part]) (s : stamps) ds rest
+    (seen, result) <- go emptyNameEnv [] uses
+    when (isRight result) $ updTcRef (tcg_source_check env) $ \s ->
+      let stamped wanted = mkNameSet [ n | n <- either (const []) (map stampedName) result
+                                         , not (isWiredInName n), any wanted (fromMaybe [] (lookupNameEnv seen n)) ]
+      in s { scs_definition_uses = scs_definition_uses s `unionNameSet` stamped (const True)
+             -- Only the whole interface covers the simplified Core.
+           , scs_read_bodies = scs_read_bodies s `unionNameSet` stamped (== StampedInterface) }
+    pure result
 
 publishSourceUses :: [(Id, Maybe Name)] -> TcM ()
 publishSourceUses ops = do
