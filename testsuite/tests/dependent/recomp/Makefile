@@ -308,4 +308,4 @@ DepRecompClosedOptimised:
 # 4. Change a function body. CASE names the modules that use the function.
 #    See recomp_body_uses/run.sh.
 DepRecompBodyUses:
-	@HC='$(TEST_HC)' HC_OPTS='$(TEST_HC_OPTS) $(ghcThWayFlags) -package-env -' ./run.sh '$(CASE)'
+	@HC='$(TEST_HC)' HC_OPTS='$(TEST_HC_OPTS) $(ghcThWayFlags) -package-env -' GHC_PKG='$(GHC_PKG)' ./run.sh '$(CASE)'
