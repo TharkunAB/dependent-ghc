@@ -29,7 +29,7 @@ import GHC.Driver.Plugins
 
 import GHC.Iface.Syntax
 import GHC.Iface.Binary (getWithUserData, sourceTableLocations, installedProofDeps, installedProofUnits)
-import GHC.Iface.Ext.Fields (readFieldWith, typeEvalBodiesField)
+import GHC.Iface.Ext.Fields (readFieldWith, sourceRuleHeadsField, typeEvalBodiesField)
 import GHC.Iface.Recomp.Binary
 import GHC.Iface.Recomp.Types
 import GHC.Iface.Load
@@ -1294,6 +1294,7 @@ addFingerprints hsc_env iface0 = do
   proof_deps <- installedProofDeps (hsc_NC hsc_env) iface0
   proof_units <- installedProofUnits (hsc_NC hsc_env) iface0
   mb_teb <- readFieldWith typeEvalBodiesField (getWithUserData (hsc_NC hsc_env)) (mi_ext_fields iface0)
+  rule_heads <- readFieldWith sourceRuleHeadsField (getWithUserData (hsc_NC hsc_env)) (mi_ext_fields iface0)
   (abiHashes, caches, decls_w_hashes) <- addAbiHashes hsc_env (mi_mod_info iface0) (mi_public iface0) (mi_deps iface0) mb_teb
 
    -- put the declarations in a canonical order, sorted by OccName
@@ -1330,10 +1331,13 @@ addFingerprints hsc_env iface0 = do
         locs -> computeFingerprint putNameLiterally (base_hash, locs)
       -- See Note [Installed proof dependencies] in GHC.Iface.Make.
       -- Use the same order as the file. Keep the ordinary ABI unchanged.
-      !iface_hash = case (proof_deps, proof_units, maybe [] mi_sc_extra_decls sorted_extra_decls) of
+      proof_hash = case (proof_deps, proof_units, maybe [] mi_sc_extra_decls sorted_extra_decls) of
         ([], [], []) -> location_hash
         (deps, [], binds) -> computeFingerprint putNameLiterally (location_hash, deps, binds)
         (deps, units, binds) -> computeFingerprint putNameLiterally (location_hash, deps, units, binds)
+      !iface_hash = case rule_heads :: Maybe ([Name], [Name]) of
+        Nothing    -> proof_hash
+        Just heads -> computeFingerprint putNameLiterally (proof_hash, heads)
       final_iface = completePartialModIface iface0 iface_hash
                      sorted_decls sorted_extra_decls abiHashes caches
   return final_iface
