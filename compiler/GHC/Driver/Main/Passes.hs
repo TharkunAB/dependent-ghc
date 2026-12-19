@@ -94,6 +94,7 @@ import GHC.StgToJS.Types
 import GHC.JS.Syntax
 
 
+import GHC.Iface.DefinitionStamp ( noDefinitionStamps )
 import GHC.Iface.Load   ( writeIface, flagsToIfCompression, getGhcPrimIface, loadSysInterface )
 import GHC.Iface.Make
 import GHC.Iface.Recomp
@@ -1104,7 +1105,7 @@ hscDesugarAndSimplifyInternal opaque summary (FrontendTypecheck tc_result) tc_wa
                               (tcg_import_decls tc_result) simplified_guts
                               (sourceRuleOwners (tcg_rules tc_result))
                               (tcg_withheld_bodies tc_result)
-                              trusted_tcs)
+                              trusted_tcs noDefinitionStamps)
 
           return HscRecomp { hscs_guts = cg_guts,
                              hscs_mod_location = ms_location summary,

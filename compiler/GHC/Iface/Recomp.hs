@@ -30,6 +30,7 @@ import GHC.Driver.Plugins
 import GHC.Iface.Syntax
 import GHC.Iface.Binary (getWithUserData, sourceTableLocations, installedProofDeps, installedProofUnits)
 import GHC.Iface.Ext.Fields (readFieldWith, sourceRuleHeadsField, typeEvalBodiesField)
+import GHC.Iface.DefinitionStamp
 import GHC.Iface.Recomp.Binary
 import GHC.Iface.Recomp.Types
 import GHC.Iface.Load
@@ -439,6 +440,7 @@ checkVersions hsc_env mod_summary iface self_recomp
                              | u <- mi_sr_usages self_recomp]
        ; case recomp of (NeedsRecompile reason) -> return $ OutOfDateItem reason (Just iface) ; _ -> do {
        ; recomp <- liftIO $ checkInstalledProofUnitsRecomp hsc_env iface
+                             `recompThen` checkDefinitionStamps hsc_env iface
        ; case recomp of (NeedsRecompile reason) -> return $ OutOfDateItem reason (Just iface) ; _ -> do {
        ; return $ UpToDateItem iface
     }}}}}}}}
@@ -463,6 +465,17 @@ checkInstalledProofUnitsRecomp hsc_env iface = do
         _ -> pure (needsRecompileBecause LibraryChanged)
 
 
+
+-- | Recompile a module when a definition that its stored proofs use has changed.
+-- Check the usages first: then each stamped module is below this one.
+-- See Note [Definition stamps] in GHC.Iface.DefinitionStamp.
+checkDefinitionStamps :: HscEnv -> ModIface -> IO RecompileRequired
+checkDefinitionStamps hsc_env iface = do
+  stamps <- definitionStamps hsc_env iface
+  changed <- changedStamp hsc_env stamps
+  pure $ case changed of
+    Nothing     -> UpToDate
+    Just change -> needsRecompileBecause (ModuleChanged (moduleName (nameModule (dc_changed change))))
 
 -- | Check if any plugins are requesting recompilation
 checkPlugins :: Plugins -> IfaceSelfRecomp -> IfG RecompileRequired
@@ -1298,6 +1311,7 @@ addFingerprints hsc_env iface0 = do
   proof_units <- installedProofUnits (hsc_NC hsc_env) iface0
   mb_teb <- readFieldWith typeEvalBodiesField (getWithUserData (hsc_NC hsc_env)) (mi_ext_fields iface0)
   rule_heads <- readFieldWith sourceRuleHeadsField (getWithUserData (hsc_NC hsc_env)) (mi_ext_fields iface0)
+  stamps <- definitionStamps hsc_env iface0
   (abiHashes, caches, decls_w_hashes) <- addAbiHashes hsc_env (mi_mod_info iface0) (mi_public iface0) (mi_deps iface0) mb_teb
 
    -- put the declarations in a canonical order, sorted by OccName
@@ -1338,9 +1352,11 @@ addFingerprints hsc_env iface0 = do
         ([], [], []) -> location_hash
         (deps, [], binds) -> computeFingerprint putNameLiterally (location_hash, deps, binds)
         (deps, units, binds) -> computeFingerprint putNameLiterally (location_hash, deps, units, binds)
-      !iface_hash = case rule_heads :: Maybe ([Name], [Name]) of
+      rules_hash = case rule_heads :: Maybe ([Name], [Name]) of
         Nothing    -> proof_hash
         Just heads -> computeFingerprint putNameLiterally (proof_hash, heads)
+      !iface_hash | null (stampedNames stamps) = rules_hash
+                  | otherwise   = computeFingerprint putNameLiterally (rules_hash, stamps)
       final_iface = completePartialModIface iface0 iface_hash
                      sorted_decls sorted_extra_decls abiHashes caches
   return final_iface
