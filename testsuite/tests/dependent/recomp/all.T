@@ -70,3 +70,45 @@ test('DepRecompClosedOptimised',
      [req_host_target_ghc, req_interp, req_rts_linker, only_ways(['normal']),
       extra_files(['recomp_closed_eval', '../should_run/NativeClosedFamilyProjection.hs'])],
      makefile_test, ['DepRecompClosedOptimised'])
+
+# Each case changes one function body in a home module, builds again with
+# --make and -c, and compares the result with a clean build.
+# See recomp_body_uses/run.sh.
+def body_uses_test(name, case, *setup):
+    test(name,
+         [req_host_target_ghc, req_interp, req_rts_linker, only_ways(['normal']),
+          extra_files(['recomp_body_uses/run.sh']), *setup],
+         makefile_test, ['DepRecompBodyUses CASE=' + case])
+
+# The other modules only call the function. A module with DependentTypes records
+# one fingerprint for every use, so GHC compiles them again.
+body_uses_test('DepRecompBodySmall', 'small', expect_fail)
+body_uses_test('DepRecompBodyBig', 'big', expect_fail)
+body_uses_test('DepRecompBodySmallPlain', 'small-plain')
+body_uses_test('DepRecompBodyBigPlain', 'big-plain')
+
+# Another module uses the body in a type, a proof or a source table.
+body_uses_test('DepRecompBodyTable', 'table')
+body_uses_test('DepRecompBodyReexport', 'reexport')
+body_uses_test('DepRecompBodyConstant', 'constant')
+body_uses_test('DepRecompBodyClosed', 'closed')
+body_uses_test('DepRecompBodyMethod', 'method')
+body_uses_test('DepRecompBodyDictionary', 'dictionary')
+body_uses_test('DepRecompBodyMapper', 'mapper')
+body_uses_test('DepRecompBodyPatSyn', 'patsyn')
+body_uses_test('DepRecompBodyInferred', 'inferred')
+body_uses_test('DepRecompBodyOptimised', 'optimised')
+body_uses_test('DepRecompBodyOwnTable', 'own-table')
+body_uses_test('DepRecompBodyUnpack', 'unpack')
+body_uses_test('DepRecompBodyArgument', 'argument')
+body_uses_test('DepRecompBodySynonym', 'synonym')
+body_uses_test('DepRecompBodyEqualityProof', 'equality-proof')
+body_uses_test('DepRecompBodyRule', 'rule')
+body_uses_test('DepRecompBodyWithhold', 'withhold')
+body_uses_test('DepRecompBodyNoTable', 'no-table')
+body_uses_test('DepRecompBodyNewTable', 'new-table')
+body_uses_test('DepRecompBodyArity', 'arity')
+
+# The edit also changes the certificate of a finite result in the interface.
+body_uses_test('DepRecompBodyCertificate', 'certificate')
+body_uses_test('DepRecompBodyCertificateLogical', 'certificate-logical')
