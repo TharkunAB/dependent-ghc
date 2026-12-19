@@ -44,3 +44,37 @@ test('DepPackageFacadeDb',
                    '../should_run/RetainedCharLength.hs',
                    '../should_run/RetainedCharProjection.hs'])],
      makefile_test, ['DepPackageFacadeDb'])
+
+# Each case replaces an installed provider under the same unit ID and checks
+# which clients accept an old proof. See definition_hashes/run.sh.
+def definition_hash_test(name, case, *setup):
+    test(name,
+         [req_host_target_ghc, only_ways(['normal']),
+          extra_files(['definition_hashes/run.sh']), *setup],
+         makefile_test, ['DepDefinitionHash CASE=' + case])
+
+# The change is unrelated to the proof. Today a proof records the full interface
+# hash of the provider, so GHC rejects it.
+definition_hash_test('DepDefinitionHashUnrelatedBody', 'unrelated-body', expect_broken(94237))
+definition_hash_test('DepDefinitionHashUnrelatedHelper', 'unrelated-helper', expect_broken(94237))
+definition_hash_test('DepDefinitionHashUnrelatedAdded', 'unrelated-added', expect_broken(94237))
+
+# The proof uses what changed.
+definition_hash_test('DepDefinitionHashBody', 'body')
+definition_hash_test('DepDefinitionHashPrivateHelper', 'private-helper')
+definition_hash_test('DepDefinitionHashHelper', 'helper')
+definition_hash_test('DepDefinitionHashCallee', 'callee')
+definition_hash_test('DepDefinitionHashAlias', 'alias')
+definition_hash_test('DepDefinitionHashRecursiveSwap', 'recursive-swap')
+definition_hash_test('DepDefinitionHashOpaqueSwap', 'opaque-swap')
+definition_hash_test('DepDefinitionHashMethod', 'method')
+
+# The proof uses a fact that an addition changes.
+# The interface hash misses a rule that -O0 drops from the interface.
+definition_hash_test('DepDefinitionHashRule', 'rule', expect_broken(94237))
+definition_hash_test('DepDefinitionHashHelperRule', 'helper-rule', expect_broken(94237))
+definition_hash_test('DepDefinitionHashOrphanRule', 'orphan-rule', expect_broken(94237))
+definition_hash_test('DepDefinitionHashPublish', 'publish')
+definition_hash_test('DepDefinitionHashWithhold', 'withhold')
+definition_hash_test('DepDefinitionHashAppears', 'appears')
+definition_hash_test('DepDefinitionHashInstanceAdded', 'instance-added')
