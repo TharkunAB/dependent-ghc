@@ -445,7 +445,7 @@ proofBodyNames hsc_env tc_result = do
         , CheckedClosureSourceTableId _ _ hs <- [idDetails fn]
         , h <- hs
         , is_patsyn_helper_occ (nameOccName h) ]
-  pure (scs_table_uses scs `unionNameSet` scs_evaluated_uses scs
+  pure (scs_table_uses scs `unionNameSet` scs_evaluated_uses scs `unionNameSet` scs_read_bodies scs
         `unionNameSet` patsyn_helpers `unionNameSet` imported_patsyn_deps)
 
 -- | Collect the installed interfaces that justify this module's proofs.
@@ -514,6 +514,7 @@ mkRecompUsageInfo hsc_env tc_result = do
     else do
      let home_rule_deps = scs_home_rule_deps scs
          used_names = mkUsedNames tc_result `unionNameSet` body_names
+                      `unionNameSet` scs_definition_uses scs
      dep_files <- (readIORef (tcg_dependent_files tc_result))
      dep_dirs  <- (readIORef (tcg_dependent_dirs tc_result))
      (needed_links, needed_pkgs) <- readIORef (tcg_th_needed_deps tc_result)
