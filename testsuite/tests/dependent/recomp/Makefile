@@ -9,7 +9,7 @@ HC_BASE = '$(TEST_HC)' $(TEST_HC_OPTS) -package-env -
         DepRecompSourceUpgrade DepRecompMapRules DepRecompLocalOpen \
         DepRecompImplicitExistential DepRecompClosedEval \
         DepRecompClosedProjection DepRecompClosedNested DepRecompClosedSum \
-        DepRecompClosedOptimised
+        DepRecompClosedOptimised DepRecompBodyUses
 
 # 1a. Home-rule interface-hash invalidation.
 DepRecompHomeRules:
@@ -304,3 +304,8 @@ DepRecompClosedOptimised:
 	  $(HC_BASE) $(ghcThWayFlags) -v0 -O0 -c StaleMod.hs && \
 	  cp ../recomp_closed_eval/SameModStale2.hs StaleMod.hs && \
 	  $(HC_BASE) $(ghcThWayFlags) -v0 -O0 -fno-code StaleMod.hs )
+
+# 4. Change a function body. CASE names the modules that use the function.
+#    See recomp_body_uses/run.sh.
+DepRecompBodyUses:
+	@HC='$(TEST_HC)' HC_OPTS='$(TEST_HC_OPTS) $(ghcThWayFlags) -package-env -' ./run.sh '$(CASE)'
