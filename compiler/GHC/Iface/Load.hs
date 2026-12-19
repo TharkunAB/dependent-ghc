@@ -34,7 +34,7 @@ module GHC.Iface.Load (
         -- IfM functions
         loadInterface,
         loadSysInterface, loadUserInterface, loadPluginInterface,
-        findAndReadIface, readIface, writeIface,
+        findAndReadIface, findAndReadIfaceRaw, readIface, writeIface,
         checkInstalledProofDeps, installedUnitCodeFingerprint,
         flagsToIfCompression,
         moduleFreeHolesPrecise,

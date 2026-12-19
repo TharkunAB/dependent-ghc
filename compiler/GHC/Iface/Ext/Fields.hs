@@ -15,6 +15,7 @@ module GHC.Iface.Ext.Fields
    , typeEvalBodiesField
    , installedProofDepsField
    , installedProofUnitsField
+   , definitionStampsField
    , charTablesField
    )
 where

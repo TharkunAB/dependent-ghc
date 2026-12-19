@@ -11,7 +11,7 @@ import GHC.Core.Coercion.Axiom
 import GHC.Core.Rules.Trust (bootRuleUnit)
 import GHC.Core.TyCon
   ( FamTyConFlav(ClosedTypeFamilyTyCon), TyCon, closedFamilyTyConCoAxiom_maybe, famTyConFlav_maybe, tyConKind, tyConName )
-import GHC.Core.Type (tyConsOfTypes)
+import GHC.Core.TyCo.FVs (tyConsOfTypes)
 import GHC.Driver.Env (HscEnv, hsc_NC, hsc_all_home_unit_ids, hsc_units)
 import GHC.Iface.Env (lookupNameCache)
 import GHC.Iface.Recomp.Binary (computeFingerprint, putNameLiterally)
