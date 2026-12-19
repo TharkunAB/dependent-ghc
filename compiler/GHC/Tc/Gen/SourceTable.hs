@@ -398,6 +398,15 @@ recordSourceTableUse :: TcGblEnv -> Name -> TcM ()
 recordSourceTableUse env name =
     updTcRef (tcg_source_check env) (\s -> s { scs_table_uses = extendNameSet (scs_table_uses s) name })
 
+-- | Record imported functions whose bodies this module read, so that it depends
+-- on the bodies. See Note [Functions whose bodies GHC reads].
+recordReadBodies :: [Name] -> TcM ()
+recordReadBodies names = do
+    env <- getGblEnv
+    let imported = filter (not . nameIsLocalOrFrom (tcg_semantic_mod env)) names
+    unless (null imported) $
+      updTcRef (tcg_source_check env) (\s -> s { scs_read_bodies = extendNameSetList (scs_read_bodies s) imported })
+
 recordSourceTableUses :: TcGblEnv -> [Name] -> TcM ()
 recordSourceTableUses env names =
     updTcRef (tcg_source_check env) (\s -> s { scs_table_uses = extendNameSetList (scs_table_uses s) names })
@@ -407,6 +416,18 @@ freshSysTyVar occ kind = flip mkTyVar kind <$> newSysName (mkTyVarOcc occ)
 
 coreTypeArgs :: [Core.CoreExpr] -> Maybe [Type]
 coreTypeArgs = traverse (\case Core.Type ty -> Just ty; _ -> Nothing)
+
+{- Note [Functions whose bodies GHC reads]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+A module that reads the body of an imported function depends on it. Two sets hold
+the functions that evaluation in types used: 'scs_table_uses' and
+'scs_evaluated_uses'. Some code reads a body for another reason:
+
+* 'rewriteCertifiedDictCalls' copies the body of an instance method into the
+  equations of the function that calls the method.
+
+It records the function in 'scs_read_bodies' with 'recordReadBodies'.
+-}
 
 {- Note [Constructors with an equality specification in tables]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -9289,7 +9310,9 @@ rewriteCertifiedDictCalls env = go
           case mb_tmpl of
             Just tmpl
               | not (target `elemVarSet` exprsFreeVars [tmpl])
-              , sameTemplateType (exprType tmpl) (varType target) ->
+              , sameTemplateType (exprType tmpl) (varType target) -> do
+                  -- The equations of this module get a copy of the body.
+                  recordReadBodies [idName target]
                   pure (Just (Core.mkApps tmpl call_args))
             _ -> pure Nothing
       | otherwise = pure Nothing
