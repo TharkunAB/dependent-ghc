@@ -55,9 +55,9 @@ def definition_hash_test(name, case, *setup):
 
 # The change is unrelated to the proof. Today a proof records the full interface
 # hash of the provider, so GHC rejects it.
-definition_hash_test('DepDefinitionHashUnrelatedBody', 'unrelated-body', expect_broken(94237))
-definition_hash_test('DepDefinitionHashUnrelatedHelper', 'unrelated-helper', expect_broken(94237))
-definition_hash_test('DepDefinitionHashUnrelatedAdded', 'unrelated-added', expect_broken(94237))
+definition_hash_test('DepDefinitionHashUnrelatedBody', 'unrelated-body', expect_fail)
+definition_hash_test('DepDefinitionHashUnrelatedHelper', 'unrelated-helper', expect_fail)
+definition_hash_test('DepDefinitionHashUnrelatedAdded', 'unrelated-added', expect_fail)
 
 # The proof uses what changed.
 definition_hash_test('DepDefinitionHashBody', 'body')
