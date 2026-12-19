@@ -39,6 +39,7 @@ import Data.Containers.ListUtils (nubOrdOn)
 import Data.List (findIndex, isPrefixOf, partition, sortBy)
 import qualified Data.List.NonEmpty as NE
 import Data.Maybe (fromMaybe, isJust)
+import Data.Semigroup ((<>))
 import qualified Data.Set as Set
 
 {- Note [Definition stamps]

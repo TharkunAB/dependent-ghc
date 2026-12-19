@@ -70,7 +70,8 @@ import GHC.Core.Ppr
 import GHC.Core.Predicate (classMethodInstTy, getClassPredTys_maybe, isCoVarType)
 import GHC.Core.RoughMap ( RoughMatchTc(..) )
 import GHC.Core.TyCo.Rep (Type(ForAllTy, FunTy, DepFunTy, DepDictTy), scaledThing)
-import GHC.Core.Type (splitTyConApp_maybe, tyConsOfTypes)
+import GHC.Core.TyCo.FVs (tyConsOfTypes)
+import GHC.Core.Type (splitTyConApp_maybe)
 import GHC.Core.Utils (exprWeightExceeds)
 
 import GHC.Builtin.KnownKeys (ioTyConKey, trTyConTyConKey)
