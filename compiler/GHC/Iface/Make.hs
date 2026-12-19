@@ -394,8 +394,10 @@ then have a different type. Even a fresh compiler can accept False :~: True.
   GHC.Tc.Gen.ImportedTable.
 * Include the rule heads of 'sourceRuleHeadsField' in this hash too. With
   -fomit-interface-pragmas, the interface has no other trace of a user
-  rule. GHC rejects a proof that uses a function with such a rule, so an
-  added rule must invalidate an old proof.
+  rule. GHC rejects a proof that uses a function with such a rule. So a
+  rule that is added in a module that the proof records must invalidate
+  the old proof. A rule in any other module is an open case: if the proof
+  imports Q but uses no body of Q, GHC misses a rule on P.f that Q adds.
 * A proof records the full interface hashes of the installed modules
   whose tables or bodies it uses. This includes callees of a table.
   Carry these hashes through imports, even if an intermediate module
