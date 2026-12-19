@@ -260,6 +260,7 @@ import GHC.Types.Var.Set
 import GHC.Types.SrcLoc
 import GHC.Types.Name.Env
 import GHC.Types.Name.Set
+import GHC.Types.Unique.Set (sizeUniqSet)
 import GHC.Types.Name.Ppr
 import GHC.Types.Unique.FM ( UniqFM, emptyUFM, sequenceUFMList )
 import GHC.Types.Unique.DFM
@@ -2104,7 +2105,7 @@ tryTcDiscardingErrs' validate recover_invalid recover_error thing_inside
        ; syn_st <- readTcRef (tcg_synth_type_state gbl)
        ; sc_st <- readTcRef (tcg_source_check gbl)
        ; let restore = do { writeTcRef (tcg_synth_type_state gbl) syn_st
-                          ; writeTcRef (tcg_source_check gbl) sc_st }
+                          ; restoreSourceCheck gbl sc_st }
        ; ((mb_res, lie), msgs) <- captureMessagesTcM    $
                                   captureConstraintsTcM $
                                   tcTryM thing_inside
@@ -2147,8 +2148,17 @@ tryTcDiscardingErrsUnless hard recover thing_inside
                    ; failM }
              | otherwise
              -> do { writeTcRef (tcg_synth_type_state gbl) syn_st
-                   ; writeTcRef (tcg_source_check gbl) sc_st
+                   ; restoreSourceCheck gbl sc_st
                    ; recover } }
+
+-- | Discard the source uses of an attempt. Keep the names of the functions whose
+-- bodies it read, because the attempt could have succeeded with other bodies.
+-- See Note [Functions whose bodies GHC reads] in GHC.Tc.Gen.SourceTable.
+restoreSourceCheck :: TcGblEnv -> SourceCheckState -> TcM ()
+restoreSourceCheck gbl old = updTcRef (tcg_source_check gbl) $ \new ->
+  let grown field = sizeUniqSet (field new) /= sizeUniqSet (field old)
+      names = [field new | field <- [scs_read_bodies, scs_table_uses, scs_evaluated_uses], grown field]
+  in old { scs_read_bodies = foldr unionNameSet (scs_read_bodies old) names }
 
 {- Note [Constraints and errors]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~

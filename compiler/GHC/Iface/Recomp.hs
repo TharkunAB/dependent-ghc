@@ -34,9 +34,11 @@ import GHC.Iface.Recomp.Binary
 import GHC.Iface.Recomp.Types
 import GHC.Iface.Load
 import GHC.Iface.Recomp.Flags
+import GHC.Iface.Recomp.Tables
 import GHC.Iface.Env
 
 import GHC.Core
+import GHC.Core.Rules.Trust (bootRuleUnit)
 import GHC.Tc.Utils.Monad
 import GHC.Hs
 
@@ -90,6 +92,7 @@ import Data.Ord
 import Data.Containers.ListUtils
 import GHC.Iface.Errors.Ppr
 import Data.Functor
+import Data.IORef
 import Data.Bifunctor (first)
 import GHC.Types.PkgQual
 import GHC.ByteCode.Serialize (ModuleByteCode, gbc_hash)
@@ -1358,6 +1361,7 @@ addAbiHashes hsc_env info
   deps
   mb_teb = do
   eps <- hscEPS hsc_env
+  fresh_tables <- newIORef emptyNameEnv
   let
       -- If you have arrived here by accident then congratulations,
       -- you have discovered the ABI hash. Your reward is to update the ABI hash to
@@ -1452,6 +1456,42 @@ addAbiHashes hsc_env info
 
       global_hash_fn = mkHashFun hsc_env eps
 
+      -- See Note [Fresh hashes of function tables] in GHC.Iface.Recomp.Tables.
+      foreign_table name = isJust (functionTable_maybe (nameOccName name)) && nameModule name /= semantic_mod
+
+      fresh_table_hash name = do
+        known <- readIORef fresh_tables
+        case lookupNameEnv known name of
+          Just hash -> return hash
+          Nothing -> do
+            hash <- freshTableHash hsc_env global_hash_fn name
+            modifyIORef' fresh_tables (\env -> extendNameEnv env name hash)
+            return hash
+
+      -- For each closed family of this module, the names in its equations.
+      local_families :: OccEnv [Name]
+      local_families = mkOccEnv [ (getOccName decl, nonDetEltsUniqSet (freeNamesIfDecl decl))
+                                | decl@IfaceFamily{} <- decls ]
+
+      -- The tables of other modules that a family of this module reaches.
+      reached_foreign_tables :: OccName -> [Name]
+      reached_foreign_tables root = nameSetElemsStable (mkNameSet (go emptyOccSet [root]))
+        where
+          go _ [] = []
+          go seen (occ : occs)
+            | occ `elemOccSet` seen = go seen occs
+            | otherwise =
+                let names = lookupOccEnvL local_families occ
+                    local = [getOccName n | n <- names, not (isWiredInName n), nameModule n == semantic_mod]
+                in filter foreign_table names ++ go (extendOccSet seen occ) (local ++ occs)
+
+      -- The declaration holds the equations of a function.
+      holds_equations :: IfaceDecl -> Bool
+      holds_equations decl = isJust (functionTable_maybe (getOccName decl)) && case decl of
+        IfaceFamily{} -> True
+        IfaceAxiom{}  -> True
+        _             -> False
+
         -- How to output Names when generating the data to fingerprint.
         -- Here we want to output the fingerprint for each top-level
         -- Name, whether it comes from the current module or another
@@ -1484,6 +1524,34 @@ addAbiHashes hsc_env info
                 -- --show-iface.
             in hash >>= put_ bh
 
+        -- Equations and bodies write a table of another module as a name.
+        -- Each other place writes a fresh hash.
+        -- See Note [Fresh hashes of function tables] in GHC.Iface.Recomp.Tables.
+      put_body_name, put_decl_name
+        :: OccEnv (OccName,Fingerprint) -> WriteBinHandle -> Name -> IO ()
+      put_body_name local_env bh name
+          | not (isWiredInName name), foreign_table name = putNameLiterally bh name
+          | otherwise = mk_put_name local_env bh name
+      put_decl_name local_env bh name
+          | isWiredInName name = mk_put_name local_env bh name
+          | foreign_table name = fresh_table_hash name >>= put_ bh
+          | Just family <- functionTable_maybe (nameOccName name)
+          , tables@(_ : _) <- reached_foreign_tables family = do
+              mk_put_name local_env bh name
+              mapM fresh_table_hash tables >>= put_ bh
+          | otherwise = mk_put_name local_env bh name
+
+        -- The hash of a declaration. The body for evaluation in types has its
+        -- own rule for names, so hash it first.
+      hash_abi :: OccEnv (OccName,Fingerprint) -> IfaceDeclABI -> Fingerprint
+      hash_abi local_env abi@(mod, decl, extras)
+          | holds_equations decl = computeFingerprint (put_body_name local_env) abi
+          | IfaceIdExtras (IdExtras fix rules anns complete (Just body)) <- extras
+          = computeFingerprint (put_decl_name local_env)
+              ((mod, decl, IfaceIdExtras (IdExtras fix rules anns complete Nothing)),
+               computeFingerprint (put_body_name local_env) body)
+          | otherwise = computeFingerprint (put_decl_name local_env) abi
+
         -- take a strongly-connected group of declarations and compute
         -- its fingerprint.
 
@@ -1494,10 +1562,9 @@ addAbiHashes hsc_env info
                                 [(Fingerprint,IfaceDecl)])
 
       fingerprint_group (local_env, decls_w_hashes) (AcyclicSCC abi)
-         = do let hash_fn = mk_put_name local_env
-                  decl = abiDecl abi
+         = do let decl = abiDecl abi
                --pprTrace "fingerprinting" (ppr (ifName decl) ) $ do
-              let !hash = computeFingerprint hash_fn abi
+              let !hash = hash_abi local_env abi
               env' <- extend_hash_env local_env (hash,decl)
               return (env', (hash,decl) : decls_w_hashes)
 
@@ -1507,10 +1574,9 @@ addAbiHashes hsc_env info
                local_env1 <- foldM extend_hash_env local_env
                                    (zip (map mkRecFingerprint [0..]) stable_decls)
                 -- See Note [Fingerprinting recursive groups]
-               let hash_fn = mk_put_name local_env1
                -- pprTrace "fingerprinting" (ppr (map ifName decls) ) $ do
                 -- put the cycle in a canonical order
-               let !hash = computeFingerprint hash_fn stable_abis
+               let !hash = fingerprintFingerprints (map (hash_abi local_env1) stable_abis)
                let pairs = zip (map (bumpFingerprint hash) [0..]) stable_decls
                 -- See Note [Fingerprinting recursive groups]
                local_env2 <- foldM extend_hash_env local_env pairs
@@ -1550,7 +1616,7 @@ addAbiHashes hsc_env info
        $ orph_mods
   dep_orphan_hashes <- getOrphanHashes hsc_env orph_mods_no_self
 
-  let !orphan_hash = computeFingerprint (mk_put_name local_env)
+  let !orphan_hash = computeFingerprint (put_decl_name local_env)
                                      (map ifDFun orph_insts, orph_rules, orph_fis)
 
   -- Hash of the transitive things in dependencies
@@ -2044,6 +2110,11 @@ mkHashFun hsc_env eps name
       ctx = initSDocContext dflags defaultUserStyle
       occ = nameOccName name
       orig_mod = nameModule name
+      -- GHC built the table from the Core of another unit. Only the whole
+      -- interface covers the simplified Core. The boot libraries do not change.
+      from_simplified_core mod =
+        let uid = moduleUnitId mod
+        in uid `Set.notMember` hsc_all_home_unit_ids hsc_env && not (bootRuleUnit (hsc_units hsc_env) uid)
       lookup mod = do
         massertPpr (isExternalName name) (ppr name)
         iface <- lookupIfaceByModule hpt pit mod >>= \case
@@ -2072,6 +2143,8 @@ mkHashFun hsc_env eps name
                       ; term_str <- stripPrefix "U:" (occNameString occ)
                       ; guard (not (null term_str))
                       ; mi_hash_fn iface (mkVarOcc term_str) }
+                   `orElse` (do { guard (isJust (functionTable_maybe occ) && from_simplified_core mod)
+                                ; Just (occ, mi_iface_hash iface) })
                    `orElse` importedTableOwnerHash iface occ
                    `orElse`
                   pprPanic "lookupVers1" (ppr mod <+> ppr occ)))
