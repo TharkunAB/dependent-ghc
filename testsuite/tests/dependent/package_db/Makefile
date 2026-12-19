@@ -6,7 +6,7 @@ SHELL = /bin/bash
 HC_BASE = '$(TEST_HC)' $(TEST_HC_OPTS) -package-env -
 HC_SHARED = '$(TEST_HC)' $(filter-out -rtsopts, $(TEST_HC_OPTS)) -package-env -
 
-.PHONY: DepInstalledBootIfaceDb DepHoleFitsPackageDb DepPackageFacadeDb DepInstalledProofRecomp DepInstalledProofIncremental DepInstalledProofPatSyn DepInstalledProofClosedEval
+.PHONY: DepInstalledBootIfaceDb DepHoleFitsPackageDb DepPackageFacadeDb DepInstalledProofRecomp DepInstalledProofIncremental DepInstalledProofPatSyn DepInstalledProofClosedEval DepDefinitionHash
 
 # Cloned ghc-internal interface-only boot DB (built once for Upper, Not, and Pair).
 DepInstalledBootIfaceDb:
@@ -421,3 +421,8 @@ DepInstalledProofClosedEval:
 	  grep -Eq 'Compiling +ClaimA([[:space:]]|$$)' homeA/recomp.log; \
 	  grep -Fq '[GHC-83865]' homeA/recomp.log ); \
 	rm -rf ce_work
+
+# Replace an installed provider and check which installed proofs stay valid.
+# CASE names the change. See definition_hashes/run.sh.
+DepDefinitionHash:
+	@HC='$(TEST_HC) $(TEST_HC_OPTS) -package-env -' GHC_PKG='$(GHC_PKG)' ./run.sh $(CASE)
