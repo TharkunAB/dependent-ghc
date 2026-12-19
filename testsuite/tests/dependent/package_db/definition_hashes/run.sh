@@ -211,6 +211,10 @@ iface_line() { "$HC" --show-iface "$1" | grep "$2"; }
 
 client() { hc -v2 -package-id "$1" --make -no-link -outputdir "$2" "$2/Client.hs" > "$2/$3" 2>&1; }
 home_claim() { hc -v2 -package-id provider-0.1 $client_deps --make -no-link -outputdir home home/Claim.hs > "home/$1" 2>&1; }
+# GHC compiles a module again if its object file is older than its interface. The
+# clock of a virtual machine can step back between the two writes. Give both
+# files of each module in DIR the same time.
+same_time() { local o; for o in "$1"/*.o; do touch -r "${o%.o}.hi" "$o"; done; }
 
 check() {
   mkdir "$opt"; cd "$opt"
@@ -267,11 +271,13 @@ check() {
   each_client() { "$1" proof-0.1 Claim; "$1" forwarding-0.1 Pass; }
   accepts() {
     client "$1" "$2" first.log || { cat "$2/first.log" >&2; fail "$2: the client rejected the first version"; }
+    same_time "$2"
     client "$1" "$2" second.log || fail "$2: the second build failed"
     grep -Eq 'Skipping +Client([[:space:]]|$)' "$2/second.log" || fail "$2: the client was not up to date"
   }
   each_client accepts
   home_claim first.log || { cat home/first.log >&2; fail "the home proof is wrong"; }
+  same_time home
   home_claim second.log
   grep -Eq 'Skipping +Claim([[:space:]]|$)' home/second.log || fail "the home proof was not up to date"
 
