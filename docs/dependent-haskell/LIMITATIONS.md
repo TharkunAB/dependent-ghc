@@ -811,7 +811,12 @@ decisions. Entry E3 there (syntactic unification) also has status Partial.
 
 ## L16. Retained arguments
 
-- **Limit:** A direct logical equality argument requires `Refl` or a variable
+- **Limit:** A proof of an indexed type, such as `Lt k n`, must be a constructor
+  tree, a variable bound by a logical arrow, or a constant of the same module. It
+  cannot be the result of a call or a field of an ordinary value. The user guide
+  shows what to write (`LogicalTypes`). A logical declaration can have no `forall`
+  and no parameter of an indexed type.
+  A direct logical equality argument requires `Refl` or a variable
   bound by a logical arrow. A checked named proof can supply the result of a
   checked declaration. To pass it as an equality argument, match on `Refl`
   and pass `Refl` in that branch. Without a logical equality parameter, a

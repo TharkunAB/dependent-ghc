@@ -2874,6 +2874,26 @@ of ``-W(no-)*``.
 
     Alias for :ghc-flag:`-Wunrecognised-modifiers`
 
+.. ghc-flag:: -Wunused-logical-proofs
+    :shortdesc: warn if a function takes a logical proof and does not use it
+    :type: dynamic
+    :reverse: -Wno-unused-logical-proofs
+    :category:
+
+    :since: 10.2.1
+
+    Warn if nothing in a function uses one of its logical proofs. The proof then
+    protects nothing: GHC can run an unsafe operation of the function before the
+    program has checked the proof. ::
+
+        readAt :: forall k n a. Lt k n %L -> Idx k -> Arr n a -> a
+        readAt _p (UnsafeIdx i) (UnsafeArr a) = case indexArray# a i of (# x #) -> x
+
+    Give the proof to an operand of the operation, with ``requires# p a``. The
+    function ``requires#`` checks nothing at run time. The name ``_p`` does not
+    silence this warning. If no operation needs the proof, write ``requires# p``
+    before the result. This warning is on by default.
+
 .. ghc-flag:: -Wsemaphore-open-failure
     :shortdesc: warn when GHC cannot open the ``-jsem`` semaphore.
     :type: dynamic
