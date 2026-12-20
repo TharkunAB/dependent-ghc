@@ -2,6 +2,7 @@
 module GHC.Tc.Reuse.State
   ( ReuseState, newReuseState
   , addGroupEvidence, takeGroupEvidence
+  , recordLocalBodies, takeLocalBodies
   , SourceHashes(..), DefinitionSource(..), setSourceHashes, sourceHashes
   , SourceUses(..), CheckedDefinition(..), addCheckedDefinition, checkedDefinitions
   , setFamInstModules, countedFamInsts
@@ -16,14 +17,15 @@ import GHC.Driver.DynFlags
 import qualified GHC.LanguageExtensions as LangExt
 import GHC.Platform.Ways (Way(WayProf), hasWay)
 import GHC.Tc.Types.Evidence (EvBind)
-import GHC.Types.Name (Name, nameModule_maybe)
-import GHC.Types.Name.Set (NameSet)
+import GHC.Types.Name (Name, OccName, nameModule_maybe)
+import GHC.Types.Name.Set (NameSet, emptyNameSet, extendNameSetList)
 import GHC.Types.SourceFile (HscSource(..))
 import GHC.Unit.Module (Module, ModuleSet, elemModuleSet, emptyModuleSet, mkModuleSet)
 import GHC.Unit.Types (isInteractiveModule)
 import GHC.Utils.Fingerprint (Fingerprint)
 
 import Data.IORef
+import qualified Data.Set as Set
 
 {- Note [Family instances that count for a reused definition]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -50,6 +52,9 @@ data ReuseState = ReuseState
     -- ^ The evidence of the groups that GHC solved, until 'tcTopBinds' takes it.
   , rs_source      :: !(IORef (Maybe SourceHashes))
     -- ^ The hashes of the renamed source, after the renamer.
+  , rs_local_bodies :: !(IORef NameSet)
+    -- ^ The functions of this module whose body GHC read, for -ddump-reused-definitions.
+    -- 'scs_read_bodies' has only imported functions.
   , rs_checked     :: !(IORef [CheckedDefinition])
     -- ^ The definitions that GHC checked alone, the last one first.
   }
@@ -59,7 +64,7 @@ data ReuseState = ReuseState
 newReuseState :: DynFlags -> Bool -> HscSource -> Module -> IO (Maybe ReuseState)
 newReuseState dflags has_plugins hsc_src this_mod
   | not (gopt Opt_ReuseDefinitions dflags) = pure Nothing
-  | allowed   = Just <$> (ReuseState <$> newIORef emptyModuleSet <*> newIORef (-1, emptyFamInstEnv) <*> newIORef emptyBag <*> newIORef Nothing <*> newIORef [])
+  | allowed   = Just <$> (ReuseState <$> newIORef emptyModuleSet <*> newIORef (-1, emptyFamInstEnv) <*> newIORef emptyBag <*> newIORef Nothing <*> newIORef emptyNameSet <*> newIORef [])
   | otherwise = pure Nothing
   where
     allowed = hsc_src == HsSrcFile
@@ -102,6 +107,10 @@ is the same as in the last compilation:
    module without a name, for example an instance. So each function also reaches the
    functions that those declarations mention.
 
+A name that GHC does not know costs a reuse and not a proof: if a function, or
+something that it reaches, mentions a name of the module that no declaration binds,
+then it has no hash. The table `T:f` or `U:f` stands for the function `f`.
+
 By 3, two functions that call each other are always checked together. This matters for
 the totality check: if one of them changes, the verdict of the other one can change.
 
@@ -123,7 +132,7 @@ data DefinitionSource = DefinitionSource
   { ds_name    :: !Name
   , ds_hash    :: !(Maybe Fingerprint)
     -- ^ The function and all that it reaches. 'Nothing' if one of them has no hash.
-  , ds_reaches :: !Int   -- ^ How many other functions it reaches.
+  , ds_reaches :: !(Set.Set OccName)   -- ^ The functions that it reaches, also itself.
   }
 
 setSourceHashes :: ReuseState -> SourceHashes -> IO ()
@@ -136,6 +145,7 @@ sourceHashes st = readIORef (rs_source st)
 -- See Note [Checking a definition alone] in GHC.Tc.Reuse.Group.
 data SourceUses = SourceUses
   { so_tables, so_evaluated, so_bodies, so_type_heads :: !NameSet
+  , so_local_bodies :: !NameSet   -- ^ Functions of this module whose body it read.
   , so_rule_modules :: ![Module]
   , so_unclassified :: !Bool   -- ^ It changed something that GHC cannot store.
   }
@@ -155,6 +165,18 @@ addCheckedDefinition st def = modifyIORef' (rs_checked st) (def :)
 -- | The definitions that GHC checked alone, in the order of the checks.
 checkedDefinitions :: ReuseState -> IO [CheckedDefinition]
 checkedDefinitions st = reverse <$> readIORef (rs_checked st)
+
+-- | Record that GHC read the body of some functions of this module.
+recordLocalBodies :: Maybe ReuseState -> [Name] -> IO ()
+recordLocalBodies Nothing   _     = pure ()
+recordLocalBodies (Just st) names = modifyIORef' (rs_local_bodies st) (`extendNameSetList` names)
+
+-- | Take the functions that were recorded since the last call.
+takeLocalBodies :: ReuseState -> IO NameSet
+takeLocalBodies st = do
+  names <- readIORef (rs_local_bodies st)
+  writeIORef (rs_local_bodies st) emptyNameSet
+  pure names
 
 -- | Set the modules whose family instances count.
 setFamInstModules :: Maybe ReuseState -> [Module] -> IO ()
