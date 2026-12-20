@@ -18,6 +18,7 @@ import qualified GHC.LanguageExtensions as LangExt
 import GHC.Platform.Ways (Way(WayProf), hasWay)
 import GHC.Tc.Types.Evidence (EvBind)
 import GHC.Types.Name (Name, OccName, nameModule_maybe)
+import GHC.Types.Name.Reader (GlobalRdrElt)
 import GHC.Types.Name.Set (NameSet, emptyNameSet, extendNameSetList)
 import GHC.Types.SourceFile (HscSource(..))
 import GHC.Unit.Module (Module, ModuleSet, elemModuleSet, emptyModuleSet, mkModuleSet)
@@ -141,12 +142,16 @@ setSourceHashes st = writeIORef (rs_source st) . Just
 sourceHashes :: ReuseState -> IO (Maybe SourceHashes)
 sourceHashes st = readIORef (rs_source st)
 
--- | What the check of one definition used, from 'SourceCheckState'.
+-- | What the check of one definition used, from 'SourceCheckState' and 'TcGblEnv'.
 -- See Note [Checking a definition alone] in GHC.Tc.Reuse.Group.
 data SourceUses = SourceUses
   { so_tables, so_evaluated, so_bodies, so_type_heads :: !NameSet
   , so_local_bodies :: !NameSet   -- ^ Functions of this module whose body it read.
   , so_rule_modules :: ![Module]
+  , so_asked_rules  :: !Bool             -- ^ It asked which rules count.
+  , so_imports      :: ![GlobalRdrElt]   -- ^ The imported names that it used.
+  , so_keep         :: !NameSet          -- ^ The names that GHC must keep for it.
+  , so_close_co     :: !Bool             -- ^ 'tcg_has_close_co'.
   , so_unclassified :: !Bool   -- ^ It changed something that GHC cannot store.
   }
 

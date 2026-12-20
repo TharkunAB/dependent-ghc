@@ -1,3 +1,4 @@
+{-# LANGUAGE ExistentialQuantification #-}
 {-# LANGUAGE MagicHash #-}
 -- | Check one definition and find what belongs to it.
 module GHC.Tc.Reuse.Group
@@ -48,9 +49,11 @@ a state of its own:
   a reason, but it never misses a change. A new field in 'SourceCheckState' must get
   a place in 'alone', 'merged' or 'unclassified_changed'.
 
-GHC does the same for 'tcg_synth_type_state': a family that the check makes has a name
-that can depend on other definitions, see Note [Names of synthesized families] in
-GHC.Tc.Gen.HsType.
+The mutable references of 'TcGblEnv' need the same. 'tcg_used_gres', 'tcg_keep' and
+'tcg_has_close_co' start empty, so they hold what this definition adds. GHC does not
+store the result after a change of another reference ('other_references'). One of them
+is 'tcg_synth_type_state': a family that the check makes has a name that can depend on
+other definitions, see Note [Names of synthesized families] in GHC.Tc.Gen.HsType.
 
 If the check fails, GHC still adds the uses to the module.
 -}
@@ -126,16 +129,18 @@ checkAlone :: ReuseState -> TcM a -> TcM (a, SourceUses, Bool)
 checkAlone state check = do
     env <- getGblEnv
     let source_ref = tcg_source_check env
-        synth_ref  = tcg_synth_type_state env
     before       <- readTcRef source_ref
-    synth_before <- readTcRef synth_ref
     messages     <- message_count
-    writeTcRef source_ref (alone before)
+    others       <- mapM readOther (other_references env)
     _            <- liftIO (takeLocalBodies state)
-    outcome     <- tryM check
-    after       <- readTcRef source_ref
-    synth_after <- readTcRef synth_ref
-    silent      <- (== messages) <$> message_count
+    writeTcRef source_ref (alone before)
+    (((outcome, close_co), keep), used_gres) <-
+      from_empty [] (++) (tcg_used_gres env) $
+      from_empty emptyNameSet unionNameSet (tcg_keep env) $
+      from_empty False (||) (tcg_has_close_co env) $ tryM check
+    after        <- readTcRef source_ref
+    silent       <- (== messages) <$> message_count
+    unchanged    <- and <$> mapM isSame others
     local_bodies <- liftIO (takeLocalBodies state)
     writeTcRef source_ref (merged before after)
     case outcome of
@@ -145,15 +150,57 @@ checkAlone state check = do
         , so_bodies = scs_read_bodies after, so_type_heads = scs_type_heads after
         , so_local_bodies = local_bodies
         , so_rule_modules = Map.keys (scs_home_rule_deps after)
-        , so_unclassified = unclassified_changed (alone before) after || not (same synth_before synth_after) }, silent)
+        , so_asked_rules = scs_asked_rules after
+        , so_imports = used_gres, so_keep = keep, so_close_co = close_co
+        , so_unclassified = unclassified_changed (alone before) after || not unchanged }, silent)
   where
+    -- Run an action with another content of a reference. Return the content that the
+    -- action leaves, and combine it with the old one.
+    from_empty :: a -> (a -> a -> a) -> TcRef a -> TcM b -> TcM (b, a)
+    from_empty start combine ref action = do
+      old    <- readTcRef ref
+      writeTcRef ref start
+      result <- action
+      new    <- readTcRef ref
+      writeTcRef ref (combine new old)
+      pure (result, new)
     message_count = fmap (lengthBag . getMessages) . readTcRef =<< getErrsVar
+
+-- | A mutable reference, and one with its content.
+data Reference = forall a. Reference (TcRef a)
+data Content   = forall a. Content (TcRef a) a
+
+readOther :: Reference -> TcM Content
+readOther (Reference ref) = Content ref <$> readTcRef ref
+
+-- | Does the reference still have this content?
+isSame :: Content -> TcM Bool
+isSame (Content ref old) = same old <$> readTcRef ref
+
+-- | The references of 'TcGblEnv' that the check of a definition must not change, if GHC
+-- is to store its result. These are all references without the ones in 'checkAlone' and
+-- without 'tcg_knot_vars', 'tcg_known_key_maps' and 'tcg_plugins', which only save work
+-- or do not exist with -freuse-definitions.
+other_references :: TcGblEnv -> [Reference]
+other_references env =
+    maybe [] (\ref -> [Reference ref]) (tcg_local_open_demands env) ++
+    [ Reference (tcg_synth_type_state env), Reference (tcg_has_dep_imports env), Reference (tcg_has_logical_imports env)
+    , Reference (tcg_terminating env), Reference (tcg_total env), Reference (tcg_partial env), Reference (tcg_programmatic env)
+    , Reference (tcg_trusted env), Reference (tcg_trusted_tcs env), Reference (tcg_funext_proofs env)
+    , Reference (tcg_coinductive env), Reference (tcg_coinductive_checked env)
+    , Reference (tcg_dfun_n env), Reference (tcg_zany_n env), Reference (tcg_cc_st env), Reference (tcg_next_wrapper_num env)
+    , Reference (tcg_safe_infer env), Reference (tcg_safe_infer_reasons env)
+    , Reference (tcg_dependent_files env), Reference (tcg_dependent_dirs env)
+    , Reference (tcg_th_used env), Reference (tcg_th_needed_deps env), Reference (tcg_th_topdecls env)
+    , Reference (tcg_th_foreign_files env), Reference (tcg_th_topnames env), Reference (tcg_th_modfinalizers env)
+    , Reference (tcg_th_coreplugins env), Reference (tcg_th_state env), Reference (tcg_th_remote_state env)
+    , Reference (tcg_th_docs env) ]
 
 -- | The state for the check of one definition.
 alone :: SourceCheckState -> SourceCheckState
 alone scs = scs
     { scs_table_uses = emptyNameSet, scs_evaluated_uses = emptyNameSet, scs_read_bodies = emptyNameSet
-    , scs_type_heads = emptyNameSet, scs_home_rule_deps = Map.empty
+    , scs_type_heads = emptyNameSet, scs_home_rule_deps = Map.empty, scs_asked_rules = False
     , scs_closed_eval_cache = Map.empty, scs_type_eval_bodies = Map.empty, scs_open_eval_ifaces = Map.empty
     , scs_open_eval_defs = emptyVarEnv
     , scs_checked_source_uses = ((0, 0), emptyNameEnv), scs_checked_family_uses = ((0, 0), emptyNameEnv) }
@@ -164,6 +211,7 @@ merged before after = after
     { scs_table_uses = both scs_table_uses, scs_evaluated_uses = both scs_evaluated_uses
     , scs_read_bodies = both scs_read_bodies, scs_type_heads = both scs_type_heads
     , scs_home_rule_deps = Map.union (scs_home_rule_deps after) (scs_home_rule_deps before)
+    , scs_asked_rules = scs_asked_rules before || scs_asked_rules after
     , scs_closed_eval_cache = scs_closed_eval_cache before, scs_type_eval_bodies = scs_type_eval_bodies before
     , scs_open_eval_ifaces = scs_open_eval_ifaces before, scs_open_eval_defs = scs_open_eval_defs before
     , scs_checked_source_uses = scs_checked_source_uses before
@@ -172,8 +220,8 @@ merged before after = after
     both field = field before `unionNameSet` field after
 
 -- | Did the check change a field that GHC cannot store? The fields that are not here
--- are in 'alone', or they only keep which rules count ('scs_asked_rules',
--- 'scs_visible_rules', 'scs_unloaded_heads'), and the key of the module has those.
+-- are in 'alone', or they only save the work to find which rules count
+-- ('scs_visible_rules', 'scs_unloaded_heads').
 unclassified_changed :: SourceCheckState -> SourceCheckState -> Bool
 unclassified_changed before after =
     changed scs_closed_eval_units || changed scs_rule_uses || changed scs_optional_uses
