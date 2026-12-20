@@ -5604,8 +5604,8 @@ tcInstFunWithPrefix look_arg prefix_only prefix retained_holes_ref expected_rho 
                         checkLogicalEqualityOperand domain arg
                         pure (arg, False)
                     | isLogicalIndexedPremise domain -> do
-                        checkLogicalIndexedOperand do_ql domain arg
-                        pure (arg, False)
+                        proof <- checkLogicalIndexedOperand do_ql domain arg
+                        pure (proof, False)
                     | otherwise -> do
                         finite <- logicalSourceArgument True can_force domain (fromMaybe arg tree)
                         pure (maybe arg (L (getLoc arg) . mkExpandedLExpr (unLoc arg)) tree, not finite)
@@ -6851,34 +6851,66 @@ If all Givens are coercions, there is nothing to check. If the proof does not
 hold at all, the ordinary type checker reports the mismatch.
 -}
 
--- | Check a source proof at an indexed premise.
--- See Note [Checking a proof of an indexed premise].
-checkLogicalIndexedOperand :: QLFlag -> TcType -> LHsExpr GhcRn -> TcM ()
+-- | Check a source proof at an indexed premise. Return the proof with the definition of each
+-- named constant in the place of its name.
+-- See Note [Checking a proof of an indexed premise] and Note [Named proofs].
+checkLogicalIndexedOperand :: QLFlag -> TcType -> LHsExpr GhcRn -> TcM (LHsExpr GhcRn)
 checkLogicalIndexedOperand do_ql domain operand = setSrcSpanA (getLoc operand) $ do
   deferred <- anyDeferHoleFlags
   when deferred $ failWithTc (TcRnLogicalArrowRestriction LogicalArrowDeferredErrors)
+  copied <- newTcRef (0 :: Int)
   case do_ql of
-    NoQL -> check domain operand
-    DoQL -> reject
+    NoQL -> check copied [] domain operand
+    DoQL -> reject []
   where
-    reject = failWithTc (TcRnLogicalArrowRestriction LogicalArrowIndexedOperand)
+    reject within = failWithTc $ TcRnLogicalArrowRestriction $ case within of
+      []       -> LogicalArrowIndexedOperand
+      name : _ -> LogicalArrowNamedProof name (NamedProofDefinition (getLocA operand))
+    named name = failWithTc . TcRnLogicalArrowRestriction . LogicalArrowNamedProof name
 
-    check expected expr = setSrcSpanA (getLoc expr) $ case spine expr [] of
+    -- within holds the constants whose definitions contain this expression, innermost first.
+    check copied within expected expr = setSrcSpanA (getLoc expr) $ case spine expr [] of
       Just (name, args)
         | isDataConName name -> tcLookupGlobal name >>= \case
             AConLike (RealDataCon con)
               | (tvs, rho) <- tcSplitForAllTyVars (dataConWrapperType con)
               , (_, fields, result) <- tcSplitFunTys rho
               , equalLength fields args -> do
+                  forM_ (listToMaybe within) $ \constant -> do
+                    size <- readTcRef copied
+                    when (size >= maxNamedProofSize) $ named constant (NamedProofTooLarge maxNamedProofSize)
+                    writeTcRef copied (size + 1)
                   (subst, _) <- newMetaTyVars (map snd tvs)
                   same_type (Subst.substTy subst result) expected
-                  zipWithM_ (check . Subst.substTy subst . scaledThing) fields args
-            _ -> reject
-        | null args -> tcLookupLcl_maybe name >>= \case
-            Just ATcId { tct_id = v }
-              | varTermMode v == LogicalMode -> same_type (idType v) expected
-            _ -> reject
-      _ -> reject
+                  with_args expr . reverse
+                    <$> zipWithM (check copied within . Subst.substTy subst . scaledThing) fields args
+            _ -> reject within
+        | null args -> do
+            local <- tcLookupLcl_maybe name
+            this_mod <- tcg_semantic_mod <$> getGblEnv
+            definition <- constantDefinition name
+            case (local, definition) of
+              (Just ATcId { tct_id = v }, _)
+                | varTermMode v == LogicalMode -> expr <$ same_type (idType v) expected
+              (_, Just rhs)
+                | name `elem` within -> named name NamedProofCycle
+                | otherwise -> do
+                    -- The copy takes its type from the context, so compare the type of the constant.
+                    constant <- tcLookupId name
+                    same_type (idType constant) expected
+                    L (getLoc expr) . unLoc . nlHsPar <$> check copied (name : within) expected rhs
+              _ | isExternalName name, not (nameIsLocalOrFrom this_mod name) -> do
+                    (_, imported) <- splitForAllTyVars . idType <$> tcLookupId name
+                    -- undefined has another type, so it can be no proof constant.
+                    if isLogicalIndexedPremise imported then named name (NamedProofImported (nameModule name))
+                                                        else reject within
+                | otherwise -> reject within
+      _ -> reject within
+
+    -- Replace the arguments of an application. The last argument comes first in the list.
+    with_args (L loc (HsPar x inner)) args         = L loc (HsPar x (with_args inner args))
+    with_args (L loc (HsApp x fun _)) (arg : args) = L loc (HsApp x (with_args fun args) arg)
+    with_args expr _                               = expr
 
     spine expr args = case unLoc (stripParensLHsExpr expr) of
       HsApp _ fun arg                    -> spine fun (arg : args)
@@ -6892,6 +6924,52 @@ checkLogicalIndexedOperand do_ql domain operand = setSrcSpanA (getLoc operand) $
         (env, actual') <- liftZonkM (zonkTidyTcType emptyTidyEnv actual)
         (_, expected') <- liftZonkM (zonkTidyTcType env expected)
         failWithTc (TcRnLogicalArrowRestriction (LogicalArrowIndexMismatch actual' expected'))
+
+-- | The largest number of constructors that GHC copies from the definitions of named proofs to
+-- one operand. See Note [Named proofs].
+maxNamedProofSize :: Int
+maxNamedProofSize = 1000
+
+-- | The right-hand side of a top-level constant of this module, without parameters, guards and
+-- local definitions.
+constantDefinition :: Name -> TcM (Maybe (LHsExpr GhcRn))
+constantDefinition name = do
+  group <- tcg_rn_decls <$> getGblEnv
+  pure $ listToMaybe
+    [ rhs
+    | Just HsGroup { hs_valds = XValBindsLR (HsVBG binds _) } <- [group]
+    , L _ FunBind { fun_id = L _ binder, fun_matches = MG { mg_alts = L _ [L _ match] } } <- concatMap snd binds
+    , binder == name
+    , Match { m_pats = L _ [], m_grhss = GRHSs _ (L _ (GRHS _ [] rhs) NE.:| []) (L _ EmptyLocalBinds{}) } <- [match] ]
+
+{- Note [Named proofs]
+~~~~~~~~~~~~~~~~~~~~~~
+A proof can use a constant of the same module:
+
+  two :: Even (Succ (Succ Zero))
+  two = ES EZ
+
+  half :: forall n. Even n %L -> Int
+
+  f i = half two + i
+
+The operand check follows the name to its definition. The definition must be a proof in the same
+sense as a written operand: constructors, and other constants of this module. Then GHC puts the
+definition in the place of the name, so f becomes half (ES EZ) + i.
+
+Why does GHC not keep the name in Core? The name says nothing about its value. Core Lint and a
+client that inlines f would need a certificate for two. But two has none if the export list
+withholds its body, or if it is OPAQUE. With the copy, Core has the same form as for a written
+proof, and the interface needs no new entry.
+
+Three more conditions:
+
+* The type of the constant must be the expected type by reflexivity. The copy takes its type from
+  the context, so a wrong type would otherwise go unnoticed.
+* A constant that uses itself has no finite proof. GHC finds this while it follows the names.
+* The copies have a limit on their size. Constants such as p1 = FNode p0 p0 and p2 = FNode p1 p1
+  double the proof at each step.
+-}
 
 {- Note [Checking a proof of an indexed premise]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~

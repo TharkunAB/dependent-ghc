@@ -2445,6 +2445,19 @@ instance Diagnostic TcRnMessage where
              (vcat [ text "Expected:" <+> ppr expected
                    , text "  Actual:" <+> ppr actual ])
         $$ text "This check uses no equality from the context and no type family."
+      LogicalArrowNamedProof name problem -> case problem of
+        NamedProofDefinition use ->
+          text "The definition of" <+> quotes (ppr name) <+> text "is not a proof."
+          $$ text "A proof must be a constructor applied to all its fields. A field can be another proof constant of this module."
+          $$ hang (text "This use needs the proof:") 2 (ppr use)
+        NamedProofCycle ->
+          text "The proof" <+> quotes (ppr name) <+> text "uses itself, so it has no finite value."
+        NamedProofTooLarge limit ->
+          text "The proof" <+> quotes (ppr name) <+> text "is too large."
+          $$ text "GHC copies the definition of each proof constant to its use. The limit is" <+> int limit <+> text "constructors."
+        NamedProofImported mod ->
+          quotes (ppr name) <+> text "comes from module" <+> quotes (ppr mod) <> text ", and GHC does not know if it is a proof."
+          $$ text "Define the proof in this module, or write its constructors here."
       LogicalArrowImplicitApplication ->
         text "This implicit application cannot consume an argument of a logical arrow."
       LogicalArrowWrapper ->

@@ -1881,7 +1881,9 @@ The source formation check is stricter: isLogicalIndexedDomain also requires
 each written index to be simple.
 
 Operands. A proof is a variable bound by a logical arrow, or a saturated
-constructor whose fields are proofs. There are two independent checks:
+constructor whose fields are proofs. GHC puts the definition of a named
+constant in the place of its name, see Note [Named proofs] in GHC.Tc.Gen.App.
+There are two independent checks:
 
 * GHC.Tc.Gen.App.checkLogicalIndexedOperand checks the source expression. It
   unifies the type of each node with the type that its context requires. The
