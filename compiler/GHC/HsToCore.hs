@@ -53,6 +53,7 @@ import GHC.Tc.Reuse.Store (collectDefinitions)
 import GHC.Tc.Gen.Totality
   ( SharedDesugar (..)
   , checkModuleTotality
+  , checkStoredCoverage
   , enableSharedPmcFlags
   , filterUserDsMessages
   , ordinaryTotalityRequested
@@ -300,6 +301,8 @@ deSugar hsc_env
         ; endPassHscEnvIOWithBodies has_logical_constructs logical_bodies hsc_env name_ppr_ctx CoreDesugar ds_binds ds_rules_for_imps
 
         ; skip_pmc_inc <- maybe (pure False) readIORef mb_tot_inc_ref
+        ; when (want_coverage && not want_binding_totality) $
+            checkStoredCoverage hsc_env tcg_env
         ; (totality_msgs, raw_verdicts) <-
             if want_totality
               then let shared

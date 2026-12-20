@@ -741,9 +741,9 @@ The recompilation checker
     completely after each edit, also after an edit of a comment. GHC
     also checks a function again if its last check gave a warning, or if its type
     needed compiled code. GHC checks coverage before storing a function,
-    even when incomplete pattern warnings are off. It skips functions
-    with incomplete matches or patterns that can depend on a ``COMPLETE``
-    pragma. A function with a logical proof parameter also
+    even when incomplete pattern warnings are off. It skips a function if
+    coverage depends on a ``COMPLETE`` pragma or if the totality check needs
+    a different form of Core. A function with a logical proof parameter also
     needs a new check because the stored Core omits the location of that
     parameter. :ghc-flag:`-ddump-reused-definitions` says what GHC reuses.
 

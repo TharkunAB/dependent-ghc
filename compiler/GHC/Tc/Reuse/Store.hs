@@ -97,9 +97,14 @@ change can start the first totality check of the stored function.
 So 'GHC.HsToCore.deSugar' also runs the shared coverage check when GHC can
 store definitions. 'dsTopLHsBinds' records failures for each binding, even
 for generated matches that give no warning. Use the raw messages before
-filtering warnings. A private coverage failure in 'checkModuleTotality' also
-prevents storage. Without a totality check, no private check rules out a
-match that depends on a COMPLETE pragma. Keep such matches in source form.
+filtering warnings.
+
+Some bindings need a private desugaring without COMPLETE pragmas or rewrite
+rules. A COMPLETE pragma can hide a missing constructor even in an empty
+case. Rewrite rules can change a list literal to a call to build. If the
+module needs no binding audit, 'checkStoredCoverage' in GHC.Tc.Gen.Totality
+checks these candidates privately. A coverage failure prevents storage.
+So does a second form of Core, because the cache holds only one form.
 -}
 
 -- | What later passes read from the syntax of a checked function. 'Nothing' if they
@@ -108,7 +113,6 @@ match that depends on a COMPLETE pragma. Keep such matches in source form.
 sourceFacts :: Module -> DynFlags -> NameSet -> [Name] -> LHsBind GhcTc -> Maybe SourceFacts
 sourceFacts this_mod dflags complete_names mentions bind
   | isJust (readEmbSpec (unLoc bind)) = Nothing
-  | bs_uses_complete scan = Nothing
   | has_equations (Just this_mod) /= has_equations Nothing = Nothing
   | otherwise = Just SourceFacts
       { sf_has_equations = has_equations Nothing
