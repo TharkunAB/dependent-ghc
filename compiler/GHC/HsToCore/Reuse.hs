@@ -7,7 +7,7 @@ import GHC.Prelude
 
 import GHC.Core
 import GHC.Core.FVs (exprFreeVarsList)
-import GHC.Core.Lint.SubstTypeLets (substTypeLets)
+import GHC.Core.Lint.SubstTypeLets (substTypeLetsExpr)
 import GHC.Core.Tidy (tidyExpr)
 import GHC.CoreToIface (toIfaceExpr)
 import GHC.Data.FastString (bytesFS)
@@ -48,7 +48,7 @@ Core and reads it again, it gets equivalent Core, but not the same Core:
 
 * Interface syntax has no `let` for a type. The desugarer writes such a `let` for a
   match on a constructor with type variables, and the body has the right type only
-  after the substitution. So 'substTypeLets' comes first.
+  after the substitution. So 'substTypeLetsExpr' comes first.
 
 So a module with a reused function could get another interface than a new build. To
 prevent this, the desugarer gives the stored form also to a function that GHC has just
@@ -76,9 +76,7 @@ storedForm bndr raw_rhs = do
       Just st -> do
         wanted <- liftIO (isReusableSource st name)
         if not wanted then pure Nothing else do
-          let rhs = case substTypeLets [NonRec bndr raw_rhs] of
-                [NonRec _ substituted] -> substituted
-                _                      -> raw_rhs
+          let rhs  = substTypeLetsExpr raw_rhs
               expr = toIfaceExpr (tidyExpr emptyTidyEnv rhs)
               no why = liftIO (addCoreForm st name (Left why)) >> pure Nothing
           if any (not . isExternalName . getName) (exprFreeVarsList rhs)
