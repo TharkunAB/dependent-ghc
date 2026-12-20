@@ -9587,6 +9587,9 @@ Three soundness invariants apply:
 -}
 
 nominalBindPrecheck :: Maybe Module -> HsBind GhcTc -> Maybe (Id, [TyVar], [TcEvBinds])
+-- See Note [Stand-in for a reused definition] in GHC.Hs.Expr.
+nominalBindPrecheck _ (VarBind { var_rhs = L _ (XExpr (ReusedDefinitionTc fun facts)) })
+  = (fun, [], []) <$ guard (sf_has_equations facts)
 nominalBindPrecheck codata_module binding = do
     (fun, _, body_tvs, evs, matches) <- sourceMatches codata_module binding
     guard (not (null matches) && not (hasPendingTypedSplice binding) && not (hasExprHole binding))

@@ -446,6 +446,12 @@ scanBindForTotality skip_pmc_checked dflags complete_names =
         HsTick _ e                             -> goLExpr acc e
         HsBinTick _ _ e                        -> goLExpr acc e
         HsRecSelTc {}                          -> acc
+        -- See Note [Stand-in for a reused definition] in GHC.Hs.Expr.
+        ReusedDefinitionTc _ facts             -> BindScan
+          { bs_list_rewrite  = bs_list_rewrite acc || sf_list_rewrite facts
+          , bs_uses_complete = bs_uses_complete acc || sf_uses_complete facts
+          , bs_has_pat_error = bs_has_pat_error acc || sf_has_pat_error facts
+          , bs_all_checked   = bs_all_checked acc && sf_all_checked facts }
       HsOverLabel x _              -> dataConCantHappen x
       HsIPVar x _                  -> dataConCantHappen x
       OpApp x _ _ _                -> dataConCantHappen x

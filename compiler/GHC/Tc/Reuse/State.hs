@@ -5,6 +5,8 @@ module GHC.Tc.Reuse.State
   , recordLocalBodies, takeLocalBodies
   , SourceHashes(..), DefinitionSource(..), setSourceHashes, sourceHashes
   , isReusableSource, addCoreForm, coreForms
+  , StoredDefinition(..), StoredUses(..), setStoredDefinitions, storedDefinition
+  , addTopIds, topIds
   , SourceUses(..), CheckedDefinition(..), addCheckedDefinition, checkedDefinitions
   , setFamInstModules, countedFamInsts
   ) where
@@ -15,11 +17,14 @@ import GHC.Core.Coercion.Axiom (coAxiomName)
 import GHC.Core.FamInstEnv
 import GHC.Data.Bag (Bag, emptyBag, unionBags)
 import GHC.Driver.DynFlags
+import GHC.Hs.Expr (SourceFacts)
+import GHC.Iface.Syntax (IfaceExpr)
 import qualified GHC.LanguageExtensions as LangExt
 import GHC.Platform.Ways (Way(WayProf), hasWay)
 import GHC.Tc.Types.Evidence (EvBind)
+import GHC.Types.Id (Id, idName)
 import GHC.Types.Name (Name, OccName, nameModule_maybe)
-import GHC.Types.Name.Env (NameEnv, emptyNameEnv, extendNameEnv, lookupNameEnv)
+import GHC.Types.Name.Env (NameEnv, emptyNameEnv, extendNameEnv, extendNameEnvList, lookupNameEnv, mkNameEnv, nonDetNameEnvElts)
 import GHC.Types.Name.Reader (GlobalRdrElt)
 import GHC.Types.Name.Set (NameSet, emptyNameSet, extendNameSetList)
 import GHC.Types.SourceFile (HscSource(..))
@@ -59,6 +64,11 @@ data ReuseState = ReuseState
   , rs_local_bodies :: !(IORef NameSet)
     -- ^ The functions of this module whose body GHC read, for -ddump-reused-definitions.
     -- 'scs_read_bodies' has only imported functions.
+  , rs_stored      :: !(IORef (NameEnv StoredDefinition))
+    -- ^ The results of the last compilation that GHC can reuse.
+  , rs_top_ids     :: !(IORef (NameEnv Id))
+    -- ^ The functions of the module that GHC checked or reused. In an early round, the
+    -- type environment does not have them yet.
   , rs_core_forms  :: !(IORef (NameEnv [Either String Fingerprint]))
     -- ^ The different stored forms of the Core of each function, or why it has none.
     -- See Note [Core in the form that GHC stores] in GHC.HsToCore.Reuse.
@@ -71,7 +81,7 @@ data ReuseState = ReuseState
 newReuseState :: DynFlags -> Bool -> HscSource -> Module -> IO (Maybe ReuseState)
 newReuseState dflags has_plugins hsc_src this_mod
   | not (gopt Opt_ReuseDefinitions dflags) = pure Nothing
-  | allowed   = Just <$> (ReuseState <$> newIORef emptyModuleSet <*> newIORef (-1, emptyFamInstEnv) <*> newIORef emptyBag <*> newIORef Nothing <*> newIORef emptyNameSet <*> newIORef emptyNameEnv <*> newIORef [])
+  | allowed   = Just <$> (ReuseState <$> newIORef emptyModuleSet <*> newIORef (-1, emptyFamInstEnv) <*> newIORef emptyBag <*> newIORef Nothing <*> newIORef emptyNameSet <*> newIORef emptyNameEnv <*> newIORef emptyNameEnv <*> newIORef emptyNameEnv <*> newIORef [])
   | otherwise = pure Nothing
   where
     allowed = hsc_src == HsSrcFile
@@ -184,6 +194,36 @@ addCheckedDefinition st def = modifyIORef' (rs_checked st) (def :)
 -- | The definitions that GHC checked alone, in the order of the checks.
 checkedDefinitions :: ReuseState -> IO [CheckedDefinition]
 checkedDefinitions st = reverse <$> readIORef (rs_checked st)
+
+-- | The result of the check of a function, as the file M.defs has it.
+data StoredDefinition = StoredDefinition
+  { st_name    :: !Name
+  , st_source  :: !Fingerprint   -- ^ 'ds_hash'
+  , st_visible :: !Fingerprint   -- ^ 'cd_visible'
+  , st_core    :: !IfaceExpr
+  , st_facts   :: !SourceFacts
+  , st_uses    :: !StoredUses
+  }
+
+-- | What the check of a function adds to the state of its module, see 'SourceUses'.
+data StoredUses = StoredUses
+  { su_tables, su_evaluated, su_bodies, su_type_heads, su_imports, su_keep :: ![Name]
+  , su_asked_rules, su_close_co :: !Bool
+  }
+
+setStoredDefinitions :: ReuseState -> [StoredDefinition] -> IO ()
+setStoredDefinitions st defs = writeIORef (rs_stored st) (mkNameEnv [ (st_name def, def) | def <- defs ])
+
+storedDefinition :: ReuseState -> Name -> IO (Maybe StoredDefinition)
+storedDefinition st name = (`lookupNameEnv` name) <$> readIORef (rs_stored st)
+
+-- | Record functions of the module that GHC checked or reused.
+addTopIds :: Maybe ReuseState -> [Id] -> IO ()
+addTopIds Nothing   _   = pure ()
+addTopIds (Just st) ids = modifyIORef' (rs_top_ids st) (\env -> extendNameEnvList env [ (idName v, v) | v <- ids ])
+
+topIds :: ReuseState -> IO [Id]
+topIds st = nonDetNameEnvElts <$> readIORef (rs_top_ids st)   -- the order does not matter: it becomes an environment
 
 -- | Can the source of this definition be the same as in an earlier compilation?
 isReusableSource :: ReuseState -> Name -> IO Bool

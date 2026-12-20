@@ -1252,6 +1252,10 @@ zonkExpr (XExpr (NativeLetAlias rhs canonical value proof result_ty body))
 zonkExpr e@(XExpr (ConLikeTc {}))
   = return e
 
+-- The type comes from a complete signature, so it is zonked.
+zonkExpr e@(XExpr (ReusedDefinitionTc {}))
+  = return e
+
 zonkExpr (XExpr (HsRecSelTc (FieldOcc occ (L l v))))
   = do { v' <- zonkIdOcc v
        ; return (XExpr (HsRecSelTc (FieldOcc occ (L l v')))) }

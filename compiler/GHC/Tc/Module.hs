@@ -4743,6 +4743,8 @@ references once and build the map only if a representation is used.
 localOpenReferences :: Data a => a -> [Name]
 localOpenReferences node = case cast node :: Maybe (HsExpr GhcTc) of
     Just (HsVar _ (L _ v)) -> [idName v]
+    -- See Note [Stand-in for a reused definition] in GHC.Hs.Expr.
+    Just (XExpr (ReusedDefinitionTc _ facts)) -> sf_mentions facts
     Just HsTypedSplice{} -> []
     _ -> case cast node :: Maybe PatSyn of
            Just ps ->
