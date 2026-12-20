@@ -105,8 +105,8 @@ import GHC.Iface.Ext.Binary ( readHieFile, writeHieFile , hie_file_result)
 import GHC.Iface.Ext.Debug  ( diffFile, validateScopes )
 
 import qualified GHC.ByteCode.Serialize as ByteCode
-
 import GHC.Builtin.KnownKeys (patErrorIdKey)
+
 import GHC.Core
 import GHC.Core.Dependent ( hasExistentialExpr, hasLogicalExpr, hasLogicalProgram
                           , hasNativeDependentExpr, hasNativeDependentProgram
