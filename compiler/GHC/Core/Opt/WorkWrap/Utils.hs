@@ -53,14 +53,17 @@ import GHC.Types.Var.Set
 import GHC.Types.Basic
 import GHC.Types.Unique.MemoFun ( memoiseUniqueFun )
 import GHC.Types.Unique.Supply
-import GHC.Types.Name ( getOccFS, setNameUnique )
+import GHC.Types.Name ( getOccFS, setNameUnique, mkSystemVarName )
 
 import GHC.Data.FastString
 import GHC.Data.OrdList
 import GHC.Data.List.SetOps
 
 import GHC.Builtin.WiredIn.Types ( tupleDataCon )
-import GHC.Builtin.WiredIn.Ids ( voidArgId, voidPrimId )
+import GHC.Builtin.WiredIn.Ids ( proofOfId, proofTokenId, voidArgId, voidPrimId )
+import GHC.Builtin.WiredIn.Prim ( provedTy )
+import GHC.Core.Predicate ( mkNomEqPred )
+import GHC.Core.Termination ( isLogicalProofType )
 
 import GHC.Utils.Misc
 import GHC.Utils.Outputable
@@ -1355,7 +1358,7 @@ mkWWstrPromoting keep_indices promote_indices opts orig_args orig_marks orig_res
       = keep_unsplit prom_map arg str args strs res_ty_acc
       | mentions_prom prom_map arg
       = let arg_work = update_work_var prom_map arg
-        in if isAbsDmd (idDemandInfo arg_work) && varTermMode arg_work /= LogicalMode
+        in if isAbsDmd (idDemandInfo arg_work)
            then case mkAbsentFiller (wo_module opts) arg_work str of
                   Just absent_filler -> do
                     (_, w_args, w_calls, wrap_fn2, steps2, res_ty2, p_tvs2, _)
@@ -1417,9 +1420,16 @@ mkWWstr_one :: WwOpts
 mkWWstr_one opts arg str_mark =
   -- pprTrace "mkWWstr_one" (ppr arg <+> (if isId arg then ppr arg_ty  $$ ppr arg_dmd else text "type arg")) $
   case canUnboxArg fam_envs arg_ty arg_dmd of
-    _ | isTyVar arg || varTermMode arg == LogicalMode -> do_nothing
-      -- See Note [Logical arguments in demand analysis and unboxing]
-      -- in GHC.Core.Opt.DmdAnal.
+    -- The function only mentions the proof. Pass a coercion in its place.
+    -- See Note [Proofs without a size] in GHC.Builtin.WiredIn.Ids.
+    _ | isId arg, varTermMode arg == LogicalMode, isAbsDmd arg_dmd, isLogicalProofType arg_ty -> do
+          uniq <- getUniqueM
+          let token    = mkLocalCoVar (mkSystemVarName uniq (fsLit "proof")) (mkNomEqPred provedTy arg_ty)
+              mention  = mkApps (Var proofTokenId) [Type arg_ty, Var arg]
+              wrap e   = Case mention token (exprType e) [Alt DEFAULT [] e]
+              proof    = mkApps (Var proofOfId) [Type arg_ty, Coercion (mkCoVarCo token)]
+          return (usefulSplit, [(token, NotMarkedStrict)], wrap, proof)
+    _ | isTyVar arg -> do_nothing
 
     DropAbsent
       | Just absent_filler <- mkAbsentFiller (wo_module opts) arg str_mark

@@ -67,6 +67,7 @@ module GHC.Builtin.WiredIn.Prim(
         realWorldStatePrimTy,   realWorldMutableByteArrayPrimTy,
 
         proxyPrimTyCon,         mkProxyPrimTy,
+        provedPrimTyCon,        provedTy,
 
         arrayPrimTyCon, mkArrayPrimTy,
         byteArrayPrimTyCon,     byteArrayPrimTy,
@@ -258,6 +259,7 @@ unexposedPrimTyCons
     , ccArrowTyCon  -- (==>)
     , tcArrowTyCon  -- (-=>)
     , logicalFunTyCon
+    , provedPrimTyCon
     ]
 
 -- | Primitive 'TyCon's that are defined in, and exported from, GHC.Prim.
@@ -336,6 +338,7 @@ proxyPrimTyConName            = mkPrimTc (fsLit "Proxy#") proxyPrimTyConKey prox
 eqPrimTyConName               = mkPrimTc (fsLit "~#") eqPrimTyConKey eqPrimTyCon
 eqReprPrimTyConName           = mkBuiltInPrimTc (fsLit "~R#") eqReprPrimTyConKey eqReprPrimTyCon
 eqPhantPrimTyConName          = mkBuiltInPrimTc (fsLit "~P#") eqPhantPrimTyConKey eqPhantPrimTyCon
+provedPrimTyConName           = mkBuiltInPrimTc (fsLit "Proved") provedPrimTyConKey provedPrimTyCon
 realWorldTyConName            = mkPrimTc (fsLit "RealWorld") realWorldTyConKey realWorldTyCon
 arrayPrimTyConName            = mkPrimTc (fsLit "Array#") arrayPrimTyConKey arrayPrimTyCon
 byteArrayPrimTyConName        = mkPrimTc (fsLit "ByteArray#") byteArrayPrimTyConKey byteArrayPrimTyCon
@@ -1230,6 +1233,14 @@ realWorldMutableByteArrayPrimTy
 
 mkProxyPrimTy :: Type -> Type -> Type
 mkProxyPrimTy k ty = TyConApp proxyPrimTyCon [k, ty]
+
+-- | The left side of the equation that stands for a proof at run time. No program can name it.
+-- See Note [Proofs without a size] in GHC.Builtin.WiredIn.Ids.
+provedPrimTyCon :: TyCon
+provedPrimTyCon = mkPrimTyCon provedPrimTyConName [] liftedTypeKind []
+
+provedTy :: Type
+provedTy = mkTyConTy provedPrimTyCon
 
 proxyPrimTyCon :: TyCon
 proxyPrimTyCon = mkPrimTyCon proxyPrimTyConName binders res_kind [Nominal,Phantom]

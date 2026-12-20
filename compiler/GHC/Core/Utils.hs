@@ -90,7 +90,7 @@ import GHC.Core.Reduction
 import GHC.Core.TyCon
 import GHC.Core.Multiplicity
 
-import GHC.Builtin.KnownKeys ( isSizeEvidenceIdKey, isSizeLoweredPrimIdKey, makeStaticKey, unsafeEqualityProofIdKey, unsafeReflDataConKey )
+import GHC.Builtin.KnownKeys ( isSizeEvidenceIdKey, isSizeLoweredPrimIdKey, makeStaticKey, proofTokenIdKey, unsafeEqualityProofIdKey, unsafeReflDataConKey )
 import GHC.Builtin.PrimOps
 import GHC.Builtin.WiredIn.Types (unmatchableDataConTy)
 
@@ -2631,6 +2631,10 @@ app_ok fun_ok primop_ok fun val_args
         | otherwise -> primop_ok op && args_ok
               -- Assumes that the primop does not evaluate its
               -- definitely-lifted arguments
+
+      _ | fun `hasKey` proofTokenIdKey -> True
+          -- It only mentions its argument.
+          -- See Note [Proofs without a size] in GHC.Builtin.WiredIn.Ids
 
       _other  -- Unlifted and terminating types;
               -- Also c.f. the Var case of exprIsHNF

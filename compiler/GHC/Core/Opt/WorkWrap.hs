@@ -21,7 +21,7 @@ import GHC.Core.Predicate ( isPredTy )
 import GHC.Core.TyCon ( tyConClass_maybe )
 import GHC.Core.TyCo.Rep ( Type(..), Coercion(..), MCoercion(..), DepFunTyFlag(..), FunTyFlag(..) )
 import GHC.Core.Opt.OccurAnal (SimplCoreMode(..))
-import GHC.Core.Termination (isCoreTotalLogicalFn, isPublishedLogicalConstructorFn)
+import GHC.Core.Termination (isCoreTotalLogicalFn, isLogicalProofType, isPublishedLogicalConstructorFn)
 import GHC.Core.FVs (bindsAnnotationVars, bndrRuleAndUnfoldingVars, exprAnnotationFreeVars, exprFreeVars, idRuleVars)
 import GHC.Core.Subst ( cloneBndr, cloneBndrsM, cloneRecIdBndrsM
                       , extendCvSubst, extendIdSubst, extendTvSubst
@@ -597,6 +597,8 @@ tryWW ww_opts is_rec fn_id rhs
   -- See Note [Drop absent bindings]
   | isAbsDmd (demandInfo fn_info)
   , not (isJoinId fn_id)
+  -- A mark can mention this proof. See Note [Proofs without a size] in GHC.Builtin.WiredIn.Ids.
+  , not (isLogicalProofType (idType fn_id))
   , Just filler <- mkAbsentFiller (wo_module ww_opts) fn_id NotMarkedStrict
   = return [(new_fn_id, filler)]
 
@@ -980,7 +982,6 @@ splitFun ww_opts is_rec fn_id rhs
             && v `elemVarSet` kept_set
             && isAbsDmd (idDemandInfo v)
             && isManyTy (idMult v)
-            && varTermMode v /= LogicalMode
             && isNativeOpaqueValueId v
             && not (isNativeIndexFunctionId v)
             && not (isNativeDepFunctionId v)
