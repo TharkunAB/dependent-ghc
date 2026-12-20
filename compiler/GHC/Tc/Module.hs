@@ -5235,6 +5235,9 @@ installForgetMTyCons env = do
       all_cands   = forget_tcs ++ synth_tcs
       new_tcs     = [tc | tc <- all_cands
                         , isNothing (lookupTypeEnv (tcg_type_env env) (tyConName tc))]
+  -- See Note [Names of synthesized families] in GHC.Tc.Gen.HsType.
+  sequence_ [ checkSameSynthTyCon old (synthTyConEquations tc)
+            | tc <- all_cands, Just (ATyCon old) <- [lookupTypeEnv (tcg_type_env env) (tyConName tc)] ]
   env1 <- if null new_tcs
           then pure env
           else setGblEnv env (fst <$> addTyConsToGblEnv new_tcs)
