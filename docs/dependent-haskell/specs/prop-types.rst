@@ -13,6 +13,10 @@ Proof-irrelevant propositions for Haskell
    Check that the rule rejects the definition of
    ``ObserveProof`` below because it distinguishes proofs.
 
+   **TODO** Prove that the rules in "Projection from equal propositions and
+   types" are sufficient for consistency. The draft shows only that they
+   reject the known derivations of ``FalseP``.
+
    See ``DHCore.Dep.Prop.Elimination`` in ``dependent-haskell-core`` for
    a model of proof erasure and elimination.
 
@@ -284,7 +288,8 @@ propositional truncation operator ``Squash``:
   In Core, ``EqP x y`` lowers directly to a zero-bit nominal coercion witness
   (backed by ``x ~# y``). Matching ``ReflP`` binds a nominal ``CoVar``
   ``co :: x ~# y`` in the branch, enabling zero-cost casts in ``TYPE r``
-  without evaluating any boxed witness.
+  without evaluating any boxed witness. "Projection from equal propositions
+  and types" below limits what the branch can derive from ``co``.
 
 Definitional proof irrelevance
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -338,6 +343,72 @@ unification, or Core, specify a common congruence for all three:
    are well-typed inhabitants of definitionally equal propositions and that
    the kind coercion witnesses that equality. Logical equivalence supplies
    neither kind equality nor a nominal coercion.
+
+Projection from equal propositions and types
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+A match on ``ReflP`` gives a nominal equality. GHC can then project from it:
+``D f ~# D g`` gives ``f ~# g`` for each datatype ``D``. The introduction of
+Cockx and Devriese (2018) reports, citing Miquel, that injective type
+constructors conflict with an impredicative universe of propositions. It
+gives no proof. The following proof uses only the rules of this draft::
+
+    data D (f :: U L0 -> Prop) :: U L0
+
+    data R (a :: U L0) :: Prop where
+      MkR :: forall (a :: U L0) (f :: U L0 -> Prop).
+             EqP a (D f) -> NotP (f a) -> R a
+
+    notR :: NotP (R (D R))
+    notR r@(MkR ReflP n) = n r
+
+    false :: FalseP
+    false = notR (MkR ReflP notR)
+
+In ``notR``, the match gives ``D R ~# D f``, and the projection gives
+``R ~# f``. Thus ``n :: NotP (R (D R))`` applies to ``r``. No declaration
+uses negative recursion, a classical axiom, or ``%NC``. ``R`` is impredicative
+because it quantifies over ``f``, which is the purpose of ``Prop``.
+
+Different projections give the same result. GHC accepts each of the
+following variants with ``-dcore-lint`` when ``Type`` replaces ``Prop`` and
+``U L0``. The test needs ``NOINLINE``, because the simplifier does not
+terminate on these proofs.
+
+* **The domain of a function type.** Replace ``D f`` with
+  ``D f -> TrueP``.
+* **The left part of an application.** Let
+  ``data E f x = MkE (f x)``, and replace ``D f`` with ``E f ()``. The
+  equality ``E R () ~# E f ()`` gives ``E R ~# E f`` through ``LRCo``. A cast
+  then takes a proof of ``R a`` to a proof of ``f a``. Nothing projects ``f``.
+* **A type family.** The equation ``Arg (D f) = f`` gives ``f ~# g`` by
+  congruence, without a projection coercion.
+
+The proof also has a form inside ``Prop``. Let
+``data Tag (f :: Prop -> Prop) :: U L0``. The kind ``Prop -> Prop`` is in
+``U L0``, so the universe rules permit the projection from ``Tag f`` to ``f``.
+If ``Squash (Tag f)``, ``EqP (Tag f) (Tag f)``, or ``Tag f -> TrueP`` also had a
+projection, each would be an injective map from ``Prop -> Prop`` to
+``Prop``. ``forall (a :: Prop). f a`` is such a map if ``InstCo`` applies to an
+equality between two quantified propositions.
+
+Two rules are therefore necessary in ``%L`` and ``%NC`` code:
+
+1. **Propositions.** An equality between two types of kind ``Prop`` has no
+   projections. ``SelCo``, ``LRCo``, and ``InstCo`` do not apply to it. This
+   includes constructors, function types, and quantified types. A type
+   family equation can inspect the head constructor of a proposition, but it
+   must have wildcards for the arguments. Apartness must not use the
+   arguments.
+2. **Types.** An equality between two types in ``U u`` has only the projections
+   that "Projection from equal types" in ``stratified-types.rst`` permits.
+   Without ``-XStratifiedTypes``, use the same rule with the two inferred
+   levels, where ``Type`` is ``U L0``.
+
+An equality between propositions remains usable. It casts a proof, and it
+rewrites a complete proposition. The solver can still reduce a Wanted
+``AndP p q ~# AndP p' q'`` to equalities between the parts, because
+congruence gives the converse.
 
 Strict elimination wall
 ~~~~~~~~~~~~~~~~~~~~~~~
@@ -475,6 +546,10 @@ rely on ``Prop`` without assuming excluded middle or extensionality.
    ``propExt`` that returns ``EqP (Squash Bool) (Squash ())`` would let an
    ``EqP`` match bind ``Squash Bool ~# Squash ()``. Nominal TyCon projection
    would then yield ``Bool ~# ()``. Erasure cannot make this cast sound.
+   The projection rules above reject this step. They are not sufficient for
+   ``propExt``, because GHC also treats different constructors as apart. A
+   ``propExt`` proof of ``EqP TrueP (AndP TrueP TrueP)`` would thus make its
+   branch inaccessible, and an empty match would prove ``FalseP``.
    Retain the implications as logical evidence. An unrestricted
    ``propExt`` or pointwise ``funExt`` that yields nominal ``EqP`` is outside
    this draft. Any future extensional equality needs its own elimination
@@ -727,13 +802,16 @@ Core, System FC, Interface, and Codegen Design
    and ``tcUnifyTy``. A candidate ``PropIrrelProv`` coercion can witness
    conversion between proofs of the same proposition.
 4. **Core Lint (``GHC.Core.Lint``).**
-   Verify four invariants in ``GHC.Core.Lint``:
+   Verify five invariants in ``GHC.Core.Lint``:
 
    * Every ``Case`` scrutinizing a ``Prop`` type satisfies the three-clause
      elimination wall.
    * Every ``PropIrrelProv`` coercion relates two well-typed terms of the same
      ``Prop`` type.
    * Every ``EqP`` elimination lowers to a valid nominal coercion.
+   * No ``SelCo``, ``LRCo``, or ``InstCo`` in a ``%L`` or ``%NC`` binding
+     projects from an equality between two types of kind ``Prop``.
+     ``isInjectiveTyCon`` must not accept a ``Prop`` datatype there.
    * No ``Prop`` type instantiates a ``TYPE r`` or ``CONSTRAINT r`` kind
      variable.
 5. **Lowering and erasure (``GHC.Types.RepType``, ``GHC.CoreToStg``,
@@ -775,6 +853,9 @@ The implementation adds the following GHC Note to ``compiler/GHC/Core/Lint.hs``:
          bottoms, non-positive Prop datatypes, and unverified recursion in Prop.
       4. Erasure: GHC.Stg.Unarise drops Prop constructor fields and
          GHC.CoreToStg lowers all Prop terms to propToken# :: VoidRep.
+      5. No projection: an equality between two types of kind Prop gives no
+         equality between their parts. An injective map from Prop -> Prop
+         to Prop proves FalseP.
     -}
 
 Metatheory and ``dependent-haskell-core`` Mechanization Plan
@@ -855,6 +936,9 @@ kernel (``DHCore.Dep.*``) and standalone logical soundness model
    the three-clause elimination wall on ``Prop`` scrutinees. Add a dedicated
    module ``DHCore.Dep.Prop.ElimWall`` proving that ``OrP`` and ``ExistsP``
    cannot eliminate into ``Bool`` or ``Nat`` and that ``True /= False`` holds.
+   Remove the projection coercions at ``KProp`` from the logical judgment. Add
+   each derivation in "Projection from equal propositions and types" as a
+   negative test.
 3. **Definitional proof irrelevance (``DHCore.Dep.Prop.Irrel``).**
    Formalize the irrelevance conversion rule ``CoPropIrrel`` and prove
    preservation, substitution, and confluence of conversion in the presence of
@@ -886,7 +970,9 @@ testsuite:
    ``GHC.Tc.Gen.Match`` and ``GHC.Core.Lint``, and ``ZeroBitRep`` /
    ``propToken#`` lowering in ``GHC.CoreToStg`` and ``GHC.Stg.Unarise``.
    Implement ``Squash``, ``FalseP``, ``TrueP``, ``AndP``, ``OrP``, ``ExistsP``,
-   and ``EqP`` in ``GHC.Internal.Prop`` and ``Data.Prop``.
+   and ``EqP`` in ``GHC.Internal.Prop`` and ``Data.Prop``. Restrict projections
+   before ``EqP`` can bind a coercion, and add each derivation above as a
+   ``should_fail`` test.
 2. **Stage 2: Definitional proof irrelevance.**
    Specify congruence for proof indices and check the regression examples
    above before implementing short-circuiting in ``GHC.Core.TyCo.Compare``
@@ -966,6 +1052,9 @@ References
 * Gaëtan Gilbert, Jesper Cockx, Matthieu Sozeau, and Nicolas Tabareau,
   *Definitional Proof-Irrelevance without K*, PACMPL 3(POPL):3, pp. 1–28,
   2019.
+* Jesper Cockx and Dominique Devriese, *Proof-relevant unification: Dependent
+  pattern matching with only the axioms of your type theory*, Journal of
+  Functional Programming 28:e12, 2018.
 * Mario Carneiro, *The Type Theory of Lean*, Master's thesis, Carnegie Mellon
   University, 2019.
 * Hugo Herbelin, *On the Degeneracy of Σ-Types in Presence of Computational
