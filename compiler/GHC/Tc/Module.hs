@@ -4772,13 +4772,6 @@ hsGroupTopSigs :: HsGroup GhcRn -> [LSig GhcRn]
 hsGroupTopSigs HsGroup{hs_valds = XValBindsLR (HsVBG _ sigs)} = sigs
 hsGroupTopSigs _ = []
 
-wcHasExprHole :: WantedConstraints -> Bool
-wcHasExprHole WC{wc_impl = implics, wc_errors = errors} =
-    anyBag is_expr_hole errors || anyBag (wcHasExprHole . ic_wanted) implics
-  where
-    is_expr_hole (DE_Hole Hole{hole_sort = ExprHole _}) = True
-    is_expr_hole _                                      = False
-
 -- | Bring complete user type signatures from the remaining group into scope
 -- when simplifying an early group that contains an expression hole.
 -- See Note [Complete signatures from later groups at early holes].

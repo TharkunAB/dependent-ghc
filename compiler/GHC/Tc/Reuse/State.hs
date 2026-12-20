@@ -1,6 +1,7 @@
 -- | The state of one module for -freuse-definitions.
 module GHC.Tc.Reuse.State
   ( ReuseState, newReuseState
+  , addGroupEvidence, takeGroupEvidence
   , setFamInstModules, countedFamInsts
   ) where
 
@@ -8,9 +9,11 @@ import GHC.Prelude
 
 import GHC.Core.Coercion.Axiom (coAxiomName)
 import GHC.Core.FamInstEnv
+import GHC.Data.Bag (Bag, emptyBag, unionBags)
 import GHC.Driver.DynFlags
 import qualified GHC.LanguageExtensions as LangExt
 import GHC.Platform.Ways (Way(WayProf), hasWay)
+import GHC.Tc.Types.Evidence (EvBind)
 import GHC.Types.Name (Name, nameModule_maybe)
 import GHC.Types.SourceFile (HscSource(..))
 import GHC.Unit.Module (Module, ModuleSet, elemModuleSet, emptyModuleSet, mkModuleSet)
@@ -39,6 +42,8 @@ data ReuseState = ReuseState
   { rs_fam_modules :: !(IORef ModuleSet)            -- ^ The modules of 'imp_finsts'.
   , rs_fam_insts   :: !(IORef (Int, FamInstEnv))
     -- ^ The external instances that count, with the number of all external instances.
+  , rs_evidence    :: !(IORef (Bag EvBind))
+    -- ^ The evidence of the groups that GHC solved, until 'tcTopBinds' takes it.
   }
 
 -- | Make the state, if the flags and the kind of the module allow a reuse. The
@@ -46,7 +51,7 @@ data ReuseState = ReuseState
 newReuseState :: DynFlags -> Bool -> HscSource -> Module -> IO (Maybe ReuseState)
 newReuseState dflags has_plugins hsc_src this_mod
   | not (gopt Opt_ReuseDefinitions dflags) = pure Nothing
-  | allowed   = Just <$> (ReuseState <$> newIORef emptyModuleSet <*> newIORef (-1, emptyFamInstEnv))
+  | allowed   = Just <$> (ReuseState <$> newIORef emptyModuleSet <*> newIORef (-1, emptyFamInstEnv) <*> newIORef emptyBag)
   | otherwise = pure Nothing
   where
     allowed = hsc_src == HsSrcFile
@@ -57,6 +62,19 @@ newReuseState dflags has_plugins hsc_src this_mod
       && not (any (`gopt` dflags)
                [ Opt_Hpc, Opt_WriteHie, Opt_InsertBreakpoints
                , Opt_DeferTypeErrors, Opt_DeferTypedHoles, Opt_DeferOutOfScopeVariables ])
+
+-- | Keep the evidence of a group. See Note [Solving the constraints of a group with
+-- the group] in GHC.Tc.Gen.Bind.
+addGroupEvidence :: ReuseState -> Bag EvBind -> IO ()
+addGroupEvidence st evs = modifyIORef' (rs_evidence st) (`unionBags` evs)
+
+-- | Take the evidence that was kept since the last call.
+takeGroupEvidence :: Maybe ReuseState -> IO (Bag EvBind)
+takeGroupEvidence Nothing   = pure emptyBag
+takeGroupEvidence (Just st) = do
+  evs <- readIORef (rs_evidence st)
+  writeIORef (rs_evidence st) emptyBag
+  pure evs
 
 -- | Set the modules whose family instances count.
 setFamInstModules :: Maybe ReuseState -> [Module] -> IO ()

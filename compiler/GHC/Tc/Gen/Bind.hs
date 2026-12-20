@@ -40,6 +40,7 @@ import GHC.Tc.Types.Origin
 import GHC.Tc.Types.ErrCtxt( ReportRedundantConstraints(..) )
 import GHC.Tc.Utils.Env
 import GHC.Tc.Utils.Unify
+import GHC.Tc.Reuse.State (addGroupEvidence, takeGroupEvidence)
 import GHC.Tc.Solver
 import GHC.Tc.Types.Evidence
 import GHC.Tc.Types.Constraint
@@ -198,7 +199,10 @@ tcTopBinds :: [(RecFlag, LHsBinds GhcRn)] -> [LSig GhcRn]
 -- The TcLclEnv has an extended type envt for the new bindings
 tcTopBinds binds sigs
   = do  { -- Pattern synonym bindings populate the global environment
-          (binds', (tcg_env, tcl_env)) <- tcValBinds TopLevel binds sigs getEnvs
+          reuse <- tcg_reuse <$> getGblEnv
+        ; _ <- liftIO (takeGroupEvidence reuse)  -- of an attempt that failed
+        ; (binds', (tcg_env, tcl_env)) <- tcValBinds TopLevel binds sigs getEnvs
+        ; evidence <- liftIO (takeGroupEvidence reuse)
         ; specs <- tcImpPrags sigs   -- SPECIALISE prags for imported Ids
 
 
@@ -206,7 +210,7 @@ tcTopBinds binds sigs
                                       = specs ++ tcg_imp_specs tcg_env }
                            `addTypecheckedBinds` map snd binds' }
 
-        ; return (tcg_env', tcl_env) }
+        ; return (tcg_env' `addEvBinds` evidence, tcl_env) }
         -- The top level bindings are flattened into a giant
         -- implicitly-mutually-recursive LHsBinds
 
@@ -669,7 +673,9 @@ tcPolyBinds top_lvl sig_fn prag_fn rec_group rec_tc closed bind_list
     ; result@(_, scaled_poly_ids) <- case plan of
          NoGen              -> tcPolyNoGen top_lvl rec_tc prag_fn sig_fn bind_list
          InferGen           -> tcPolyInfer top_lvl rec_tc prag_fn sig_fn bind_list
-         CheckGen lbind sig -> tcPolyCheck prag_fn sig lbind
+         CheckGen lbind sig
+           | isTopLevel top_lvl -> solveWithGroup lbind (tcPolyCheck prag_fn sig lbind)
+           | otherwise          -> tcPolyCheck prag_fn sig lbind
 
     ; let poly_ids = map scaledThing scaled_poly_ids
 
@@ -688,6 +694,51 @@ tcPolyBinds top_lvl sig_fn prag_fn rec_group rec_tc closed bind_list
          -- The mbinds have been dependency analysed and
          -- may no longer be adjacent; so find the narrowest
          -- span that includes them all
+
+{- Note [Solving the constraints of a group with the group]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+GHC solves the constraints of all top-level bindings together, at the end of the
+module. Then two functions can share a dictionary, and the result of one function
+depends on the other functions. To store the result of one function,
+-freuse-definitions needs constraints and evidence that belong to it alone. So with
+the flag, 'solveWithGroup' solves the constraints of a top-level function with a
+complete signature directly after its check:
+
+* The evidence goes to the top level of the module, as without the flag. It does not
+  go to the 'abs_ev_binds' of the function, because the certifier of source tables
+  refuses a function with evidence of its own. 'tcTopBinds' takes it from the state.
+* What GHC cannot solve goes back to the module. So the module reports all errors
+  together, and an error in one function can still hide one in another.
+* GHC does not do this if the type of a sibling is not closed, as with the
+  monomorphism restriction: a later binding can still refine that type. It does not
+  do this for an expression hole either, because the message lists the bindings
+  that fit, also later ones.
+
+The cost is that two functions do not share a dictionary.
+-}
+
+-- | Check a function with a complete signature. With -freuse-definitions, solve its
+-- constraints too. See Note [Solving the constraints of a group with the group].
+solveWithGroup :: LHsBind GhcRn -> TcM a -> TcM a
+solveWithGroup bind check = do
+    reuse <- tcg_reuse <$> getGblEnv
+    case reuse of
+      Nothing -> check
+      Just state -> do
+        type_env <- getLclTypeEnv
+        let closed name = case lookupNameEnv type_env name of
+              Just (ATcId { tct_id = sibling }) -> noFreeVarsOfType <$> liftZonkM (zonkTcType (idType sibling))
+              _                                 -> pure True
+        all_closed <- allM closed (nameSetElemsStable (lHsBindFreeVars bind))
+        if not all_closed then check else do
+          (result, wanted) <- captureConstraints check
+          if wcHasExprHole wanted
+            then emitConstraints wanted
+            else do
+              (evidence, rest) <- simplifyGroup wanted
+              liftIO (addGroupEvidence state evidence)
+              emitConstraints rest
+          pure result
 
 --------------
 -- If typechecking the binds fails, then return with each
