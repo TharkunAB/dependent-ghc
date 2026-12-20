@@ -23,7 +23,7 @@ import GHC.Tc.Types
 import GHC.Tc.Utils.Monad
 import GHC.Types.Error (getMessages)
 import GHC.Types.Id (idDetails, idName)
-import GHC.Types.Name.Env (elemNameEnv, emptyNameEnv, lookupNameEnv, mkNameEnv, nonDetNameEnvElts)
+import GHC.Types.Name.Env (elemNameEnv, emptyNameEnv, extendNameEnv, lookupNameEnv, mkNameEnv, nonDetNameEnvElts)
 import GHC.Types.Name (Name, getName, isExternalName, nameIsLocalOrFrom, nameOccName)
 import GHC.Types.Name.Reader (globalRdrEnvElts, gre_lcl, greOccName, lookupGRE_Name)
 import GHC.Types.Name.Set (emptyNameSet, extendNameSetList, nameSetElemsStable, unionNameSet)
@@ -37,11 +37,13 @@ import GHC.Utils.Outputable
 
 import Control.Monad (when)
 import Data.Foldable (find, for_)
+import Data.IORef (readIORef, writeIORef)
 import Data.List (sort)
 import qualified Data.Map.Strict as Map
 import Data.Either (lefts)
 import Data.Maybe (isNothing, listToMaybe, mapMaybe)
 import qualified Data.Set as Set
+import Data.Traversable (for)
 import GHC.Exts (isTrue#, reallyUnsafePtrEquality#)
 
 {- Note [Checking a definition alone]
@@ -89,27 +91,41 @@ recordSource has_header exports group = do
 -- can evaluate. Functions that this one does not reach do not count. 'Nothing' if GHC
 -- cannot store the result of the function.
 -- See Note [When GHC can reuse a definition] in GHC.Tc.Reuse.State.
+--
+-- GHC asks this before each function, and between two functions only few entries of the
+-- type environment change. So keep the hash of each entry ('rs_thing_hashes').
 visibleState :: ReuseState -> Name -> TcM (Maybe Fingerprint)
 visibleState st name = do
     env <- getGblEnv
     source <- liftIO (sourceHashes st)
-    pure $ do
-      definitions <- sh_definitions <$> source
-      reached     <- ds_reaches <$> find ((== name) . ds_name) definitions
-      let others = Set.fromList (map (nameOccName . ds_name) definitions) `Set.difference` reached
-          counts n = not (sourceFunctionOcc (nameOccName n) `Set.member` others)
-          text_of = fingerprintString . showSDocUnsafe
-          thing (AnId v)    = [text_of (ppr (nameOccName (idName v)) <+> ppr (idDetails v))]
-          thing (ATyCon tc) = text_of (ppr (nameOccName (tyConName tc))) :
-                              [ computeFingerprint putNameLiterally (tyThingToIfaceDecl (ACoAxiom (toBranchedAxiom ax)))
-                              | Just ax <- [closedFamilyTyConCoAxiom_maybe tc] ]
-          thing other       = [text_of (ppr (nameOccName (getName other)))]
-          names             = sort . map (text_of . ppr . nameOccName)
+    let mb_reached = do
+          definitions <- sh_definitions <$> source
+          reached     <- ds_reaches <$> find ((== name) . ds_name) definitions
+          pure (Set.fromList (map (nameOccName . ds_name) definitions) `Set.difference` reached)
+    for mb_reached $ \others -> liftIO $ do
+      let counts n = not (sourceFunctionOcc (nameOccName n) `Set.member` others)
+          names    = sort . map (text_of . ppr . nameOccName)
+      things <- mapM hash_thing (filter (counts . getName) (typeEnvElts (tcg_type_env env)))
       pure $ fingerprintFingerprints $ map fingerprintFingerprints
-        [ sort [ fingerprintFingerprints (thing t) | t <- typeEnvElts (tcg_type_env env), counts (getName t) ]
+        [ sort things
         , names (map (idName . instanceDFunId) (tcg_insts env))
         , names (map (coAxiomName . famInstAxiom) (tcg_fam_insts env))
         , names (filter counts (map (idName . fst) (nonDetNameEnvElts (tcg_local_open_defs env)))) ]
+  where
+    text_of = fingerprintString . showSDocUnsafe
+    hash_thing t = do
+      known <- readIORef (rs_thing_hashes st)
+      case lookupNameEnv known (getName t) of
+        Just (old, hash) | same old t -> pure hash
+        _ -> do
+          let !hash = fingerprintFingerprints (thing t)
+          writeIORef (rs_thing_hashes st) (extendNameEnv known (getName t) (t, hash))
+          pure hash
+    thing (AnId v)    = [text_of (ppr (nameOccName (idName v)) <+> ppr (idDetails v))]
+    thing (ATyCon tc) = text_of (ppr (nameOccName (tyConName tc))) :
+                        [ computeFingerprint putNameLiterally (tyThingToIfaceDecl (ACoAxiom (toBranchedAxiom ax)))
+                        | Just ax <- [closedFamilyTyConCoAxiom_maybe tc] ]
+    thing other       = [text_of (ppr (nameOccName (getName other)))]
 
 -- | Say for each function with a signature if GHC can store its result, or why not.
 --
