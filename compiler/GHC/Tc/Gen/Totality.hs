@@ -23,12 +23,12 @@ import GHC.Core.Utils (exprIsTrivial, exprType)
 import GHC.Core.Type (isNativeClosedIndexType)
 import GHC.Core.Positivity
   ( PosFamEnv (..), assumedTrustedDepsFn, collectAllFams, compareSpanAndName
-  , computeDatatypeSccs, findNonPositiveDatatypes, isAlgDataTyCon, mkFamReachCache
+  , computeDatatypeSccs, findNonPositiveDatatypes, isAlgOrClassTyCon, mkFamReachCache
   , nonPositiveTyCon )
 import GHC.Core.Predicate (isDictTy)
 import GHC.Core.Rules (RuleBase, RuleEnv (..), emptyRuleEnv, getRules)
 import GHC.Core.Rules.Trust (bootRuleUnit, ruleReach, trustedClosedRule)
-import GHC.Core.TyCon (TyCon, closedTypeFamily_maybe, tyConName)
+import GHC.Core.TyCon (TyCon, closedTypeFamily_maybe, isClassTyCon, tyConName)
 import GHC.Data.Graph.Directed (Node (..), SCC (..), flattenSCC, stronglyConnCompFromEdgedVerticesUniq)
 import GHC.Data.Maybe (MaybeErr (..))
 import GHC.Driver.Config (initSimpleOpts)
@@ -142,7 +142,7 @@ These opt-in controls drive checkModuleTotality (none enabled by -Wall or
      local datatypes) through GHC's standard dump logger. It never fails
      compilation, even under -Werror.
   2. -Wnon-positive-datatypes emits DsNonPositiveDatatype warnings on user
-     data and newtype declarations that contain a non-strictly-positive
+     data, newtype and class declarations that contain a non-strictly-positive
      recursive occurrence (including mutual recursion, type families and
      expanded synonyms).
   3. -Wnon-total-bindings emits DsNonTotalBinding warnings on user top-level
@@ -395,7 +395,7 @@ checkModuleTotality hsc_env tcg_env mb_shared = do
         [ (tc, deps)
         | tc <- sortBy (\a b -> compareSpanAndName (nameSrcSpan (tyConName a)) (tyConName a)
                                                    (nameSrcSpan (tyConName b)) (tyConName b))
-                       (filter (\tc -> isUserTyCon tc && isAlgDataTyCon tc) (tcg_tcs tcg_env))
+                       (filter (\tc -> isUserTyCon tc && isAlgOrClassTyCon tc) (tcg_tcs tcg_env))
         , let deps = local_tc_assumed_trusted tc
         , not (null deps)
         ]
@@ -638,13 +638,16 @@ checkModuleTotality hsc_env tcg_env mb_shared = do
         NotTotal r        -> text "not total" <+> parens (ppr r <+> locate tb r)
         UnknownTotality r -> text "unknown" <+> parens (ppr r <+> locate tb r)
 
+      tcLabel tc = text (if isClassTyCon tc then "class" else "datatype")
+                     <+> ppr (getOccName (tyConName tc))
+
   if want_dump
     then do
       let tc_lines =
-            [ text "datatype" <+> ppr (getOccName (tyConName tc)) <> colon <+> text "non-positive"
+            [ tcLabel tc <> colon <+> text "non-positive"
             | tc <- non_pos_tcs
             ] ++
-            [ text "datatype" <+> ppr (getOccName (tyConName tc)) <> colon
+            [ tcLabel tc <> colon
                 <+> text "positive assuming TRUSTED" <+> parens (pprWithCommas (quotes . ppr) deps)
             | (tc, deps) <- assumed_trusted_tcs
             ]
@@ -669,9 +672,8 @@ checkModuleTotality hsc_env tcg_env mb_shared = do
         | want_non_pos =
             foldr
               (\tc acc ->
-                let nm = tyConName tc
-                in mkMsgEnvelope diag_opts (nameSrcSpan nm) name_ppr_ctx (DsNonPositiveDatatype nm)
-                     `addMessage` acc)
+                mkMsgEnvelope diag_opts (nameSrcSpan (tyConName tc)) name_ppr_ctx (DsNonPositiveDatatype tc)
+                  `addMessage` acc)
               funext_msgs
               non_pos_tcs
         | otherwise = funext_msgs
@@ -1806,7 +1808,63 @@ constructor. A syntactic search is not enough:
     and type-family indices.
 
 The normalisation uses a fuel bound, so that a looping family cannot make
-the check loop.
+the check loop. Classes count as datatypes in all of these rules; see
+Note [Class dictionaries in positivity].
+-}
+
+{- Note [Class dictionaries in positivity]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+A class dictionary is a record of superclasses and methods, so it can hide a
+negative occurrence as a datatype can:
+
+  data T c = C (forall a. c a => a -> Void)
+  class Into a where into :: a -> T Into
+  instance Into (T Into) where into t = t
+
+  f :: Into a => a -> Void
+  f x = case into x of C h -> h x
+
+  bad :: Void
+  bad = f (C f)
+
+T alone is strictly positive. But Into refers to @T Into@, which takes a
+dictionary of Into to the left of an arrow. So Into is a record that contains a
+function from itself, and @bad@ loops without a recursive function.
+
+The check therefore treats a class as a datatype ('isAlgOrClassTyCon'):
+
+  * A class is a node of the SCC graph, a container, and a declaration that
+    the report can reject. Its superclasses are the constraints of its one data
+    constructor and its methods are the fields. The constraint rule applies to
+    superclasses: a superclass that mentions the SCC is an occurrence.
+
+  * An associated type in an argument of a method is an application of an open
+    family, so it counts as an occurrence. The rule is necessary. With
+
+      class K a where { type R a; k :: R a -> Void }
+      data Box = K () => Box
+      instance K () where { type R () = Box; k b = case b of Box -> k @() b }
+
+    @k @() Box@ loops, and only the equation of the instance shows the cycle.
+    The rule also rejects Generic and IsList.
+
+  * A dictionary of a non-positive class is not total. Every closed dictionary
+    comes from a dictionary function, which applies the data constructor of the
+    class. The walk rejects that application as it rejects any constructor of a
+    non-positive type. A function with a class constraint stays total relative
+    to its dictionary argument.
+    A direct call of a method at a known local instance does not use the
+    dictionary: 'resolveLocalDictOps' replaces it by the method body, so the
+    walk checks that body instead.
+
+  * A class is not an inductive datatype with a size. 'isInductiveAlgTyCon',
+    'sameInductiveScc' and the index-only and law-field rules of
+    GHC.Core.Positivity use 'isAlgDataTyCon', which excludes classes. These
+    rules accept programs, so they can leave classes out.
+
+The check cannot see evidence that decides type equality at run time, such as
+@Typeable@; see Note [Higher-order structural subterms and Acc] in
+GHC.Tc.Gen.Totality.Subterm.
 -}
 
 {- Note [Equationless closed and uninterpreted families in positivity]

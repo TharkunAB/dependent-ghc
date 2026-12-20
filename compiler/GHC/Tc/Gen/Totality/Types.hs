@@ -58,7 +58,7 @@ import GHC.Core.FamInstEnv (FamInstEnvs)
 import GHC.Core.FVs (exprFreeVars, exprsFreeVars)
 import GHC.Core.Positivity
   ( FamReachCache
-  , isAlgDataTyCon
+  , isAlgOrClassTyCon
   , normaliseField
   , reachableFromTyConsWith
   , reachableTyConsWith
@@ -160,7 +160,7 @@ data TotalityReason
   | DeferredTypeError
   | MissingRecordField
   | NonPositiveType !Name
-    -- ^ A match, construction or cast at a non-positive datatype
+    -- ^ A match, construction or cast at a non-positive datatype or class
   | EscapingRecursion !Name
     -- ^ A recursive function occurs as a value inside its own recursion
   | NoDecrease ![Name]
@@ -240,7 +240,7 @@ instance Outputable TotalityReason where
     CallsBottom n         -> text "calls" <+> quotes (ppr n)
     DeferredTypeError     -> text "deferred type error"
     MissingRecordField    -> text "a record construction leaves a field undefined"
-    NonPositiveType n     -> text "uses the non-positive datatype" <+> quotes (ppr n)
+    NonPositiveType n     -> text "uses the non-positive type" <+> quotes (ppr n)
     EscapingRecursion n   -> text "recursive function" <+> quotes (ppr n) <+> text "is used as a value"
     NoDecrease ns         -> text "recursion does not decrease:"
                                <+> hsep (punctuate (text " ->") (map (quotes . ppr) ns))
@@ -285,8 +285,8 @@ pprReasonKind k culprit = case k of
   ReasonDeferredTypeError  -> text "deferred type error"
   ReasonMissingRecordField -> text "a record construction leaves a field undefined"
   ReasonNonPositiveType    -> case culprit of
-    Just n  -> text "uses the non-positive datatype" <+> quotes (ppr n)
-    Nothing -> text "uses a non-positive datatype"
+    Just n  -> text "uses the non-positive type" <+> quotes (ppr n)
+    Nothing -> text "uses a non-positive type"
   ReasonEscapingRecursion  -> text "a recursive function is used as a value"
   ReasonNoDecrease         -> text "recursion does not decrease"
   ReasonTooManyGraphs      -> text "the size-change test exceeded" <+> int maxSctGraphs <+> text "call graphs"
@@ -886,7 +886,7 @@ mkCastReason fam_cache fam_envs non_pos universe = checkCo
     isRisky tc = fromMaybe (computeRisky tc) (lookupNameEnv risky_memo (tyConName tc))
 
     computeRisky tc
-      | isAlgDataTyCon tc = non_pos tc
+      | isAlgOrClassTyCon tc = non_pos tc
       | isOpenFamilyTyCon tc = True
       | isTypeSynonymTyCon tc = case synTyConRhs_maybe tc of
           Just rhs ->

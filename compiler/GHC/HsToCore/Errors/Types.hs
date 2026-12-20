@@ -8,6 +8,7 @@ import GHC.Core (CoreRule, CoreExpr, RuleName)
 import GHC.Core.DataCon
 import GHC.Core.ConLike
 import GHC.Core.Termination (LogicalIndexedFailure)
+import GHC.Core.TyCon (TyCon)
 import GHC.Core.Type
 import GHC.Driver.DynFlags (DynFlags, xopt)
 import GHC.Driver.Flags (WarningFlag)
@@ -180,8 +181,8 @@ data DsMessage
   -- | Separate equations would match a linear retained package more than once.
   | DsLinearRetainedPackageRows
 
-  -- A data or newtype declaration has a non-strictly-positive recursive occurrence.
-  | DsNonPositiveDatatype !Name
+  -- A data, newtype or class declaration has a non-strictly-positive recursive occurrence.
+  | DsNonPositiveDatatype !TyCon
 
   -- A top-level binding could not be verified as total, with the reason.
   | DsNonTotalBinding !Name !SDoc

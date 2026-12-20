@@ -38,10 +38,10 @@ NativeTotalityRejected.hs:59:1: error: [GHC-92841] [-Wnon-positive-datatypes (in
     Datatype ‘Bad’ is not strictly positive.
 
 NativeTotalityRejected.hs:63:1: error: [GHC-92842] [-Wnon-total-bindings (in -Wnon-total), Werror=non-total-bindings]
-    Binding ‘selfApp’ could not be verified as total: uses the non-positive datatype ‘Bad’.
+    Binding ‘selfApp’ could not be verified as total: uses the non-positive type ‘Bad’.
 
 NativeTotalityRejected.hs:66:1: error: [GHC-92842] [-Wnon-total-bindings (in -Wnon-total), Werror=non-total-bindings]
-    Binding ‘boom’ could not be verified as total: uses the non-positive datatype ‘Bad’.
+    Binding ‘boom’ could not be verified as total: uses the non-positive type ‘Bad’.
 
 NativeTotalityRejected.hs:70:1: error: [GHC-92842] [-Wnon-total-bindings (in -Wnon-total), Werror=non-total-bindings]
     Binding ‘loopT’ could not be verified as total: the type-level equations are not certified.
