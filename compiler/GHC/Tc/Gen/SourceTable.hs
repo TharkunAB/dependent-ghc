@@ -6,6 +6,7 @@
 module GHC.Tc.Gen.SourceTable
   ( recordSourceUses, recordUnfoldedSourceUses, recordReadBodies, sourceTableTyCons, certifyLocalSourceTable, sourceCaseTables, uninterpEquationTables
   , clearCheckedSourceUseCache, lookupLocalSourceCaptures
+  , BindingCore, bindingCore, shareBindingCore
   , CaseTableScope(..), caseTablesFromCore
   , sourceMapperType, sourceMapperTable, sourceCharacterTables, sourceRetainedWitnessTables
   , publishRetainedRecordWitness, publishPlainRecordFieldSelector, certifyImportedRecordSelector
@@ -193,10 +194,10 @@ import GHC.Unit.Home (homeUnitId)
 import GHC.Unit.Home.Graph (lookupHugByModule)
 import GHC.Unit.Home.ModInfo (hm_details, hm_iface)
 import GHC.Unit.Module (Module, getModuleInstantiation, isHoleModule, moduleUnit, toUnitId)
-import GHC.Unit.Module.Deps (imp_boot_mods)
-import GHC.Unit.Module.Env (lookupInstalledModuleEnv, moduleSetElts, sizeModuleEnv)
+import GHC.Unit.Module.Deps (dep_direct_pkgs, imp_boot_mods)
+import GHC.Unit.Module.Env (installedModuleEnvElts, lookupInstalledModuleEnv, moduleEnvKeys, moduleSetElts, sizeModuleEnv)
 import GHC.Unit.Module.ModDetails (md_rules)
-import GHC.Unit.Module.ModIface (ModIface, mi_boot, mi_decls, mi_ext_fields, mi_hash_fn, mi_hsc_src, mi_sc_extra_decls, mi_semantic_module, mi_simplified_core)
+import GHC.Unit.Module.ModIface (ModIface, mi_boot, mi_decls, mi_deps, mi_ext_fields, mi_hash_fn, mi_hsc_src, mi_sc_extra_decls, mi_semantic_module, mi_simplified_core)
 import GHC.Unit.Types (GenWithIsBoot(..), IsBootInterface(IsBoot, NotBoot), ghcInternalUnitId, isInteractiveModule, moduleName, moduleUnitId)
 import GHC.Utils.Misc (equalLength, lengthAtLeast, lengthIs)
 import GHC.Utils.Monad (allM, anyM)
@@ -9347,7 +9348,86 @@ initDsTcNoPmCheck action = do
     then run
     else updGblEnv (\g -> g { tcg_type_env = extendTypeEnvWithIds (tcg_type_env g) extra_ids }) run
 
-bindingCore :: LHsBind GhcTc -> Id -> TcM (Maybe Core.CoreExpr)
+{- Note [Desugaring for the final tables]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+At the end of a module, 'sourceTableTyCons' and then 'sourceCaseTables' read
+the Core of bindings. GHC installs no table between the two passes, so a
+binding has the same Core in both. 'shareBindingCore' keeps the Core of each
+binding that one of them desugars, and the other pass uses it again.
+
+Do not share this Core with other readers:
+
+* 'uninterpEquationTables' and the desugarer proper run after GHC installed
+  the new tables. The desugarer writes the table of a function into the calls
+  of that function ('ds_app_finish' in GHC.HsToCore.Expr), and a table can
+  occur in the type of a dependent application. The desugarer proper also
+  runs the pattern-match checker, adds ticks, and works inside the top-level
+  evidence.
+* In an early batch, types can still change.
+* For a mutual group, 'sourceTableTyCons' desugars one exported function at a
+  time ('unpackSourceBinds'), and 'sourceCaseTables' desugars the whole group.
+  So 'shareBindingCore' does not keep the Core of a whole group.
+
+'caseTablesFromCore' reads the Core of its candidates and of the helpers that
+they call. Only a list function with a predicate argument needs all bindings.
+But to desugar a binding can load interfaces. For example, the warning for an
+unused result in a @do@ block looks through newtypes:
+
+  module W where  { e :: Nat -> Nat; {-# RULES "W/f" forall n. f (e n) = Z #-} }
+  module N where  { import W; newtype T = T U; act :: IO T }
+  module X where  { import N; g n = f n; run = do { act; pure () } }
+
+Only the desugaring of @run@ loads W. The rule of W applies to @f@, so GHC does
+not publish equations for @g@. If GHC did not desugar @run@ before that check,
+it would accept proofs about @g@ because it did not see the rule. The rule can
+matter: the optimiser can inline a function that calls @e@.
+
+So 'caseTablesFromCore' desugars all bindings before the check, except when
+each interface that it can load comes from a boot library ('onlyBootInterfaces').
+GHC trusts the rules of these libraries.
+-}
+
+-- | How to get the Core of a binding for one of its binders. The result is
+-- 'Nothing' when the desugarer reports an error.
+type BindingCore = LHsBind GhcTc -> Id -> TcM (Maybe Core.CoreExpr)
+
+-- | Make a 'bindingCore' that desugars a binding once. All uses must see the
+-- same tables. See Note [Desugaring for the final tables].
+shareBindingCore :: TcM BindingCore
+shareBindingCore = do
+    cores_ref <- newTcRef emptyNameEnv
+    let core_of bind owner
+          | XHsBindsLR AbsBinds{abs_exports = _ : _ : _} <- unLoc bind = bindingCore bind owner
+          | otherwise = do
+              cores <- readTcRef cores_ref
+              case lookupNameEnv cores (idName owner) of
+                Just mb_core -> pure mb_core
+                Nothing -> do
+                  mb_core <- bindingCore bind owner
+                  updTcRef cores_ref (\env -> extendNameEnv env (idName owner) mb_core)
+                  pure mb_core
+    pure core_of
+
+-- | Does each interface that GHC can still load for this module come from a
+-- boot library? An interface refers to other interfaces only through the units
+-- that it depends on, and boot libraries depend only on boot libraries.
+-- The home interfaces do not include hs-boot files, so answer no for these.
+-- See Note [Desugaring for the final tables].
+onlyBootInterfaces :: TcGblEnv -> TcM Bool
+onlyBootInterfaces env
+  | isInteractiveModule (tcg_mod env) || any ((== IsBoot) . gwib_isBoot . snd) boot_mods = pure False
+  | otherwise = do
+      hsc <- getTopEnv
+      eps <- getEps
+      home <- liftIO $ hugRuleInterfacesBelow hsc (homeUnitId (hsc_home_unit hsc))
+                         (GWIB (moduleName (tcg_mod env)) (hscSourceToIsBoot (tcg_src env)))
+      let boot = bootRuleUnit (hsc_units hsc)
+      pure $ all (boot . moduleUnitId) (moduleEnvKeys (eps_PIT eps))
+          && all (all (boot . snd) . dep_direct_pkgs . mi_deps) home
+  where
+    boot_mods = installedModuleEnvElts (imp_boot_mods (tcg_imports env))
+
+bindingCore :: BindingCore
 bindingCore bind owner = do
     let mono_to_poly = case unLoc bind of
           XHsBindsLR AbsBinds{abs_tvs = [], abs_ev_vars = [], abs_exports = exports} ->
@@ -9694,8 +9774,8 @@ patSynHelperTargetOcc occ
 
 -- | Return the certified owner tables, the Maybe SCC owners, and any staged
 -- Maybe SCC owners that did not pass the final check. The sets use family names.
-sourceTableTyCons :: Bool -> Bool -> LHsBinds GhcTc -> TcM ([(Id, TyCon)], NameSet, NameSet)
-sourceTableTyCons local final_exports raw_binds = do
+sourceTableTyCons :: BindingCore -> Bool -> Bool -> LHsBinds GhcTc -> TcM ([(Id, TyCon)], NameSet, NameSet)
+sourceTableTyCons core_of local final_exports raw_binds = do
     let binds = unpackSourceBinds raw_binds
     dep_types <- xoptM LangExt.DependentTypes
     strict <- xoptM LangExt.Strict
@@ -9801,7 +9881,7 @@ sourceTableTyCons local final_exports raw_binds = do
                                     (_, _, [zb'], _, _, _, _) <- withReadOnlyFinalZonk $
                                       zonkTopDecls emptyBag [b] [] [] [] []
                                     pure zb'
-                                  mb_body <- bindingCore zb v_cur
+                                  mb_body <- core_of zb v_cur
                                   pure $ case mb_body of
                                     Just body | sameTemplateType (exprType body) (idType v_cur) -> Just body
                                     _ -> Nothing
@@ -9916,7 +9996,7 @@ sourceTableTyCons local final_exports raw_binds = do
                         L (getLoc zb) (XHsBindsLR (zb_abs { abs_exports = [abe'] }))
                   _ -> zb
               let owner = setIdType fun ty
-              mb_rhs <- bindingCore zonked_bind owner
+              mb_rhs <- core_of zonked_bind owner
               case mb_rhs of
                 Nothing -> pure Nothing
                 Just rhs -> do
@@ -11155,9 +11235,10 @@ compileBooleanGuardCase mb_root public predicate owner body
       pure $ case mb_pub of { Just (table, [sel]) -> Just ((owner, table), sel); _ -> Nothing }
   | otherwise = pure Nothing
 
-sourceCaseTables :: NameSet -> LHsBinds GhcTc -> TcM ([(Id, TyCon)], [TyCon])
-sourceCaseTables nominal_owners binds = do
+sourceCaseTables :: BindingCore -> NameSet -> LHsBinds GhcTc -> TcM ([(Id, TyCon)], [TyCon])
+sourceCaseTables core_of nominal_owners binds = do
   env <- getGblEnv
+  only_boot <- onlyBootInterfaces env
   char_tables <- xoptM LangExt.DependentTypes
   dflags <- getDynFlags
   rdr_env <- getGlobalRdrEnv
@@ -11173,7 +11254,8 @@ sourceCaseTables nominal_owners binds = do
         , cts_final_core = generates_code || (no_code_structural && produces_iface &&
                                               gopt Opt_WriteSourceEquations dflags && not (gopt Opt_Hpc dflags))
         , cts_structural = generates_code || no_code_structural
-        , cts_changed    = Nothing }
+        , cts_changed    = Nothing
+        , cts_all_cores  = not only_boot }
       imported = ordinaryImport rdr_env
       -- See Note [Certifying imported callees during source-table construction].
       callee actual
@@ -11183,7 +11265,7 @@ sourceCaseTables nominal_owners binds = do
               _ -> sourceTableId_maybe actual
         | otherwise = Nothing
   caseTablesFromCore scope callee nominal_owners
-    [(bindingCore b o, o) | b <- binds, o <- collectHsBindBinders CollNoDictBinders (unLoc b)]
+    [(core_of b o, o) | b <- binds, o <- collectHsBindBinders CollNoDictBinders (unLoc b)]
 
 -- | What 'caseTablesFromCore' may assume about the module that defines the
 -- functions.
@@ -11196,6 +11278,9 @@ data CaseTableScope = CaseTableScope
   , cts_changed    :: Maybe (Id -> Bool)
     -- ^ The functions that a rule can change. 'Nothing' asks the rules
     -- that the current module can see.
+  , cts_all_cores  :: Bool
+    -- ^ Read the Core of all functions before the next rule check.
+    -- See Note [Desugaring for the final tables].
   }
 
 -- | Certify the case tables of the given functions from their Core. The
@@ -11240,6 +11325,13 @@ caseTablesFromCore scope callee nominal_owners owners = do
       rev_wrap_cand o = checks_final_core && isJust (listReverseWrapperType (varType o))
       id_cand o = checks_final_core && isIdentitySourceType (varType o)
       comp_cand o = checks_final_core && isJust (compositionSourceType (varType o))
+      -- A list function with a predicate argument can call any binding.
+      guarded_cand o
+        | isJust (list_case_position o), let ty = varType o
+        , Just (ConstructorCaseType _ tc [el] [pred_ty, inp] 1 res) <- constructorCaseType ty <|> monomorphicGuardedListCaseType ty
+        = tc == listTyCon && pred_ty `eqType` mkVisFunTyManyU el boolTy
+          && (res `eqType` inp || res `eqType` mkTupleTy Boxed [inp, inp])
+        | otherwise = False
       is_exported o = idName o `elemNameSet` exported && not (idName o `elemNameSet` nominal_owners)
       eligible o = is_exported o && (final_cand o || not (idName o `elemNameSet` ruled)) &&
                    ((char_tables && isJust (charCaseResultType (varType o))) || isJust (pairCaseType (varType o)) ||
@@ -11255,19 +11347,19 @@ caseTablesFromCore scope callee nominal_owners owners = do
         pure (\o -> idName o `elemNameSet` ruled || idName o `elemNameSet` unloaded || hasSourceMethodRule visible o)
     let prepare = safeSimpleOptExpr (initSimpleOpts dflags)
         finalOwner o t = setIdDetails o (SourceTableId (idName o) t FinalCoreSourceTable)
-    all_bind_pairs <- fmap catMaybes $ forM owners $ \(core, o) -> fmap (o,) <$> core
+    -- See Note [Desugaring for the final tables].
+    all_bind_pairs <- if cts_all_cores scope || any (guarded_cand . snd) candidates
+      then fmap catMaybes $ forM owners $ \(core, o) -> fmap (o,) <$> core
+      else pure []
     prepared <- fmap catMaybes $ forM candidates $ \(bind, owner) -> do
       let ruled_owner = changed owner
       if ruled_owner && not (final_cand owner || id_cand owner || fold_cand owner || zip_cand owner || rev_wrap_cand owner)
         then pure Nothing
         else do
-          mb_body <- maybe bind (pure . Just) (lookup owner all_bind_pairs)
+          mb_body <- bind
           pure $ flip fmap mb_body $ \body ->
             let guarded_cct
-                  | isJust (list_case_position owner), let ty = varType owner
-                  , Just (ConstructorCaseType _ tc [el] [pred_ty, inp] 1 res) <- constructorCaseType ty <|> monomorphicGuardedListCaseType ty
-                  , tc == listTyCon, pred_ty `eqType` mkVisFunTyManyU el boolTy
-                  , res `eqType` inp || res `eqType` mkTupleTy Boxed [inp, inp]
+                  | guarded_cand owner
                   , let g_spec = (defaultCoreSpec public)
                           { ccs_bindings = all_bind_pairs, ccs_allow_guard = True, ccs_allow_tail_self = True, ccs_check_kind_public = False }
                   , Just cct <- compileCoreEquations g_spec owner (prepare body)
