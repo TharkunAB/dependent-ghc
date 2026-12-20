@@ -601,6 +601,7 @@ data GeneralFlag
    | Opt_DumpWithWays                   -- ^ Use foo.ways.<dumpFlag> instead of foo.<dumpFlag>
    | Opt_D_dump_minimal_imports
    | Opt_DoCoreLinting
+   | Opt_CheckReusedDefinitions
    | Opt_DoLinearCoreLinting
    | Opt_DoStgLinting
    | Opt_DoCmmLinting
@@ -747,6 +748,7 @@ data GeneralFlag
    | Opt_ForceRecomp
    | Opt_IgnoreOptimChanges
    | Opt_IgnoreHpcChanges
+   | Opt_ReuseDefinitions
    | Opt_ExcessPrecision
    | Opt_EagerBlackHoling
    | Opt_OrigThunkInfo
