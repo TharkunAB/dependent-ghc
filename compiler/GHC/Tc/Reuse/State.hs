@@ -192,7 +192,7 @@ data SourceUses = SourceUses
   , so_imports      :: ![GlobalRdrElt]   -- ^ The imported names that it used.
   , so_keep         :: !NameSet          -- ^ The names that GHC must keep for it.
   , so_close_co     :: !Bool             -- ^ 'tcg_has_close_co'.
-  , so_unclassified :: !Bool   -- ^ It changed something that GHC cannot store.
+  , so_unclassified :: ![String]   -- ^ What it changed that GHC cannot store.
   }
 
 -- | A definition that GHC checked alone.

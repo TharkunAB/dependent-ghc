@@ -14,7 +14,7 @@ import GHC.Core.InstEnv (instanceDFunId)
 import GHC.Core.TyCon (closedFamilyTyConCoAxiom_maybe, tyConName)
 import GHC.Data.Bag (lengthBag)
 import GHC.Driver.Flags (DumpFlag(Opt_D_dump_reused_definitions), GeneralFlag(Opt_CheckReusedDefinitions))
-import GHC.Hs (GhcPs, GhcRn, HsGroup, LIE)
+import GHC.Hs (GhcPs, GhcRn, HsGroup(hs_ruleds), LIE)
 import GHC.Iface.Decl (tyThingToIfaceDecl)
 import GHC.Iface.Recomp.Binary (computeFingerprint, putNameLiterally)
 import GHC.Tc.Reuse.GroupHash (hashSource, sourceFunctionOcc)
@@ -35,7 +35,7 @@ import GHC.Utils.Fingerprint (Fingerprint, fingerprintFingerprints, fingerprintS
 import GHC.Utils.Logger (DumpFormat(FormatText), Logger, putDumpFileMaybe')
 import GHC.Utils.Outputable
 
-import Control.Monad (when)
+import Control.Monad (filterM, when)
 import Data.Foldable (find, for_)
 import Data.IORef (readIORef, writeIORef)
 import Data.List (sort)
@@ -73,7 +73,10 @@ If the check fails, GHC still adds the uses to the module.
 -}
 
 -- | Hash the renamed source of the module, if GHC can reuse definitions in it. A
--- boot file below the module can stand for definitions that change later.
+-- boot file below the module can stand for definitions that change later. If the
+-- module has rules, the check of a function must see them, because a rule can change a
+-- function that a type evaluates. But GHC checks the rules after the functions, so it
+-- cannot solve the constraints of a function with the function.
 -- See Note [When GHC can reuse a definition] in GHC.Tc.Reuse.State.
 recordSource :: Bool -> Maybe [LIE GhcPs] -> HsGroup GhcRn -> TcM ()
 recordSource has_header exports group = do
@@ -81,7 +84,7 @@ recordSource has_header exports group = do
     let no_boot = case tcg_self_boot env of
           NoSelfBoot -> null (installedModuleEnvElts (imp_boot_mods (tcg_imports env)))
           SelfBoot{} -> False
-    for_ (tcg_reuse env) $ \st -> when no_boot $ liftIO $
+    for_ (tcg_reuse env) $ \st -> when (no_boot && null (hs_ruleds group)) $ liftIO $
       setSourceHashes st =<< hashSource (tcg_semantic_mod env) (bound env) has_header exports (tcg_rn_imports env) group
   where
     bound env = Set.fromList [greOccName gre | gre <- globalRdrEnvElts (tcg_rdr_env env), gre_lcl gre]
@@ -186,7 +189,7 @@ whyNotStored def mb_checked forms
       Nothing -> Just "GHC does not check it alone"
       Just c | not (cd_solved c)                      -> Just "a constraint is open after its check"
              | not (cd_silent c)                      -> Just "it gave a message"
-             | so_unclassified (cd_uses c)            -> Just "its check changed other state of the module"
+             | what : _ <- so_unclassified (cd_uses c) -> Just ("its check changed " ++ what)
              | not (null (so_rule_modules (cd_uses c))) -> Just "its check used rules of other modules"
              | otherwise -> case forms of
                  Nothing     -> Just "GHC did not desugar it"
@@ -204,7 +207,7 @@ checkAlone state check = do
     let source_ref = tcg_source_check env
     before       <- readTcRef source_ref
     messages     <- message_count
-    others       <- mapM readOther (other_references env)
+    others       <- mapM (traverse readOther) (other_references env)
     _            <- liftIO (takeLocalBodies state)
     writeTcRef source_ref (alone before)
     (((outcome, close_co), keep), used_gres) <-
@@ -213,7 +216,7 @@ checkAlone state check = do
       from_empty False (||) (tcg_has_close_co env) $ tryM check
     after        <- readTcRef source_ref
     silent       <- (== messages) <$> message_count
-    unchanged    <- and <$> mapM isSame others
+    changed      <- map fst <$> filterM (fmap not . isSame . snd) others
     local_bodies <- liftIO (takeLocalBodies state)
     writeTcRef source_ref (merged before after)
     case outcome of
@@ -225,7 +228,7 @@ checkAlone state check = do
         , so_rule_modules = Map.keys (scs_home_rule_deps after)
         , so_asked_rules = scs_asked_rules after
         , so_imports = used_gres, so_keep = keep, so_close_co = close_co
-        , so_unclassified = unclassified_changed (alone before) after || not unchanged }, silent)
+        , so_unclassified = unclassified_changed (alone before) after ++ changed }, silent)
   where
     -- Run an action with another content of a reference. Return the content that the
     -- action leaves, and combine it with the old one.
@@ -254,20 +257,20 @@ isSame (Content ref old) = same old <$> readTcRef ref
 -- is to store its result. These are all references without the ones in 'checkAlone' and
 -- without 'tcg_knot_vars', 'tcg_known_key_maps' and 'tcg_plugins', which only save work
 -- or do not exist with -freuse-definitions.
-other_references :: TcGblEnv -> [Reference]
+other_references :: TcGblEnv -> [(String, Reference)]
 other_references env =
-    maybe [] (\ref -> [Reference ref]) (tcg_local_open_demands env) ++
-    [ Reference (tcg_synth_type_state env), Reference (tcg_has_dep_imports env), Reference (tcg_has_logical_imports env)
-    , Reference (tcg_terminating env), Reference (tcg_total env), Reference (tcg_partial env), Reference (tcg_programmatic env)
-    , Reference (tcg_trusted env), Reference (tcg_trusted_tcs env), Reference (tcg_funext_proofs env)
-    , Reference (tcg_coinductive env), Reference (tcg_coinductive_checked env)
-    , Reference (tcg_dfun_n env), Reference (tcg_zany_n env), Reference (tcg_cc_st env), Reference (tcg_next_wrapper_num env)
-    , Reference (tcg_safe_infer env), Reference (tcg_safe_infer_reasons env)
-    , Reference (tcg_dependent_files env), Reference (tcg_dependent_dirs env)
-    , Reference (tcg_th_used env), Reference (tcg_th_needed_deps env), Reference (tcg_th_topdecls env)
-    , Reference (tcg_th_foreign_files env), Reference (tcg_th_topnames env), Reference (tcg_th_modfinalizers env)
-    , Reference (tcg_th_coreplugins env), Reference (tcg_th_state env), Reference (tcg_th_remote_state env)
-    , Reference (tcg_th_docs env) ]
+    maybe [] (\ref -> [("local_open_demands", Reference ref)]) (tcg_local_open_demands env) ++
+    [ ("synth_type_state", Reference (tcg_synth_type_state env)), ("has_dep_imports", Reference (tcg_has_dep_imports env)), ("has_logical_imports", Reference (tcg_has_logical_imports env))
+    , ("terminating", Reference (tcg_terminating env)), ("total", Reference (tcg_total env)), ("partial", Reference (tcg_partial env)), ("programmatic", Reference (tcg_programmatic env))
+    , ("trusted", Reference (tcg_trusted env)), ("trusted_tcs", Reference (tcg_trusted_tcs env)), ("funext_proofs", Reference (tcg_funext_proofs env))
+    , ("coinductive", Reference (tcg_coinductive env)), ("coinductive_checked", Reference (tcg_coinductive_checked env))
+    , ("dfun_n", Reference (tcg_dfun_n env)), ("zany_n", Reference (tcg_zany_n env)), ("cc_st", Reference (tcg_cc_st env)), ("next_wrapper_num", Reference (tcg_next_wrapper_num env))
+    , ("safe_infer", Reference (tcg_safe_infer env)), ("safe_infer_reasons", Reference (tcg_safe_infer_reasons env))
+    , ("dependent_files", Reference (tcg_dependent_files env)), ("dependent_dirs", Reference (tcg_dependent_dirs env))
+    , ("th_used", Reference (tcg_th_used env)), ("th_needed_deps", Reference (tcg_th_needed_deps env)), ("th_topdecls", Reference (tcg_th_topdecls env))
+    , ("th_foreign_files", Reference (tcg_th_foreign_files env)), ("th_topnames", Reference (tcg_th_topnames env)), ("th_modfinalizers", Reference (tcg_th_modfinalizers env))
+    , ("th_coreplugins", Reference (tcg_th_coreplugins env)), ("th_state", Reference (tcg_th_state env)), ("th_remote_state", Reference (tcg_th_remote_state env))
+    , ("th_docs", Reference (tcg_th_docs env)) ]
 
 -- | The stored result of a function, if its check would see the same. GHC already
 -- compared the source. Put back what the check added to the state of the module. With
@@ -323,15 +326,16 @@ merged before after = after
 -- | Did the check change a field that GHC cannot store? The fields that are not here
 -- are in 'alone', or they only save the work to find which rules count
 -- ('scs_visible_rules', 'scs_unloaded_heads').
-unclassified_changed :: SourceCheckState -> SourceCheckState -> Bool
-unclassified_changed before after =
-    changed scs_closed_eval_units || changed scs_rule_uses || changed scs_optional_uses
-    || changed scs_closed_reach || changed scs_logical_rule_uses || changed scs_logical_bodies
-    || changed scs_discarded
-    || not (Map.null (scs_closed_eval_cache after))   -- a type ran compiled code
+unclassified_changed :: SourceCheckState -> SourceCheckState -> [String]
+unclassified_changed before after = concat
+    [ changed "closed_eval_units" scs_closed_eval_units, changed "rule_uses" scs_rule_uses
+    , changed "optional_uses" scs_optional_uses, changed "closed_reach" scs_closed_reach
+    , changed "logical_rule_uses" scs_logical_rule_uses, changed "logical_bodies" scs_logical_bodies
+    , changed "discarded" scs_discarded
+    , [ "closed_eval_cache" | not (Map.null (scs_closed_eval_cache after)) ] ]   -- a type ran compiled code
   where
-    changed :: (SourceCheckState -> a) -> Bool
-    changed field = not (same (field before) (field after))
+    changed :: String -> (SourceCheckState -> a) -> [String]
+    changed name field = [ name | not (same (field before) (field after)) ]
 
 -- | Are two values the same object? Both are evaluated, because the fields are strict.
 same :: a -> a -> Bool
