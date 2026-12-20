@@ -3220,8 +3220,11 @@ tcIfaceExpr (IfaceLet (IfaceNonRec (IfLetBndr fs ty info ji) rhs) body)
         ; ty'     <- tcIfaceType ty
         ; id_info <- tcIdInfo False {- Don't ignore prags; we are inside one! -}
                               NotTopLevel name ty' info
-        ; let id = mkLocalIdWithInfo name ManyTy ty' id_info
-                     `asJoinId_maybe` ji
+              -- The simplifier leaves no let for a coercion, but the desugarer does.
+              -- See Note [Core in the form that GHC stores] in GHC.HsToCore.Reuse.
+        ; let plain = mkLocalIdOrCoVar name ManyTy ty'
+              id | isCoVar plain = plain
+                 | otherwise     = mkLocalIdWithInfo name ManyTy ty' id_info `asJoinId_maybe` ji
         ; rhs' <- tcIfaceExpr rhs
         ; lcl <- getLclEnv
         ; body' <- (if if_track_logical lcl
