@@ -6868,6 +6868,27 @@ checkMatchedEvidence pairs = do
       unless matched $
         failWithTc (TcRnLogicalArrowRestriction LogicalArrowConstraintEquality)
 
+-- | Rewrite a type with the equalities that the enclosing matches give. See Note [Matched
+-- equalities in an indexed proof].
+rewriteWithMatches :: TcType -> TcM TcType
+rewriteWithMatches ty = do
+  givens <- liftZonkM . mapM zonkId =<< getLexicalGivens
+  from_match <- getMatchedEquations
+  let equation ev
+        | from_match ev, Just (Nominal, lhs, rhs) <- getEqPredTys_maybe (varType ev)
+        = case (getTyVar_maybe lhs, getTyVar_maybe rhs) of
+            (Just tv, _) | fits tv rhs -> Just (tv, rhs)
+            (_, Just tv) | fits tv lhs -> Just (tv, lhs)
+            _                          -> Nothing
+        | otherwise = Nothing
+      fits tv other = not (isMetaTyVar tv) && not (tv `elemVarSet` tyCoVarsOfType other)
+      equations = mapMaybe equation givens
+      -- One equation can make another one usable, so go over them once for each equation.
+      step t (tv, rhs) = Subst.substTyWith [tv] [rhs] t
+      rounds = take (length equations) (repeat equations)
+  zonked <- liftZonkM (zonkTcType ty)
+  pure (foldl' step zonked (concat rounds))
+
 {- Note [Evidence for a logical equality argument]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 Consider a checked function and two callers:
@@ -6967,12 +6988,20 @@ checkLogicalIndexedOperand do_ql domain operand = setSrcSpanA (getLoc operand) $
       _                                  -> Nothing
 
     same_type actual expected = do
+      same <- equal actual expected
+      -- See Note [Matched equalities in an indexed proof].
+      unless same $ do
+        rewritten <- join (equal <$> rewriteWithMatches actual <*> rewriteWithMatches expected)
+        if rewritten then checkMatchedEvidence [(actual, expected)] else do
+          (env, actual') <- liftZonkM (zonkTidyTcType emptyTidyEnv actual)
+          (_, expected') <- liftZonkM (zonkTidyTcType env expected)
+          failWithTc (TcRnLogicalArrowRestriction (LogicalArrowIndexMismatch actual' expected'))
+
+    -- Are the types equal without evidence? This can fill unification variables.
+    equal actual expected = do
       (co, wanted) <- captureConstraints (unifyType Nothing actual expected)
       co' <- liftZonkM (zonkCo co)
-      unless (isReflCo co' && isEmptyWC wanted) $ do
-        (env, actual') <- liftZonkM (zonkTidyTcType emptyTidyEnv actual)
-        (_, expected') <- liftZonkM (zonkTidyTcType env expected)
-        failWithTc (TcRnLogicalArrowRestriction (LogicalArrowIndexMismatch actual' expected'))
+      pure (isReflCo co' && isEmptyWC wanted)
 
 -- | The largest number of constructors that GHC copies from the definitions of named proofs to
 -- one operand. See Note [Named proofs].
@@ -7020,6 +7049,30 @@ Three more conditions:
   double the proof at each step.
 -}
 
+{- Note [Matched equalities in an indexed proof]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+A loop that counts down learns an equation from each match:
+
+  data Under k n where
+    Top   :: Under k (Succ k)
+    Lower :: Under (Succ k) n -> Under k n
+
+  loop :: forall k n. Under k n %L -> SNat k -> ..
+  loop p (SSucc (j :: SNat j)) = .. loop (Lower p) j ..        -- k ~ Succ j from the match
+
+Lower needs a proof of Under (Succ j) n, and p proves Under k n. The two types are equal because of
+the match. So the check of an indexed proof rewrites both types with the equations of the enclosing
+matches. Then they must be equal by unification alone, as before. In the example this fixes the type
+argument of Lower to j.
+
+* Only an equation from a match counts. It is a coercion variable, and Core Lint accepts it in
+  evidence, see Note [Matched equalities as logical evidence] in GHC.Core.Termination. An equation
+  from a constraint is an error, see Note [Evidence for a logical equality argument].
+* The match can fail at run time. The proof mentions its equation, so an operation that requires#
+  the proof stays behind the match. See Note [requires# magic] in GHC.Builtin.WiredIn.Ids.
+* A type family in an index is still an error. The check does not reduce it.
+-}
+
 {- Note [Checking a proof of an indexed premise]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 For readAt :: forall k n a. Lt k n %L -> Idx k -> ..., the call
@@ -7034,19 +7087,19 @@ written constructors instead:
    This fixes k and n. Then check each field at its instantiated type.
 2. A variable must come from a logical binder. Unify its type in the same way.
 
-Each unification must succeed at once with a reflexive coercion. The unifier
-returns another coercion if the types differ, or if the proof needs an equality
-from the context or a family reduction. Reject these cases here:
+Each unification must succeed at once with a reflexive coercion, if necessary
+after Note [Matched equalities in an indexed proof]. The unifier returns another
+coercion if the types differ, or if the proof needs an equality from a constraint
+or a family reduction. Reject these cases here:
 
-* An equality from the context can come from a dictionary. The proof is lazy
+* An equality from a constraint comes from a dictionary. The proof is lazy
   and the callee never evaluates it. So an equality that only the proof uses
   would never be evaluated either, and a bottom dictionary would go unnoticed.
-* The elaborated proof contains no cast. Core Lint then accepts each operand that
-  this check accepts. Without this rule, Lint would reject some of them later
-  with an internal error.
+* Core Lint accepts each operand that this check accepts. Without this rule, Lint
+  would reject some of them later with an internal error.
 
-Ordinary type checking still checks the operand against the same type. The two
-types are equal by then, so it adds no cast.
+Ordinary type checking still checks the operand against the same type. It adds a
+cast only where the proof uses an equation from a match.
 
 An equality from the context can still convert the other arguments of the call:
 

@@ -2446,7 +2446,7 @@ instance Diagnostic TcRnMessage where
         hang (text "A logical proof must have exactly the type of the argument.") 2
              (vcat [ text "Expected:" <+> ppr expected
                    , text "  Actual:" <+> ppr actual ])
-        $$ text "This check uses no equality from the context and no type family."
+        $$ text "This check uses an equality only if a match gives it. It uses no equality from a constraint and no type family."
       LogicalArrowNamedProof name problem -> case problem of
         NamedProofDefinition use ->
           text "The definition of" <+> quotes (ppr name) <+> text "is not a proof."
