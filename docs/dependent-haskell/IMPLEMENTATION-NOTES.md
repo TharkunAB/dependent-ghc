@@ -1099,3 +1099,28 @@ plugins are unaffected.
   extended `.hie` information (`-fwrite-ide-info`) for retained binder
   visibilities, runtime index references, and opaque call indices.
 - **Status:** Implemented.
+
+### X7. Recompilation after a change of a function body
+
+- **Scope:** Extension beyond Proposal #378. It concerns only modules with
+  `-XDependentTypes`.
+- **What it adds:** A module that only calls an imported function is not
+  compiled again when the body of the function changes. Each declaration has
+  a full fingerprint and an ordinary fingerprint, which leaves out the
+  equations. A module records the ordinary fingerprints only if it uses no
+  body of a function that can change, its source names no table of such a
+  function, and it has no plugins.
+- **Reason:** The interface of a module with `-XDependentTypes` contains the
+  equations of its functions. With one fingerprint, each new body compiled
+  all importers again. A module that used a body must always be compiled
+  again, because it can contain a proof about the old body. So a module
+  records the full fingerprints in each case that is not clear.
+- **Stable interfaces:** The names of synthesized families do not contain
+  uniques, so a second compilation of the same module gives the same hash.
+  Some names contain a number. A new declaration can change these numbers.
+- **Status:** Implemented. See `Note [Ordinary fingerprints]` in
+  `GHC.Iface.Recomp.Tables` and `Note [Names of synthesized families]` in
+  `GHC.Tc.Gen.HsType`.
+- **Scope for improvement:** GHC decides for the whole module. A module that
+  uses one body records the full fingerprint of each function that it uses.
+  At -O1, an unfolding in the interface also compiles the importers again.
