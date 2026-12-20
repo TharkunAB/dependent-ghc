@@ -13,7 +13,7 @@ big: big has no stamp
 mine: mine has no stamp
 --- F stores the stamps, and its import graph does not contain A or B
 stored: N S Want big big gone viaBig
-uses: b:viaBig d:Want d:S d:N d:gone d:big
+uses: d:N d:S d:Want d:big d:gone b:viaBig
 no interface
 F: not compiled
 --- the body behind another module
