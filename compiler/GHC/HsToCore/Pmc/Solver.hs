@@ -57,7 +57,7 @@ import GHC.Types.Var.Env
 import GHC.Types.Var.Set
 import GHC.Types.Unique.Supply
 
-import GHC.Tc.Utils.Monad   (getGblEnv)
+import GHC.Tc.Utils.Monad   (getGblEnv, writeTcRef)
 import GHC.Tc.Utils.TcType  (isTyFamFree)
 
 import GHC.Core
@@ -96,7 +96,7 @@ import GHC.Tc.Instance.Family
 import GHC.Core.FamInstEnv
 
 import Control.Applicative ((<|>))
-import Control.Monad (foldM, forM, guard, mzero, when, filterM)
+import Control.Monad (foldM, forM, forM_, guard, mzero, when, filterM)
 import Control.Monad.Trans.Class (lift)
 import Control.Monad.Trans.State.Strict
 import Data.Coerce
@@ -2056,8 +2056,35 @@ instCompleteSets :: Int -> Nabla -> VarInfo -> MaybeT DsM VarInfo
 instCompleteSets fuel nabla vi = {-# SCC "instCompleteSets" #-} do
   let x = vi_id vi
   (rcm, nabla) <- lift (addNormalisedTypeMatches nabla x)
-  nabla <- foldM (\nabla cls -> instCompleteSet fuel nabla x cls) nabla (getRcm rcm)
+  let step n cls = instCompleteSet fuel n x cls
+  nabla <- foldM step nabla (rcm_vanilla rcm)
+  -- Keep the order of getRcm. Only a refutation by a pragma needs a
+  -- private check. See Note [COMPLETE dependencies in shared coverage].
+  nabla <- foldM step nabla (fromMaybe [] (rcm_pragmas rcm))
+           <|> (lift markCompleteDependency >> mzero)
   pure (lookupVarInfo (nabla_tm_st nabla) x)
+
+{- Note [COMPLETE dependencies in shared coverage]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+The pattern checker trusts COMPLETE pragmas for warnings. The totality
+check must not trust them. An imported pragma can rule out a value even
+when the match has no patterns. For example, given A :: T False and
+B :: T True, a COMPLETE set that contains only A can make T True appear
+empty. No constructor in `case x of {}` identifies this dependency.
+
+Record a dependency when a pragma refutes a state that the data constructors
+did not refute. This can happen in the inhabitation test or when we look
+for examples of uncovered patterns. Keep the ordinary result for warnings.
+The flag prevents the totality check from using the shared result. The
+private check has no COMPLETE pragmas.
+See Note [Sharing desugaring with totality checking] in GHC.Tc.Gen.Totality.
+-}
+
+-- | Require a private check before using this coverage result for totality.
+markCompleteDependency :: DsM ()
+markCompleteDependency = do
+  mb_ref <- dsTotalityIncompleteRef
+  forM_ mb_ref $ \ref -> writeTcRef ref True
 
 anyConLikeSolution :: (ConLike -> Bool) -> [PmAltConApp] -> Bool
 anyConLikeSolution p = any (go . paca_con)
@@ -2705,20 +2732,28 @@ generateForScrutinee mode x xs n nabla = do
 
           -- Test all COMPLETE sets for inhabitants (n inhs at max). Take care of ⊥.
           clss <- pickApplicableCompleteSets (nabla_ty_st nabla) rep_ty rcm
-          case NE.nonEmpty (uniqDSetToList . cmConLikes <$> clss) of
+          case NE.nonEmpty clss of
             Nothing ->
               -- No COMPLETE sets ==> inhabited
               generateInhabitingPatterns mode xs n newty_nabla
             Just clss -> do
               -- Try each COMPLETE set.
-              nablass' <- forM clss (instantiate_cons y rep_ty xs n newty_nabla)
-              if any null nablass' && vi_bot vi /= IsNotBot
+              nablass' <- forM clss $ \cs ->
+                instantiate_cons y rep_ty xs n newty_nabla (uniqDSetToList (cmConLikes cs))
+              let empty_set = any null nablass'
+              if empty_set && vi_bot vi /= IsNotBot
               then generateInhabitingPatterns mode xs n newty_nabla -- bot is still possible. Display a wildcard!
               else do
                 -- Pick the residual COMPLETE set with the smallest cost (see 'completeSetCost').
                 -- See Note [Prefer in-scope COMPLETE matches].
                 DsGblEnv { ds_gbl_rdr_env = rdr_env } <- getGblEnv
                 let bestSet = map snd $ minimumBy (comparing $ completeSetCost rdr_env) nablass'
+                -- The data constructors come first if they apply. An empty
+                -- cover from them alone does not depend on a pragma.
+                -- See Note [COMPLETE dependencies in shared coverage].
+                let vanilla_empty = null (NE.head nablass') && Just (NE.head clss) == rcm_vanilla rcm
+                when (empty_set && not vanilla_empty) $
+                  markCompleteDependency
                 pure bestSet
 
     -- Instantiates a chain of newtypes, beginning at @x@.
