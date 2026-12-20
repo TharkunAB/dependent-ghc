@@ -316,7 +316,9 @@ pair directly without calling 'initDs' when all six conditions hold:
   1. The shared desugar pass had no intrinsic desugaring errors and no
      incomplete-pattern diagnostic (including inside generated @SkipPmc@
      matches, checked in-place by 'pmcMatchesTotalityOnly' or discharged
-     syntactically by 'isSyntacticallyExhaustiveMatches').
+     syntactically by 'isSyntacticallyExhaustiveMatches'). No COMPLETE
+     pragma ruled out a possible input.
+     See Note [COMPLETE dependencies in shared coverage] in GHC.HsToCore.Pmc.Solver.
   2. @-fhpc@ is off.
   3. Either @-fenable-rewrite-rules@ is off, or @tb@ contains no list literal
      or list comprehension ('bs_list_rewrite' in 'scanBindForTotality').

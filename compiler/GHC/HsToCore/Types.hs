@@ -115,7 +115,9 @@ data DsGblEnv
   , ds_totality_incomplete :: !(Maybe (IORef Bool))
     -- ^ When 'Just', the shared desugar pass checks exhaustiveness of
     -- @SkipPmc@ generated matches for totality checking without emitting user
-    -- diagnostics, setting this flag if any incomplete coverage is found.
+    -- diagnostics. Set this flag if coverage is incomplete or relies on
+    -- a pragma. See Note [COMPLETE dependencies in shared coverage] in
+    -- GHC.HsToCore.Pmc.Solver.
     -- See Note [Sharing desugaring with totality checking] in
     -- GHC.Tc.Gen.Totality.
   }
