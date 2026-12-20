@@ -27,9 +27,9 @@ import Control.Exception (try)
 import Control.Monad (void)
 import qualified Data.ByteString as BS
 import qualified Data.ByteString.Char8 as BC
-import System.Directory (getFileSize, getModificationTime)
+import System.Directory (createDirectoryIfMissing, getFileSize, getModificationTime)
 import System.Environment (getExecutablePath)
-import System.FilePath ((-<.>))
+import System.FilePath ((-<.>), takeDirectory)
 
 {- Note [The file of stored definitions]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -81,6 +81,7 @@ definitionsFile location = ml_hi_file location -<.> "defs"
 -- | Write the key, the interfaces to load before a reuse, and the definitions.
 writeDefinitions :: FilePath -> ModuleKey -> [Module] -> [StoredDefinition] -> IO ()
 writeDefinitions file key loaded defs = do
+    createDirectoryIfMissing True (takeDirectory file)   -- GHC writes the interface later
     bh <- openBinMem (1024 * 1024)
     putWithUserData QuietBinIFace NormalCompression bh (key, loaded, defs)
     withBinBuffer bh $ \contents ->
