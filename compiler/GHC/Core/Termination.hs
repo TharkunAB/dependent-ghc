@@ -1891,8 +1891,8 @@ There are two independent checks:
 
 * GHC.Tc.Gen.App.checkLogicalIndexedOperand checks the source expression. It
   unifies the type of each node with the type that its context requires. The
-  proof cannot use an equation from its context, because nobody evaluates a
-  dictionary.
+  proof can use an equation that an enclosing match gives. It cannot use an
+  equation from a constraint, because nobody evaluates the dictionary.
 * Core Lint checks the Core directly after the desugarer with
   logicalProofValueWith. It reads the instantiated type from the expression
   itself and uses no result of the source check. This Lint runs in each

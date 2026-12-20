@@ -1359,6 +1359,9 @@ test('LogicalCheckedCertificates',
 test('LogicalRequires',
      [only_ways(['normal']), extra_files(['LogicalRequires.sh'])],
      run_command, ['bash LogicalRequires.sh "{compiler}" "{libdir}"'])
+test('LogicalMatchedOperand',
+     [only_ways(['normal']), extra_files(['LogicalMatchedOperand.sh'])],
+     run_command, ['bash LogicalMatchedOperand.sh "{compiler}" "{libdir}"'])
 test('LogicalModes',
      [only_ways(['normal']), extra_files(['LogicalModes.sh'])],
      run_command, ['bash LogicalModes.sh "{compiler}" "{libdir}"'])
