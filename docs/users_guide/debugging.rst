@@ -1107,8 +1107,9 @@ Checking for consistency
     :type: dynamic
 
     With :ghc-flag:`-freuse-definitions`, print a line for each top-level
-    function with a complete type signature. The line says if GHC can store the
-    result of its check, or why not.
+    function with a complete type signature. The line says if GHC reused its
+    result, if GHC can store the result for the next compilation, or why not. The
+    last line says how many functions GHC can reuse after an edit of one function.
 
 .. ghc-flag:: -dlinear-core-lint
     :shortdesc: Turn on internal sanity checking
