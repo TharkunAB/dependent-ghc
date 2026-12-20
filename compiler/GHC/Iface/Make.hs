@@ -400,8 +400,13 @@ then have a different type. Even a fresh compiler can accept False :~: True.
   -fomit-interface-pragmas, the interface has no other trace of a user
   rule. GHC rejects a proof that uses a function with such a rule. So a
   rule that is added in a module that the proof records must invalidate
-  the old proof. A rule in any other module is an open case: if the proof
-  imports Q but uses no body of Q, GHC misses a rule on P.f that Q adds.
+  the old proof.
+* If a check asked which rules count, record also each module below with a
+  user rule for a function of another module. The whole interface hash is
+  necessary. GHC follows the unfoldings of the functions that a rule
+  mentions, so a hash of the rules alone misses a change there. An installed
+  proof does not notice when another module gets its first such rule.
+  See Note [Rules that count for a module] in GHC.Iface.RuleScope.
 * A proof records the full interface hashes of the installed modules
   whose tables or bodies it uses. This includes callees of a table.
   Carry these hashes through imports, even if an intermediate module
