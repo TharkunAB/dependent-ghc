@@ -176,9 +176,11 @@ stampDefinitions hsc_env this_mod type_env uses = go emptyModuleEnv [] [] uses
 
     is_own name = nameModule_maybe name == Just this_mod
 
-    -- Store each stamp once.
-    pool found = mkDefinitionStamps stamps [(use, map position ss) | (use, ss) <- nubOrdOn fst found]
+    -- Store each stamp once. The hash of the interface covers the result, so its
+    -- order must not depend on the order of the argument.
+    pool found = mkDefinitionStamps stamps [(use, map position ss) | (use, ss) <- sortBy use_order (nubOrdOn fst found)]
       where
+        use_order ((n, u), _) ((m, v), _) = stableNameCmp n m <> compare u v
         order (DefinitionStamp n p _) (DefinitionStamp m q _) = stableNameCmp n m <> compare p q
         key (DefinitionStamp n p _) = (n, p)
         stamps    = sortBy order (nubOrdOn key (concatMap snd found))
