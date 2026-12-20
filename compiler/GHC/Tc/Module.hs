@@ -65,6 +65,7 @@ import GHC.Tc.Zonk.Type
 import GHC.Tc.Gen.Expr
 import GHC.Tc.Utils.Monad
 import GHC.Tc.Gen.Export
+import GHC.Tc.Reuse.State (setFamInstModules)
 import GHC.Tc.Types.Evidence
 import GHC.Tc.Types.Constraint
 import GHC.Tc.Types.ErrCtxt( ReportRedundantConstraints(..) )
@@ -554,6 +555,8 @@ tcRnImports hsc_env import_decls
         ; when (isOneShot (ghcMode (hsc_dflags hsc_env))) $ do {
             updateEps_ $ \eps  -> eps { eps_is_boot = imp_boot_mods imports }
          }
+
+        ; liftIO $ setFamInstModules (tcg_reuse gbl_env) (imp_finsts imports)
 
                 -- Update the gbl env
         ; updGblEnv ( \ gbl ->

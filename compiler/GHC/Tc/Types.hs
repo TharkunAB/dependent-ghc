@@ -199,6 +199,7 @@ import GHC.Data.List.SetOps
 import GHC.Unit
 import GHC.Unit.Module.Warnings
 import GHC.Unit.Module.Deps
+import GHC.Tc.Reuse.State ( ReuseState )
 import GHC.Unit.Module.ModDetails
 import GHC.Unit.Module.ModIface ( ModIface )
 
@@ -1003,6 +1004,9 @@ data TcGblEnv
         tcg_th_state :: TcRef (Map TypeRep Dynamic),
         tcg_th_remote_state :: TcRef (Maybe (ForeignRef (IORef QState))),
         -- ^ Template Haskell state
+
+        tcg_reuse :: !(Maybe ReuseState),
+        -- ^ The state for -freuse-definitions. Without the flag there is none.
 
         tcg_synth_type_state :: !(TcRef SynthTypeState),
         -- ^ Per-module state for synthesized closed type families, synonyms,
