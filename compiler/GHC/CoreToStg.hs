@@ -738,7 +738,7 @@ coreToStgApp fun core_args app_ticks res_ty
                                    rest_binds) }
 
              | otherwise -> do { erase_proofs <- getEraseTotalProofs
-                               ; case (if erase_proofs then erasedTotalProofCon_maybe emptyVarSet f core_args res_ty else Nothing) of
+                               ; case (if erase_proofs then erasedTotalProofCon_maybe (const False) f core_args res_ty else Nothing) of
                                    Just dc ->
                                      -- See Note [Erasing proven-total zero-payload proofs]
                                      let con_args = replicate (dataConRepArity dc) (StgVarArg coercionTokenId)
@@ -1556,7 +1556,7 @@ isErasedTotalProofCase scrut bndr [Alt con bndrs rhs]
   | isDeadBinder bndr
   , alt_ok
   , Just (f, args) <- peelScrut scrut
-  , Just dc <- erasedTotalProofCon_maybe emptyVarSet f args (idType bndr)
+  , Just dc <- erasedTotalProofCon_maybe (const False) f args (idType bndr)
   , case con of
       DataAlt alt_dc -> dc == alt_dc
       DEFAULT        -> True
@@ -1585,8 +1585,8 @@ isErasedTotalProofCase _ _ _ = Nothing
 -- @known_proofs@ lists local binders already bound to saturated zero-payload
 -- proof constructors.
 -- See Note [Erasing proven-total zero-payload proofs].
-erasedTotalProofCon_maybe :: VarSet -> Id -> [CoreArg] -> Type -> Maybe DataCon
-erasedTotalProofCon_maybe known_proofs f core_args res_ty
+erasedTotalProofCon_maybe :: (Id -> Bool) -> Id -> [CoreArg] -> Type -> Maybe DataCon
+erasedTotalProofCon_maybe is_known_proof f core_args res_ty
   | TotalityFun (VerdictTotal _) <- totalityInfo (idInfo f)
   , not (isDeadEndId f)
   , Just (poly_tvs, arg_tys, fun_res_ty) <- splitTotalFunSig (idType f)
@@ -1603,7 +1603,7 @@ erasedTotalProofCon_maybe known_proofs f core_args res_ty
     -- An argument is erasable if its type is hereditarily inhabited, or if it
     -- is a zero-payload proof type whose actual call-site argument is already
     -- a saturated WHNF constructor application carrying real coercion witnesses
-    -- (for example @Refl \@... \@co@), or a local binder in @known_proofs@
+    -- (for example @Refl \@... \@co@), or a local binder that satisfies @is_known_proof@
     -- bound to such a constructor. This lets total proof combinators such as
     -- @sym@, @trans@, @cong@, and @compareNatTrans@ erase once their proof
     -- inputs are concrete witnesses, while still rejecting @undefined@ or
@@ -1615,7 +1615,7 @@ erasedTotalProofCon_maybe known_proofs f core_args res_ty
     isSaturatedZeroPayloadProofArg arg_ty val_arg
       | Just arg_dc <- zeroPayloadProofConOfType arg_ty
       , Just (Var v, con_args) <- peelNonCodeProof val_arg
-      = (null con_args && v `elemVarSet` known_proofs)
+      = (null con_args && is_known_proof v)
         || isSaturatedProofWorkApp arg_dc v con_args
       | otherwise = False
 
