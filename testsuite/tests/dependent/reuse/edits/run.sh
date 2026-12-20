@@ -125,11 +125,12 @@ EOF
   # no constructor pattern. Check the original diagnostic in each case.
   late() {
     local mod=$1 expected=$2
+    shift 2
     local flags=(-freuse-definitions -ftotality-scope=logical -fwrite-totality
                  -Wno-incomplete-patterns -ddump-reused-definitions -fno-force-recomp)
     printf 'kept :: Bool -> Bool\nkept x = x\n' >> "$mod.hs"
     ghc -c "$mod.hs" "${flags[@]}" > dump 2>&1
-    echo '{-# TOTAL use #-}' >> "$mod.hs"
+    printf '%s\n' '{-# TOTAL use #-}' "$@" >> "$mod.hs"
     if ghc -c "$mod.hs" "${flags[@]}" > dump 2>&1; then exit 1; fi
     grep -qF 'GHC-92844' dump
     grep -qF "$expected" dump
@@ -157,6 +158,42 @@ use :: %P T True -> Bool
 use x = pick x
 EOF
   late Indexed 'missing cases: B'
+
+  # In one-shot mode the imported COMPLETE set is in the external
+  # package state. It suppresses the warning but cannot establish TOTAL.
+  cat > IndexAPI.hs <<'EOF'
+{-# LANGUAGE DataKinds, GADTs #-}
+module IndexAPI where
+data T (b :: Bool) where
+  A :: T False
+  B :: T True
+{-# COMPLETE A #-}
+EOF
+  ghc -c IndexAPI.hs
+  cat > IndexClient.in <<'EOF'
+{-# LANGUAGE DataKinds, DependentTypes, EmptyCase, GADTs, LogicalTypes #-}
+module IndexClient where
+import IndexAPI
+pick :: %P T True -> Bool
+pick x = case x of {}
+use :: %P T True -> Bool
+use x = pick x
+EOF
+  cp IndexClient.in IndexClient.hs
+  echo '{-# TOTAL use #-}' >> IndexClient.hs
+  for opt in -O0 -O1; do
+    if ghc -c IndexClient.hs "$opt" -fno-reuse-definitions -ftotality-scope=logical \
+           -fwrite-totality -Wincomplete-patterns > dump 2>&1; then exit 1; fi
+    grep -qF 'GHC-92844' dump
+    grep -qF 'missing cases: B' dump
+    if grep -qF 'GHC-62161' dump; then exit 1; fi
+    test ! -e IndexClient.hi
+  done
+  # A new, unrelated incomplete match forces the private coverage pass.
+  # The unchanged caller still needs the original patterns of pick.
+  cp IndexClient.in IndexClient.hs
+  late IndexClient 'missing cases: B' 'sibling :: %P Bool -> Bool' 'sibling True = True'
+
   cat > StrictField.hs <<'EOF'
 {-# LANGUAGE DependentTypes, EmptyCase, LogicalTypes #-}
 module StrictField where
