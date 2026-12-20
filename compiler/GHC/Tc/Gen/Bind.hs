@@ -41,7 +41,7 @@ import GHC.Tc.Types.ErrCtxt( ReportRedundantConstraints(..) )
 import GHC.Tc.Utils.Env
 import GHC.Tc.Utils.Unify
 import GHC.Tc.Reuse.Group (checkAlone, visibleState)
-import GHC.Tc.Reuse.State (CheckedDefinition(..), addCheckedDefinition, addGroupEvidence, takeGroupEvidence)
+import GHC.Tc.Reuse.State (CheckedDefinition(..), addCheckedDefinition, addGroupEvidence, addTopIds, takeGroupEvidence)
 import GHC.Tc.Solver
 import GHC.Tc.Types.Evidence
 import GHC.Tc.Types.Constraint
@@ -679,6 +679,9 @@ tcPolyBinds top_lvl sig_fn prag_fn rec_group rec_tc closed bind_list
            | otherwise          -> tcPolyCheck prag_fn sig lbind
 
     ; let poly_ids = map scaledThing scaled_poly_ids
+    ; when (isTopLevel top_lvl) $ do
+        reuse <- tcg_reuse <$> getGblEnv
+        liftIO (addTopIds reuse poly_ids)
 
     ; mapM_ (\ poly_id ->
         hasFixedRuntimeRep_syntactic (FRRBinder $ idName poly_id) (idType poly_id))

@@ -1,6 +1,6 @@
 -- | The Core of a definition in the form that -freuse-definitions stores.
 module GHC.HsToCore.Reuse
-  ( storedForm
+  ( storedForm, reusedCore
   ) where
 
 import GHC.Prelude
@@ -13,19 +13,21 @@ import GHC.Driver.Env (hsc_logger)
 import GHC.HsToCore.Monad
 import GHC.HsToCore.Types (ds_if_env, ds_mod, ds_reuse, ds_type_env)
 import GHC.Iface.Recomp.Binary (computeFingerprint, putNameLiterally)
+import GHC.Iface.Syntax (IfaceExpr)
 import GHC.IfaceToCore (tcIfaceExpr)
 import GHC.Tc.Reuse.State
 import GHC.Tc.Types (IfGblEnv(if_rec_types))
 import GHC.Tc.Utils.Monad (getGblEnv, setEnvs, tryM, updTopEnv)
-import GHC.Types.Id (idName, isId)
+import GHC.Types.Id (idName)
 import GHC.Types.Name (Name, getName, isExternalName)
 import GHC.Types.TypeEnv (extendTypeEnvWithIds, lookupTypeEnv)
 import GHC.Types.Var.Env (emptyTidyEnv)
 import GHC.Driver.Env.KnotVars (KnotVars(..))
 import GHC.Utils.Logger (pushLogHook)
+import GHC.Utils.Outputable (ppr)
+import GHC.Utils.Panic (pprPanic)
 
 import Control.Monad.IO.Class (liftIO)
-import Data.List (partition)
 import Data.Maybe (isNothing)
 
 {- Note [Core in the form that GHC stores]
@@ -58,28 +60,49 @@ Core it cannot read again. Such a function keeps its Core.
 -- See Note [Core in the form that GHC stores].
 storedForm :: Name -> CoreExpr -> DsM (Maybe CoreExpr)
 storedForm name rhs = do
-    env <- getGblEnv
-    case ds_reuse env of
+    reuse <- ds_reuse <$> getGblEnv
+    case reuse of
       Nothing -> pure Nothing
       Just st -> do
         wanted <- liftIO (isReusableSource st name)
         if not wanted then pure Nothing else do
-          let (if_gbl, if_lcl) = ds_if_env env
-              (siblings, others) = partition (isExternalName . getName) (exprFreeVarsList rhs)
-              type_env = ds_type_env env
-              -- In an early round, the environment does not have all functions yet.
-              type_env' = extendTypeEnvWithIds type_env
-                [ v | v <- siblings, isId v, isNothing (lookupTypeEnv type_env (idName v)) ]
-              this_mod = ds_mod env
-              if_gbl' = if_gbl { if_rec_types = KnotVars [this_mod] $ \mod ->
-                                   if mod == this_mod then Just (pure type_env') else Nothing }
-              expr  = toIfaceExpr (tidyExpr emptyTidyEnv rhs)
-              quiet = updTopEnv (\hsc -> hsc { hsc_logger = pushLogHook (\_ _ _ _ _ -> pure ()) (hsc_logger hsc) })
+          let expr = toIfaceExpr (tidyExpr emptyTidyEnv rhs)
               no why = liftIO (addCoreForm st name (Left why)) >> pure Nothing
-          if not (null others) then no "its Core mentions evidence at the top level" else do
-            result <- quiet (tryM (setEnvs (if_gbl', if_lcl) (tcIfaceExpr expr)))
-            case result of
-              Left _     -> no "GHC cannot read its Core again"
-              Right core -> do
-                liftIO (addCoreForm st name (Right (computeFingerprint putNameLiterally expr)))
-                pure (Just core)
+          if any (not . isExternalName . getName) (exprFreeVarsList rhs)
+            then no "its Core mentions evidence at the top level"
+            else do
+              mb_core <- readStored st expr
+              case mb_core of
+                Nothing   -> no "GHC cannot read its Core again"
+                Just core -> do
+                  liftIO (addCoreForm st name (Right (computeFingerprint putNameLiterally expr)))
+                  pure (Just core)
+
+-- | The Core of a function that GHC did not check again.
+-- See Note [Stand-in for a reused definition] in GHC.Hs.Expr.
+reusedCore :: Name -> DsM CoreExpr
+reusedCore name = do
+    reuse  <- ds_reuse <$> getGblEnv
+    stored <- liftIO (maybe (pure Nothing) (`storedDefinition` name) reuse)
+    core <- case (reuse, stored) of
+      (Just st, Just def) -> readStored st (st_core def)
+      _                   -> pure Nothing
+    case core of
+      Just rhs -> pure rhs
+      Nothing  -> pprPanic "reusedCore" (ppr name)
+
+-- | Read stored Core in the current environment.
+readStored :: ReuseState -> IfaceExpr -> DsM (Maybe CoreExpr)
+readStored st expr = do
+    env     <- getGblEnv
+    checked <- liftIO (topIds st)
+    let (if_gbl, if_lcl) = ds_if_env env
+        this_mod  = ds_mod env
+        type_env  = ds_type_env env
+        -- In an early round, the environment does not have all functions yet.
+        type_env' = extendTypeEnvWithIds type_env [ v | v <- checked, isNothing (lookupTypeEnv type_env (idName v)) ]
+        if_gbl'   = if_gbl { if_rec_types = KnotVars [this_mod] $ \mod ->
+                               if mod == this_mod then Just (pure type_env') else Nothing }
+        quiet     = updTopEnv (\hsc -> hsc { hsc_logger = pushLogHook (\_ _ _ _ _ -> pure ()) (hsc_logger hsc) })
+    result <- quiet (tryM (setEnvs (if_gbl', if_lcl) (tcIfaceExpr expr)))
+    pure (either (const Nothing) Just result)
