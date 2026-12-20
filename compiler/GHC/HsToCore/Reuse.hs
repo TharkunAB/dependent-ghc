@@ -72,9 +72,12 @@ known case is an as-pattern on a constructor that has a field with a `forall` ty
 
     f h@(MkAlg r t) = g h (r @x)
 
-Only the stored form gives f a table. The same function with `case h of MkAlg r t ->`
-has one in both forms. The equations of the extra table are right. TODO: find out why
-GHC gets no table from the Core that the desugarer writes.
+The equations of the extra table are right. 'simpleOptExpr' replaces h by the case
+binder. The desugarer gives each such binder the unique 'wildCardKey', and
+'descendCase' in GHC.Tc.Gen.SourceClosure takes a binder with this unique as unused. So
+it does not know the value of h, and f gets no table. The reader of the stored form
+makes a new unique, so there f gets one. TODO: correct this in 'descendCase'. Then both
+forms give the same tables.
 
 The readers of Core ask at different times: for an early table, for the final tables,
 and for the program. The reader of the interface syntax takes a global name from the
