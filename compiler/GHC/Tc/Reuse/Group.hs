@@ -21,7 +21,7 @@ import GHC.Tc.Reuse.GroupHash (hashSource, sourceFunctionOcc)
 import GHC.Tc.Reuse.State
 import GHC.Tc.Types
 import GHC.Tc.Utils.Monad
-import GHC.Types.Error (getMessages)
+import GHC.Types.Error (getErrorMessages, getMessages)
 import GHC.Types.Id (idDetails, idName)
 import GHC.Types.Name.Env (elemNameEnv, emptyNameEnv, extendNameEnv, lookupNameEnv, mkNameEnv, nonDetNameEnvElts)
 import GHC.Unit.Module (Module)
@@ -70,7 +70,12 @@ store the result after a change of another reference ('other_references'). One o
 is 'tcg_synth_type_state': a family that the check makes has a name that can depend on
 other definitions, see Note [Names of synthesized families] in GHC.Tc.Gen.HsType.
 
-If the check fails, GHC still adds the uses to the module.
+If the check gives an error, GHC restores everything, also the messages and the
+constraints, and then checks the function as without the flag ('checkAlone' returns
+'Nothing'). The error can be a result of the order: GHC solves the constraints of the
+function at once, but an instance of the module can get its certified methods later.
+Then the solver does not know a dictionary that it would know at the end of the module.
+So an error always comes from the ordinary path.
 -}
 
 -- | Hash the renamed source of the module, if GHC can reuse definitions in it. A
@@ -197,36 +202,46 @@ whyNotStored this_mod def mb_checked forms
                    | otherwise -> Nothing
 
 -- | Run the check of a definition with its own state. Return what it used, with a mark
--- if it changed something that GHC cannot store, and if it gave no message.
--- See Note [Checking a definition alone].
-checkAlone :: ReuseState -> TcM a -> TcM (a, SourceUses, Bool)
+-- if it changed something that GHC cannot store, and if it gave no message. 'Nothing'
+-- after an error: then nothing has changed. See Note [Checking a definition alone].
+checkAlone :: ReuseState -> TcM a -> TcM (Maybe (a, SourceUses, Bool))
 checkAlone state check = do
     env <- getGblEnv
     let source_ref = tcg_source_check env
+    errs_ref     <- getErrsVar
     before       <- readTcRef source_ref
-    messages     <- message_count
+    messages     <- readTcRef errs_ref
     others       <- mapM (traverse readOther) (other_references env)
+    own          <- mapM readOther [Reference (tcg_used_gres env), Reference (tcg_keep env), Reference (tcg_has_close_co env)]
     _            <- liftIO (takeLocalBodies state)
     writeTcRef source_ref (alone before)
-    (((outcome, close_co), keep), used_gres) <-
+    ((((outcome, close_co), keep), used_gres), open) <- captureConstraints $
       from_empty [] (++) (tcg_used_gres env) $
       from_empty emptyNameSet unionNameSet (tcg_keep env) $
       from_empty False (||) (tcg_has_close_co env) $ tryM check
     after        <- readTcRef source_ref
-    silent       <- (== messages) <$> message_count
+    messages_now <- readTcRef errs_ref
     changed      <- map fst <$> filterM (fmap not . isSame . snd) others
     local_bodies <- liftIO (takeLocalBodies state)
-    writeTcRef source_ref (merged before after)
+    let failed = error_count messages_now > error_count messages
     case outcome of
-      Left _       -> failM
-      Right result -> pure (result, SourceUses
-        { so_tables = scs_table_uses after, so_evaluated = scs_evaluated_uses after
-        , so_bodies = scs_read_bodies after, so_type_heads = scs_type_heads after
-        , so_local_bodies = local_bodies
-        , so_rule_modules = Map.keys (scs_home_rule_deps after)
-        , so_asked_rules = scs_asked_rules after
-        , so_imports = used_gres, so_keep = keep, so_close_co = close_co
-        , so_unclassified = unclassified_changed (alone before) after ++ changed }, silent)
+      Right result | not failed -> do
+        writeTcRef source_ref (merged before after)
+        emitConstraints open
+        pure $ Just (result, SourceUses
+          { so_tables = scs_table_uses after, so_evaluated = scs_evaluated_uses after
+          , so_bodies = scs_read_bodies after, so_type_heads = scs_type_heads after
+          , so_local_bodies = local_bodies
+          , so_rule_modules = Map.keys (scs_home_rule_deps after)
+          , so_asked_rules = scs_asked_rules after
+          , so_imports = used_gres, so_keep = keep, so_close_co = close_co
+          , so_unclassified = unclassified_changed (alone before) after ++ changed }
+          , lengthBag (getMessages messages_now) == lengthBag (getMessages messages))
+      _ -> do
+        writeTcRef source_ref before
+        writeTcRef errs_ref messages
+        mapM_ restore (map snd others ++ own)
+        pure Nothing
   where
     -- Run an action with another content of a reference. Return the content that the
     -- action leaves, and combine it with the old one.
@@ -238,7 +253,7 @@ checkAlone state check = do
       new    <- readTcRef ref
       writeTcRef ref (combine new old)
       pure (result, new)
-    message_count = fmap (lengthBag . getMessages) . readTcRef =<< getErrsVar
+    error_count = lengthBag . getErrorMessages
 
 -- | A mutable reference, and one with its content.
 data Reference = forall a. Reference (TcRef a)
@@ -246,6 +261,9 @@ data Content   = forall a. Content (TcRef a) a
 
 readOther :: Reference -> TcM Content
 readOther (Reference ref) = Content ref <$> readTcRef ref
+
+restore :: Content -> TcM ()
+restore (Content ref old) = writeTcRef ref old
 
 -- | Does the reference still have this content?
 isSame :: Content -> TcM Bool

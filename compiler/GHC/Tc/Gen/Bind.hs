@@ -757,7 +757,7 @@ solveWithGroup bind check = do
         all_closed <- allM closed (nameSetElemsStable (lHsBindFreeVars bind))
         if not (reusable && all_closed) then check else do
           visible <- forM names (visibleState state)
-          ((result, evidence, solved), uses, silent) <- checkAlone state $ do
+          alone <- checkAlone state $ do
             (result, wanted) <- captureConstraints check
             if wcHasExprHole wanted
               then emitConstraints wanted >> pure (result, emptyBag, False)
@@ -766,11 +766,14 @@ solveWithGroup bind check = do
                 emitConstraints rest
                 -- The rest keeps solved implications, for the warnings.
                 pure (result, evidence, isSolvedWC rest)
-          liftIO $ do
-            addGroupEvidence state evidence
-            forM_ (zip names visible) $ \(name, seen) ->
-              addCheckedDefinition state (CheckedDefinition name seen uses evidence solved silent)
-          pure result
+          case alone of
+            Nothing -> check
+            Just ((result, evidence, solved), uses, silent) -> do
+              liftIO $ do
+                addGroupEvidence state evidence
+                forM_ (zip names visible) $ \(name, seen) ->
+                  addCheckedDefinition state (CheckedDefinition name seen uses evidence solved silent)
+              pure result
 
 --------------
 -- If typechecking the binds fails, then return with each
