@@ -2,7 +2,7 @@
 
 -- | Module for detecting if recompilation is required
 module GHC.Iface.Recomp
-   ( checkOldIface
+   ( checkOldIface, oldIfaceWithoutSource
    , RecompileRequired(..)
    , needsRecompileBecause
    , recompThen
@@ -381,6 +381,26 @@ check_old_iface hsc_env mod_summary maybe_iface
                       case mi_self_recomp_info iface of
                         Nothing -> return $ outOfDateItemBecause NoSelfRecompInfo Nothing
                         Just sr_info -> check_dyn_hi iface $ checkVersions hsc_env mod_summary iface sr_info
+
+-- | The old interface of a module, if all checks of 'checkOldIface' accept it, apart
+-- from the check of the source. 'checkVersions' looks at the source first and stops
+-- there, so give it the hash of the old source. A reuse of definitions needs this, see
+-- Note [When GHC can reuse a definition] in GHC.Tc.Reuse.State.
+oldIfaceWithoutSource :: HscEnv -> ModSummary -> IO (Maybe ModIface)
+oldIfaceWithoutSource hsc_env mod_summary
+  | gopt Opt_ForceRecomp (hsc_dflags hsc_env) = pure Nothing
+  | otherwise = do
+      old <- readIface (hsc_hooks hsc_env) (hsc_logger hsc_env) (hsc_dflags hsc_env) (hsc_NC hsc_env)
+                       (ms_mod mod_summary) (msHiFilePath mod_summary)
+      case old of
+        Succeeded iface | Just self_recomp <- mi_self_recomp_info iface -> do
+          let summary = mod_summary { ms_hs_hash = mi_sr_src_hash self_recomp }
+          result <- initIfaceCheck (text "oldIfaceWithoutSource") hsc_env $
+                      checkVersions hsc_env summary iface self_recomp
+          pure $ case result of
+            UpToDateItem _ -> Just iface
+            _              -> Nothing
+        _ -> pure Nothing
 
 -- | Check if a module is still the same 'version'.
 --
