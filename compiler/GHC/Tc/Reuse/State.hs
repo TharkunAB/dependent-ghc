@@ -4,6 +4,7 @@ module GHC.Tc.Reuse.State
   , addGroupEvidence, takeGroupEvidence
   , Questions(..), recordQuestions
   , askGlobal, askInstances, askUnrecorded
+  , SourceUses(..), CheckedDefinition(..), addCheckedDefinition, checkedDefinitions
   , setFamInstModules, countedFamInsts
   ) where
 
@@ -53,6 +54,8 @@ data ReuseState = ReuseState
     -- ^ The evidence of the groups that GHC solved, until 'tcTopBinds' takes it.
   , rs_questions   :: !(IORef (Maybe Questions))
     -- ^ The questions of the group that GHC checks now, if it checks one.
+  , rs_checked     :: !(IORef [CheckedDefinition])
+    -- ^ The definitions that GHC checked alone, the last one first.
   }
 
 -- | Make the state, if the flags and the kind of the module allow a reuse. The
@@ -60,7 +63,7 @@ data ReuseState = ReuseState
 newReuseState :: DynFlags -> Bool -> HscSource -> Module -> IO (Maybe ReuseState)
 newReuseState dflags has_plugins hsc_src this_mod
   | not (gopt Opt_ReuseDefinitions dflags) = pure Nothing
-  | allowed   = Just <$> (ReuseState <$> newIORef emptyModuleSet <*> newIORef (-1, emptyFamInstEnv) <*> newIORef emptyBag <*> newIORef Nothing)
+  | allowed   = Just <$> (ReuseState <$> newIORef emptyModuleSet <*> newIORef (-1, emptyFamInstEnv) <*> newIORef emptyBag <*> newIORef Nothing <*> newIORef [])
   | otherwise = pure Nothing
   where
     allowed = hsc_src == HsSrcFile
@@ -118,6 +121,30 @@ data Questions = Questions
 
 noQuestions :: Questions
 noQuestions = Questions emptyNameSet [] False
+
+-- | What the check of one definition used, from 'SourceCheckState'.
+-- See Note [Checking a definition alone] in GHC.Tc.Reuse.Group.
+data SourceUses = SourceUses
+  { so_tables, so_evaluated, so_bodies, so_type_heads :: !NameSet
+  , so_rule_modules :: ![Module]
+  , so_unclassified :: !Bool   -- ^ It changed something that GHC cannot store.
+  }
+
+-- | A definition that GHC checked alone.
+data CheckedDefinition = CheckedDefinition
+  { cd_name      :: !Name
+  , cd_questions :: !Questions
+  , cd_uses      :: !SourceUses
+  , cd_evidence  :: !(Bag EvBind)
+  , cd_solved    :: !Bool   -- ^ GHC solved all its constraints with it.
+  }
+
+addCheckedDefinition :: ReuseState -> CheckedDefinition -> IO ()
+addCheckedDefinition st def = modifyIORef' (rs_checked st) (def :)
+
+-- | The definitions that GHC checked alone, in the order of the checks.
+checkedDefinitions :: ReuseState -> IO [CheckedDefinition]
+checkedDefinitions st = reverse <$> readIORef (rs_checked st)
 
 -- | Run the check of a definition and record its questions. A check inside another
 -- one adds its questions to the outer one.
