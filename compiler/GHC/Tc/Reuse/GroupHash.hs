@@ -245,6 +245,7 @@ positional = Set.fromList
 ignored :: Set.Set TyCon
 ignored = Set.fromList
     [ con (Proxy :: Proxy SourceText)
+    , con (Proxy :: Proxy BufSpan)  -- an offset in the file, next to the line and column
     , con (Proxy :: Proxy UniqSet), con (Proxy :: Proxy UniqDSet), con (Proxy :: Proxy (UniqFM Name))
     , con (Proxy :: Proxy RdrName)  -- what the user wrote for a resolved name
     , con (Proxy :: Proxy HsAppTypeSource) ]  -- the type argument as the user wrote it
