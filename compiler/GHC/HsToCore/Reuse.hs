@@ -5,10 +5,11 @@ module GHC.HsToCore.Reuse
 
 import GHC.Prelude
 
-import GHC.Core (CoreExpr)
+import GHC.Core
 import GHC.Core.FVs (exprFreeVarsList)
 import GHC.Core.Tidy (tidyExpr)
 import GHC.CoreToIface (toIfaceExpr)
+import GHC.Data.FastString (bytesFS)
 import GHC.Driver.Env (hsc_logger)
 import GHC.HsToCore.Monad
 import GHC.HsToCore.Types (ds_if_env, ds_mod, ds_reuse, ds_type_env)
@@ -19,9 +20,11 @@ import GHC.Tc.Reuse.State
 import GHC.Tc.Types (IfGblEnv(if_rec_types))
 import GHC.Tc.Utils.Monad (getGblEnv, setEnvs, tryM, updTopEnv)
 import GHC.Types.Id (idName)
-import GHC.Types.Name (Name, getName, isExternalName)
+import GHC.Types.Literal (Literal(LitString))
+import GHC.Types.Name (Name, getName, isExternalName, nameSrcSpan)
 import GHC.Types.Name.Env (lookupNameEnv)
 import GHC.Types.TypeEnv (extendTypeEnvWithIds, lookupTypeEnv)
+import GHC.Types.SrcLoc (SrcSpan(RealSrcSpan), srcSpanFile)
 import GHC.Types.Var.Env (emptyTidyEnv)
 import GHC.Driver.Env.KnotVars (KnotVars(..))
 import GHC.Utils.Logger (pushLogHook)
@@ -29,6 +32,7 @@ import GHC.Utils.Outputable (ppr)
 import GHC.Utils.Panic (pprPanic)
 
 import Control.Monad.IO.Class (liftIO)
+import qualified Data.ByteString as BS
 import Data.Maybe (isNothing)
 
 {- Note [Core in the form that GHC stores]
@@ -76,8 +80,33 @@ storedForm name rhs = do
               case mb_core of
                 Nothing   -> no "GHC cannot read its Core again"
                 Just core -> do
-                  liftIO (addCoreForm st name (Right (computeFingerprint putNameLiterally expr, expr)))
+                  liftIO (addCoreForm st name (Right (CoreForm (computeFingerprint putNameLiterally expr) expr (mentionsSource name rhs))))
                   pure (Just core)
+
+-- | Does the Core contain a position of the source? The desugarer writes a position as
+-- a string with the name of the source file, in the message of a failed match and in
+-- a call stack. A string of the user with this name also counts, which is harmless.
+mentionsSource :: Name -> CoreExpr -> Bool
+mentionsSource name = go
+  where
+    file = case nameSrcSpan name of
+      RealSrcSpan at _ -> bytesFS (srcSpanFile at)
+      _                -> BS.empty   -- it is in each string
+    go expr = case expr of
+      Lit (LitString text)  -> file `BS.isInfixOf` text
+      Lit{}                 -> False
+      Var{}                 -> False
+      Type{}                -> False
+      Coercion{}            -> False
+      App f a               -> go f || go a
+      Lam _ body            -> go body
+      Let (NonRec _ r) body -> go r || go body
+      Let (Rec prs) body    -> any (go . snd) prs || go body
+      Case s _ _ alts       -> go s || or [ go r | Alt _ _ r <- alts ]
+      Cast body _           -> go body
+      Tick _ body           -> go body
+      Pack _ _ payload      -> go payload
+      Unpack _ _ s body     -> go s || go body
 
 -- | The Core of a function that GHC did not check again.
 -- See Note [Stand-in for a reused definition] in GHC.Hs.Expr.

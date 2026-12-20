@@ -27,6 +27,7 @@ import GHC.Utils.Outputable (text)
 
 import Control.Monad (when)
 import Data.Foldable (for_)
+import Data.Maybe (isNothing)
 import qualified Data.Set as Set
 import System.Directory (doesFileExist)
 
@@ -47,8 +48,10 @@ loadDefinitions summary = do
           key <- liftIO (maybe (pure Nothing) (moduleKey hsc_env summary rest) old)
           for_ key $ \k -> do
             (loaded, defs) <- liftIO (readDefinitions (hsc_NC hsc_env) file k)
-            let now = mkNameEnv [ (ds_name def, ds_hash def) | def <- sh_definitions hashes ]
-                same = [ def | def <- defs, lookupNameEnv now (st_name def) == Just (Just (st_source def)) ]
+            let now  = mkNameEnv [ (ds_name def, def) | def <- sh_definitions hashes ]
+                same = [ def | def <- defs, Just source_now <- [lookupNameEnv now (st_name def)]
+                             , ds_hash source_now == Just (st_source def)
+                             , isNothing (st_layout def) || st_layout def == ds_layout source_now ]
             when (not (null same)) $ do
               -- A reused function does not load the interfaces that its check loaded.
               -- A missing interface leaves an empty one in the external package state,

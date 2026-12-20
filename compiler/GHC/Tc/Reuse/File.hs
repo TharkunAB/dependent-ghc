@@ -116,8 +116,9 @@ instance Binary ModuleKey where
   get bh = ModuleKey <$> get bh <*> get bh <*> get bh <*> get bh <*> get bh
 
 instance Binary StoredDefinition where
-  put_ bh (StoredDefinition a b c d e f) = put_ bh a >> put_ bh b >> put_ bh c >> put_ bh d >> put_ bh e >> put_ bh f
-  get bh = StoredDefinition <$> get bh <*> get bh <*> get bh <*> get bh <*> get bh <*> get bh
+  put_ bh (StoredDefinition a b c d e f g) =
+    put_ bh a >> put_ bh b >> put_ bh c >> put_ bh d >> put_ bh e >> put_ bh f >> put_ bh g
+  get bh = StoredDefinition <$> get bh <*> get bh <*> get bh <*> get bh <*> get bh <*> get bh <*> get bh
 
 instance Binary StoredUses where
   put_ bh (StoredUses a b c d e f g h) =
