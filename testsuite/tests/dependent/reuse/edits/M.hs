@@ -1,6 +1,6 @@
 {-# LANGUAGE CPP, DependentTypes, NoListTuplePuns #-}
 #if defined(EXPORTS)
-module M (Step(..), Two, step, two, self, viaMethod, viaSynonym, viaImported, count, down, up, alone) where
+module M (Step(..), Two, step, two, self, viaMethod, viaSynonym, viaImported, aboutBase, count, down, up, alone) where
 #else
 module M where
 #endif
@@ -54,6 +54,11 @@ viaSynonym = Refl
 -- which rules the proof depends on.
 viaImported :: Nat
 viaImported = case grown of Refl -> Z
+
+-- A proof about a function of the other module. The source of this module does not change
+-- if 'bump' changes. Only the check of the old interface sees it.
+aboutBase :: bump Z :~: S Z
+aboutBase = Refl
 
 -- Two total functions that call each other.
 {-# TOTAL down #-}
