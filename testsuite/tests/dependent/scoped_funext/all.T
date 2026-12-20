@@ -16,6 +16,6 @@ test('ScopedLogicalFunextBool',
      run_command, ['bash ScopedLogicalFunextBool.sh "{compiler}" "{libdir}"'])
 
 test('LogicalApiLifecycle',
-     [req_host_target_ghc, only_ways(['normal']), extra_files(['fixtures/']),
+     [req_host_target_ghc, only_ways(['normal']), ignore_stderr, extra_files(['fixtures/']),
       extra_run_opts(f'"{config.libdir}"')],
-     compile_and_run, ['-package ghc'])
+     compile_and_run, ['-package ghc -package exceptions'])

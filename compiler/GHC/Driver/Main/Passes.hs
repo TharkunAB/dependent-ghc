@@ -434,7 +434,7 @@ hscTypecheckRenameWithDiagnostics hsc_env mod_summary tcm_plugin_handling rdr_mo
           _ -> validate
       pure result
   where
-    check_logical = xopt LangExt.Logical (hsc_dflags hsc_env)
+    check_logical = xopt LangExt.LogicalTypes (hsc_dflags hsc_env)
     checking_mode
       | check_logical, StartAndStopTcMPlugins <- tcm_plugin_handling
       = StartAndKeepRunningTcMPlugins
@@ -1293,7 +1293,7 @@ validateSimpleSourceTables original final env
 -- interface generation. The original Core supplies the certificates.
 copyLogicalResultContracts :: DynFlags -> CoreProgram -> TypeEnv -> TypeEnv
 copyLogicalResultContracts dflags binds env
-  | not (xopt LangExt.Logical dflags) = env
+  | not (xopt LangExt.LogicalTypes dflags) = env
   | otherwise = extendTypeEnvList env
       [ AnId (v `setIdInfo` setLogicalResultStatus (idInfo v) DeclaredPremisesResult)
       | owner <- bindersOfBinds binds
@@ -1746,6 +1746,11 @@ as desugaring. Keep plugins started for a typecheck-only call until the
 check finishes. For a call that keeps its plugins, release them only if
 the check fails before the result can pass ownership to the caller.
 A call that does not start plugins has no plugins to release.
+
+This covers each module with LogicalTypes: its logical declarations, and the
+evidence of its logical arguments. A module without the extension can call a
+function with a logical argument too. The type checker checks such an argument,
+but the check of its evidence in Core runs only when the caller desugars.
 
 The public Core APIs typecheck and desugar together. Their desugaring
 step checks logical bindings and releases the plugins. As in the staged

@@ -205,7 +205,7 @@ tcTySig (L loc (TypeSig _ mods names sig_ty))
   = setSrcSpanA loc $
     do { obs_results <- tcg_codata_result_spans <$> getGblEnv
        ; let check_sig (L _ name) = do
-               sig <- tcUserTypeSig (locA loc) sig_ty (Just name)
+               sig <- inDeclaration name $ \_ -> tcUserTypeSig (locA loc) sig_ty (Just name)
                whenIsJust (lookupNameEnv obs_results name) $ \sp ->
                  setSrcSpan sp (checkCodataObservationResult sig)
                pure sig

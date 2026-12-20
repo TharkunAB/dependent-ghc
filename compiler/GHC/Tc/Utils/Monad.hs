@@ -19,6 +19,7 @@ module GHC.Tc.Utils.Monad(
   discardResult,
   getTopEnv, updTopEnv, updTopEnvIO, getGblEnv, updGblEnv,
   setGblEnv, getLclEnv, updLclEnv, updLclCtxt, setLclEnv, restoreLclEnv,
+  logicalDeclarations, inDeclaration, inLogicalDeclaration,
   tcExtendLexicalGivens, getLexicalGivens,
   getNativeGivens, tcWithSourceLetView,
   tcExtendDotLetRhss,
@@ -376,6 +377,7 @@ initTcGblEnv hsc_env hsc_src keep_rn_syntax mod loc =
      ; total_var            <- newIORef emptyNameSet
      ; partial_var          <- newIORef emptyNameSet
      ; programmatic_var     <- newIORef emptyNameSet
+     ; logical_var          <- newIORef emptyNameSet
      ; funext_var           <- newIORef []
      ; coinductive_var      <- newIORef emptyNameEnv
      ; coinductive_chk_var  <- newIORef emptyNameSet
@@ -462,6 +464,7 @@ initTcGblEnv hsc_env hsc_src keep_rn_syntax mod loc =
           , tcg_total               = total_var
           , tcg_partial             = partial_var
           , tcg_programmatic        = programmatic_var
+          , tcg_logical             = logical_var
           , tcg_funext_proofs       = funext_var
           , tcg_coinductive         = coinductive_var
           , tcg_coinductive_checked = coinductive_chk_var
@@ -549,7 +552,8 @@ initTcWithGbl hsc_env gbl_env loc do_this
                 tcl_tclvl      = topTcLevel,
                 tcl_term_depth = topTermScopeDepth,
                 tcl_id_depths  = emptyVarEnv,
-                tcl_funext_host = Nothing
+                tcl_funext_host = Nothing,
+                tcl_logical     = False
                 },
                 tcl_usage      = usage_var,
                 tcl_lie        = lie_var,
@@ -676,6 +680,53 @@ withMotiveScrutinee index = updLclCtxt $ \ctxt ->
 -- | The retained scrutinees whose names a dependent-case motive rebinds.
 getMotiveScrutinees :: TcM VarSet
 getMotiveScrutinees = tcl_motive_scrutinees . tcl_lcl_ctxt <$> getLclEnv
+
+-- | Which declarations of a module are logical? See Note [The mode of a declaration].
+logicalDeclarations :: DynFlags -> TcGblEnv -> IO (Name -> Bool)
+logicalDeclarations dflags env = do
+  logical      <- readIORef (tcg_logical env)
+  programmatic <- readIORef (tcg_programmatic env)
+  pure $ \name -> name `elemNameSet` logical
+                  || xopt LangExt.Logical dflags && not (name `elemNameSet` programmatic)
+
+-- | Check the signature or the body of a top-level declaration in its mode. Return its name to
+-- the checker if it is logical. A local declaration keeps the mode of the enclosing one.
+-- See Note [The mode of a declaration].
+inDeclaration :: Name -> (Maybe Name -> TcM a) -> TcM a
+inDeclaration name thing_inside
+  | not (isExternalName name) = thing_inside Nothing
+  | otherwise = do
+      dflags <- getDynFlags
+      env <- getGblEnv
+      logical <- ($ name) <$> liftIO (logicalDeclarations dflags env)
+      updLclCtxt (\ctxt -> ctxt { tcl_logical = logical }) $
+        thing_inside (if logical then Just name else Nothing)
+
+-- | Is this the signature or the body of a logical declaration?
+inLogicalDeclaration :: TcM Bool
+inLogicalDeclaration = tcl_logical . tcl_lcl_ctxt <$> getLclEnv
+
+{- Note [The mode of a declaration]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+With -XLogicalTypes, the signature of a top-level value can have a mode:
+
+  weaken :: %L foreach (k %L :: Nat) -> ..      -- a logical declaration
+  readIn :: %P Idx k -> ..                      -- a programmatic declaration
+
+GHC checks the definition of a logical declaration as a proof and gives it a certificate, see Note
+[Checking logical module definitions] in GHC.Core.Termination. An error is at the definition.
+
+-XLogical changes only the defaults, as -XStrict does: an unmarked value arrow and an unmarked
+declaration are logical. Without it, they are programmatic. So a module with -XLogical has the same
+meaning as a module with -XLogicalTypes and -XLogicalData and all modes written out.
+
+So the compiler asks for the mode of a declaration (logicalDeclarations, inLogicalDeclaration). Only
+two places ask for -XLogical: logicalDeclarations, for the default of a declaration, and
+GHC.Tc.Gen.HsType, for the default of an arrow and of a binder.
+
+Other declarations, such as a class or a type synonym, have no mode. GHC checks their use in a logical
+declaration there.
+-}
 
 -- | Record Given evidence parameters in their lexical scope.
 -- See Note [Lexical Givens].

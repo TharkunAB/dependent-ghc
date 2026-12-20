@@ -136,7 +136,8 @@ data DsMessage
   | DsLazyPatCantBindVarsOfUnliftedType [Var]
 
   | DsNotYetHandledByTH !ThRejectionReason
-  | DsLogicalDefinition !Name !(Maybe LogicalIndexedFailure)
+  | DsLogicalDefinition !Name !(Maybe LogicalIndexedFailure) ![Name]
+    -- ^ The values of this module that the definition uses, and that are not logical
 
   | DsAggregatedViewExpressions [[LHsExpr GhcTc]]
 

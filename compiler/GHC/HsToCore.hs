@@ -43,7 +43,7 @@ import GHC.Tc.Types.Origin ( Position(..), mkArgPos )
 import GHC.Tc.Utils.Monad
   ( TcMPluginHandling(..)
   , finalSafeMode, fixSafeInstances
-  , getGblEnv, setEnvs
+  , getGblEnv, logicalDeclarations, setEnvs
   )
 import GHC.Tc.Module ( runTcInteractive )
 import GHC.Tc.Gen.SourceTable (sourceRuleOwners)
@@ -57,12 +57,13 @@ import GHC.Tc.Gen.Totality
   )
 
 import GHC.Core.Type
+import Data.List ( nub )
 import GHC.Core.Termination (checkLogicalDefinitionBindsWithBreakpoints, isFiniteLogicalArgument)
 import GHC.Core.TyCo.Compare( eqType )
 import GHC.Core.TyCon       ( tyConDataCons )
 import GHC.Core
 import GHC.Core.Dependent ( hasExistentialExpr, hasNativeDependentExpr )
-import GHC.Core.FVs       ( exprSomeFreeVars, exprsSomeFreeVarsList, exprFreeVars, exprsFreeVars )
+import GHC.Core.FVs       ( exprFreeIdsList, exprSomeFreeVars, exprsSomeFreeVarsList, exprFreeVars, exprsFreeVars )
 import GHC.Core.SimpleOpt ( simpleOptExpr, simpleOptNativeExpr )
 import GHC.Core.Subst     ( extendIdSubst, substExpr )
 import GHC.Core.Utils
@@ -341,8 +342,9 @@ deSugar hsc_env
 
         -- Before the usages, because this check asks for rules.
         -- See Note [Rules that count for a module] in GHC.Iface.RuleScope.
+        ; has_logical <- hasLogicalDeclarations dflags tcg_env
         ; (checked_binds, logical_msgs) <-
-            if xopt LangExt.Logical dflags
+            if has_logical
               then checkLogicalModuleBinds hsc_env tcg_env ds_binds
               else pure (ds_binds, emptyMessages)
 
@@ -360,7 +362,7 @@ deSugar hsc_env
 
         ; docs <- extractDocs dflags tcg_env
 
-        ; when ((scoped_totality || xopt LangExt.Logical dflags)
+        ; when ((scoped_totality || has_logical)
                 && logHasDumpFlag logger Opt_D_dump_totality) $
             putDumpFileMaybe' logger name_ppr_ctx Opt_D_dump_totality "Logical totality"
               FormatText $ vcat $
@@ -413,12 +415,24 @@ deSugar hsc_env
             else return (all_msgs, Just mod_guts)
         }}}}
 
+-- | The values that the source of a module defines.
+sourceDefinitions :: TcGblEnv -> [Name]
+sourceDefinitions env = maybe [] (collectHsValBinders CollNoDictBinders . hs_valds) (tcg_rn_decls env)
+
+-- | Does the module define a logical declaration? See Note [The mode of a declaration] in
+-- GHC.Tc.Utils.Monad.
+hasLogicalDeclarations :: DynFlags -> TcGblEnv -> IO Bool
+hasLogicalDeclarations dflags env
+  | not (xopt LangExt.LogicalTypes dflags) = pure False
+  | otherwise = (`any` sourceDefinitions env) <$> logicalDeclarations dflags env
+
 -- | Check source declarations before an optimisation can discard their bodies.
 -- See Note [Checking logical module definitions] in GHC.Core.Termination.
 checkLogicalModuleBinds :: HscEnv -> TcGblEnv -> CoreProgram
                         -> IO (CoreProgram, Messages DsMessage)
 checkLogicalModuleBinds hsc env binds = do
   programmatic <- readIORef (tcg_programmatic env)
+  is_logical <- logicalDeclarations (hsc_dflags hsc) env
   proof_hosts <- mkNameEnv . map (\(host, (proof, _)) -> (proof, host))
                     <$> readIORef (tcg_funext_proofs env)
   trusted_tcs <- readIORef (tcg_trusted_tcs env)
@@ -436,10 +450,8 @@ checkLogicalModuleBinds hsc env binds = do
       blocks_rule r = not (isAutoRule r) && not (isNeverActive (ruleActivation r))
       has_rule v = idName v `elemNameSet` unloaded
                    || any blocks_rule (getRules visible (globaliseId v))
-      definitions = case tcg_rn_decls env of
-        Just group -> collectHsValBinders CollNoDictBinders (hs_valds group)
-        Nothing    -> pprPanic "Missing renamed declarations in a logical module" (ppr mod)
-      selected = mkNameSet (filter (not . (`elemNameSet` programmatic)) definitions)
+      definitions = sourceDefinitions env
+      selected = mkNameSet (filter is_logical definitions)
       (checked, indexed_failures) =
         checkLogicalDefinitionBindsWithBreakpoints (breakpointsAllowed (hsc_dflags hsc)) selected
           (trusted_tcs `unionNameSet` programmatic) has_rule binds
@@ -452,7 +464,12 @@ checkLogicalModuleBinds hsc env binds = do
                       , not (name `elemNameSet` checked_names) ]
       add_error name = addMessage $
         mkPlainErrorMsgEnvelope (nameSrcSpan name)
-          (DsLogicalDefinition name (lookupNameEnv indexed_failures name))
+          (DsLogicalDefinition name (lookupNameEnv indexed_failures name) (unmarked name))
+      unmarked name = nub
+        [ idName callee
+        | (b, rhs) <- flattenBinds binds, idName b == name
+        , callee <- exprFreeIdsList rhs
+        , idName callee `elem` definitions, not (is_logical (idName callee)) ]
       mark b
         | b `elemVarSet` checked = b `setIdInfo` setLogicalResultStatus (idInfo b) DeclaredPremisesResult
         | otherwise = b

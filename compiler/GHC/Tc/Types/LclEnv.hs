@@ -164,6 +164,8 @@ data TcLclCtxt
         tcl_term_depth  :: !TermScopeDepth,
         tcl_id_depths   :: !(VarEnv TermScopeDepth),
         tcl_funext_host :: !(Maybe Name), -- Signed logical source declaration.
+        tcl_logical     :: !Bool, -- In the signature or the body of a logical declaration.
+                                  -- See Note [The mode of a declaration] in GHC.Tc.Utils.Monad.
         tcl_lexical_givens :: LexicalGivens, -- Evidence parameters and written premises.
                                             -- See Note [Lexical Givens]
                                             -- in GHC.Tc.Utils.Monad.

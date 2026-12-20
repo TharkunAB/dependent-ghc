@@ -123,7 +123,6 @@ import GHC.Rename.Utils ( mkNameClashErr, mkRnSyntaxExpr )
 import GHC.Iface.Decl    ( coAxiomToIfaceDecl )
 import GHC.Iface.Env     ( externaliseName )
 import GHC.Iface.Load
-import GHC.Builtin.WiredIn.Prim (isArrowTyCon)
 
 import GHC.Builtin.WiredIn.Types ( mkListTy, anyTypeOfKind, manyDataConTy, matchableDataConTy, unmatchableDataConTy )
 import GHC.Builtin.Modules( mAIN_NAME, gHC_PRIM, gHC_INTERNAL_DATA_TYPE_EQUALITY
@@ -275,7 +274,7 @@ tcRnModule hsc_env mod_sum
 
   where
     hsc_src = ms_hsc_src mod_sum
-    keep_syntax = save_rn_syntax || xopt LangExt.Logical (hsc_dflags hsc_env)
+    keep_syntax = save_rn_syntax || xopt LangExt.LogicalTypes (hsc_dflags hsc_env)
     logger  = hsc_logger hsc_env
     home_unit = hsc_home_unit hsc_env
     err_msg = mkPlainErrorMsgEnvelope loc $
@@ -1309,58 +1308,60 @@ run_th_modfinalizers = do
       setGblEnv tcg_env' $ addTopEvBinds new_ev_binds run_th_modfinalizers
         -- addTopDecls can add declarations which add new finalizers.
 
--- | Check that every source declaration has a defined checking judgment.
+-- | Check that GHC can check the logical declarations of this module.
 -- See Note [Checking logical module definitions] in GHC.Core.Termination.
 checkLogicalModuleSource :: HscEnv -> HscSource -> Bool -> [LHsDecl GhcPs] -> TcM ()
 checkLogicalModuleSource hsc_env hsc_src trusted decls = do
   logical <- xoptM LangExt.Logical
   logical_data <- xoptM LangExt.LogicalData
   logical_types <- xoptM LangExt.LogicalTypes
-  when (logical || logical_data) $ do
+  let marked = logical || any has_logical_mode decls
+  when (logical || logical_data) $
     unless (logical_types && (not logical || logical_data)) $
       logicalModuleError (text "Logical requires LogicalData and LogicalData requires LogicalTypes.")
+  when (marked || logical_data) $
     when (hsc_src /= HsSrcFile || trusted || has_plugins) $
-      logicalModuleError (text "Logical modules require source definitions and cannot use plugins or TRUSTED.")
-  when logical $ do
+      logicalModuleError (text "Logical declarations require source definitions. Their module cannot use plugins or TRUSTED.")
+  when marked $ do
     deferred <- or <$> mapM goptM
       [Opt_DeferTypeErrors, Opt_DeferTypedHoles, Opt_DeferOutOfScopeVariables]
     staged <- or <$> mapM xoptM
       [LangExt.TemplateHaskell, LangExt.TemplateHaskellQuotes, LangExt.QuasiQuotes]
     when (deferred || staged) $
-      logicalModuleError (text "Logical modules do not support staging or deferred errors.")
-    mapM_ check_decl decls
+      logicalModuleError (text "A module with logical declarations does not support staging or deferred errors.")
   where
+    has_logical_mode decl = case unLoc decl of
+      SigD _ (TypeSig (_, modes) _ _ _) -> any (is_logical_mode . unLoc) modes
+      _                                 -> False
+    is_logical_mode mode = case mode of
+      HsModifier _ (L _ (HsTyVar _ NotPromoted (L _ (Unqual occ)))) -> occNameFS occ == fsLit "L"
+      _                                                             -> False
+
     plugins = hsc_plugins hsc_env
     has_plugins = not (null (loadedPlugins plugins) && null (staticPlugins plugins)
                        && null (externalPlugins plugins) && null (pluginModNames (hsc_dflags hsc_env)))
-
-    check_decl (L loc decl) = setSrcSpanA loc $ case decl of
-      ValD _ FunBind{} -> pure ()
-      SigD _ TypeSig{} -> pure ()
-      SigD _ ProgrammaticSig{} -> pure ()
-      SigD _ FixSig{} -> pure ()
-      TyClD _ DataDecl{tcdDataDefn = HsDataDefn{dd_derivs = []}} -> pure ()
-      TyClD _ SynDecl{} -> pure () -- See Note [Structural type synonyms in Logical].
-      DocD{} -> pure ()
-      _ -> logicalModuleError (text "Logical does not support this declaration.")
 
 -- | Require complete signatures for checked logical definitions.
 checkLogicalSignatures :: HsGroup GhcRn -> TcM ()
 checkLogicalSignatures HsGroup{hs_valds = vals@(XValBindsLR (HsVBG _ sigs))} = do
   env <- getGblEnv
-  programmatic <- readTcRef (tcg_programmatic env)
-  let definitions = collectHsValBinders CollNoDictBinders vals
+  dflags <- getDynFlags
+  is_logical <- liftIO (logicalDeclarations dflags env)
+  let definitions = filter is_logical (collectHsValBinders CollNoDictBinders vals)
       type_sigs = [(loc, names, sig) | L loc (TypeSig _ _ names sig) <- sigs]
       typed = mkNameSet [unLoc name | (_, names, _) <- type_sigs, name <- names]
+  for_ (take 1 definitions) $ \name ->
+    when (isInteractiveModule (tcg_mod env)) $ setSrcSpan (nameSrcSpan name) $
+      logicalModuleError (text "Logical declarations require a source module.")
   for_ definitions $ \name ->
-    unless (name `elemNameSet` typed || name `elemNameSet` programmatic) $
+    unless (name `elemNameSet` typed) $
       setSrcSpan (nameSrcSpan name) $
-        logicalModuleError (text "Logical requires a complete signature for" <+> quotes (ppr name) <> dot)
+        logicalModuleError (text "A logical declaration requires a complete signature for" <+> quotes (ppr name) <> dot)
   for_ type_sigs $ \(loc, names, sig) ->
-    unless (all ((`elemNameSet` programmatic) . unLoc) names) $
+    when (any (is_logical . unLoc) names) $
       setSrcSpanA loc $
         unless (complete_signature sig) $
-          logicalModuleError (text "Logical requires a complete signature. Only leading visible foreach binders are supported here.")
+          logicalModuleError (text "A logical declaration requires a complete signature. Only leading visible foreach binders are supported here.")
   where
     complete_signature (HsWC { hswc_ext = [], hswc_body = L _ sig })
       | HsSig{sig_bndrs = HsOuterImplicit{}, sig_body = body} <- sig
@@ -1430,53 +1431,11 @@ checkLogicalDatatypes = do
           checkLogicalDomain fam_envs (trusted_tcs `unionNameSet` programmatic)
             (mkTyConApp tc (mkTyVarTys (tyConTyVars tc)))
 
--- | Check source aliases after ordinary synonym validity checking.
--- See Note [Structural type synonyms in Logical].
-checkLogicalSynonyms :: [TyClGroup GhcRn] -> TcM ()
-checkLogicalSynonyms groups =
-  whenXOptM LangExt.Logical $ unless (null aliases) $ do
-    env <- getGblEnv
-    programmatic <- readTcRef (tcg_programmatic env)
-    trusted_tcs <- readTcRef (tcg_trusted_tcs env)
-    fam_envs <- tcGetFamInstEnvs
-    for_ aliases $ \name -> setSrcSpan (nameSrcSpan name) $ do
-      tc <- tcLookupTyCon name
-      case synTyConRhs_maybe tc of
-        Just rhs
-          | tyConArity tc == 0
-          , isConcreteType rhs
-          , isNativeClosedIndexType rhs
-          , not (any forbidden_tycon (nonDetEltsUniqSet (tyConsOfType rhs))) ->
-              checkLogicalDomain fam_envs (trusted_tcs `unionNameSet` programmatic) rhs
-        _ -> logicalModuleError
-          (text "Logical type synonyms must have no parameters and name a closed structural type.")
-  where
-    aliases = [tcdName decl | g <- groups, L _ decl@SynDecl{} <- group_tyclds g]
-    forbidden_tycon tc = isTypeSynonymTyCon tc || isArrowTyCon tc
-
 checkLogicalDomain :: FamInstEnvs -> NameSet -> Type -> TcM ()
 checkLogicalDomain fam_envs trusted_tcs ty =
   case checkLogicalDomainType fam_envs trusted_tcs ty of
     Right () -> pure ()
     Left err -> failWithTc (TcRnLogicalArrowRestriction (LogicalArrowSoundness err))
-
-{- Note [Structural type synonyms in Logical]
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-Permit a source declaration such as @type Path = [Nat]@ after ordinary
-synonym checking. The type environment contains its zonked right-hand side.
-Use the source groups to identify the aliases. The type environment can also
-contain aliases that GHC generates for type cases and other expressions.
-Each source alias must be nullary and concrete.
-The closed index check requires a structural representation. The expanded
-TyCon check also excludes an arrow inside a phantom type argument, which the
-representation check does not inspect. An unexpanded synonym is outside this
-fragment.
-
-Check each right-hand side for logical domain formation. This also follows
-synonyms and rejects programmatic or TRUSTED datatype dependencies. An alias
-supplies no logical evidence of its own. Its use still has the same checks as
-the type it names.
--}
 
 logicalModuleError :: SDoc -> TcM a
 logicalModuleError = failWithTc . TcRnLogicalModuleRestriction
@@ -1498,7 +1457,7 @@ tc_rn_src_decls ds
                               rnTopSrcDecls first_group
                 -- rnTopSrcDecls fails if there are any errors
 
-      ; whenXOptM LangExt.Logical $
+      ; whenXOptM LangExt.LogicalTypes $
           setGblEnv tcg_env $ checkLogicalSignatures rn_decls
       ; traceRn "tc_rn_src_decls 77" empty
         -- Get TH-generated top-level declarations and make sure they don't
@@ -1547,7 +1506,6 @@ tc_rn_src_decls ds
       ; restoreEnvs (tcg_env, tcl_env) $ do
           checkCoinductiveDatatypes (hs_tyclds rn_decls)
           checkSizedDatatypes (hs_tyclds rn_decls)
-          checkLogicalSynonyms (hs_tyclds rn_decls)
 
         -- If there is no splice, we're nearly done
       ; restoreEnvs (tcg_env, tcl_env) $
@@ -6566,8 +6524,6 @@ tcRnDeclsi hsc_env local_decls
   --
   -- See Note [Stop TcM plugins after desugaring] in GHC.Driver.Main.
   = runTcInteractive StartAndKeepRunningTcMPlugins hsc_env $ do
-    whenXOptM LangExt.Logical $
-      logicalModuleError (text "Logical declarations require a source module.")
     checkLogicalModuleSource hsc_env HsSrcFile False local_decls
     tcRnSrcDecls False Nothing local_decls
 

@@ -2387,8 +2387,8 @@ instance Diagnostic TcRnMessage where
     TcRnProgrammaticPragmaRequiresExtension ext -> mkSimpleDecorated $
       text "This PROGRAMMATIC pragma requires" <+> text (extensionName ext) <> dot
     TcRnInvalidDeclarationMode problem -> mkSimpleDecorated $ case problem of
-      DeclarationModeRequiresLogical ->
-        text "Declaration modes require Logical."
+      DeclarationModeRequiresLogicalTypes ->
+        text "Declaration modes require LogicalTypes."
       DeclarationModeNotTopLevel ->
         text "Declaration modes require a top-level value signature."
       DuplicateDeclarationMode ->
@@ -4104,8 +4104,8 @@ instance Diagnostic TcRnMessage where
       -> [suggestExtension LangExt.LogicalTypes]
     TcRnProgrammaticPragmaRequiresExtension ext
       -> [suggestExtension ext]
-    TcRnInvalidDeclarationMode DeclarationModeRequiresLogical
-      -> [suggestExtension LangExt.Logical]
+    TcRnInvalidDeclarationMode DeclarationModeRequiresLogicalTypes
+      -> [suggestExtension LangExt.LogicalTypes]
     TcRnInvalidDeclarationMode{}
       -> noHints
     TcRnLogicalModifierUnavailable{}

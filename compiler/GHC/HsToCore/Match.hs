@@ -264,7 +264,7 @@ match (v:vs) ty eqns    -- Eqns can be empty, but each equation is nonempty
         ; whenDOptM Opt_D_dump_view_pattern_commoning (debugViewPats grouped)
 
         -- Match each group separately
-        ; match_results <- match_groups (xopt LangExt.Logical dflags && null vs) grouped
+        ; match_results <- match_groups (xopt LangExt.LogicalTypes dflags && null vs) grouped
         ; unless (isManyTy (matchIdMult v)) $
             check_linear_fallthrough (zip grouped (NE.toList match_results))
         ; return $ foldr (.) id aux_binds <$>
@@ -340,7 +340,7 @@ matchEmpty var res_ty = do
   dflags <- getDynFlags
   let scrut_ty = scaledThing (matchIdScaledType var)
       mk_seq = mkWildCase (matchIdExpr var) (matchIdScaledType var) res_ty
-  if xopt LangExt.Logical dflags && isEmptyTy scrut_ty
+  if xopt LangExt.LogicalTypes dflags && isEmptyTy scrut_ty
     then pure [cantFailMatchResult (mk_seq [])]
     else pure [MR_Fallible (\fail -> pure (mk_seq [Alt DEFAULT [] fail]))]
 
@@ -466,7 +466,7 @@ In that situation we desugar to
 The *desugarer* isn't certain whether there really should be no
 alternatives, so it adds a default case, as it always does.  A later
 pass may remove it if it's inaccessible.  (See also Note [Empty case
-alternatives] in GHC.Core.) In a Logical module, the desugarer uses an
+alternatives] in GHC.Core.) With LogicalTypes, the desugarer uses an
 empty alternative list when 'isEmptyTy' proves that no constructor can
 match. The original Core checker can then see the proof of emptiness.
 The case still evaluates the scrutinee, including when it is bottom.
