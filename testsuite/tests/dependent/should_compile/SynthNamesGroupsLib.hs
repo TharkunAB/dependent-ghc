@@ -1,4 +1,4 @@
-{-# LANGUAGE AllowAmbiguousTypes, DependentTypes, TemplateHaskell #-}
+{-# LANGUAGE AllowAmbiguousTypes, DependentTypes, InstanceSigs, TemplateHaskell #-}
 -- A declaration splice separates two declaration groups. Both groups need a
 -- family that does not have the name of a declaration. See Note [Names of
 -- synthesized families] in GHC.Tc.Gen.HsType.
@@ -28,6 +28,9 @@ localInt (_ :: Proxy (b :: Bool)) = go
     go :: Proxy (case b of { True -> Int; False -> Bool })
     go = Proxy
 
+class C a where
+  method :: Proxy a -> Proxy (case True of { True -> a; False -> Bool })
+
 $(pure [])
 
 two
@@ -42,3 +45,8 @@ localChar (_ :: Proxy (b :: Bool)) = go
   where
     go :: Proxy (case b of { True -> Char; False -> Bool })
     go = Proxy
+
+-- The instance signature has the name of the method again.
+instance C Word where
+  method :: Proxy Word -> Proxy (case True of { True -> Word; False -> Bool })
+  method _ = Proxy

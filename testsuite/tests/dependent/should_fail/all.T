@@ -1576,3 +1576,4 @@ test('TotalityPolyFieldSubtermFail',
 test('SynthNamesGroupsFail',
      [req_th, only_ways(['normal']), extra_files(['../should_compile/SynthNamesGroupsLib.hs'])],
      multimod_compile_fail, ['SynthNamesGroupsFail', '-v0 -dynamic'])
+test('SynthNamesKindFail', only_ways(['normal']), compile_fail, ['-v0'])
