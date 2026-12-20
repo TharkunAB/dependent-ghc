@@ -24,10 +24,10 @@ export -f edited compile interface
 one() { # MODULE-EDIT
   local case=$1 mod=${1%%-*} edit=${1#*-} reuse="-freuse-definitions" dump="-ddump-reused-definitions -ddump-to-file"
   [ "$mod" = M ] || reuse="$reuse -O1"
-  edited "$case/again" "$mod"; compile "$case/again" "$mod" first $reuse; cp -r "$case/again" "$case/compared"
+  edited "$case/again" "$mod"; compile "$case/again" "$mod" first $reuse $dump; cp -r "$case/again" "$case/compared"
   for d in again compared new; do edited "$case/$d" "$mod" "$edit"; done
   compile "$case/again" "$mod" log $reuse $dump
-  compile "$case/compared" "$mod" log $reuse -dcheck-reused-definitions
+  compile "$case/compared" "$mod" log $reuse $dump -dcheck-reused-definitions
   compile "$case/new" "$mod" log $reuse
   local same=yes
   [ "$(cat "$case/again/first.exit")" = 0 ] || same="NO: first build"

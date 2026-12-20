@@ -21,7 +21,7 @@ import GHC.Utils.Outputable (ppr, showSDocUnsafe)
 -- coverage checker. A general flag that does not matter only costs a reuse.
 hashFlags :: DynFlags -> Fingerprint
 hashFlags dflags = fingerprintString $ show
-    ( ( enums (extensionFlags dflags), enums (EnumSet.delete Opt_CheckReusedDefinitions (generalFlags dflags))
+    ( ( enums (extensionFlags dflags), enums (foldr EnumSet.delete (generalFlags dflags) harmless)
       , enums (warningFlags dflags), enums (fatalWarningFlags dflags)
       , show (customWarningCategories dflags), show (fatalCustomWarningCategories dflags)
       , fmap fromEnum (language dflags) )
@@ -31,6 +31,8 @@ hashFlags dflags = fingerprintString $ show
       , givensFuel dflags, wantedsFuel dflags, qcsFuel dflags )
     )
   where
+    -- They do not change a result: one only compares, the other one says where to print.
+    harmless = [Opt_CheckReusedDefinitions, Opt_DumpToFile]
     enums :: Enum a => EnumSet.EnumSet a -> [Int]
     enums = map fromEnum . EnumSet.toList
     limit :: IntWithInf -> String
