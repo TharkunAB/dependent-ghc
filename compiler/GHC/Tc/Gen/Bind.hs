@@ -763,15 +763,23 @@ solveWithGroup bind check = do
             (evidence, rest) <- simplifyGroup wanted
             -- The rest keeps solved implications, for the warnings.
             emitConstraints rest
-            pure (isSolvedWC rest, (result, evidence))
+            warn_redundant <- woptM Opt_WarnRedundantConstraints
+            pure (isSolvedWC rest, (result, evidence, warn_redundant && has_dead_givens rest))
           case alone of
             Nothing -> check
-            Just ((result, evidence), uses, silent) -> do
+            Just ((result, evidence, pending_warning), uses, silent) -> do
               liftIO $ do
                 addGroupEvidence state evidence
                 forM_ (zip names visible) $ \(name, seen) ->
-                  addCheckedDefinition state (CheckedDefinition name seen uses evidence silent)
+                  addCheckedDefinition state (CheckedDefinition name seen uses evidence (silent && not pending_warning))
               pure result
+  where
+    -- 'reportImplic' in GHC.Tc.Errors reports redundant Givens only after
+    -- 'checkAlone' has counted the messages. A nested signature can have one too.
+    has_dead_givens = anyBag pending . wc_impl
+    pending ic = case ic_status ic of
+      IC_Solved { ics_dead = _ : _ } -> True
+      _ -> has_dead_givens (ic_wanted ic)
 
 --------------
 -- If typechecking the binds fails, then return with each

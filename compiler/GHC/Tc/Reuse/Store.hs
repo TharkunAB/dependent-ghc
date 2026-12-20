@@ -38,14 +38,13 @@ import Data.List (sortBy)
 import Data.Maybe (isJust, mapMaybe)
 
 -- | Keep the results of the module that GHC can store, after the desugarer. The
--- messages are all messages of the desugarer and of the coverage checker. The last
--- argument tells that the coverage checker gave up without a message.
+-- messages are all messages of the desugarer and of the coverage checker.
 --
 -- GHC stores a function only if its check gave no message, because a reused function
 -- gives none. A message belongs to the function around its position. If a message is
 -- outside all bindings, GHC does not know where it belongs and stores nothing.
-collectDefinitions :: HscEnv -> TcGblEnv -> Messages DsMessage -> Bool -> IO ()
-collectDefinitions hsc_env env messages gave_up = for_ (tcg_reuse env) $ \st -> do
+collectDefinitions :: HscEnv -> TcGblEnv -> Messages DsMessage -> IO ()
+collectDefinitions hsc_env env messages = for_ (tcg_reuse env) $ \st -> do
     source  <- sourceHashes st
     checked <- checkedDefinitions st
     forms   <- coreForms st
@@ -77,7 +76,7 @@ collectDefinitions hsc_env env messages gave_up = for_ (tcg_reuse env) $ \st -> 
         local = nameIsLocalOrFrom (tcg_semantic_mod env)
         compare_only = gopt Opt_CheckReusedDefinitions (hsc_dflags hsc_env)
         new = case source of
-          Just hashes | isJust (sh_rest hashes), placed, not gave_up -> mapMaybe store (sh_definitions hashes)
+          Just hashes | isJust (sh_rest hashes), placed -> mapMaybe store (sh_definitions hashes)
           _ -> []
         -- GHC would have reused these, but a new check has another result.
         wrong = [ name | compare_only, old <- nonDetNameEnvElts reused, let name = st_name old
@@ -88,12 +87,28 @@ collectDefinitions hsc_env env messages gave_up = for_ (tcg_reuse env) $ \st -> 
         <+> pprWithCommas ppr (sortBy stableNameCmp wrong)
     setNewDefinitions st new
 
+{- Note [Coverage of stored definitions]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+A stored function has no patterns. The scanner can say which matches would
+get a coverage check, but it cannot say whether the check succeeded. An edit
+can add a TOTAL pragma to a caller, or introduce a call to funext. Either
+change can start the first totality check of the stored function.
+
+So 'GHC.HsToCore.deSugar' also runs the shared coverage check when GHC can
+store definitions. 'dsTopLHsBinds' records failures for each binding, even
+for generated matches that give no warning. Use the raw messages before
+filtering warnings. A private coverage failure in 'checkModuleTotality' also
+prevents storage. Without a totality check, no private check rules out a
+match that depends on a COMPLETE pragma. Keep such matches in source form.
+-}
+
 -- | What later passes read from the syntax of a checked function. 'Nothing' if they
 -- need more than 'SourceFacts' has.
 -- See Note [Stand-in for a reused definition] in GHC.Hs.Expr.
 sourceFacts :: Module -> DynFlags -> NameSet -> [Name] -> LHsBind GhcTc -> Maybe SourceFacts
 sourceFacts this_mod dflags complete_names mentions bind
   | isJust (readEmbSpec (unLoc bind)) = Nothing
+  | bs_uses_complete scan = Nothing
   | has_equations (Just this_mod) /= has_equations Nothing = Nothing
   | otherwise = Just SourceFacts
       { sf_has_equations = has_equations Nothing
