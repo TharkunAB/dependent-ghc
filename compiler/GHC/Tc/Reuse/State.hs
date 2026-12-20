@@ -207,7 +207,6 @@ data CheckedDefinition = CheckedDefinition
     -- ^ What the check saw of the module, see 'GHC.Tc.Reuse.Group.visibleState'.
   , cd_uses     :: !SourceUses
   , cd_evidence :: !(Bag EvBind)
-  , cd_solved   :: !Bool   -- ^ GHC solved all its constraints with it.
   , cd_silent   :: !Bool   -- ^ The check gave no message.
   }
 
@@ -221,7 +220,6 @@ addCheckedDefinition st def = modifyIORef' (rs_checked st) (def :)
 -- yet, so GHC does not store it.
 whyCheckNotStored :: Module -> CheckedDefinition -> Maybe String
 whyCheckNotStored this_mod c
-  | not (cd_solved c)                        = Just "a constraint is open after its check"
   | not (cd_silent c)                        = Just "it gave a message"
   | what : _ <- so_unclassified uses         = Just ("its check changed " ++ what)
   | not (null (so_rule_modules uses))        = Just "its check used rules of other modules"

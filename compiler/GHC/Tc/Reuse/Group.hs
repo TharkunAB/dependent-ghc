@@ -74,12 +74,12 @@ store the result after a change of another reference ('other_references'). One o
 is 'tcg_synth_type_state': a family that the check makes has a name that can depend on
 other definitions, see Note [Names of synthesized families] in GHC.Tc.Gen.HsType.
 
-If the check gives an error, GHC restores everything, also the messages and the
-constraints, and then checks the function as without the flag ('checkAlone' returns
-'Nothing'). The error can be a result of the order: GHC solves the constraints of the
-function at once, but an instance of the module can get its certified methods later.
-Then the solver does not know a dictionary that it would know at the end of the module.
-So an error always comes from the ordinary path.
+If the check gives an error or leaves a constraint open, GHC restores everything, also
+the messages and the constraints, and then checks the function as without the flag
+('checkAlone' returns 'Nothing'). Both can be a result of the order: GHC solves the
+constraints of the function at once, but an instance of the module can get its certified
+methods later. Then the solver does not know a dictionary that it would know at the end
+of the module. So an error always comes from the ordinary path.
 -}
 
 -- | Hash the renamed source of the module, if GHC can reuse definitions in it. A
@@ -196,7 +196,7 @@ whyNotStored :: Module -> DefinitionSource -> Maybe CheckedDefinition -> Maybe [
 whyNotStored this_mod def mb_checked forms
   | isNothing (ds_hash def) = Just "its source has no hash"
   | otherwise = case mb_checked of
-      Nothing -> Just "GHC does not check it alone"
+      Nothing -> Just "GHC cannot check it alone"
       Just c | Just why <- whyCheckNotStored this_mod c -> Just why
              | otherwise -> case forms of
                  Nothing     -> Just "GHC did not desugar it"
@@ -206,9 +206,10 @@ whyNotStored this_mod def mb_checked forms
                    | otherwise -> Nothing
 
 -- | Run the check of a definition with its own state. Return what it used, with a mark
--- if it changed something that GHC cannot store, and if it gave no message. 'Nothing'
--- after an error: then nothing has changed. See Note [Checking a definition alone].
-checkAlone :: ReuseState -> TcM a -> TcM (Maybe (a, SourceUses, Bool))
+-- if it changed something that GHC cannot store, and if it gave no message. The check says
+-- if it solved all its constraints. 'Nothing' if not, or after an error: then nothing has
+-- changed. See Note [Checking a definition alone].
+checkAlone :: ReuseState -> TcM (Bool, a) -> TcM (Maybe (a, SourceUses, Bool))
 checkAlone state check = do
     env <- getGblEnv
     let source_ref = tcg_source_check env
@@ -229,7 +230,7 @@ checkAlone state check = do
     local_bodies <- liftIO (takeLocalBodies state)
     let failed = error_count messages_now > error_count messages
     case outcome of
-      Right result | not failed -> do
+      Right (True, result) | not failed -> do
         writeTcRef source_ref (merged before after)
         emitConstraints open
         pure $ Just (result, SourceUses

@@ -711,14 +711,15 @@ complete signature directly after its check:
 * The evidence goes to the top level of the module, as without the flag. It does not
   go to the 'abs_ev_binds' of the function, because the certifier of source tables
   refuses a function with evidence of its own. 'tcTopBinds' takes it from the state.
-* What GHC cannot solve goes back to the module. So the module reports all errors
-  together, and an error in one function can still hide one in another.
+* If GHC cannot solve all constraints of the function, or finds an error, it forgets
+  this check and checks the function as without the flag. At this time, an instance of
+  the module may not have its certified methods yet, so the solver can fail here and
+  not at the end of the module. So each message comes from the ordinary path, and the
+  module still reports all errors together.
 * GHC does this only for a function that it can reuse. See 'recordSource' in
   GHC.Tc.Reuse.Group.
 * GHC does not do this if the type of a sibling is not closed, as with the
-  monomorphism restriction: a later binding can still refine that type. It does not
-  do this for an expression hole either, because the message lists the bindings
-  that fit, also later ones.
+  monomorphism restriction: a later binding can still refine that type.
 
 The cost is that two functions do not share a dictionary.
 -}
@@ -759,20 +760,17 @@ solveWithGroup bind check = do
           visible <- forM names (visibleState state)
           alone <- checkAlone state $ do
             (result, wanted) <- captureConstraints check
-            if wcHasExprHole wanted
-              then emitConstraints wanted >> pure (result, emptyBag, False)
-              else do
-                (evidence, rest) <- simplifyGroup wanted
-                emitConstraints rest
-                -- The rest keeps solved implications, for the warnings.
-                pure (result, evidence, isSolvedWC rest)
+            (evidence, rest) <- simplifyGroup wanted
+            -- The rest keeps solved implications, for the warnings.
+            emitConstraints rest
+            pure (isSolvedWC rest, (result, evidence))
           case alone of
             Nothing -> check
-            Just ((result, evidence, solved), uses, silent) -> do
+            Just ((result, evidence), uses, silent) -> do
               liftIO $ do
                 addGroupEvidence state evidence
                 forM_ (zip names visible) $ \(name, seen) ->
-                  addCheckedDefinition state (CheckedDefinition name seen uses evidence solved silent)
+                  addCheckedDefinition state (CheckedDefinition name seen uses evidence silent)
               pure result
 
 --------------
