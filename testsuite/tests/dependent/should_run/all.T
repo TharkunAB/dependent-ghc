@@ -612,12 +612,20 @@ test('LogicalPackageLint',
 test('LogicalFloatedConstants',
      [only_ways(['normal']), extra_files(['LogicalFloatedConstants.sh'])],
      run_command, ['bash LogicalFloatedConstants.sh "{compiler}" "{libdir}"'])
+test('LogicalNewtypeResults',
+     [only_ways(['normal']), extra_files(['LogicalNewtypeResults.sh'])],
+     run_command, ['bash LogicalNewtypeResults.sh "{compiler}" "{libdir}"'])
 test('LogicalFloatOut', [only_ways(['normal'])], compile_and_run, ['-O2 -dcore-lint -dstg-lint'])
 test('LogicalRetainedEnum',
      [only_ways(['normal']),
       extra_files(['LogicalRetainedEnum.sh', 'LogicalRetainedEnum.hs', 'LogicalRetainedEnumProvider.hs'])],
      run_command, ['bash LogicalRetainedEnum.sh "{compiler}" "{libdir}"'])
 
+test('LogicalOpenResults',
+     [only_ways(['normal']),
+      extra_files(['LogicalOpenResults.sh', 'LogicalOpenResults.hs',
+                   'LogicalOpenResultsProvider.hs'])],
+     run_command, ['bash LogicalOpenResults.sh "{compiler}" "{libdir}"'])
 test('LogicalNewtypeField',
      [only_ways(['normal']),
       extra_files(['LogicalNewtypeField.sh', 'LogicalNewtypeField.hs',

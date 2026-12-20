@@ -4646,11 +4646,13 @@ tcLogicalArrow mode arg res mult ma = do
   -- See Note [Logical equality premises] in GHC.Core.Termination.
   let proof_arrow = not (isEmptyNameEnv (mode_indices mode))
                  && isLogicalProofArrow arg' res' mult' ma'
-      structural_result = isNativeClosedIndexType res'
-          || (logical && isJust (logicalConstructorFnSig_maybe res'))
-      structural_arrow = isNativeClosedIndexType arg' && structural_result
-                      && mult' `tcEqType` manyDataConTy && ma' `tcEqType` unmatchableDataConTy
-  unless (structural_arrow || proof_arrow) $
+      -- See Note [Results of logical arrows].
+      result_ok
+        | logical   = isNativeClosedIndexType res' || isJust (logicalConstructorFnSig_maybe res')
+        | otherwise = isTauTy res'
+      value_arrow = isNativeClosedIndexType arg' && result_ok
+                 && mult' `tcEqType` manyDataConTy && ma' `tcEqType` unmatchableDataConTy
+  unless (value_arrow || proof_arrow) $
     failWithTc (TcRnLogicalArrowRestriction LogicalArrowShape)
   deferred <- or <$> mapM goptM [Opt_DeferTypeErrors, Opt_DeferTypedHoles, Opt_DeferOutOfScopeVariables]
   when deferred $ failWithTc (TcRnLogicalArrowRestriction LogicalArrowDeferredErrors)
@@ -4668,6 +4670,43 @@ tcLogicalArrowKind arg res mult ma = do
           && mult' `tcEqType` manyDataConTy && ma' `tcEqType` unmatchableDataConTy) $
     failWithTc (TcRnLogicalArrowRestriction LogicalArrowKindShape)
   return (FunTy FTF_Logical unmatchableDataConTy manyDataConTy arg' res')
+
+{- Note [Results of logical arrows]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+The mode of a logical arrow states an obligation on the argument. The caller
+must supply a finite value of the domain. The checks on the operand
+enforce this obligation. They do not read the result type.
+
+The result supplies no logical evidence. A call of a logical arrow is
+programmatic, and its body can diverge. Thus the result type does not have to
+be a closed index type. For example
+
+  nothing  :: forall a. Bool %L -> Maybe a
+  readCell :: forall a b. Nat %L -> b -> Cell a %1 -> (b, Cell a)
+  count    :: Nat %L -> Nat %L -> Int
+
+In a programmatic declaration the result can be any type that
+
+* is monomorphic (isTauTy). It has no quantifier and no constraint at any
+  depth. It can mention type variables and runtime binders that an enclosing
+  quantifier binds. It can be a function type. A logical arrow in the result
+  has its own check.
+* passes tcCheckLogicalResultType. This check rejects a TRUSTED or
+  non-positive datatype, and a type family application that does not reduce.
+
+A logical use of a result needs a certificate for the function.
+See Note [Certified logical return values] in GHC.Core.Termination.
+A certificate requires closed structural domains and a closed structural
+result, so a function with an open result does not get one.
+
+A logical declaration must have a checked result. So its result type is a closed
+index type or a function between closed index types. See
+Note [The mode of a declaration] in GHC.Tc.Utils.Monad.
+
+Core Lint and the interface reader check the domain of a logical arrow. Core
+Lint checks each operand, see Note [Judging logical evidence one time] in
+GHC.Core.Lint. They do not restrict the result.
+-}
 
 {- Note [Logical arrow kinds]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~

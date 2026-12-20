@@ -2423,7 +2423,8 @@ instance Diagnostic TcRnMessage where
     TcRnLogicalModuleRestriction reason -> mkSimpleDecorated reason
     TcRnLogicalArrowRestriction reason -> mkSimpleDecorated $ case reason of
       LogicalArrowShape ->
-        text "A logical arrow requires closed structural argument and result types, multiplicity Many and unmatchable matching."
+        text "A logical arrow requires a closed structural argument type, a result type with no quantifier or constraint, multiplicity Many and unmatchable matching."
+        $$ text "In a logical declaration the argument and result types must be closed and structural."
       LogicalArrowBinder ->
         text "A logical arrow requires a variable parameter."
       LogicalArrowOperand ->
