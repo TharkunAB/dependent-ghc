@@ -12,6 +12,9 @@ Stratified universe polymorphism for logical Haskell
    **TODO** Decide which level inequalities follow from arbitrary Givens.
    Test a maximum on the right where neither bound follows on its own.
 
+   **TODO** Prove that the projection rules in "Projection from equal types"
+   are sufficient for consistency. The draft has only a sketch of a model.
+
    See ``DHCore.Dep.Stratified.Context`` and
    ``DHCore.Dep.Stratified.LowerBound`` in ``dependent-haskell-core`` for
    restricted models of level constraints.
@@ -259,7 +262,9 @@ top-level sort invariant remains uniform. Inside the logical judgment
    kind ``K`` of ``D`` must satisfy ``F :: U v`` with ``v <=# u`` entailed by
    the declaration's ``Level`` context (or ``F :: Prop`` when ``-XPropTypes``
    is active). For a datatype whose header omits a fixed ``u``, GHC infers the
-   least ``LMax`` expression over its field levels.
+   least ``LMax`` expression over its field levels. This rule does not limit
+   the kinds of the parameters. "Projection from equal types" below limits
+   what an equality between two such datatypes proves about its parameters.
 6. **Strong ``Sigma`` rule.**
    For a strong dependent pair ``Sigma (x :: A) (B x)`` (``GHC.Sigma.Sigma``,
    supporting ``fst`` and ``snd`` projections) with ``A :: U u`` and
@@ -276,6 +281,78 @@ top-level sort invariant remains uniform. Inside the logical judgment
    Girard's paradox. This formation rule rejects that impredicative strong
    pair. The separate ``ExistsP`` elimination wall must preserve the weak
    existential.
+
+Projection from equal types
+~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+GHC treats each datatype constructor as injective. A Given
+``D f ~# D g`` gives ``f ~# g`` through ``SelCo``, for a parameter of any
+kind. Together with an impredicative ``Prop``, this projection proves
+``FalseP``. The proof needs only a datatype in ``U L0`` that has a parameter
+of kind ``U L0 -> Prop``. Rule 5 accepts this datatype. See "Projection from
+equal propositions and types" in ``prop-types.rst`` for the proof.
+
+Lean, Rocq, and Agda do not supply this projection as an axiom. Agda has it
+only as an option. This draft keeps it where the parameter is small enough
+for the universe of the datatype, and removes it elsewhere.
+
+A kind ``K`` is *bounded at* ``u`` if one of these conditions holds:
+
+* ``K :: U v`` with ``v <=# u``. Examples at ``L0`` are ``Nat``, ``Prop``, and
+  ``Prop -> Prop``.
+* ``K`` is ``U v`` with ``v <=# u``.
+* ``K`` is a function kind or a dependent function kind from ``A`` to ``K'``,
+  where ``A :: U v`` with ``v <=# u``, and ``K'`` is bounded at ``u``.
+
+In ``%L`` and ``%NC`` code, a nominal equality between two types in ``U u``
+has only these projections:
+
+1. **Constructors.** ``SelCo`` on ``T a1 ... an ~# T b1 ... bn`` gives
+   ``ai ~# bi`` only if the kinds of ``ai`` and ``bi`` are bounded at ``u``.
+   The rule applies to datatypes, newtypes, data families, and class
+   constraints. A class constraint has the level of its dictionary datatype.
+   The rule also applies to a representational equality, because a
+   parameter with role ``Nominal`` gives a nominal equality there.
+2. **Function types.** Equal function types and quantified types in ``U u``
+   give equal domains and codomains. Rule 2 already bounds the levels of
+   both parts by ``u``.
+3. **Other applications.** ``LRCo`` does not apply to ``t a ~# s b`` when the
+   result kind is a universe. It can give neither ``t ~# s`` nor
+   ``a ~# b``. The equality ``t ~# s`` alone is sufficient for the paradox.
+   See the datatype ``E`` in ``prop-types.rst``.
+4. **Type families.** An equation must have a wildcard at each position of a
+   type pattern that has no projection. Otherwise the equation
+   ``Arg (D f) = f`` gives the projection by congruence. Apartness must treat
+   these positions as it treats the arguments of a type family application.
+   An injectivity annotation must pass the same check.
+
+The consequences for common datatypes are as follows:
+
+* ``List (a :: U u)``, ``Vec (n :: Nat) (a :: U u)``, and
+  ``Sigma (a :: U u) (b :: a -> U v)`` project to all their parameters.
+* ``Fix``, ``Compose``, and ``StateT s m`` keep their levels. They do not
+  project to a parameter of kind ``U u -> U u``, because ``U u`` itself is in
+  ``U (LUp u)``.
+* ``Proxy (a :: k) :: U L0`` projects to ``a`` at ``k = Nat`` and at
+  ``k = U L0``. It does not project to ``a`` at ``k = U L0 -> Prop``.
+
+Promoted data constructors, such as ``S`` and ``(:)``, keep their projections.
+Their result kind is a datatype, and rule 5 bounds their fields. The
+restrictions for proofs in ``prop-types.rst`` apply to them separately.
+
+A Wanted ``D f ~# D g`` can still reduce to ``f ~# g``, because congruence
+gives the converse. The solver must first try the Givens that match the
+complete equality. This is the same order that GHC uses for newtypes at
+representational role. Code in ``%P`` keeps all projections. The
+``ModeP -> ModeL`` guard must check the equations of an imported type family
+against condition 4.
+
+A set-theoretic sketch supports the definition. Interpret a type in ``U u``
+as a code that contains its constructor name and the parameters with a
+bounded kind. If the universe for ``u`` is an inaccessible stage, each such
+parameter is an element of that stage, and the code is also an element. A
+function from a universe to itself is too large for this code. The sketch is
+not a proof. It does not yet interpret type families or coercions.
 
 Explicit universe lifting (``ULift``)
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -602,6 +679,11 @@ Following ``-XSizedTypes`` (``GHC.Builtin.WiredIn.Size`` and ``GHC.Core.Size``),
      or ``DepFunTy`` binders, that every ``Level`` parameter has role
      ``Nominal``, that every ``level*#`` evidence application matches its
      signature, and that ``U u`` rules hold inside ``%L`` and ``%NC`` bindings.
+   * Reject each ``SelCo`` and ``LRCo`` inside ``%L`` and ``%NC`` bindings that
+     "Projection from equal types" does not permit. ``isInjectiveTyCon``
+     does not have the argument kinds, so the check needs a new function.
+     Use the same function for Givens in ``GHC.Tc.Solver.Equality``, for
+     family equations, and for apartness in ``GHC.Core.Unify``.
 5. **Erasure in ``GHC.CoreToStg`` and ``GHC.Stg.Unarise``.**
 
    * ``forall (u :: Level).`` compiles to an ordinary ``ForAllTy`` over a
@@ -629,7 +711,7 @@ The implementation adds the following GHC Note to
     @ULift@, and zero-bit @level*#@ evidence combinators into GHC following
     Note [Wired-in sized type primitives] in GHC.Builtin.WiredIn.Size.
 
-    The logical soundness argument requires four invariants:
+    The logical soundness argument requires five invariants:
       1. Canonical normal form: GHC.Core.Level normalizes Level expressions to
          max(c0, v1 + c1, ..., vk + ck) so eqType and tcUnifyTy respect ACUI
          semilattice laws.
@@ -640,6 +722,9 @@ The implementation adds the following GHC Note to
       4. ModeP -> ModeL guard: GHC.Core.Termination checks imported ModeP
          datatypes on demand and rejects Type :: Type impredicative types from
          instantiating U u parameters.
+      5. Bounded projection: in ModeL/ModeNC, an equality T a ~# T b in U u
+         projects to a ~# b only if the kind of the argument is bounded at u.
+         LRCo does not apply to an equality between two types in U u.
     -}
 
 Metatheory and ``dependent-haskell-core`` Mechanization Plan
@@ -700,7 +785,9 @@ universe polymorphism in five steps:
    strong ``Sigma`` at ``LMax u v`` (raising ``Sigma`` over ``TU u`` to
    ``TU (LUp u)``). Add a negative test module verifying that Hook--Howe's
    impredicative strong ``Sigma`` and Hurkens' paradox (``DHCore.Dep.Logical.Girard``)
-   are unrepresentable in the stratified judgment.
+   are unrepresentable in the stratified judgment. Restrict the projection
+   coercions of the logical judgment to bounded kinds, and add the
+   derivations from ``prop-types.rst`` as negative tests.
 3. **Stratified semantic model (``DHCore.Dep.Logical.NbE``).**
    Generalize ``Red0`` / ``Red1`` to an indexed family of reducibility
    candidates ``RedU :: Nat -> ...`` parameterized by a finite object-level
@@ -738,8 +825,9 @@ Lint, Cmm Lint at ``-O0`` and ``-O2``, and the full GHC testsuite:
    Generalize ``GHC.Core.Termination.checkLogicalTypePredicative`` to
    ``LevelExpr``, enforce ``U u :: U (LUp u)``, ``Pi`` at ``LMax u v``,
    ``Prop :: U L0``, datatype level bounds, strong ``Sigma`` stratification,
-   and ``TcRnImpredicativeModePCrossing`` on ``ModeP`` imports. Mirror every
-   check in ``GHC.Core.Lint``.
+   and ``TcRnImpredicativeModePCrossing`` on ``ModeP`` imports. Restrict
+   projections, family equations, and apartness to bounded kinds. Mirror
+   every check in ``GHC.Core.Lint``.
 3. **Stage 3: Interface caching and ``ULift`` ergonomics.**
    Add ``ifUniverseSpec`` to ``IfaceData`` under a coordinated ``hiVersion``
    bump so separate compilation caches ``ModeP -> ModeL`` eligibility and
@@ -748,8 +836,8 @@ Lint, Cmm Lint at ``-O0`` and ``-O2``, and the full GHC testsuite:
    Verify ``Category @u @v``, ``HaskCat @u``, ``Functor``, ``Adjunction``, and
    ``Tripos`` under ``-dcore-lint`` at ``-O0`` and ``-O2``; verify negative
    tests rejecting ``U u :: U u``, ``LUp u <=# u``, Hook--Howe strong
-   ``Sigma``, Hurkens' paradox, ``coerce`` level forgery, and ``ModeP`` ``Dyn``
-   crossing.
+   ``Sigma``, Hurkens' paradox, ``coerce`` level forgery, ``ModeP`` ``Dyn``
+   crossing, and each projection route in ``prop-types.rst``.
 
 Costs, Drawbacks, and Backward Compatibility
 --------------------------------------------
@@ -780,6 +868,14 @@ Alternatives
   must relate the source and target payload types as well as their levels.
   A regression test must reject a cast from ``PUnit @L0`` to
   ``PEmpty @L0`` even with the bound ``L0 <=# L0``.
+* **A higher level for datatypes with large parameters (not selected).**
+  Rule 5 could also count the kinds of the parameters. All projections from
+  ``U u`` would then remain. However, ``Fix``, ``Compose``, and monad
+  transformers would move from ``U u`` to ``U (LUp u)``. A stack of
+  transformers would move up one level for each transformer, and ``Functor``
+  would need separate levels for its argument and its result. The
+  restriction in ``prop-types.rst`` for equal propositions would still be
+  necessary.
 * **Global inferred universe constraints (deferred).**
   The draft starts with explicit local ``Level`` parameters and borrows
   graph checks for difference bounds from ``-XSizedTypes``. The relative
@@ -818,6 +914,9 @@ References
 * James G. Hook and Douglas J. Howe, *Impredicative Strong Existential
   Equivalent to Type:Type*, Technical Report TR 86-760, Cornell University,
   1986. `Report <https://ecommons.cornell.edu/entities/publication/387f6588-70b2-45e7-86d6-fa3248a64740>`_.
+* Jesper Cockx and Dominique Devriese, *Proof-relevant unification: Dependent
+  pattern matching with only the axioms of your type theory*, Journal of
+  Functional Programming 28:e12, 2018.
 * Robert Harper and Robert Pollack, *Type Checking with Universes*, Theoretical
   Computer Science 89(1):107–136, 1991.
 * Antonius J. C. Hurkens, *A Simplification of Girard's Paradox*, TLCA 1995,
