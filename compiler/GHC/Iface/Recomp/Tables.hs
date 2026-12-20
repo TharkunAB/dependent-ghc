@@ -1,7 +1,7 @@
 -- | Hashes of the families that hold the equations of functions.
 -- See Note [Fresh hashes of function tables].
 module GHC.Iface.Recomp.Tables
-  ( functionTable_maybe, reachedFamilies, followsTable, freshTableHash
+  ( functionTable_maybe, reachedFamilies, followsTable, canChange, freshTableHash
   ) where
 
 import GHC.Prelude
@@ -49,7 +49,9 @@ So the invariant is: each hash that an interface stores is up to date as long as
 the usages of its module are unchanged. Three rules give it.
 
 1. The equations of a function write the table of another module as a name, not
-   as a hash. No change of the other table can make such a hash out of date.
+   as a hash. No change of the other table can make such a hash out of date. A
+   function names its own table in its details. This mention follows the same
+   rule: it adds nothing for the tables that the equations reach.
 2. Each other mention of a table writes a fresh hash: the hash of all families
    that its equations reach, where each part comes from the interface of the
    module that defines it. This holds for a type, a field, a coercion in an
@@ -65,6 +67,67 @@ at other units: a package that GHC builds in place keeps its unit ID.
 
 Only a family `T:f` or `U:f` holds the body of a function. The families of a
 `case` or a lambda that the user wrote in a type are ordinary declarations.
+-}
+
+{- Note [Ordinary fingerprints]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+Under DependentTypes, the fingerprint of a function covers its body: its
+equations and its body for evaluation in types. Suppose
+
+  module A   big []  = True; ...
+  module B   viaBig xs = big xs
+
+B only calls big. An edit of the body of big must not compile B again. So each
+declaration has two fingerprints:
+
+* The full fingerprint covers everything. A module that uses a body records it.
+* The ordinary fingerprint leaves out the body. 'addAbiHashes' computes it. An
+  interface stores it ('mi_abi_ordinary_hashes') only if it is not the full one.
+
+What the ordinary fingerprint covers
+------------------------------------
+Everything that an importer can see without the body: type, fixity, rules,
+strictness, unfolding, totality verdict and certificate, and also
+
+* the kind of the table, whether it has equations, and whether its body is
+  withheld. The certifier of a caller asks for these;
+* whether 'isStructuralSourceTable' holds for the table. The certifier gives
+  equations to a Boolean guard only if the predicate has such a table, and it
+  ignores the rules of such a function. This is the only fact that it reads from
+  the equations of an imported callee without recording the callee. 'mkIface_'
+  stores the result of the function itself ('structuralTablesField');
+* for a dictionary, the ordinary fingerprints of its method workers.
+
+A table in a type counts with its equations, as in the full fingerprint. A client
+can reduce the type. See Note [Fresh hashes of function tables].
+
+Each hash writes a definition of another module with its ordinary fingerprint,
+also the full hash. A module that calls only does not see a new full fingerprint,
+so a full fingerprint in its hashes would become out of date. A module that uses a
+body records each function whose body it reads, so it needs no more than that.
+
+Which modules record ordinary fingerprints
+------------------------------------------
+'mkRecompUsageInfo' decides for the whole module. A module records ordinary
+fingerprints only if all of this holds:
+
+* it uses no body of a function that can change: no name in 'proofBodyNames'. This
+  includes the tables that its types reach;
+* its source names no table of such a function;
+* it has no plugins. GHC does not know what they read.
+
+Otherwise it records full fingerprints for all its uses.
+
+The optimiser and Tidy run later. The driver then publishes tables from the final
+Core, and the type checker can read bodies there ('sameAfterTables' in
+GHC.Tc.Gen.SourceClosure). If it does, the driver computes the usages again
+('lateRecompUsageInfo'). All other readers after the desugarer take only the facts
+above, or they reduce a type, and the hash of the type covers its tables.
+
+An importer can also make a table for a function of another module
+(GHC.Tc.Gen.ImportedTable). That certifier copies no equations and compares no
+rows, so it needs only the facts above. The unfolding that it reads names its
+callees, so the fingerprint of the function covers their ordinary fingerprints.
 -}
 
 -- | The family of a function, from the name of the family or of its axiom.
@@ -103,7 +166,12 @@ reachedFamilies follow = go emptyUniqSet []
 -- | Does the walk follow the equations of this family? Not in a boot library
 -- that is already built.
 followsTable :: HscEnv -> TyCon -> Bool
-followsTable hsc_env tc = case nameModule_maybe (tyConName tc) of
+followsTable hsc_env = canChange hsc_env . tyConName
+
+-- | Can the definition of this name change while its unit ID stays the same? A
+-- boot library that is already built does not change.
+canChange :: HscEnv -> Name -> Bool
+canChange hsc_env name = case nameModule_maybe name of
     Just mod -> let uid = moduleUnitId mod
                 in uid `Set.member` hsc_all_home_unit_ids hsc_env || not (bootRuleUnit (hsc_units hsc_env) uid)
     Nothing  -> False
