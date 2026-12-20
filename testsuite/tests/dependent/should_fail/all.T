@@ -448,6 +448,11 @@ test('TotalityTerminatingSafeFail',
      multimod_compile_fail, ['TotalityTerminatingSafeFail', '-v0 -fwrite-interface -fwrite-totality -Werror=non-total -Werror=terminating-pragmas'])
 test('TotalityWellFoundedAccFail', normal, compile_fail, ['-Werror=non-total'])
 test('TotalityHoRecSoundnessFail', normal, compile_fail, [''])
+test('TotalityClassPositivityFail', normal, compile_fail, ['-fmax-errors=20'])
+test('TotalityClassPositivityModFail',
+     [extra_files(['TotalityClassPositivityModFailClass.hs', 'TotalityClassPositivityModFailInst.hs'])],
+     multimod_compile_fail, ['TotalityClassPositivityModFail', '-v0 -fwrite-interface -fwrite-totality'])
+test('TotalityTypeEqualityEvidenceFail', normal, compile_fail, [''])
 test('TotalitySoundnessBypassesFail',
      [grep_errmsg(r'(Binding .boom(?:List|AppDo|Line). has a TOTAL pragma, but could not be verified as total)', [1])],
      compile_fail, [''])
