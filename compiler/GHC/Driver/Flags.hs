@@ -1026,6 +1026,9 @@ codeGenFlags = EnumSet.fromList
    , Opt_NoBignumRules
    , Opt_ObjectDeterminism
    , Opt_Haddock
+     -- The flag changes constraint solving even if the cache is empty.
+     -- See Note [Solving the constraints of a group with the group] in GHC.Tc.Gen.Bind.
+   , Opt_ReuseDefinitions
 
      -- Flags that affect catching of runtime errors
    , Opt_CatchNonexhaustiveCases
