@@ -24,6 +24,7 @@ import GHC.Core.Type (isNativeClosedIndexType)
 import GHC.Core.Positivity
   ( DeclPositivity (..), PosFamEnv (..), assumedTrustedDepsFn, collectAllFams, compareSpanAndName
   , computeDatatypeSccs, dictReachesOpaque, findNonPositiveDatatypes, isAlgOrClassTyCon, mkFamReachCache
+  , nonPositiveEquation
   , tyConPositivity )
 import GHC.Core.Predicate (isDictTy)
 import GHC.Core.Rules (RuleBase, RuleEnv (..), emptyRuleEnv, getRules)
@@ -457,7 +458,7 @@ checkModuleTotality hsc_env tcg_env mb_shared = do
         let fam_cache    = mkFamReachCache pos_env fam_envs raw_universe
             scc_env      = computeDatatypeSccs fam_cache fam_envs raw_universe
             home_envs    = declaringFamEnvs this_mod fam_envs home_ifaces (eps_PIT eps_now)
-            positivity_fn = tyConPositivity pos_env fam_cache fam_envs home_envs this_mod
+            positivity_fn = tyConPositivity pos_env fam_cache fam_envs (home_envs . tyConName) this_mod
                               trusted_tcs (mkNameSet (map tyConName local_non_pos)) scc_env raw_universe
             non_pos_fn tc = positivity_fn tc == NonPositiveDecl
             dfun_reasons  = mkNameEnv
@@ -465,11 +466,12 @@ checkModuleTotality hsc_env tcg_env mb_shared = do
               | (_, bc) <- raw_entries
               , (b, _) <- bc_pairs bc
               , isDFunId b
-              , Just r <- [dfunPositivityReason positivity_fn (dictReachesOpaque pos_env fam_cache fam_envs home_envs) b]
+              , Just r <- [dfunPositivityReason positivity_fn (dictReachesOpaque pos_env fam_cache fam_envs (home_envs . tyConName)) b]
               ]
             assumed_trusted_fn = assumedTrustedDepsFn fam_cache fam_envs trusted_tcs raw_universe
             same_scc_fn  = sameInductiveScc fam_cache fam_envs non_pos_fn scc_env
-            cast_reason   = mkCastReason fam_cache fam_envs non_pos_fn raw_universe
+            cast_reason   = mkCastReason fam_cache fam_envs non_pos_fn
+                              (nonPositiveEquation pos_env fam_cache fam_envs home_envs raw_universe) raw_universe
             cast_assumed_trusted = mkCastAssumedTrusted fam_cache fam_envs assumed_trusted_fn raw_universe
             is_bad_co     = isJust . cast_reason
             raw_dfuns   = mkNameEnv
@@ -1970,11 +1972,11 @@ complete in the declaring module. Imports are not cyclic, so a cycle through
 declarations only is inside one module, or it uses an hs-boot file.
 -}
 
--- | The family instances that the module of a declaration could see.
+-- | The family instances that the module of a declaration or an equation could see.
 -- See Note [The verdict of the declaring module].
-declaringFamEnvs :: Module -> FamInstEnvs -> [ModIface] -> PackageIfaceTable -> TyCon -> FamInstEnvs
-declaringFamEnvs this_mod fam_envs home_ifaces pit = \tc ->
-  case nameModule_maybe (tyConName tc) of
+declaringFamEnvs :: Module -> FamInstEnvs -> [ModIface] -> PackageIfaceTable -> Name -> FamInstEnvs
+declaringFamEnvs this_mod fam_envs home_ifaces pit = \nm ->
+  case nameModule_maybe nm of
     Just m | m /= this_mod -> fromMaybe (visibleFrom [m]) (lookupModuleEnv views m)
     _                      -> fam_envs
   where
@@ -1984,6 +1986,93 @@ declaringFamEnvs this_mod fam_envs home_ifaces pit = \tc ->
     visibleFrom mods =
       let mod_set = mkModuleSet mods
       in filterFamInstEnvs (maybe False (`elemModuleSet` mod_set) . nameModule_maybe . getName) fam_envs
+
+{- Note [Non-positive equations of type families]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+A cycle does not need a declaration. Equations are enough:
+
+  module C where { type family F a; type family G a }
+  module A where { type instance F () = G () -> Void }
+  module B where { type instance G () = F () }
+
+F () is a function from itself to Void. GHC does not accept this cycle in one
+module: the reduction of F () does not end. But A and B can export functions that
+convert one step, and a third module uses only these functions. It loops and
+needs no recursion, no datatype and no class.
+
+So an equation is a declaration too. It is non-positive if its right side has an
+application of an opaque family in a position that is not strictly positive. The
+equation is seen as its own module sees it; see
+Note [The verdict of the declaring module]. A cycle that is not strictly positive
+contains such an equation. Take an equation of the cycle with the next application
+in a bad position. In its own module, that application is stuck and the equation
+is found, or it reduces, and the search continues with the next equation. If all
+of them reduce, the cycle is in one module.
+
+An application in a strictly positive position is harmless, as in
+
+  type instance Elem (Maybe a) = Elem a
+
+The arguments of a stuck application are not a strictly positive position, because
+an equation from another module can use them to the left of an arrow.
+
+A cast that can use a non-positive equation makes the binding not total. GHC gives
+such a cast as a 'UnivCo' with the two end types only. So 'nonPositiveEquation'
+repeats the reduction. For each application of a family in the end types, it checks
+the equations that are not apart from the arguments, and continues with the result.
+For an application that reduces, such as @Rep Shape@, this is the equation that GHC
+used. Another equation of the same family does not matter. On the right side, a data
+family with a visible instance is its representation type, so a field of type Char#,
+with @URec Char@ in its Rep, is not an application of an opaque family.
+
+An application that does not reduce, such as @Rep a@, can still use an equation,
+because a local equality can determine the variable. The end types are then the
+only sign. So the check is strict there: it takes every equation that can match,
+and goes on with their right sides. A cast without a 'UnivCo' or an axiom has no
+family step, and a function such as @to (from x)@ has no cast. GHC can also write a
+cast that uses only a local equality as a 'UnivCo'. It has no family step if the
+variable is an equality of the two end types.
+
+The rule also covers closed families, because an equation of a closed family can
+mention an open one.
+-}
+
+{- Note [The table of family equations]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+From each cast, 'nonPositiveEquation' follows the equations of type families. The
+families of a module can call each other, as the tables of functions over a large
+syntax do. Then a new search for each cast walks the whole group each time. That is
+too slow: it can take most of the compile time of a module. So the search uses a
+table for the module ('EquationTable'). The table has two parts:
+
+  * For each family: can a search from this family find a non-positive equation? In
+    most modules no family can, and a cast needs only a lookup for each family in its
+    end types. The answer can be yes too often, but never no by mistake. It follows
+    every family that occurs anywhere in a right side: in an argument, without all of
+    its arguments, as a type-level lambda, or in a kind that the type contains. The
+    search visits only applications in the end types, in their arguments and in right
+    sides, so every family that it visits has a path in the table. Neither of them
+    looks at the kind of a type variable.
+
+  * For each equation of the families that can: what does a search from its right
+    side find? This does not depend on the cast, because the search takes the right
+    side with the variables of the equation. The equations can use each other, so the
+    table computes one answer for each strongly connected component.
+
+What remains for a cast is to reduce its applications, and to find the equations that
+an application can use if it does not reduce. The heads of the patterns exclude most
+equations before the unification.
+
+An application of an open family that reduces, such as @Rep (Maybe Int)@, does not use
+the table. An open family can have an equation for each instance in the program, and
+the table needs all of them. So the search decides such an application from the
+equations that match it. A cast at a stuck @Rep a@ needs all equations, because a
+local equality can select each of them.
+
+The table starts from the TyCons that the module mentions. If a cast mentions another
+family, the search makes a table for that cast. The limit for the number of reductions
+holds for each cast and for each equation separately.
+-}
 
 {- Note [Equationless closed and uninterpreted families in positivity]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -2043,6 +2132,7 @@ mkPosFamEnv hsc_env tcg_env fam_envs is_source_imp seeds = do
     , pfe_is_source_imp = is_source_imp
     , pfe_safe_empty    = safe_names
     , pfe_open_ok       = False
+    , pfe_stuck_ok      = False
     }
   where
     check_one this_mod acc tc
