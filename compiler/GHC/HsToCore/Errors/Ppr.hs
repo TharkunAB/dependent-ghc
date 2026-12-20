@@ -166,6 +166,10 @@ instance Diagnostic DsMessage where
           hang (text "A lazy (~) pattern cannot bind variables of unlifted type." $$
                 text "Unlifted variables:")
              2 (vcat (map (\id -> ppr id <+> dcolon <+> ppr (idType id)) unlifted_bndrs))
+    DsUnusedLogicalProof proof -> mkSimpleDecorated $ vcat
+      [ text "Nothing uses the logical proof" <+> quotes (ppr proof) <> text ", so it protects nothing."
+      , text "Give it to the unsafe operation that needs it, with requires#."
+      , text "If no operation needs it, write requires#" <+> ppr proof <+> text "before the result." ]
     DsLogicalDefinition name failure unmarked -> mkSimpleDecorated $
       (text "Cannot check the logical definition of" <+> quotes (ppr name) <> dot) $$
       case failure of
@@ -374,6 +378,7 @@ instance Diagnostic DsMessage where
     DsLazyPatCantBindVarsOfUnliftedType{}       -> ErrorWithoutFlag
     DsNotYetHandledByTH{}                       -> ErrorWithoutFlag
     DsLogicalDefinition{}                       -> ErrorWithoutFlag
+    DsUnusedLogicalProof{}                      -> WarningWithFlag Opt_WarnUnusedLogicalProofs
     DsLogicalHpcOperand{}                       -> ErrorWithoutFlag
     DsAggregatedViewExpressions{}               -> WarningWithoutFlag
     DsUnbangedStrictPatterns{}                  -> WarningWithFlag Opt_WarnUnbangedStrictPatterns
@@ -420,6 +425,7 @@ instance Diagnostic DsMessage where
     DsLazyPatCantBindVarsOfUnliftedType{}       -> noHints
     DsNotYetHandledByTH{}                       -> noHints
     DsLogicalDefinition{}                       -> noHints
+    DsUnusedLogicalProof{}                      -> noHints
     DsLogicalHpcOperand{}                       -> noHints
     DsAggregatedViewExpressions{}               -> noHints
     DsUnbangedStrictPatterns{}                  -> noHints
