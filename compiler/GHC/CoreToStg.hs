@@ -22,7 +22,8 @@ module GHC.CoreToStg
 import GHC.Prelude
 
 import GHC.Core
-import GHC.Core.FVs         ( exprFreeVars, exprsFreeVars )
+import GHC.Core.FVs         ( exprFreeVars, exprsFreeVars, exprsFreeVarsList )
+import GHC.Core.Termination ( isLogicalProofType )
 import GHC.Core.Make        ( mkImpossibleExpr )
 import GHC.Core.Utils
 import GHC.Core.Opt.Arity   ( manifestArity )
@@ -41,7 +42,7 @@ import GHC.Stg.Make
 import GHC.Stg.Utils (allowTopLevelConApp)
 
 import GHC.Types.RepType
-import GHC.Types.Var (VarBndr (..), isCoVar, isInvisibleFunArg, isTyCoVar, isTyVar)
+import GHC.Types.Var ( TerminationMode(LogicalMode), VarBndr (..), depFunTermMode, funTyTermMode, isCoVar, isInvisibleFunArg, isTyCoVar, isTyVar )
 import GHC.Types.Id
 import GHC.Types.Id.Info
 import GHC.Types.Totality ( TotalityInfo (..), TotalityVerdict (..) )
@@ -1587,6 +1588,12 @@ isErasedTotalProofCase _ _ _ = Nothing
 -- See Note [Erasing proven-total zero-payload proofs].
 erasedTotalProofCon_maybe :: (Id -> Bool) -> Id -> [CoreArg] -> Type -> Maybe DataCon
 erasedTotalProofCon_maybe is_known_proof f core_args res_ty
+  -- A logical declaration. See Note [Erasing calls of logical declarations].
+  | hasDeclaredLogicalResult (idInfo f)
+  , not (isDeadEndId f)
+  , Just dc <- zeroPayloadProofConOfType res_ty
+  , premisesKnown (idType f) core_args
+  = Just dc
   | TotalityFun (VerdictTotal _) <- totalityInfo (idInfo f)
   , not (isDeadEndId f)
   , Just (poly_tvs, arg_tys, fun_res_ty) <- splitTotalFunSig (idType f)
@@ -1600,6 +1607,20 @@ erasedTotalProofCon_maybe is_known_proof f core_args res_ty
   | otherwise
   = Nothing
   where
+    -- Is the call complete, and does each proof among its premises show its conditions?
+    premisesKnown ty args = case (coreFullView ty, args) of
+      (ForAllTy _ (Bndr b _) res, Type _ : rest) | isTyVar b -> premisesKnown res rest
+      (FunTy { ft_af = af, ft_arg = arg_ty, ft_res = res }, arg : rest)
+        | not (isInvisibleFunArg af) -> premise (funTyTermMode af) arg_ty arg && premisesKnown res rest
+      (DepFunTy vis b res, arg : rest) -> premise (depFunTermMode vis) (varType b) arg && premisesKnown res rest
+      (_, []) -> isJust (zeroPayloadProofConOfType ty)
+      _ -> False
+    premise mode arg_ty arg
+      | mode == LogicalMode, isLogicalProofType arg_ty = all shown (exprsFreeVarsList [arg])
+      | otherwise = True
+    -- A proof has only proofs as fields. So another variable stands only in a type.
+    shown v = isTyVar v || isCoVar v || is_known_proof v || not (isLogicalProofType (idType v))
+
     -- An argument is erasable if its type is hereditarily inhabited, or if it
     -- is a zero-payload proof type whose actual call-site argument is already
     -- a saturated WHNF constructor application carrying real coercion witnesses
@@ -1618,6 +1639,22 @@ erasedTotalProofCon_maybe is_known_proof f core_args res_ty
       = (null con_args && is_known_proof v)
         || isSaturatedProofWorkApp arg_dc v con_args
       | otherwise = False
+
+{- Note [Erasing calls of logical declarations]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+GHC checks each logical declaration, and its certificate is in the interface:
+
+  reuse :: foreach (a %L :: Bool) -> (a :~: True) %L -> a :~: True
+
+A call of such a function gives a proof if its logical arguments are finite. GHC has checked that
+for each call, see Note [Judging logical evidence one time] in GHC.Core.Lint. An argument that is
+not logical has no influence on this. So GHC can erase the call, without a TOTAL pragma and without
+-fwrite-totality.
+
+The result depends on the conditions of the premises. See Note [Conditions of an erased proof] in
+GHC.Core.Opt.Pipeline. If a premise uses a local value whose definition GHC does not see here, then
+its conditions are not known, and the call stays.
+-}
 
 -- | Return True if @expr@ is a saturated WHNF constructor application of a
 -- non-family zero-payload proof constructor carrying coercion witnesses and no

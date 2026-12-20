@@ -167,7 +167,7 @@ mkPartialIface :: HscEnv
                -> ModGuts
                -> IO PartialModIface
 mkPartialIface hsc_env core_prog mod_details mod_summary import_decls guts =
-  mkPartialIfaceWithRuleHeads hsc_env core_prog mod_details mod_summary import_decls guts emptyNameSet Nothing emptyNameSet noDefinitionStamps
+  mkPartialIfaceWithRuleHeads hsc_env core_prog mod_details mod_summary import_decls guts emptyNameSet Nothing emptyNameSet emptyNameSet noDefinitionStamps
 
 -- | Variant of 'mkPartialIface' preserving typechecked source-rule heads even
 -- when interface pragmas are omitted. The second 'NameSet' contains the
@@ -183,6 +183,7 @@ mkPartialIfaceWithRuleHeads
   -> ModGuts
   -> NameSet
   -> Maybe NameSet
+  -> NameSet
   -> NameSet
   -> DefinitionStamps
   -> IO PartialModIface
@@ -200,11 +201,11 @@ mkPartialIfaceWithRuleHeads hsc_env core_prog mod_details mod_summary import_dec
          , mg_docs         = docs
          , mg_modBreaks    = modBreaks
          }
-  source_rule_owners withheld_bodies trusted_tcs definition_stamps
+  source_rule_owners withheld_bodies trusted_tcs total_pragmas definition_stamps
   = do
       self_recomp <- traverse (mkSelfRecomp hsc_env this_mod (ms_hs_hash mod_summary)) usages
       mkIface_ hsc_env this_mod core_prog hsc_src deps rdr_env import_decls fix_env warns self_trust
-                safe_mode self_recomp proof_units docs mod_details modBreaks source_rule_owners withheld_bodies trusted_tcs
+                safe_mode self_recomp proof_units docs mod_details modBreaks source_rule_owners withheld_bodies trusted_tcs total_pragmas
                 definition_stamps
 
 -- | Warn about each published body that calls a function whose body the
@@ -376,6 +377,7 @@ mkIfaceTcWithStamps definition_stamps hsc_env safe_mode mod_details mod_summary 
           self_recomp <- traverse (mkSelfRecomp hsc_env this_mod (ms_hs_hash mod_summary)) usage
 
           trusted_tcs <- readIORef (tcg_trusted_tcs tc_result)
+          total_pragmas <- readIORef (tcg_total tc_result)
           partial_iface <- mkIface_ hsc_env
                    this_mod (fromMaybe [] mb_program) hsc_src
                    deps rdr_env import_decls
@@ -387,6 +389,7 @@ mkIfaceTcWithStamps definition_stamps hsc_env safe_mode mod_details mod_summary 
                    (sourceRuleOwners (tcg_rules tc_result))
                    (tcg_withheld_bodies tc_result)
                    trusted_tcs
+                   total_pragmas
                    definition_stamps
 
           mkFullIface hsc_env partial_iface Nothing Nothing NoStubs []
@@ -638,6 +641,7 @@ mkIface_ :: HscEnv -> Module -> CoreProgram -> HscSource
          -> NameSet
          -> Maybe NameSet
          -> NameSet
+         -> NameSet
          -> DefinitionStamps
          -> IO PartialModIface
 mkIface_ hsc_env
@@ -660,6 +664,7 @@ mkIface_ hsc_env
         source_rule_owners
         withheld_bodies
         trusted_tcs
+        total_pragmas
         definition_stamps
   = do
     iface_rules <- traverse (coreRuleToIfaceRule hsc_env type_env) rules
@@ -700,7 +705,7 @@ mkIface_ hsc_env
           | nm <- nameSetElemsStable all_rule_heads_set
           , nameIsLocalOrFrom semantic_mod nm ]
         decls = map (sanitizeIfaceDeclTotality (gopt Opt_WriteTotality dflags)
-                                               semantic_mod local_iface_occs trusted_tcs
+                                               semantic_mod local_iface_occs trusted_tcs total_pragmas
                                                all_rule_heads_set local_rule_occs) raw_decls
 
         fixities    = sortBy (comparing fst)
@@ -1191,10 +1196,10 @@ binding relies on a TERMINATING assumption.
 -- is off while preserving @TERMINATING@ and @TRUSTED@ assumptions.
 -- See Note [Sanitising totality culprits in interfaces] and
 -- Note [Logical sorts and universe stratification] in GHC.Core.Termination.
-sanitizeIfaceDeclTotality :: Bool -> Module -> OccSet -> NameSet -> NameSet -> OccSet -> IfaceDecl -> IfaceDecl
-sanitizeIfaceDeclTotality write_totality semantic_mod local_occs trusted_tcs rule_heads local_rule_occs
+sanitizeIfaceDeclTotality :: Bool -> Module -> OccSet -> NameSet -> NameSet -> NameSet -> OccSet -> IfaceDecl -> IfaceDecl
+sanitizeIfaceDeclTotality write_totality semantic_mod local_occs trusted_tcs total_pragmas rule_heads local_rule_occs
   decl@(IfaceId { ifName = nm, ifIdTotality = tot, ifIdLogicalResult = lr }) =
-  decl { ifIdTotality      = if write_totality || totalityInfoAssumesPragmas tot
+  decl { ifIdTotality      = if write_totality || nm `elemNameSet` total_pragmas || totalityInfoAssumesPragmas tot
                                then sanitize_info tot
                                else TotalityUnchecked
        , ifIdLogicalResult =
@@ -1236,14 +1241,14 @@ sanitizeIfaceDeclTotality write_totality semantic_mod local_occs trusted_tcs rul
       && (not (isExternalName n)
           || (nameModule n == semantic_mod
               && not (getOccName n `elemOccSet` local_occs)))
-sanitizeIfaceDeclTotality _ _ _ trusted_tcs _ _ decl@(IfaceData { ifName = nm, ifAssumedTrusted = cur }) =
+sanitizeIfaceDeclTotality _ _ _ trusted_tcs _ _ _ decl@(IfaceData { ifName = nm, ifAssumedTrusted = cur }) =
   decl { ifAssumedTrusted = cur || nm `elemNameSet` trusted_tcs }
-sanitizeIfaceDeclTotality _ _ _ trusted_tcs _ local_rule_occs decl@(IfaceFamily { ifName = nm, ifFamLogicalResult = lr }) =
+sanitizeIfaceDeclTotality _ _ _ trusted_tcs _ _ local_rule_occs decl@(IfaceFamily { ifName = nm, ifFamLogicalResult = lr }) =
   decl { ifFamLogicalResult = lr
                               && not (maybe False (`elemOccSet` local_rule_occs)
                                             (sourceEquationOwnerOcc (nameOccName nm)))
                               && not (intersectsNameSet trusted_tcs (freeNamesIfDecl decl)) }
-sanitizeIfaceDeclTotality _ _ _ _ _ _ decl = decl
+sanitizeIfaceDeclTotality _ _ _ _ _ _ _ decl = decl
 
 --------------------------
 defaultsToIfaceDefaults :: DefaultEnv -> [IfaceDefault]
