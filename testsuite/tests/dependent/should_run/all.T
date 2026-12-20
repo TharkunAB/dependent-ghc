@@ -619,6 +619,9 @@ test('LogicalFloatOut', [only_ways(['normal'])], compile_and_run, ['-O2 -dcore-l
 test('LogicalInstalledCertificates',
      [only_ways(['normal']), extra_files(['LogicalInstalledCertificates.sh'])],
      run_command, ['bash LogicalInstalledCertificates.sh "{compiler}" "{libdir}"'])
+test('LogicalTotalVerdictFail',
+     [only_ways(['normal']), extra_files(['LogicalTotalVerdictFail.sh'])],
+     run_command, ['bash LogicalTotalVerdictFail.sh "{compiler}" "{libdir}"'])
 test('LogicalStaleOneShot',
      [only_ways(['normal']), extra_files(['LogicalStaleOneShot.sh'])],
      run_command, ['bash LogicalStaleOneShot.sh "{compiler}" "{libdir}"'])
@@ -1107,6 +1110,9 @@ test('MaybeResultContinuation',
                    'MaybeResultContinuationClient.hs', 'MaybeResultContinuationWithheld.hs'])],
      run_command, ['bash MaybeResultContinuation.sh "{compiler}" "{libdir}"'])
 
+test('LogicalErasedLemma',
+     [only_ways(['normal']), extra_files(['LogicalErasedLemma.sh'])],
+     run_command, ['bash LogicalErasedLemma.sh "{compiler}" "{libdir}"'])
 test('LogicalFamilyEvidence',
      [only_ways(['normal']), extra_files(['LogicalFamilyEvidence.sh'])],
      run_command, ['bash LogicalFamilyEvidence.sh "{compiler}" "{libdir}"'])
@@ -1350,6 +1356,11 @@ for level in ['O1', 'O2']:
          multimod_compile_and_run,
          ['RetainedConstantOperand', '-v0 -' + level + ' -dcore-lint -dstg-lint'])
 
+# The final code of a loop with a proof must be the code of the same loop without the proof.
+for program in ['Closed', 'Given', 'Carry', 'Down', 'Lemma']:
+    test('LogicalFinalCode' + program,
+         [only_ways(['normal']), extra_files(['LogicalFinalCode.sh'])],
+         run_command, ['bash LogicalFinalCode.sh "{compiler}" "{libdir}" ' + program])
 test('LogicalEvidenceOnce',
      [only_ways(['normal']), extra_files(['LogicalEvidenceOnce.sh'])],
      run_command, ['bash LogicalEvidenceOnce.sh "{compiler}" "{libdir}"'])

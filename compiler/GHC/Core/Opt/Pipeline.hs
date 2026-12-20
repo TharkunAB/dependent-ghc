@@ -1028,7 +1028,7 @@ eraseTotalProofsProgram binds = mapMaybeList eraseTopBind binds
     total_top_env = mkVarEnv
       [ (b, b)
       | b <- bindersOfBinds binds
-      , TotalityFun (VerdictTotal _) <- [totalityInfo (idInfo b)]
+      , hasTotalVerdict b
       ]
 
     -- Leave source-table owner bindings and their checked closure helpers
@@ -1046,6 +1046,12 @@ eraseTotalProofsProgram binds = mapMaybeList eraseTopBind binds
       SourceTableId {}               -> True
       CheckedClosureSourceTableId {} -> True
       _                              -> idName b `elemNameSet` source_table_helpers
+
+    -- See Note [Erasing calls of logical declarations] in GHC.CoreToStg.
+    hasTotalVerdict :: Id -> Bool
+    hasTotalVerdict f = hasDeclaredLogicalResult (idInfo f) || case totalityInfo (idInfo f) of
+      TotalityFun (VerdictTotal _) -> True
+      _                            -> False
 
     resolveCallee :: Id -> Id
     resolveCallee f = fromMaybe f (lookupVarEnv total_top_env f)
@@ -1136,7 +1142,7 @@ eraseTotalProofsProgram binds = mapMaybeList eraseTopBind binds
       , Just (ticks, Var f, args) <- peelAppNonCode scrut
       , not (f `elemVarSet` skip)
       , let f' = resolveCallee f
-      , TotalityFun (VerdictTotal _) <- totalityInfo (idInfo f')
+      , hasTotalVerdict f'
       , let args' = map (\a -> fromMaybe a (eraseExpr skip known_proofs a)) args
       , Just dc <- erasedTotalProofCon_maybe (`elemVarEnv` known_proofs) f' args' (idType b)
       = case con of
@@ -1154,7 +1160,7 @@ eraseTotalProofsProgram binds = mapMaybeList eraseTopBind binds
     tryEraseApp skip known_proofs ticks f args'
       | not (f `elemVarSet` skip)
       , let f' = resolveCallee f
-      , TotalityFun (VerdictTotal _) <- totalityInfo (idInfo f')
+      , hasTotalVerdict f'
       , let res_ty = exprType (mkApps (Var f') args')
       , Just dc <- erasedTotalProofCon_maybe (`elemVarEnv` known_proofs) f' args' res_ty
       , Just con_app <- mkErasedProofConApp (conditions known_proofs args') dc res_ty

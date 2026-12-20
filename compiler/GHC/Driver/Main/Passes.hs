@@ -1063,6 +1063,7 @@ hscDesugarAndSimplifyInternal opaque summary (FrontendTypecheck tc_result) tc_wa
                 | otherwise = checked
 
           trusted_tcs <- liftIO $ readIORef (tcg_trusted_tcs tc_result)
+          total_pragmas <- liftIO $ readIORef (tcg_total tc_result)
           (cg_guts, original_details) <-
               liftIO $ hscTidy hsc_env (withdrawMutatedCertificates trusted_tcs mutated_names desugared_guts simplified_guts)
 
@@ -1111,7 +1112,7 @@ hscDesugarAndSimplifyInternal opaque summary (FrontendTypecheck tc_result) tc_wa
                               (tcg_import_decls tc_result) iface_guts
                               (sourceRuleOwners (tcg_rules tc_result))
                               (tcg_withheld_bodies tc_result)
-                              trusted_tcs stamps)
+                              trusted_tcs total_pragmas stamps)
 
           return HscRecomp { hscs_guts = cg_guts,
                              hscs_mod_location = ms_location summary,

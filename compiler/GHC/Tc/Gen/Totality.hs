@@ -246,7 +246,8 @@ Under DependentTypes, two per-binding pragmas complement {-# TERMINATING f #-}:
     with {-# TOTAL g #-} that calls f still fails totality checking.
 
 The renamer accepts both pragmas only at top level and records their names in
-'tcg_total' and 'tcg_partial'. Neither pragma alters interface files.
+'tcg_total' and 'tcg_partial'. The interface always has the verdict of a function with a TOTAL
+pragma. So an importer can use it without -fwrite-totality. A PARTIAL pragma alters no interface.
 -}
 
 {- Note [The TRUSTED pragma]
