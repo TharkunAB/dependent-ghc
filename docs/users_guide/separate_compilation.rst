@@ -740,7 +740,9 @@ The recompilation checker
     the equations of a function of this module, then GHC checks that other module
     completely after each edit, also after an edit of a comment. GHC
     also checks a function again if its last check gave a warning, or if its type
-    needed compiled code. :ghc-flag:`-ddump-reused-definitions` says what GHC reuses.
+    needed compiled code. A function with a logical proof parameter also
+    needs a new check because the stored Core omits the location of that
+    parameter. :ghc-flag:`-ddump-reused-definitions` says what GHC reuses.
 
     GHC does not reuse results in a module with its own ``RULES``, with
     :ghc-flag:`-fforce-recomp` or ``-fno-write-if-self-recomp``, in GHCi, with

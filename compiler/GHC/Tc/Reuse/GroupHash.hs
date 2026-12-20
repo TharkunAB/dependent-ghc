@@ -17,7 +17,6 @@ import GHC.Tc.Reuse.State (DefinitionSource(..), SourceHashes(..))
 import GHC.Tc.Types.ErrCtxt (HsCtxt)
 import GHC.Types.Name
 import GHC.Types.Name.Env
-import GHC.Types.Name.Reader (RdrName)
 import GHC.Types.Name.Set (elemNameSet, mkNameSet)
 import GHC.Types.SourceText (SourceText)
 import GHC.Types.SrcLoc
@@ -58,6 +57,8 @@ the syntax with "Data.Data":
   renamer makes the sets of names from other parts of the syntax, so these do not
   count either. The same is true for the copies of types that only messages show.
 * The renamer arranges operators by their fixity, so the hash covers fixities.
+* The renamer keeps a declaration mode in the parsed syntax of the signature.
+  Include 'RdrName' in the walk to distinguish %L from %P.
 
 The walk must not leave out a part that it does not know. So there is no hash if a
 type is not in 'ignored' and has no representation in "Data.Data". Then GHC checks
@@ -261,7 +262,6 @@ ignored = Set.fromList
     [ con (Proxy :: Proxy SourceText)
     , con (Proxy :: Proxy EpAnnComments)
     , con (Proxy :: Proxy UniqSet), con (Proxy :: Proxy UniqDSet), con (Proxy :: Proxy (UniqFM Name))
-    , con (Proxy :: Proxy RdrName)  -- what the user wrote for a resolved name
     , con (Proxy :: Proxy HsAppTypeSource)  -- the type argument as the user wrote it
     , con (Proxy :: Proxy HsCtxt) ]         -- the expression before its expansion, for messages
 

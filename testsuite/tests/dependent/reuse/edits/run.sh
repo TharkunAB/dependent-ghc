@@ -87,6 +87,38 @@ EOF
   ghc -c M.hs -freuse-definitions -fno-write-if-self-recomp -ddump-reused-definitions -fno-force-recomp > dump 2>&1
   grep -qF 'kept: can be stored,' dump
   check_field 0
+
+  # The renamer keeps a declaration mode in the parsed signature.
+  # A change of that mode must invalidate the definition. The source
+  # location of an unused proof must survive each compilation.
+  cat > Modes.in <<'EOF'
+{-# LANGUAGE DataKinds, DependentTypes, GADTs, LogicalTypes, MagicHash, TypeOperators #-}
+module Modes where
+import Data.Type.Equality
+import GHC.Exts (requires#)
+changed :: %MODE Bool
+changed = True
+kept :: Bool -> Bool
+kept x = x
+forgotten :: forall (b :: Bool). (b :~: True) %L -> Bool
+forgotten _p = True
+marked :: forall (b :: Bool). (b :~: True) %L -> Bool
+marked p = requires# p True
+EOF
+  for mode in %P %L ''; do
+    sed "s/%MODE/$mode/" Modes.in > Modes.hs
+    ghc -c Modes.hs -v1 -freuse-definitions -ddump-reused-definitions -dcore-lint -fno-force-recomp > dump 2>&1
+    grep -qF 'changed: can be stored,' dump
+    test "$(grep -cF 'it protects nothing' dump)" = 1
+    if [ "$mode" != %P ]; then grep -qF 'kept: reused,' dump; fi
+  done
+
+  # Only the default mode changes. The signature has no mode marker.
+  echo 'module Defaults where { one :: Bool; one = True }' > Defaults.hs
+  for extension in LogicalData Logical; do
+    ghc -c Defaults.hs -X"$extension" -freuse-definitions -ddump-reused-definitions -fno-force-recomp > dump 2>&1
+    grep -qF 'one: can be stored,' dump
+  done
 )
 if [ "$?" != 0 ]; then echo "Interface cache check failed"; exit 1; fi
 
