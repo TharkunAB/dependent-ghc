@@ -736,7 +736,9 @@ The recompilation checker
 
     With the flag, GHC solves the constraints of each function alone, and it names
     local variables in another way. So an interface can differ from one without
-    the flag, for example in the names of local variables of an unfolding.
+    the flag in two ways: the names of local variables, and the coercions in an
+    unfolding, which can be another proof of the same equality. The types and the
+    equations that a type can use are the same.
 
     The flag does not change whether GHC must compile a module again. You can
     turn it on and off between two builds.
