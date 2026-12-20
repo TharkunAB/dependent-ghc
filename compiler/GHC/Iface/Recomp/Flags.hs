@@ -152,11 +152,19 @@ fingerprintDynFlags hsc_env this_mod nameio =
               computeFingerprint nameio (totality_fp, "totality-scope-logical-v1" :: String)
           | otherwise = totality_fp
 
+        -- Reuse changes constraint solving even if the cache is empty.
+        -- Keep the new GeneralFlag tag out of IfaceDynFlags for older readers.
+        -- See Note [Solving the constraints of a group with the group] in GHC.Tc.Gen.Bind.
+        reuse_fp
+          | gopt Opt_ReuseDefinitions dflags =
+              computeFingerprint nameio (scope_fp, "reuse-definitions-v1" :: String)
+          | otherwise = scope_fp
+
         -- The native entry has an opaque interface and no ordinary Core body.
         -- Force a producer recheck when the user changes compilation routes.
         fp | gopt Opt_CheckedNativeNatTransport dflags =
-               computeFingerprint nameio (scope_fp, "checked-native-nat-transport-v1" :: String)
-           | otherwise = scope_fp
+               computeFingerprint nameio (reuse_fp, "checked-native-nat-transport-v1" :: String)
+           | otherwise = reuse_fp
     in (fp, f)
 
 {- Note [Fingerprinting UnsaturatedTypeFamilies]
