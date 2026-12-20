@@ -46,7 +46,11 @@ EOF
   echo 'module Client where { import M; client = kept True }' > Client.hs
   ghc -c Client.hs -freuse-definitions
   recompile truncated 'can be stored'
-  ghc -c M.hs -fforce-recomp -freuse-definitions -fno-write-if-self-recomp
+  # Disabling the recompilation record disables the cache. It must leave
+  # the per-function constraint solving of -freuse-definitions in place.
+  echo '-- omit the recompilation record' >> M.hs
+  ghc -c M.hs -freuse-definitions -fno-write-if-self-recomp -ddump-reused-definitions -fno-force-recomp > dump 2>&1
+  grep -qF 'kept: can be stored,' dump
   check_field 0
 )
 if [ "$?" != 0 ]; then echo "Interface cache check failed"; exit 1; fi

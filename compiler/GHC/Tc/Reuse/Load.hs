@@ -5,7 +5,7 @@ module GHC.Tc.Reuse.Load
 
 import GHC.Prelude
 
-import GHC.Driver.DynFlags
+import GHC.Driver.DynFlags (GeneralFlag(Opt_WriteSelfRecompInfo), gopt)
 import GHC.Driver.Env
 import GHC.Iface.Load (WhereFrom(ImportBySystem), loadInterface)
 import GHC.Iface.Recomp (oldIfaceWithoutSource)
@@ -40,7 +40,10 @@ loadDefinitions summary = do
     for_ (tcg_reuse env) $ \st -> do
       source <- liftIO (sourceHashes st)
       case source of
-        Just hashes | Just rest <- sh_rest hashes -> do
+        -- Without self-recompilation data, check each group as usual
+        -- for -freuse-definitions, but do not consult the old cache.
+        Just hashes | gopt Opt_WriteSelfRecompInfo (hsc_dflags hsc_env)
+                    , Just rest <- sh_rest hashes -> do
           old <- liftIO (oldIfaceWithoutSource hsc_env summary)
           for_ old $ \(iface, bytes) -> do
             key <- liftIO (moduleKey hsc_env summary rest iface)

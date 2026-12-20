@@ -92,7 +92,7 @@ data ReuseState = ReuseState
 -- second argument tells if there are plugins: GHC does not know what they read.
 newReuseState :: DynFlags -> Bool -> HscSource -> Module -> IO (Maybe ReuseState)
 newReuseState dflags has_plugins hsc_src this_mod
-  | not (gopt Opt_ReuseDefinitions dflags && gopt Opt_WriteSelfRecompInfo dflags) = pure Nothing
+  | not (gopt Opt_ReuseDefinitions dflags) = pure Nothing
   | allowed   = Just <$> (ReuseState <$> newIORef emptyModuleSet <*> newIORef (-1, emptyFamInstEnv) <*> newIORef emptyBag <*> newIORef Nothing <*> newIORef emptyNameSet <*> newIORef emptyNameEnv <*> newIORef emptyNameEnv <*> newIORef [] <*> newIORef emptyNameEnv <*> newIORef emptyNameEnv <*> newIORef emptyNameEnv <*> newIORef [])
   | otherwise = pure Nothing
   where
