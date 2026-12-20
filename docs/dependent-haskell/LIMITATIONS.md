@@ -1025,6 +1025,16 @@ decisions. Entry E3 there (syntactic unification) also has status Partial.
   `-ddump-totality`: `datatype EqMor: non-positive` and
   `datatype InitialMor: non-positive`. The same container at universal
   parameters is accepted.
+
+  For a class, GHC moves this check to each instance, because the family
+  reduces there. `Generic`, `Generic1` and `IsList` are such classes. An
+  instance is not total if the type of its dictionary reaches an application
+  of an open family that is still stuck, or an abstract `.hs-boot` datatype.
+  The search goes through the constructors of datatypes and classes. So an
+  instance of one of these classes is also not total when its type contains
+  the dictionary of another such class, or when its context has such a class
+  (`TotalityOpenFamilyClass`, `TotalityOpenFamilyClassFail`,
+  `TotalityOpenFamilyModFail`, `TotalityOpenFamilyBootFail`).
 - **C2. An existential of a kind that can hold types, in an index-only
   position (resolved).** Promoted data constructors in strictly positive
   index positions (such as `PairView` and `Sorted`) are traversed
@@ -1136,9 +1146,30 @@ decisions. Entry E3 there (syntactic unification) also has status Partial.
     (`TotalityUnsatisfiable`, `TotalityUnsatisfiableO1`).
   - `-Wterminating-pragmas` and `-Wtrusted-pragmas` report only verified
     assumption-carrying verdicts (`TotalityPragmasGroupFail`).
+- **C15. Evidence that decides type equality at run time (open).** A field
+  can quantify over a type `a` together with evidence about `a`:
+
+  ```haskell
+  data T = L | C (forall a. Typeable a => a -> T)
+  h x = case cast x of { Just t -> t; Nothing -> L }
+  ```
+
+  `T` is strictly positive, and `g (C f) = g (f (C f))` decreases. But `cast`
+  finds out that `a` is `T`, so `h` returns its argument and `g (C h)` loops.
+  Positivity cannot see this. GHC rejects `g (C h)` only because `TypeRep` is
+  non-positive and `cast` is not verified as total. Before `Typeable`, `cast`
+  or `eqTypeRep` becomes total, the checker needs a rule for such evidence.
+  `TotalityTypeEqualityEvidenceFail` keeps the program rejected.
+- **C16. `Data` and `Exception` are not strictly positive.** A class counts
+  as a record of its superclasses and methods. `gfoldl` takes a function with
+  the constraint `Data d`, so `Data` occurs to the left of an arrow.
+  `fromException` takes a `SomeException`, which holds an `Exception`
+  dictionary. So the instances of both classes, and the functions that match
+  or build a `SomeException`, are `unknown`.
 - **Where:** `GHC.Tc.Gen.Totality`.
-- **Status:** Open (design items C1 and C10, plus remaining partial/IO/Show
-  bindings in C9 and unchecked primops in C12).
+- **Status:** Open (design items C1 and C10, remaining partial/IO/Show
+  bindings in C9, unchecked primops in C12, and the rule for type-equality
+  evidence in C15).
 
 ## L23. Interactions with other GHC extensions
 

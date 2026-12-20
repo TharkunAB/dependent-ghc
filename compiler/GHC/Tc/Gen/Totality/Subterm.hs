@@ -48,8 +48,31 @@ or infinitely branching trees (@data Inf = Leaf | Node (Nat -> Inf)@) or
 W-types. When a match binds a field @f@ of constructor @C@ of datatype @T@,
 applying @f@ to arguments yields a strict structural subterm of @C f@,
 provided @f@'s declared field type in @C@ has at least one value arrow and
-returns a datatype @T'@ in the same strictly positive inductive SCC as @T@
-(Abel and Altenkirch, JFP 2002; Agda and Rocq guard conditions).
+returns a datatype @T'@ in the same strictly positive inductive SCC as @T@.
+
+A field can also quantify over types, as in @data T = L | C (forall a. a -> T)@.
+The type @a@ can be T itself, so @g (C f) = g (f (C f))@ is accepted. Strict
+positivity of the SCC justifies it. The declared type of the field ends in a
+member of the SCC, and its argument types mention no member. Build the SCC in
+stages: the constructor @C@ takes a field @f :: forall a. a -> T_n@ to a value
+of stage @n+1@. The type @a@ is arbitrary, also at T, so @f x@ is in stage @n@
+for every argument @x@. The argument does not have to be smaller than @C f@.
+
+Abel and Altenkirch (A Predicative Analysis of Structural Recursion, JFP 2002,
+section 1.1) exclude polymorphic fields, because their order puts @f a@ below
+@f@ at every result type. Their counterexample is Coquand's
+@data V = C (forall a. a -> a)@, where the result of the field is the quantified
+type. 'isHoRecField' rejects that field: it requires a result in the SCC.
+Abel and Pientka (Wellfounded Recursion with Copatterns, ICFP 2013) prove strong
+normalization for such sized types with impredicative quantification.
+
+The argument needs positivity of the classes too. A field
+@forall a. c a => a -> T c@ at a class that returns @T c@ is not smaller.
+See Note [Class dictionaries in positivity] in GHC.Tc.Gen.Totality.
+It also needs that no evidence decides type equality at run time. With
+@forall a. Typeable a => a -> T@, a closed function can return its argument at
+type T, and that argument can be @C f@. Positivity does not see this. Such
+evidence must stay outside the verified part of the libraries.
 
 Soundness requires two separate environments with strict invariants:
 
@@ -188,7 +211,9 @@ isFunLikeType fam_envs = go False
       _                -> False
 
 -- | Is @res_tc@ in the same strictly positive inductive SCC as @tc@?
--- Uses the shared lazy SCC map from 'computeDatatypeSccs'.
+-- Uses the shared lazy SCC map from 'computeDatatypeSccs'. A class can connect
+-- the members of an SCC, but a dictionary is never a structural subterm.
+-- See Note [Class dictionaries in positivity] in GHC.Tc.Gen.Totality.
 sameInductiveScc :: FamReachCache -> FamInstEnvs -> (TyCon -> Bool)
                  -> NameEnv ([TyCon], NameSet) -> TyCon -> TyCon -> Bool
 sameInductiveScc fam_cache fam_envs non_pos scc_env tc res_tc

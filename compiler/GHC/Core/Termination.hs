@@ -38,14 +38,11 @@ module GHC.Core.Termination
   , defaultLogicalPosFamEnv
   , FamReachCache
   , isAlgDataTyCon
-  , isLogicalAlgOrClassTyCon
+  , isAlgOrClassTyCon
   , computeDatatypeSccs
-  , computeDatatypeSccsWith
   , mkFamReachCache
-  , mkFamReachCacheWith
   , mkEqSpecsClean
   , isStrictlyPositiveDatatype
-  , isStrictlyPositiveDatatypeWith
   , normaliseField
   , whnfField
   , reachableTyConsWith
@@ -95,24 +92,21 @@ import GHC.Core.Positivity
   , closedFamilyBranches
   , closedFamilyBranchesWith
   , computeDatatypeSccs
-  , computeDatatypeSccsWith
   , defaultLogicalPosFamEnv
-  , extendFamReachEnvWith
+  , extendFamReachEnv
   , hasDirectRecTyCon
   , hasHigherKinded
   , isAlgDataTyCon
-  , isLogicalAlgOrClassTyCon
+  , isAlgOrClassTyCon
   , isOpaqueEmptyClosed
   , isOpaqueFamilyWith
   , isStrictlyPositiveDatatype
-  , isStrictlyPositiveDatatypeWith
   , kindHoldsTypes
   , kindHoldsTypesState
   , lookupFamReachEnv
   , mentionsTyConsWith
   , mkEqSpecsClean
   , mkFamReachCache
-  , mkFamReachCacheWith
   , normaliseField
   , reachableFromTyConsSet
   , reachableFromTyConsSetWith
@@ -855,7 +849,7 @@ checkLogicalTypeWithState fam_envs trusted_tcs init_cache root_ty
                   d1 <- check_alg_or_class_tycon active_tcs parent
                   d2 <- check_tycon_args active_tcs fuel ty tc args
                   pure (logicalLevel0, d1 `unionNameSet` d2)
-              | isLogicalAlgOrClassTyCon tc -> do
+              | isAlgOrClassTyCon tc -> do
                   d1 <- check_alg_or_class_tycon active_tcs tc
                   d2 <- check_tycon_args active_tcs fuel ty tc args
                   pure (logicalLevel0, d1 `unionNameSet` d2)
@@ -969,10 +963,10 @@ checkLogicalTypeWithState fam_envs trusted_tcs init_cache root_ty
         Just (ms, nms) ->
           pure (lookupFamReachEnv defaultLogicalPosFamEnv fam_envs (lcc_fam_env cache), ms, nms)
         Nothing -> do
-          let fam_env'  = extendFamReachEnvWith isLogicalAlgOrClassTyCon defaultLogicalPosFamEnv
+          let fam_env'  = extendFamReachEnv defaultLogicalPosFamEnv
                             fam_envs (lcc_fam_env cache) [tc]
               fam_cache = lookupFamReachEnv defaultLogicalPosFamEnv fam_envs fam_env'
-              new_sccs  = computeDatatypeSccsWith isLogicalAlgOrClassTyCon fam_cache fam_envs [tc]
+              new_sccs  = computeDatatypeSccs fam_cache fam_envs [tc]
               scc_env'  = plusNameEnv (lcc_scc_env cache) new_sccs
               (ms, nms) = fromMaybe ([tc], unitNameSet tc_name) (lookupNameEnv new_sccs tc_name)
           modifyCache (\c -> c { lcc_fam_env = fam_env', lcc_scc_env = scc_env' })
@@ -1007,7 +1001,7 @@ checkLogicalTypeWithState fam_envs trusted_tcs init_cache root_ty
                               when (isCoinductiveTyCon m) $
                                 failLC (LogicalCoinductiveDatatype (tyConName m))
                               when_newtype_guarded (unitNameSet (tyConName m)) default_fuel m
-                              unless (isStrictlyPositiveDatatypeWith isLogicalAlgOrClassTyCon
+                              unless (isStrictlyPositiveDatatype
                                         defaultLogicalPosFamEnv fam_cache fam_envs eq_clean scc_names m) $
                                 failLC (LogicalNonPositiveDatatype (tyConName m))
                               -- Check universal TyVar kinds and existential TyVar/CoVar kinds
@@ -2446,8 +2440,9 @@ erasure, and termination alone do not establish logical consistency (that
 
 1. Strict positivity and guarded newtypes: every datatype and class used in %L
    must pass the shared SCC/family/GADT strict positivity check
-   ('isStrictlyPositiveDatatypeWith' with 'isLogicalAlgOrClassTyCon', see
-   Note [Positivity through type families and indices] in GHC.Tc.Gen.Totality), including constructor
+   ('isStrictlyPositiveDatatype', see
+   Note [Positivity through type families and indices] and
+   Note [Class dictionaries in positivity] in GHC.Tc.Gen.Totality), including constructor
    fields, GADT equality specs, constraints ('theta'), universal and
    existential variable kinds (including existential 'CoVar's), and guarded
    recursive newtypes.

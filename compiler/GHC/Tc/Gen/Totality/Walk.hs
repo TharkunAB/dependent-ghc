@@ -455,6 +455,7 @@ analyseUnit ctx status_env dfun_summaries size_summaries members =
           , nd_extra = [ BadReason r | (tb, bc') <- members, tbName tb == idName b, Just r <- [bc_coverage bc'] ]
                        ++ [ BadReason UncheckedLargeElim | isLargeElim (idType b), not (cc_certified ctx (idName b)) ]
                        ++ [ BadReason RuleHead | idName b `elemNameSet` cc_rule_heads ctx || cc_rewritten ctx b ]
+                       ++ [ BadReason r | Just r <- [cc_dfun_reason ctx b] ]
                        ++ map BadCast rhs_cos
           , nd_extra_assumed = case concatMap (cc_cast_assumed_trusted ctx) rhs_cos of
               [] -> emptyTotalityAssumptions

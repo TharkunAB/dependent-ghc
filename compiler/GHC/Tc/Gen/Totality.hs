@@ -22,13 +22,13 @@ import GHC.Core.FVs (exprSomeFreeVarsList)
 import GHC.Core.Utils (exprIsTrivial, exprType)
 import GHC.Core.Type (isNativeClosedIndexType)
 import GHC.Core.Positivity
-  ( PosFamEnv (..), assumedTrustedDepsFn, collectAllFams, compareSpanAndName
-  , computeDatatypeSccs, findNonPositiveDatatypes, isAlgDataTyCon, mkFamReachCache
-  , nonPositiveTyCon )
+  ( DeclPositivity (..), PosFamEnv (..), assumedTrustedDepsFn, collectAllFams, compareSpanAndName
+  , computeDatatypeSccs, dictReachesOpaque, findNonPositiveDatatypes, isAlgOrClassTyCon, mkFamReachCache
+  , tyConPositivity )
 import GHC.Core.Predicate (isDictTy)
 import GHC.Core.Rules (RuleBase, RuleEnv (..), emptyRuleEnv, getRules)
 import GHC.Core.Rules.Trust (bootRuleUnit, ruleReach, trustedClosedRule)
-import GHC.Core.TyCon (TyCon, closedTypeFamily_maybe, tyConName)
+import GHC.Core.TyCon (TyCon, closedTypeFamily_maybe, isClassTyCon, tyConName)
 import GHC.Data.Graph.Directed (Node (..), SCC (..), flattenSCC, stronglyConnCompFromEdgedVerticesUniq)
 import GHC.Data.Maybe (MaybeErr (..))
 import GHC.Driver.Config (initSimpleOpts)
@@ -49,7 +49,7 @@ import GHC.Platform (platformWordSizeInBits)
 import GHC.Tc.Gen.SourceTable (sourceRuleOwners)
 import GHC.Tc.Gen.Totality.Dict
   ( acyclicDictEnv, buildLocalDFunSummary, computeModuleDictFootprints
-  , defaultMethodSelections, extractLocalDFun, extractLocalDefault
+  , defaultMethodSelections, dfunPositivityReason, extractLocalDFun, extractLocalDefault
   , extractLocalScWrapper, resolveLocalDictOps )
 import GHC.Tc.Gen.Totality.Scan
   ( SharedDesugar (..), bindingCallees, collectTopBindings, compareTopBinding
@@ -142,7 +142,7 @@ These opt-in controls drive checkModuleTotality (none enabled by -Wall or
      local datatypes) through GHC's standard dump logger. It never fails
      compilation, even under -Werror.
   2. -Wnon-positive-datatypes emits DsNonPositiveDatatype warnings on user
-     data and newtype declarations that contain a non-strictly-positive
+     data, newtype and class declarations that contain a non-strictly-positive
      recursive occurrence (including mutual recursion, type families and
      expanded synonyms).
   3. -Wnon-total-bindings emits DsNonTotalBinding warnings on user top-level
@@ -395,7 +395,7 @@ checkModuleTotality hsc_env tcg_env mb_shared = do
         [ (tc, deps)
         | tc <- sortBy (\a b -> compareSpanAndName (nameSrcSpan (tyConName a)) (tyConName a)
                                                    (nameSrcSpan (tyConName b)) (tyConName b))
-                       (filter (\tc -> isUserTyCon tc && isAlgDataTyCon tc) (tcg_tcs tcg_env))
+                       (filter (\tc -> isUserTyCon tc && isAlgOrClassTyCon tc) (tcg_tcs tcg_env))
         , let deps = local_tc_assumed_trusted tc
         , not (null deps)
         ]
@@ -450,8 +450,16 @@ checkModuleTotality hsc_env tcg_env mb_shared = do
         pos_env <- mkPosFamEnv hsc_env tcg_env fam_envs is_source_imp (tcg_tcs tcg_env ++ raw_universe)
         let fam_cache    = mkFamReachCache pos_env fam_envs raw_universe
             scc_env      = computeDatatypeSccs fam_cache fam_envs raw_universe
-            non_pos_fn   = nonPositiveTyCon pos_env fam_cache fam_envs this_mod
-                             trusted_tcs (mkNameSet (map tyConName local_non_pos)) scc_env raw_universe
+            positivity_fn = tyConPositivity pos_env fam_cache fam_envs this_mod
+                              trusted_tcs (mkNameSet (map tyConName local_non_pos)) scc_env raw_universe
+            non_pos_fn tc = positivity_fn tc == NonPositiveDecl
+            dfun_reasons  = mkNameEnv
+              [ (idName b, r)
+              | (_, bc) <- raw_entries
+              , (b, _) <- bc_pairs bc
+              , isDFunId b
+              , Just r <- [dfunPositivityReason positivity_fn (dictReachesOpaque pos_env fam_cache fam_envs) b]
+              ]
             assumed_trusted_fn = assumedTrustedDepsFn fam_cache fam_envs trusted_tcs raw_universe
             same_scc_fn  = sameInductiveScc fam_cache fam_envs non_pos_fn scc_env
             cast_reason   = mkCastReason fam_cache fam_envs non_pos_fn raw_universe
@@ -528,6 +536,7 @@ checkModuleTotality hsc_env tcg_env mb_shared = do
               , cc_word_bits = platformWordSizeInBits (targetPlatform dflags)
               , cc_fam_envs  = fam_envs
               , cc_non_pos   = non_pos_fn
+              , cc_dfun_reason = lookupNameEnv dfun_reasons . idName
               , cc_assumed_trusted_deps = assumed_trusted_fn
               , cc_same_scc  = same_scc_fn
               , cc_cast_reason = cast_reason
@@ -638,13 +647,16 @@ checkModuleTotality hsc_env tcg_env mb_shared = do
         NotTotal r        -> text "not total" <+> parens (ppr r <+> locate tb r)
         UnknownTotality r -> text "unknown" <+> parens (ppr r <+> locate tb r)
 
+      tcLabel tc = text (if isClassTyCon tc then "class" else "datatype")
+                     <+> ppr (getOccName (tyConName tc))
+
   if want_dump
     then do
       let tc_lines =
-            [ text "datatype" <+> ppr (getOccName (tyConName tc)) <> colon <+> text "non-positive"
+            [ tcLabel tc <> colon <+> text "non-positive"
             | tc <- non_pos_tcs
             ] ++
-            [ text "datatype" <+> ppr (getOccName (tyConName tc)) <> colon
+            [ tcLabel tc <> colon
                 <+> text "positive assuming TRUSTED" <+> parens (pprWithCommas (quotes . ppr) deps)
             | (tc, deps) <- assumed_trusted_tcs
             ]
@@ -669,9 +681,8 @@ checkModuleTotality hsc_env tcg_env mb_shared = do
         | want_non_pos =
             foldr
               (\tc acc ->
-                let nm = tyConName tc
-                in mkMsgEnvelope diag_opts (nameSrcSpan nm) name_ppr_ctx (DsNonPositiveDatatype nm)
-                     `addMessage` acc)
+                mkMsgEnvelope diag_opts (nameSrcSpan (tyConName tc)) name_ppr_ctx (DsNonPositiveDatatype tc)
+                  `addMessage` acc)
               funext_msgs
               non_pos_tcs
         | otherwise = funext_msgs
@@ -1806,7 +1817,112 @@ constructor. A syntactic search is not enough:
     and type-family indices.
 
 The normalisation uses a fuel bound, so that a looping family cannot make
-the check loop.
+the check loop. Classes count as datatypes in all of these rules; see
+Note [Class dictionaries in positivity].
+-}
+
+{- Note [Class dictionaries in positivity]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+A class dictionary is a record of superclasses and methods, so it can hide a
+negative occurrence as a datatype can:
+
+  data T c = C (forall a. c a => a -> Void)
+  class Into a where into :: a -> T Into
+  instance Into (T Into) where into t = t
+
+  f :: Into a => a -> Void
+  f x = case into x of C h -> h x
+
+  bad :: Void
+  bad = f (C f)
+
+T alone is strictly positive. But Into refers to @T Into@, which takes a
+dictionary of Into to the left of an arrow. So Into is a record that contains a
+function from itself, and @bad@ loops without a recursive function.
+
+The check therefore treats a class as a datatype ('isAlgOrClassTyCon'):
+
+  * A class is a node of the SCC graph, a container, and a declaration that
+    the report can reject. Its superclasses are the constraints of its one data
+    constructor and its methods are the fields. The constraint rule applies to
+    superclasses: a superclass that mentions the SCC is an occurrence.
+
+  * An associated type in a method is an application of an open family, so it
+    counts as an occurrence. If such applications are the only reason for a
+    failure, the check of each instance decides; see
+    Note [Instances of classes with open families].
+
+  * A dictionary of a non-positive class is not total. Every closed dictionary
+    comes from a dictionary function, which applies the data constructor of the
+    class. The walk rejects that application as it rejects any constructor of a
+    non-positive type. A function with a class constraint stays total relative
+    to its dictionary argument. 'dfunPositivityReason' also checks the class of
+    each local dictionary function. Then a failure in one method, which has a
+    better rank, cannot hide this one ('buildLocalDFunSummary').
+    A direct call of a method at a known local instance does not use the
+    dictionary: 'resolveLocalDictOps' replaces it by the method body, so the
+    walk checks that body instead.
+
+  * A class is not an inductive datatype with a size. 'isInductiveAlgTyCon',
+    'sameInductiveScc' and the index-only and law-field rules of
+    GHC.Core.Positivity use 'isAlgDataTyCon', which excludes classes. These
+    rules accept programs, so they can leave classes out.
+
+The check cannot see evidence that decides type equality at run time, such as
+@Typeable@; see Note [Higher-order structural subterms and Acc] in
+GHC.Tc.Gen.Totality.Subterm.
+-}
+
+{- Note [Instances of classes with open families]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+A class can use an open family in its methods:
+
+  class K a where { type R a; k :: R a -> Void }
+  data Box = K () => Box
+  instance K () where { type R () = Box; k b = case b of Box -> k @() b }
+
+@k @() Box@ loops. The declarations do not show the cycle; only the equation of
+the instance does. A rule that rejects every such class is sound, but it also
+rejects Generic, Generic1 and IsList. At an instance the family reduces, so the
+check can use the real type.
+
+'declPositivity' defers a class ('DeferredClass') if the class is strictly
+positive when applications of open families do not count as occurrences. GHC
+does not report the class. A function that is polymorphic in the class stays
+total relative to its dictionary.
+
+'dfunPositivityReason' checks each local instance of a deferred class. It takes
+the context of the instance, and the superclasses and methods of the class at
+the instance head, and normalises these types. 'dictReachesOpaque' then follows
+the constructors of every datatype and class that the types mention, in all
+packages. The dictionary function is not total if the search finds one of these:
+
+  * An application of an opaque family, in the types or in a declaration. Every
+    deferred class has one, so this covers a cycle through the same or another
+    deferred class. It also covers a datatype with a field @F Int@ when only a
+    later module defines @F Int@, and two instances that each see the family of
+    the other one as stuck.
+
+  * An abstract declaration of an hs-boot file. It can hide a dictionary.
+
+An application of a data family stands for the TyCon of its instance. The
+verdict of the dictionary function records the result, so only the module of the
+instance computes it. A later family instance cannot change it, because no
+application is stuck.
+
+Why this is enough. The premise is that the check of declarations is sound:
+every datatype and class that it accepts is really strictly positive. The
+instance check adds nothing for a declaration that this check accepts wrongly.
+
+A dictionary type that passes the check is like a datatype whose parameters are
+the type variables of the instance. It refers only to declarations that are
+positive and that do not reach a deferred class. So a cycle must go through an
+argument of the instance. The declaration of a datatype or a class has to name
+that argument, as in @data Box = K (Id Box) => Box@. There the constraint
+mentions the SCC, and the check of the declaration rejects it. If a family hides
+the argument, the application is stuck in that declaration. Then the datatype is
+non-positive, or the class is deferred and the search finds it.
+This argument is on paper. It is not mechanized.
 -}
 
 {- Note [Equationless closed and uninterpreted families in positivity]
@@ -1866,6 +1982,7 @@ mkPosFamEnv hsc_env tcg_env fam_envs is_source_imp seeds = do
     { pfe_resolve       = resolve
     , pfe_is_source_imp = is_source_imp
     , pfe_safe_empty    = safe_names
+    , pfe_open_ok       = False
     }
   where
     check_one this_mod acc tc

@@ -10,9 +10,9 @@ Two-level cubical types for Haskell
    **UNFINISHED**. This research proposal depends on ``-XPropTypes`` and
    ``-XStratifiedTypes``. GHC does not implement it.
 
-   **TODO** Specify how Core checks that a type line is constant under
-   a face assumption. Show that the rule rejects ``transp`` at ``F1``
-   along a nonconstant line.
+   **TODO** Represent in Core the judgment that a type line is constant
+   under a face assumption. Specify a rule that limits ``%NC`` ``choice``
+   on fibrant types. Without it, ``%NC`` is inconsistent with univalence.
 
 .. contents::
 
@@ -26,7 +26,7 @@ layer. The inner fibrant layer introduces an abstract De Morgan interval kind
 ``Path``, partial elements ``Partial``, Kan operations ``transp`` and
 ``hcomp``, ``Glue`` types with computational univalence ``ua``, and Higher
 Inductive Types (HITs) including the circle ``S1``, propositional truncation
-``TruncP``, and computing set-quotients ``Quot``. A strict 2LTT boundary wall
+``TruncP``, and computing set-quotients ``Quot``. A strict boundary wall
 prevents GHC's UIP-bearing strict equalities (``(~#)`` and ``EqP``),
 programmatic partiality (``%P``), and non-computable classical choice
 (``%NC``) from collapsing higher paths or breaking cubical canonicity.
@@ -102,8 +102,9 @@ Kraus, and Sattler, MSCS 2023) resolves this conflict by separating two layers:
   ``hcomp``, ``Glue``, ``ua``, and HITs.
 
 A strict one-way boundary lets fibrant types embed into the outer layer via
-``Exo :: HType u -> U u`` while blocking strict UIP-bearing equalities from
-eliminating into ``HType u``.
+``Exo :: HType u -> U u``. As in 2LTT, inner types do not eliminate into outer
+types. This draft adds a restriction that 2LTT does not have: strict
+UIP-bearing equalities do not eliminate into ``HType u``.
 
 Proposed Change Specification
 -----------------------------
@@ -193,7 +194,7 @@ Inside ``ModeL``, ``HType u`` obeys the same predicative hierarchy as ``U u``:
 * Explicit fibrant lifting ``HLift :: forall (u :: Level) (v :: Level). HType u -> HType (LMax u v)``
   parallels ``ULift`` in ``-XStratifiedTypes``.
 
-The compiler design requires four boundary checks in ``GHC.Tc.Gen.Match``,
+The compiler design requires six boundary checks in ``GHC.Tc.Gen.Match``,
 ``GHC.Core.Termination``, and ``GHC.Core.Lint``:
 
 1. **Fibrant-to-exo inclusion (``Exo``).**
@@ -212,8 +213,13 @@ The compiler design requires four boundary checks in ``GHC.Tc.Gen.Match``,
    ``(:~:)``, or ``-XPropTypes`` ``EqP``) is **forbidden** when the target
    motive has kind ``HType u`` (proposed diagnostic
    ``TcRnStrictEqElimIntoHType``). This restriction is specific to the
-   proposed FC integration. The 2LTT models below use their own rules
-   for strict equality elimination.
+   proposed FC integration. In 2LTT, outer equality eliminates into each
+   type, so it implies inner equality (Annenkov et al., Lemma 2.11).
+
+   A match on an indexed family into ``HType u`` needs the same care. If
+   the unification of the indices uses UIP, the match proves UIP for paths.
+   ``GHC.Tc.Gen.Match`` must accept only a match that does not need Axiom K
+   (Cockx, Devriese, and Piessens 2016).
 
    As a boundary regression, check a function that casts ``Exo a`` to
    ``Exo b`` using outer equality, then calls ``exoOut`` at ``b``. A
@@ -230,11 +236,49 @@ The compiler design requires four boundary checks in ``GHC.Tc.Gen.Match``,
    every recursive function on ``HType u`` must pass structural termination in
    ``GHC.Tc.Gen.Totality`` or ``-XSizedTypes`` decrease.
 4. **Quarantine of ``%NC`` (``Classical.choice``).**
-   Constructive fibrant ``HType u`` forbids ``%NC`` and ``choice``. By the
-   execution wall of ``-XNonComputableTypes`` (Ghost Doubling ``M_G``;
-   Hăvărneanu, December 2026), classical constructions over fibrant types must
-   remain marked ``%NC``. Preserving fibrant canonicity requires checking
-   this separation through conversion, elimination, and erasure.
+   Constructive fibrant ``HType u`` forbids ``%NC`` and ``choice``. The
+   execution wall of ``-XNonComputableTypes`` keeps ``%NC`` terms out of
+   ``%L`` code. It does not make ``choice`` safe on fibrant types.
+   Unrestricted ``choice`` on ``Exo a`` contradicts univalence. Let
+   ``A i = pathApp (ua notEquiv) i``, so that ``A I0`` and ``A I1`` are both
+   ``BoolH``:
+
+   .. code-block:: text
+
+       fill i = transp (\j -> A (IMeet i j)) (FEq0 i) TrueH  :: A i
+       s i    = squash (exoIn (fill i))                      :: Squash (Exo (A i))
+       c i    = exoOut (choice (s i))                        :: A i
+
+   ``s I0`` and ``s I1`` prove the same proposition ``Squash (Exo BoolH)``.
+   By definitional proof irrelevance they are equal, and so are ``c I0`` and
+   ``c I1``. Let ``k`` be this Boolean. Then ``pathLam (\i -> unglue (c i))``
+   is a path from ``notH k`` to ``k``, which is false for each ``k``.
+   ``squashNC`` moves the contradiction into ``Prop``. This is a paper
+   argument. The Homotopy Type Theory book (2013, Theorem 3.2.2 and
+   Exercise 3.11) has the corresponding result: no function selects an
+   element of each inhabited type of a univalent universe.
+
+   Thus ``choice`` must not apply to a type that depends on an interval
+   variable. This must hold also for a type variable that a caller
+   instantiates later. A restriction on ``exoOut`` alone is not sufficient,
+   because an ``%L`` function that uses ``exoOut`` can receive the ``%NC``
+   argument. The rule remains open.
+   Preserving fibrant canonicity requires checking this separation through
+   conversion, elimination, and erasure.
+5. **No inner elimination into outer types.**
+   ``Path``, the inductive types, and the HITs of ``HType u`` eliminate only
+   into a motive in ``HType v``. This applies to ``J``, ``NatH``, ``BoolH``,
+   ``S1``, ``Pushout``, ``TruncP``, and ``Quot``. It is the rule that keeps
+   the two levels of 2LTT apart: with an outer motive, ``J`` would map each
+   path to a strict equality (Altenkirch, Capriotti, and Kraus 2016,
+   Remark 2.3). The use of closed values of ``NatH`` and ``IntH`` in outer
+   code needs the separate assumption that the inner and outer types are
+   isomorphic (Annenkov et al., axiom (A1) of Section 2.4).
+6. **Fibrant constructor fields.**
+   Each field of a constructor of ``data D ... :: HType u`` has a fibrant
+   type or the type ``I``. A field of an outer type ``a :: U u`` would make a
+   fibrant copy of each outer type. That operation forces UIP on the inner
+   level (Annenkov et al., Theorem 2.20).
 
 Path types (``PathP`` and ``Path``)
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -301,10 +345,21 @@ provides partial elements and the two primitive Kan operations of Cubical Agda
 
        G, i : I, phi |- a i === a I0 : HType u
 
-   The checker must establish this premise by conversion in the face
-   context. For example, reject transport at ``F1`` along a nonconstant
-   ``ua e`` between distinct equivalent types, even with endpoint
-   equivalence. Encoding the judgment in GHC Core remains open.
+   This is the rule of Huber (2017, Section 2.1). The checker must
+   establish the premise by conversion in the context with ``i`` and
+   ``phi``. An equivalence between the endpoints is not sufficient. Core
+   Lint must repeat the check. Two cases show the effect of the rule:
+
+   * At ``phi = F0``, the face assumption is contradictory, so each line
+     satisfies the premise. This is ordinary transport.
+   * At ``phi = F1``, the face adds no assumption. So ``a i`` must convert to
+     ``a I0`` for a variable ``i``. Let ``a i = pathApp (ua e) i``. This is a
+     ``Glue`` type on the face ``FOr (FEq0 i) (FEq1 i)``. For a variable
+     ``i`` this face is not ``F1``, so the type does not reduce to an
+     endpoint, and the checker rejects the term. The result is the same for
+     ``notEquiv``, where both endpoints are ``BoolH``.
+
+   Encoding the judgment in GHC Core remains open.
 
    * **Face reduction:** ``transp a F1 x === x`` after the constancy check.
    * **``Pi`` types:** transports a function ``f :: a I0 -> b I0`` by
@@ -481,7 +536,7 @@ strict-proposition layer:
   ``Prop`` type is not a fibrant ``HType u``, though any fibrant ``a :: HType u``
   can be strictly truncated into ``Prop`` via ``Squash (Exo a) :: Prop``.
 * Conversely, ``EqP`` in ``Prop`` obeys UIP and cannot eliminate into
-  ``HType u``, preserving the 2LTT boundary wall.
+  ``HType u``. This is the added restriction of boundary check 2.
 
 Proposed Library Change Specification
 -------------------------------------
@@ -662,11 +717,11 @@ Effect and Interactions
   ``Exo``, so ordinary ``%L`` and ``%P`` code can consume closed 0-truncated
   results (such as ``winding Loop :: IntH``) without enabling
   ``-XCubicalTypes``.
-* **Non-computable classical mode (``-XNonComputableTypes``).** ``%NC``
-  definitions may invoke ``choice`` on ``HType u`` types (for example,
-  proving classical theorems about fibrant spaces). The execution wall
-  must preserve constructive observations, including through the
-  ``Exo`` interface.
+* **Non-computable classical mode (``-XNonComputableTypes``).**
+  Unrestricted ``choice`` on ``HType u`` types is inconsistent with
+  univalence (boundary check 4). ``%NC`` definitions over fibrant types need
+  the restricted rule. The execution wall must preserve constructive
+  observations, including through the ``Exo`` interface.
 * **Sized types (``-XSizedTypes``).** ``Size`` and ``ExtSize`` remain
   orthogonal to ``I`` and ``HType u``. Sized recursion can certify termination
   of recursive functions over ``HType u`` inductive types and HITs.
@@ -755,11 +810,14 @@ The implementation adds the following GHC Note to
       1. De Morgan interval and face algebra: I and Face are abstract index
          kinds with mandatory Nominal roles, parametric non-inspection, and
          De Morgan normalization in GHC.Core.Cubical.
-      2. Strict 2LTT boundary wall: GHC.Tc.Gen.Match and GHC.Core.Lint reject
-         direct elimination of strict exo-equalities into HType u.
+      2. Strict boundary wall: GHC.Tc.Gen.Match and GHC.Core.Lint reject
+         direct elimination of strict exo-equalities into HType u, and
+         elimination of inner types into outer motives. Constructor fields
+         of HType u datatypes are fibrant.
          The boundary proof must cover indirect uses through Exo and casts.
       3. Totality and %NC quarantine: ModeP partiality cannot enter HType u,
-         and %NC classical choice stays isolated outside constructive HType u.
+         and %NC classical choice does not apply to a type that depends on
+         an interval variable.
       4. Boundary checking: Core Lint verifies Partial overlap coherence,
          transp constancy by face-restricted conversion, Glue equivalence fibers,
          and HIT path-constructor endpoint agreement.
@@ -779,14 +837,18 @@ Three results motivate separate proof obligations for this design:
    De Morgan cubical sets, giving a constructive account of univalence.
    Cubical Agda uses a variant with ``transp`` and ``hcomp``. The
    proposed ``HType u`` and its FC integration still need an interpretation.
+   This model does not justify results about spaces. Cavallo and Sattler
+   (LICS 2026) report that it has a "pathological" homotopy theory. They
+   know no model in spaces for a strict theory with both reversal and
+   connections, which is the interval of this draft.
 2. **Canonicity for cubical type theory (Huber, JAR 2019).**
    Corollary 1 proves judgmental equality of a natural number to a unique
    numeral in a context containing only interval variables. Section 5
    treats the circle and propositional truncation as particular extensions.
    Canonicity for this draft's ``NatH`` and ``BoolH`` with its proposed HITs
    remains a goal, as does agreement with execution after erasure.
-3. **Two-Level Type Theory soundness (Voevodsky 2013; Annenkov, Capriotti,
-   Kraus, and Sattler, MSCS 2023).**
+3. **Two-Level Type Theory soundness (Annenkov, Capriotti, Kraus, and
+   Sattler, MSCS 2023).**
    Annenkov et al. give models with distinct outer and inner equalities
    and prove conservativity for specified 2LTT systems. Their result leaves
    this draft's FC casts, ``Exo``, erasure, and programmatic boundary to be
@@ -947,8 +1009,18 @@ References
   *Two-Level Type Theory and Applications*, Mathematical Structures in
   Computer Science 33(8):688–743, 2023.
   `2LTT paper <https://doi.org/10.1017/S0960129523000130>`_, Sections 2.4–2.6.
-* Aram Hăvărneanu, *Adjoint Logic*, manuscript, December 2026 (Ghost Doubling
-  ``M_G`` modal quarantine).
+* Thorsten Altenkirch, Paolo Capriotti, and Nicolai Kraus, *Extending Homotopy
+  Type Theory with Strict Equality*, CSL 2016, LIPIcs 62, 2016.
+* Simon Huber, *A Cubical Type Theory for Higher Inductive Types*, note, 2017,
+  revised 2022. `Note <https://simhu.github.io/misc/hcomp.pdf>`_.
+* Jesper Cockx, Dominique Devriese, and Frank Piessens, *Eliminating Dependent
+  Pattern Matching without K*, Journal of Functional Programming 26, 2016.
+  `DOI <https://doi.org/10.1017/S0956796816000174>`__.
+* Evan Cavallo and Christian Sattler, *Eliminating Reversals from Cubical Type
+  Theories*, LICS 2026, LIPIcs, article 27, 2026.
+  `DOI <https://doi.org/10.4230/LIPIcs.LICS.2026.27>`__.
+* The Univalent Foundations Program, *Homotopy Type Theory: Univalent
+  Foundations of Mathematics*, Institute for Advanced Study, 2013.
 * GHC Proposals: `#106 (Type Data) <https://ghc-proposals.readthedocs.io/en/latest/proposals/0106-type-data.html>`_,
   `#242 (Unsaturated Type Families) <https://ghc-proposals.readthedocs.io/en/latest/proposals/0242-unsaturated-type-families.html>`_,
   `#370 (Modifiers) <https://ghc-proposals.readthedocs.io/en/latest/proposals/0370-modifiers.html>`_,
