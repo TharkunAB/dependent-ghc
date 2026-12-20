@@ -900,6 +900,7 @@ Library
         GHC.Tc.Plugin
         GHC.Tc.Reuse.Group
         GHC.Tc.Reuse.GroupHash
+        GHC.Tc.Reuse.Key
         GHC.Tc.Reuse.State
         GHC.Tc.Solver
         GHC.Tc.Solver.Default
