@@ -77,7 +77,7 @@ import GHC.Tc.Zonk.TcType
 
 import GHC.Core.Class ( Class, classTyVars )
 import GHC.Core.ConLike ( ConLike(..) )
-import GHC.Core.DataCon ( DataCon, dataConConcreteTyVars, dataConFieldLabels, dataConFullSig, dataConHasLateEvidence, dataConInstOrigArgTys, dataConName, isNewDataCon, dataConOrigArgTys, dataConOrigResTy, dataConSourceArity, dataConHasRetainedResult, dataConRepArgBinders, dataConTeleBndrs, dataConTyCon, dataConUnivTyVars, dataConUserTyVarBinders, dataConUserTyVars, dataConWorkId, dataConWrapId, dataConWrapId_maybe, promoteDataCon, promotedDataConMatchabilityArity )
+import GHC.Core.DataCon ( DataCon, dataConConcreteTyVars, dataConFieldLabels, dataConFullSig, dataConHasLateEvidence, dataConInstOrigArgTys, dataConName, isNewDataCon, dataConOrigArgTys, dataConOrigResTy, dataConSourceArity, dataConHasRetainedResult, dataConRepArgBinders, dataConTeleBndrs, dataConTyCon, dataConUnivTyVars, dataConUserTyVarBinders, dataConUserTyVars, dataConWorkId, dataConWrapId, dataConWrapId_maybe, dataConWrapperType, promoteDataCon, promotedDataConMatchabilityArity )
 import qualified GHC.Core as Core
 import GHC.Core.Dependent ( hasNativeDependentExpr, hasScopedDictionaryType
                           , supportsQuickLookType )
@@ -86,7 +86,8 @@ import GHC.Core.Make ( mkCharExpr, mkCoreTup, mkIfThenElse, mkIntegerExpr, mkNat
 import GHC.Core.Multiplicity ( mkMultMul )
 import GHC.Core.Reduction ( Reduction(..), mkReduction )
 import GHC.Core.Rules ( emptyRuleEnv, getRules )
-import GHC.Core.Termination ( LogicalSoundnessFailure(..), checkLogicalDomainType, isFiniteLogicalArgument, isFiniteLogicalIndex, logicalProofEqualityKind_maybe, logicalResultFnSig_maybe,
+import GHC.Core.Termination ( LogicalSoundnessFailure(..), checkLogicalDomainType, isFiniteLogicalArgument, isFiniteLogicalIndex,
+                              isLogicalIndexedPremise, logicalProofEqualityKind_maybe, logicalResultFnSig_maybe,
                               totalityInfoAssumesPragmas )
 import GHC.Core.Utils ( applyTypeToArgs, exprType, isVacuousRetainedBinder )
 import GHC.Core.FVs ( exprFreeVars, exprFreeVarsList )
@@ -5599,13 +5600,15 @@ tcInstFunWithPrefix look_arg prefix_only prefix retained_holes_ref expected_rho 
                  let domain = scaledThing arg_ty
                      tree = logicalListConstructorTree arg
                  can_force <- forceBoolOperand domain res_ty
-                 if isJust (logicalProofEqualityKind_maybe domain)
-                   then do
-                     checkLogicalEqualityOperand domain arg
-                     pure (arg, False)
-                   else do
-                     finite <- logicalSourceArgument True can_force domain (fromMaybe arg tree)
-                     pure (maybe arg (L (getLoc arg) . mkExpandedLExpr (unLoc arg)) tree, not finite)
+                 if | isJust (logicalProofEqualityKind_maybe domain) -> do
+                        checkLogicalEqualityOperand domain arg
+                        pure (arg, False)
+                    | isLogicalIndexedPremise domain -> do
+                        checkLogicalIndexedOperand do_ql domain arg
+                        pure (arg, False)
+                    | otherwise -> do
+                        finite <- logicalSourceArgument True can_force domain (fromMaybe arg tree)
+                        pure (maybe arg (L (getLoc arg) . mkExpandedLExpr (unLoc arg)) tree, not finite)
            ; let arg_pos = pos + count written_prefix_arg acc
            ; selected <- case do_ql of
                DoQL | classHasUnmatchableReceiver tc_fun
@@ -6846,6 +6849,94 @@ depends on one of them.
 
 If all Givens are coercions, there is nothing to check. If the proof does not
 hold at all, the ordinary type checker reports the mismatch.
+-}
+
+-- | Check a source proof at an indexed premise.
+-- See Note [Checking a proof of an indexed premise].
+checkLogicalIndexedOperand :: QLFlag -> TcType -> LHsExpr GhcRn -> TcM ()
+checkLogicalIndexedOperand do_ql domain operand = setSrcSpanA (getLoc operand) $ do
+  deferred <- anyDeferHoleFlags
+  when deferred $ failWithTc (TcRnLogicalArrowRestriction LogicalArrowDeferredErrors)
+  case do_ql of
+    NoQL -> check domain operand
+    DoQL -> reject
+  where
+    reject = failWithTc (TcRnLogicalArrowRestriction LogicalArrowIndexedOperand)
+
+    check expected expr = setSrcSpanA (getLoc expr) $ case spine expr [] of
+      Just (name, args)
+        | isDataConName name -> tcLookupGlobal name >>= \case
+            AConLike (RealDataCon con)
+              | (tvs, rho) <- tcSplitForAllTyVars (dataConWrapperType con)
+              , (_, fields, result) <- tcSplitFunTys rho
+              , equalLength fields args -> do
+                  (subst, _) <- newMetaTyVars (map snd tvs)
+                  same_type (Subst.substTy subst result) expected
+                  zipWithM_ (check . Subst.substTy subst . scaledThing) fields args
+            _ -> reject
+        | null args -> tcLookupLcl_maybe name >>= \case
+            Just ATcId { tct_id = v }
+              | varTermMode v == LogicalMode -> same_type (idType v) expected
+            _ -> reject
+      _ -> reject
+
+    spine expr args = case unLoc (stripParensLHsExpr expr) of
+      HsApp _ fun arg                    -> spine fun (arg : args)
+      HsVar _ (L _ (WithUserRdr _ name)) -> Just (name, args)
+      _                                  -> Nothing
+
+    same_type actual expected = do
+      (co, wanted) <- captureConstraints (unifyType Nothing actual expected)
+      co' <- liftZonkM (zonkCo co)
+      unless (isReflCo co' && isEmptyWC wanted) $ do
+        (env, actual') <- liftZonkM (zonkTidyTcType emptyTidyEnv actual)
+        (_, expected') <- liftZonkM (zonkTidyTcType env expected)
+        failWithTc (TcRnLogicalArrowRestriction (LogicalArrowIndexMismatch actual' expected'))
+
+{- Note [Checking a proof of an indexed premise]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+For readAt :: forall k n a. Lt k n %L -> Idx k -> ..., the call
+
+  readAt (LtSucc LtZero) i m
+
+instantiates k and n with fresh metavariables before this check. Often only the
+proof fixes them. So the check cannot wait for a closed domain. It walks the
+written constructors instead:
+
+1. Instantiate the constructor and unify its result with the expected type.
+   This fixes k and n. Then check each field at its instantiated type.
+2. A variable must come from a logical binder. Unify its type in the same way.
+
+Each unification must succeed at once with a reflexive coercion. The unifier
+returns another coercion if the types differ, or if the proof needs an equality
+from the context or a family reduction. Reject these cases here:
+
+* An equality from the context can come from a dictionary. The proof is lazy
+  and the callee never evaluates it. So an equality that only the proof uses
+  would never be evaluated either, and a bottom dictionary would go unnoticed.
+* The elaborated proof contains no cast. Core Lint then accepts each operand that
+  this check accepts. Without this rule, Lint would reject some of them later
+  with an internal error.
+
+Ordinary type checking still checks the operand against the same type. The two
+types are equal by then, so it adds no cast.
+
+An equality from the context can still convert the other arguments of the call:
+
+  g :: forall k. Idx k -> Lt k (Succ Zero) %L -> Bool
+
+  f :: forall k. (k ~ Zero) => Idx k -> Bool
+  f i = g i LtZero              -- g @Zero (i |> co) LtZero
+
+The proof fixes the index of g to Zero, whatever the order of the arguments. It
+proves Lt Zero (Succ Zero), which is true, and only i needs the equality. The
+conversion of i is ordinary type safety, and this check does not make it
+stronger. In contrast, g @k i LtZero needs the equality for the proof, so it is
+an error.
+
+Quick Look leaves instantiation variables that ordinary unification cannot fill.
+Reject the operand in that mode. See Note [Indexed logical premises] in
+GHC.Core.Termination for the datatypes and the check on the final Core.
 -}
 
 -- | Check a source operand at a closed logical domain.

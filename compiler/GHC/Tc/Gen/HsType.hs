@@ -153,7 +153,8 @@ import GHC.Tc.Utils.Instantiate ( tcInstInvisibleTyBinders, tcInstInvisibleTyCoB
 import GHC.Tc.Zonk.TcType
 
 import GHC.Core.Reduction (Reduction(..), reductionCoercion, reductionReducedType)
-import GHC.Core.Termination (LogicalSoundnessFailure(..), checkLogicalDomainType, checkLogicalTypePredicative, isLogicalProofArrow, logicalConstructorFnSig_maybe)
+import GHC.Core.Termination (LogicalSoundnessFailure(..), checkLogicalDomainType, checkLogicalTypePredicative, isLogicalIndexedDomain,
+                             isLogicalProofArrow, logicalConstructorFnSig_maybe)
 import GHC.Core.Coercion (coercionKind, emptyLiftingContext,
                           extendLiftingContextAndInScope, hasCoercionHole, liftCoSubst,
                           mkGReflRightMCo, mkNomReflCo, mkTransCo, mkTyConAppCo,
@@ -4635,7 +4636,7 @@ tcCheckLogicalResultType mk_err ty = do
            Right _      -> pure ()
            Left failure -> failWithTc (mk_err failure)
 
--- | Construct an ordinary source arrow with a closed logical argument.
+-- | Construct an ordinary source arrow with a logical argument.
 tcLogicalArrow :: TcTyMode -> TcType -> TcType -> Mult -> Matchability -> TcM TcType
 tcLogicalArrow mode arg res mult ma = do
   (arg', res', mult', ma') <- liftZonkM $
@@ -4650,7 +4651,9 @@ tcLogicalArrow mode arg res mult ma = do
       result_ok
         | logical   = isNativeClosedIndexType res' || isJust (logicalConstructorFnSig_maybe res')
         | otherwise = isTauTy res'
-      value_arrow = isNativeClosedIndexType arg' && result_ok
+      -- See Note [Indexed logical premises] in GHC.Core.Termination.
+      indexed_domain = not logical && isLogicalIndexedDomain arg'
+      value_arrow = (isNativeClosedIndexType arg' || indexed_domain) && result_ok
                  && mult' `tcEqType` manyDataConTy && ma' `tcEqType` unmatchableDataConTy
   unless (value_arrow || proof_arrow) $
     failWithTc (TcRnLogicalArrowRestriction LogicalArrowShape)

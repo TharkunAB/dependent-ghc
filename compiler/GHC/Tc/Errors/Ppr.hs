@@ -2423,7 +2423,8 @@ instance Diagnostic TcRnMessage where
     TcRnLogicalModuleRestriction reason -> mkSimpleDecorated reason
     TcRnLogicalArrowRestriction reason -> mkSimpleDecorated $ case reason of
       LogicalArrowShape ->
-        text "A logical arrow requires a closed structural argument type, a result type with no quantifier or constraint, multiplicity Many and unmatchable matching."
+        text "A logical arrow requires a closed structural argument type or an indexed proof type, a result type with no quantifier or constraint, multiplicity Many and unmatchable matching."
+        $$ text "The constructors of an indexed proof type can have only proofs as fields. They cannot have a context or an existential that the result does not determine."
         $$ text "In a logical declaration the argument and result types must be closed and structural."
       LogicalArrowBinder ->
         text "A logical arrow requires a variable parameter."
@@ -2437,6 +2438,13 @@ instance Diagnostic TcRnMessage where
         text "A logical argument must be a finite constructor tree of the expected type, a variable bound by a logical arrow, or a conditional with a logical guard and branches. The same rule applies to every constructor field."
       LogicalArrowEqualityOperand ->
         text "A logical equality argument must be Refl or a variable bound by a logical arrow."
+      LogicalArrowIndexedOperand ->
+        text "A logical proof must be a constructor applied to all its fields, or a variable bound by a logical arrow. The same rule applies to every field."
+      LogicalArrowIndexMismatch actual expected ->
+        hang (text "A logical proof must have exactly the type of the argument.") 2
+             (vcat [ text "Expected:" <+> ppr expected
+                   , text "  Actual:" <+> ppr actual ])
+        $$ text "This check uses no equality from the context and no type family."
       LogicalArrowImplicitApplication ->
         text "This implicit application cannot consume an argument of a logical arrow."
       LogicalArrowWrapper ->

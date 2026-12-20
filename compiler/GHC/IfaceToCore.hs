@@ -53,9 +53,11 @@ import GHC.Tc.Utils.TcType
 import GHC.Tc.Utils.Env
 
 import GHC.Core.Type
-import GHC.Core.Termination (isFiniteLogicalArgumentIn, isFiniteLogicalIndex, isLogicalProofArgument,
-                            isLogicalProofArrow, isLogicalEqualityCon, isLogicalProofResultType,
-                            logicalProofEqualityKind_maybe)
+import GHC.Core.Termination (isFiniteLogicalArgumentIn, isFiniteLogicalIndex,
+                             isLogicalArgumentCo, isLogicalIndexedPremise,
+                             isLogicalProofArgument, isLogicalProofArrow,
+                             isLogicalEqualityCon,
+                             isLogicalProofResultType, logicalProofEqualityKind_maybe)
 import GHC.Core.Coercion
 import GHC.Core.Coercion.Axiom
 import GHC.Core.FVs
@@ -2480,7 +2482,9 @@ tcIfaceType = go
       checkAcyclicIfaceTypes (text "logical arrow") [ma, w, domain, result]
       unless (chooseFunTyFlag domain result == FTF_T_T
               && typeKind ma `eqType` matchabilityTy && isMultiplicityTy (typeKind w)
-              && (isNativeClosedIndexType domain || isLogicalProofArrow domain result w ma)) $
+              -- See Note [Indexed logical premises] in GHC.Core.Termination.
+              && (isNativeClosedIndexType domain || isLogicalIndexedPremise domain
+                  || isLogicalProofArrow domain result w ma)) $
         failIfM (text "Invalid logical arrow in interface:" <+> ppr ty)
       return ty
     check_logical_arrow partial = return partial
@@ -2801,10 +2805,14 @@ tcIfaceCo = go
       res <- go c2
       let Pair a1 a2 = coercionKind arg
           Pair b1 b2 = coercionKind res
+      matchability <- go ma
+      multiplicity <- go w
+      -- See Note [Casts of logical functions] in GHC.Core.Termination.
       unless (chooseFunTyFlag a1 b1 == FTF_T_T && chooseFunTyFlag a2 b2 == FTF_T_T
-              && isNativeClosedIndexType a1 && isNativeClosedIndexType a2) $
+              && isLogicalArgumentCo arg
+              && isReflexiveCo matchability && isReflexiveCo multiplicity) $
         failIfM (text "Invalid logical function coercion in interface")
-      mkFunCo r FTF_Logical <$> go ma <*> go w <*> pure arg <*> pure res
+      pure (mkFunCo r FTF_Logical matchability multiplicity arg res)
     go (IfaceDepFunCo visL visR bndr@(_, name, _) domain body)
       = do { unless (depFunTermMode visL == depFunTermMode visR) $
                failIfM (text "Retained interface coercion changes the argument termination mode:" <+> ppr name)
@@ -3611,7 +3619,8 @@ tcIfaceAlt scrut scrut_index case_bndr (tycon, inst_tys) (DataAlt con, names, rh
         else
           let add field = withIfaceLogicalValue field
                             (isNativeClosedIndexType (varType field)
-                             || isLogicalProofResultType (varType field))
+                             || isLogicalProofResultType (varType field)
+                             || isLogicalIndexedPremise (varType field))
           in foldr add (tcIfaceExpr rhs) fields
 
 -- | Check the payload against the capabilities advertised by its wire tag.
@@ -4207,8 +4216,9 @@ bindIfaceIdWith prepare (w, fs, ty) thing_inside
         ; let id = prepare (mkLocalIdOrCoVar name w' ty')
         ; when (varTermMode id == LogicalMode) $
             unless (isNonCoVarId id && (isNativeClosedIndexType ty'
+                                      || isLogicalIndexedPremise ty'
                                       || isJust (logicalProofEqualityKind_maybe ty'))) $
-              failIfM (text "Logical binder requires a closed structural or equality premise:" <+> ppr id)
+              failIfM (text "Logical binder requires a closed structural, indexed or equality premise:" <+> ppr id)
           -- We should not have "OrCoVar" here, this is a bug (#17545)
         ; let inside = extendIfaceIdEnv [id] (thing_inside id)
         ; if varTermMode id == LogicalMode then withIfaceLogicalValue id True inside else inside }
