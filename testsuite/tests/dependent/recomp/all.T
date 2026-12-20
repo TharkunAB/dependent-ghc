@@ -114,6 +114,7 @@ body_uses_test('DepRecompBodyWithhold', 'withhold')
 body_uses_test('DepRecompBodyNoTable', 'no-table')
 body_uses_test('DepRecompBodyNewTable', 'new-table')
 body_uses_test('DepRecompBodyArity', 'arity')
+body_uses_test('DepRecompBodyShape', 'shape')
 
 # The edit also changes the certificate of a finite result in the interface.
 body_uses_test('DepRecompBodyCertificate', 'certificate')

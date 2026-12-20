@@ -292,7 +292,8 @@ EOF
     ;;
   own-table)
     # As above, but the type of the field names a function of M itself. Only the
-    # equations of that function name a function of another module.
+    # equations of that function name a function of another module. The second
+    # row of own gives it equations that M can already use in the type of Box.
     chain "$dependent"; edit=$edit_big opts=1 again=Z
     mod M <<EOF
 $dependent
@@ -300,11 +301,12 @@ module M where
 import A
 import Data.Kind
 own :: [Bool] -> Bool
-own xs = big xs
+own [] = True
+own (_ : xs) = big xs
 pick :: Bool -> Type
 pick True = Int
 pick False = (Int, Int)
-data Box = Box (pick (own '[True]))
+data Box = Box (pick (own '[False, True]))
 EOF
     mod Z <<EOF
 $dependent
@@ -468,6 +470,30 @@ EOF
     chain "$dependent"; edit='s/^big \(False : xs\) = big \(reverse xs\)/big (False : xs) = big xs/'
     sed -i 's/= big xs/= big (reverse xs)/' "$work/src/A.hs"
     proof T C "c2 '[False] :~: True"; stuck ;;
+  shape)
+    # B only calls leq. But GHC gives equations to the guard of B only if an
+    # equation of leq matches a constructor in its second argument. The edit
+    # changes nothing else in the declaration of leq.
+    mod A <<EOF
+$dependent
+module A where
+data N = Z | S N
+isS :: N -> Bool
+isS Z = False
+isS (S _) = True
+leq :: N -> N -> Bool
+leq Z _ = True
+leq (S n) _ = isS n
+EOF
+    mod B <<EOF
+$dependent
+module B where
+import A
+pick :: N -> N -> N
+pick Z y = y
+pick (S x) y = if leq x y then y else x
+EOF
+    edit='s/^leq Z _ = True/leq Z Z = True\nleq Z (S _) = True/' again=B opts=0 ;;
   arity)
     mod A <<EOF
 $dependent
