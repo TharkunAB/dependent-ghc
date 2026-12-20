@@ -40,7 +40,7 @@ import GHC.Tc.Types.Origin
 import GHC.Tc.Types.ErrCtxt( ReportRedundantConstraints(..) )
 import GHC.Tc.Utils.Env
 import GHC.Tc.Utils.Unify
-import GHC.Tc.Reuse.Group (checkAlone)
+import GHC.Tc.Reuse.Group (checkAlone, visibleState)
 import GHC.Tc.Reuse.State (CheckedDefinition(..), addCheckedDefinition, addGroupEvidence, takeGroupEvidence)
 import GHC.Tc.Solver
 import GHC.Tc.Types.Evidence
@@ -732,6 +732,8 @@ solveWithGroup bind check = do
               _                                 -> pure True
         all_closed <- allM closed (nameSetElemsStable (lHsBindFreeVars bind))
         if not all_closed then check else do
+          let names = collectHsBindBinders CollNoDictBinders (unLoc bind)
+          visible <- forM names (visibleState state)
           ((result, evidence, solved), uses, silent) <- checkAlone state $ do
             (result, wanted) <- captureConstraints check
             if wcHasExprHole wanted
@@ -742,8 +744,8 @@ solveWithGroup bind check = do
                 pure (result, evidence, isEmptyWC rest)
           liftIO $ do
             addGroupEvidence state evidence
-            forM_ (collectHsBindBinders CollNoDictBinders (unLoc bind)) $ \name ->
-              addCheckedDefinition state (CheckedDefinition name uses evidence solved silent)
+            forM_ (zip names visible) $ \(name, seen) ->
+              addCheckedDefinition state (CheckedDefinition name seen uses evidence solved silent)
           pure result
 
 --------------

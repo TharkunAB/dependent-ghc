@@ -112,6 +112,12 @@ A name that GHC does not know costs a reuse and not a proof: if a function, or
 something that it reaches, mentions a name of the module that no declaration binds,
 then it has no hash. The table `T:f` or `U:f` stands for the function `f`.
 
+4. What the check sees of the module ('cd_visible'). GHC checks the functions of a
+   module in rounds, and between the rounds it adds tables and certified instance
+   methods. Another function decides the round of a function if it uses it, see
+   Note [Ordering local source tables] in GHC.Rename.Module. So a function that uses f
+   can change which tables and methods the check of f sees, and f does not reach it.
+
 By 3, two functions that call each other are always checked together. This matters for
 the totality check: if one of them changes, the verdict of the other one can change.
 
@@ -158,6 +164,8 @@ data SourceUses = SourceUses
 -- | A definition that GHC checked alone.
 data CheckedDefinition = CheckedDefinition
   { cd_name     :: !Name
+  , cd_visible  :: !(Maybe Fingerprint)
+    -- ^ What the check saw of the module, see 'GHC.Tc.Reuse.Group.visibleState'.
   , cd_uses     :: !SourceUses
   , cd_evidence :: !(Bag EvBind)
   , cd_solved   :: !Bool   -- ^ GHC solved all its constraints with it.
