@@ -9,7 +9,8 @@ HC_BASE = '$(TEST_HC)' $(TEST_HC_OPTS) -package-env -
         DepRecompSourceUpgrade DepRecompMapRules DepRecompLocalOpen \
         DepRecompImplicitExistential DepRecompClosedEval \
         DepRecompClosedProjection DepRecompClosedNested DepRecompClosedSum \
-        DepRecompClosedOptimised DepRecompBodyUses DepDefinitionStamps
+        DepRecompClosedOptimised DepRecompBodyUses DepDefinitionStamps \
+        DepRecompRuleFlag
 
 # A type that uses a function of a boot file.
 .PHONY: DepRecompBootFunction
@@ -318,3 +319,7 @@ DepRecompBodyUses:
 # 5. Stamp definitions for a stored proof, change them and check the stamps.
 DepDefinitionStamps:
 	@HC='$(TEST_HC)' HC_OPTS='$(TEST_HC_OPTS) $(ghcThWayFlags) -package-env -' ./run.sh
+
+# 6. -fignore-optim-changes must not keep a proof that depends on a rule.
+DepRecompRuleFlag:
+	@HC='$(TEST_HC)' HC_OPTS='$(TEST_HC_OPTS) -package-env -' ./run.sh
