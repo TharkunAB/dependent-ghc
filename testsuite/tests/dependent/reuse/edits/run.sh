@@ -7,6 +7,50 @@
 set -uo pipefail
 HC=$1; OPTS=$2; here=$PWD; export HC OPTS here
 
+# The local cache must survive an edit with unchanged ABI. An importer skips
+# even a truncated cache. When the producer recompiles, it must check again.
+(
+  set -e
+  mkdir field
+  cd field
+  ghc() { "$HC" $OPTS -v0 -package-env - "$@"; }
+  check_field() {
+    ghc --show-iface M.hi > iface
+    test "$(grep -cF 'ghc.reusable-definitions.v1' iface)" = "$1"
+    test ! -e M.defs
+  }
+  recompile() {
+    echo "-- $1" >> M.hs
+    ghc -c M.hs -freuse-definitions -ddump-reused-definitions -fno-force-recomp > dump 2>&1
+    grep -qF "kept: $2," dump
+    check_field 1
+  }
+  cat > M.hs <<'EOF'
+{-# LANGUAGE DependentTypes #-}
+module M where
+kept :: Bool -> Bool
+kept x = x
+EOF
+  ghc -c M.hs -fno-reuse-definitions
+  check_field 0
+  recompile cold 'can be stored'
+  recompile warm reused
+  # The final byte is part of the checksum. Corrupt it without changing
+  # the length. The previous interface and its usages still read normally.
+  end=$(( $(wc -c < M.hi) - 1 ))
+  printf X | dd of=M.hi bs=1 seek="$end" conv=notrunc 2>/dev/null
+  check_field 1
+  recompile corrupt 'can be stored'
+  dd if=M.hi of=short.hi bs=1 count="$(( $(wc -c < M.hi) - 1 ))" 2>/dev/null
+  mv short.hi M.hi
+  echo 'module Client where { import M; client = kept True }' > Client.hs
+  ghc -c Client.hs -freuse-definitions
+  recompile truncated 'can be stored'
+  ghc -c M.hs -fforce-recomp -freuse-definitions -fno-write-if-self-recomp
+  check_field 0
+)
+if [ "$?" != 0 ]; then echo "Interface cache check failed"; exit 1; fi
+
 edited() { # DIR MODULE EDIT...: the sources with the edits
   mkdir -p "$1"; cp "$here/edits/Base.hs" "$1/"; local dir=$1 mod=$2; shift 2
   { sed -n 1p "$here/edits/$mod.hs"; echo "#define VERSION $*"; for e in "$@"; do echo "#define $e"; done
