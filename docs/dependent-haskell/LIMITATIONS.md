@@ -796,6 +796,14 @@ decisions. Entry E3 there (syntactic unification) also has status Partial.
     ordinary proofs do not use it yet. If `pick` has no equations, a stamp
     covers only its declaration and not its compiled code. A stamp with the
     hash of the object file can close that case.
+  - An installed proof can miss a new rewrite rule. Let the module `Q` be below
+    an installed module `M` with a proof about a function `f` of a third module.
+    `Q` gets its first user rule for a function of another module, and that rule
+    is for `f`. GHC refuses the proof if it compiles `M` again. If somebody
+    replaces only the package of `Q` and keeps its unit ID, GHC does not see that
+    `M` is out of date. `M` records the modules that had such a rule when GHC
+    compiled it, and `Q` was not one of them. See `Note [Rules that count for a
+    module]` in `GHC.Iface.RuleScope`.
 - **Where:** `GHC.Tc.Gen.ClosedEval` and `GHC.Tc.Gen.ImportedTable`.
 - **Workaround:** rebuild the importers after an in-place rebuild. Use
   `--make`, or compile each importer again after a manual `ghc -c`.
