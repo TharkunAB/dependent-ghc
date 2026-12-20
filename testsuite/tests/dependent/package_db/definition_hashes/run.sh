@@ -126,8 +126,9 @@ $always")
     new="$old
 {-# RULES \"always\" always [] = False #-}" ;;
   orphan-rule)
-    # The provider adds a rule on a function of another module.
-    same_abi=O0 flags=$no_ww callee_flags=$no_ww claim_type=$claim_list
+    # The provider adds its first rule on a function of another module. This decides which
+    # rules count for an importer, so the ABI hash changes also at -O0.
+    same_abi=no flags=$no_ww callee_flags=$no_ww claim_type=$claim_list
     callee="module Callee (always) where
 $always"
     old=$(provider observe "import Callee (always)
