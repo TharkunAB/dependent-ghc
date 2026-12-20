@@ -66,7 +66,6 @@ collectDefinitions hsc_env env messages gave_up = for_ (tcg_reuse env) $ \st -> 
           , Just c <- checked_def, Just hash <- ds_hash def, Just visible <- cd_visible c
           , Just [form] <- rights <$> shapes
           , let core = cf_core form
-          , not (cf_has_position form) || isJust (ds_layout def)
           , Just bind <- lookupNameEnv binds (ds_name def), silent (locA (getLoc bind))
           , Just known <- facts (nameSetElemsStable (filterNameSet local (freeNamesIfExpr core))) bind
           = Just StoredDefinition { st_name = ds_name def, st_source = hash, st_visible = visible

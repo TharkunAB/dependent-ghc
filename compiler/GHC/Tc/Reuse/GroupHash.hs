@@ -205,6 +205,10 @@ walk w x
     | Just bytes <- cast x     = put_ bh (bytes :: ByteString)
     | Just mod <- cast x       = put_ bh (mod :: Module)
     | Just mod_name <- cast x  = put_ bh (mod_name :: ModuleName)
+    | w_positions w, Just at <- cast x = case at of
+        RealSrcSpan real _ -> put_position real
+        _                  -> put_ bh False
+    | w_positions w, Just at <- cast x = put_position at
     | typeRepTyCon (typeOf x) `Set.member` ignored = pure ()
     | not (w_positions w), typeRepTyCon (typeOf x) `Set.member` positional = pure ()
     | otherwise = case dataTypeRep (dataTypeOf x) of
@@ -214,6 +218,11 @@ walk w x
         _        -> put_ bh (showConstr (toConstr x))   -- a number or a character
   where
     bh = w_handle w
+    -- Not the offset in the file, because an edit above the definition changes it.
+    put_position at = do
+      put_ bh True
+      put_ bh (srcSpanFile at)
+      mapM_ (put_ bh) [srcSpanStartLine at, srcSpanStartCol at, srcSpanEndLine at, srcSpanEndCol at]
     put_name name
       | isExternalName name = do
           when (nameModule name == w_module w) $
@@ -235,7 +244,7 @@ sourceFunctionOcc occ = fromMaybe occ (sourceTableTermOcc occ <|> uninterpretedT
 positional :: Set.Set TyCon
 positional = Set.fromList
     [ con (Proxy :: Proxy SrcSpan), con (Proxy :: Proxy RealSrcSpan)
-    , con (Proxy :: Proxy EpAnn), con (Proxy :: Proxy EpaLocation'), con (Proxy :: Proxy EpAnnComments)
+    , con (Proxy :: Proxy EpAnn), con (Proxy :: Proxy EpaLocation')
     , con (Proxy :: Proxy EpToken), con (Proxy :: Proxy EpUniToken), con (Proxy :: Proxy EpLayout)
     , con (Proxy :: Proxy NoEpAnns), con (Proxy :: Proxy DeltaPos), con (Proxy :: Proxy NameAnn)
     , con (Proxy :: Proxy TrailingAnn), con (Proxy :: Proxy AnnList), con (Proxy :: Proxy AnnParen) ]
@@ -245,7 +254,7 @@ positional = Set.fromList
 ignored :: Set.Set TyCon
 ignored = Set.fromList
     [ con (Proxy :: Proxy SourceText)
-    , con (Proxy :: Proxy BufSpan)  -- an offset in the file, next to the line and column
+    , con (Proxy :: Proxy EpAnnComments)
     , con (Proxy :: Proxy UniqSet), con (Proxy :: Proxy UniqDSet), con (Proxy :: Proxy (UniqFM Name))
     , con (Proxy :: Proxy RdrName)  -- what the user wrote for a resolved name
     , con (Proxy :: Proxy HsAppTypeSource) ]  -- the type argument as the user wrote it
