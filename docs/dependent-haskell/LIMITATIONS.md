@@ -1043,6 +1043,12 @@ decisions. Entry E3 there (syntactic unification) also has status Partial.
   the dictionary of another such class, or when its context has such a class
   (`TotalityOpenFamilyClass`, `TotalityOpenFamilyClassFail`,
   `TotalityOpenFamilyModFail`, `TotalityOpenFamilyBootFail`).
+
+  A declaration keeps the verdict of its own module. If `F ()` is stuck where
+  `data D = D (F ())` is declared, `D` stays non-positive in a module that
+  defines `F ()`, because a cycle can go through a third module
+  (`TotalityLaterInstance`, `TotalityLaterInstanceFail`). To avoid this, define
+  the instance in the module of the declaration or below it.
 - **C2. An existential of a kind that can hold types, in an index-only
   position (resolved).** Promoted data constructors in strictly positive
   index positions (such as `PairView` and `Sorted`) are traversed

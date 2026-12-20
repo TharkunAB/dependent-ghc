@@ -453,6 +453,10 @@ test('TotalityClassPositivityModFail',
      [extra_files(['TotalityClassPositivityModFailClass.hs', 'TotalityClassPositivityModFailInst.hs'])],
      multimod_compile_fail, ['TotalityClassPositivityModFail', '-v0 -fwrite-interface -fwrite-totality'])
 test('TotalityTypeEqualityEvidenceFail', normal, compile_fail, [''])
+test('TotalityLaterInstanceFail',
+     [extra_files(['TotalityLaterInstanceFailDecls.hs', 'TotalityLaterInstanceFailK.hs',
+                   'TotalityLaterInstanceFailF.hs', 'TotalityLaterInstanceFailG.hs'])],
+     multimod_compile_fail, ['TotalityLaterInstanceFail', '-v0 -fwrite-interface -fwrite-totality'])
 test('TotalityOpenFamilyClassFail', normal, compile_fail, ['-fmax-errors=20'])
 test('TotalityOpenFamilyModFail',
      [extra_files(['TotalityOpenFamilyModFailClass.hs', 'TotalityOpenFamilyModFailA.hs',
