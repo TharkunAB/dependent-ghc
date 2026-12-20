@@ -168,6 +168,9 @@ runRewrite allow_type_eval loc flav eq_rel thing_inside
              { ev_ref <- newTcRef noTypeEvalEvents
              ; let !active = if allow_type_eval then plugins else []
              ; pure $! TrackTypeEvalEvidence (gopt Opt_ZapCoercions dflags) active ev_ref }
+       -- See Note [Family steps in logical evidence].
+       ; keep_evidence <- if xopt LangExt.LogicalTypes dflags
+                          then pure True else wrapTcS TcM.tcHasLogicalImports
        ; native_binders <- getNativeBinderScope
        ; source_lets <- getSourceLetScope
        ; used_cos_ref  <- newTcRef emptyUnivCoDeps
@@ -187,6 +190,7 @@ runRewrite allow_type_eval loc flav eq_rel thing_inside
                         , re_native_binders = native_binders
                         , re_fam_axioms_only = False
                         , re_coercion_policy = coercion_policy
+                        , re_keep_evidence = keep_evidence
                         , re_class_givens = class_givens_ref }
        ; res <- runRewriteM thing_inside fmode
        ; rewriters <- readTcRef rewriters_ref
@@ -1742,6 +1746,7 @@ rewriteExactFamAppWithOrigins origins tc tys =
                   _ -> pure (False, False, False, False)
               ; let cache_eligible =
                       worth_caching && not source_proof && not (isMarkedSourceFamily tc)
+                      && not (re_keep_evidence env)    -- the cache holds only zapped coercions
                       && not closed_eval_seen
                       && (isNothing (re_closed_eval_ref env) || not (isUninterpretedTermFam tc))
                       && not (re_fam_axioms_only env)
@@ -2414,6 +2419,31 @@ trackingDependencies thing_inside = mkRewriteM $ \env ->
          writeTcRef ref $! outer_deps `unionUnivCoDeps` deps
      ; return (deps, res) }
 {-# INLINE trackingDependencies #-} -- avoid allocating the return pair
+
+{- Note [Family steps in logical evidence]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+A logical proof can need a step of a type family:
+
+  isZero :: Nat -> Bool
+  reuse  :: foreach (b %L :: Bool) -> (b :~: True) %L -> b :~: True
+
+  f b (p :: isZero k :~: b) (q :: k :~: Zero) =
+    case p of Refl -> case q of Refl -> reuse b Refl
+
+Here b ~ isZero k ~ isZero Zero ~ True, and the last step is an equation of isZero. With
+-fzap-coercions, the rewriter replaces this step by a UnivCo. Core Lint does not accept a UnivCo
+as evidence for a logical argument, so the user would get a Lint error for a valid program.
+
+So the rewriter keeps the coercions in a module that can contain a logical proof. Such a module
+has a logical extension, or it has loaded an interface with logical declarations. A module calls a
+function with a logical argument only after GHC has loaded the type of this function, so a client
+without an extension is covered too.
+
+It is not enough to keep the coercions of the logical argument itself. The step above comes from
+the Given p, and GHC rewrites this Given before it reaches the argument.
+
+The family application cache stores only zapped coercions. So these modules do not use it.
+-}
 
 {- Note [Coercion zapping]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~
