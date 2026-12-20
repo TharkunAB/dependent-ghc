@@ -2,31 +2,42 @@
 {-# LANGUAGE MagicHash #-}
 -- | Check one definition and find what belongs to it.
 module GHC.Tc.Reuse.Group
-  ( recordSource, checkAlone
+  ( recordSource, visibleState, checkAlone
   , dumpDefinitionReuse
   ) where
 
 import GHC.Prelude
 
+import GHC.Core.Coercion.Axiom (coAxiomName, toBranchedAxiom)
+import GHC.Core.FamInstEnv (famInstAxiom)
+import GHC.Core.InstEnv (instanceDFunId)
+import GHC.Core.TyCon (closedFamilyTyConCoAxiom_maybe, tyConName)
 import GHC.Data.Bag (lengthBag)
 import GHC.Driver.Flags (DumpFlag(Opt_D_dump_reused_definitions))
 import GHC.Hs (GhcPs, GhcRn, HsGroup, LIE)
+import GHC.Iface.Decl (tyThingToIfaceDecl)
+import GHC.Iface.Recomp.Binary (computeFingerprint, putNameLiterally)
 import GHC.Tc.Reuse.GroupHash (hashSource, sourceFunctionOcc)
 import GHC.Tc.Reuse.State
 import GHC.Tc.Types
 import GHC.Tc.Utils.Monad
 import GHC.Types.Error (getMessages)
-import GHC.Types.Name.Env (emptyNameEnv, lookupNameEnv, mkNameEnv)
-import GHC.Types.Name (isExternalName, nameIsLocalOrFrom, nameOccName)
+import GHC.Types.Id (idDetails, idName)
+import GHC.Types.Name.Env (emptyNameEnv, lookupNameEnv, mkNameEnv, nonDetNameEnvElts)
+import GHC.Types.Name (Name, getName, isExternalName, nameIsLocalOrFrom, nameOccName)
 import GHC.Types.Name.Reader (globalRdrEnvElts, gre_lcl, greOccName)
 import GHC.Types.Name.Set (emptyNameSet, nameSetElemsStable, unionNameSet)
+import GHC.Types.TyThing (TyThing(..))
+import GHC.Types.TypeEnv (typeEnvElts)
 import GHC.Types.Var.Env (emptyVarEnv)
 import GHC.Unit.Module.Env (installedModuleEnvElts)
+import GHC.Utils.Fingerprint (Fingerprint, fingerprintFingerprints, fingerprintString)
 import GHC.Utils.Logger (DumpFormat(FormatText))
 import GHC.Utils.Outputable
 
 import Control.Monad (when)
-import Data.Foldable (for_)
+import Data.Foldable (find, for_)
+import Data.List (sort)
 import qualified Data.Map.Strict as Map
 import Data.Maybe (isNothing)
 import qualified Data.Set as Set
@@ -71,6 +82,33 @@ recordSource has_header exports group = do
       setSourceHashes st =<< hashSource (tcg_semantic_mod env) (bound env) has_header exports (tcg_rn_imports env) group
   where
     bound env = Set.fromList [greOccName gre | gre <- globalRdrEnvElts (tcg_rdr_env env), gre_lcl gre]
+
+-- | Hash what the check of a function can see of the module now: the instances, what
+-- GHC knows of each name, the equations of each table, and the definitions that it
+-- can evaluate. Functions that this one does not reach do not count. 'Nothing' if GHC
+-- cannot store the result of the function.
+-- See Note [When GHC can reuse a definition] in GHC.Tc.Reuse.State.
+visibleState :: ReuseState -> Name -> TcM (Maybe Fingerprint)
+visibleState st name = do
+    env <- getGblEnv
+    source <- liftIO (sourceHashes st)
+    pure $ do
+      definitions <- sh_definitions <$> source
+      reached     <- ds_reaches <$> find ((== name) . ds_name) definitions
+      let others = Set.fromList (map (nameOccName . ds_name) definitions) `Set.difference` reached
+          counts n = not (sourceFunctionOcc (nameOccName n) `Set.member` others)
+          text_of = fingerprintString . showSDocUnsafe
+          thing (AnId v)    = [text_of (ppr (nameOccName (idName v)) <+> ppr (idDetails v))]
+          thing (ATyCon tc) = text_of (ppr (nameOccName (tyConName tc))) :
+                              [ computeFingerprint putNameLiterally (tyThingToIfaceDecl (ACoAxiom (toBranchedAxiom ax)))
+                              | Just ax <- [closedFamilyTyConCoAxiom_maybe tc] ]
+          thing other       = [text_of (ppr (nameOccName (getName other)))]
+          names             = sort . map (text_of . ppr . nameOccName)
+      pure $ fingerprintFingerprints $ map fingerprintFingerprints
+        [ sort [ fingerprintFingerprints (thing t) | t <- typeEnvElts (tcg_type_env env), counts (getName t) ]
+        , names (map (idName . instanceDFunId) (tcg_insts env))
+        , names (map (coAxiomName . famInstAxiom) (tcg_fam_insts env))
+        , names (filter counts (map (idName . fst) (nonDetNameEnvElts (tcg_local_open_defs env)))) ]
 
 -- | Say for each function with a signature if GHC can store its result, or why not.
 --
