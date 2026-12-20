@@ -70,7 +70,7 @@ collectDefinitions hsc_env env messages gave_up = for_ (tcg_reuse env) $ \st -> 
           , Just known <- facts (nameSetElemsStable (filterNameSet local (freeNamesIfExpr core))) bind
           = Just StoredDefinition { st_name = ds_name def, st_source = hash, st_visible = visible
                                   , st_layout = if cf_has_position form then ds_layout def else Nothing
-                                  , st_core = core, st_facts = known, st_uses = storedUses (cd_uses c) }
+                                  , st_core = core, st_facts = known, st_uses = storedUses (ds_name def) (cd_uses c) }
           | otherwise = Nothing
           where checked_def = lookupNameEnv found (ds_name def)
                 shapes      = lookupNameEnv forms (ds_name def)
@@ -109,11 +109,15 @@ sourceFacts this_mod dflags complete_names mentions bind
     empty (EvBinds evs) = isEmptyBag evs
     empty TcEvBinds{}   = False
 
-storedUses :: SourceUses -> StoredUses
-storedUses uses = StoredUses
+storedUses :: Name -> SourceUses -> StoredUses
+storedUses name uses = StoredUses
     { su_tables = names so_tables, su_evaluated = names so_evaluated, su_bodies = names so_bodies
     , su_type_heads = names so_type_heads, su_keep = names so_keep
     , su_imports = map greName (so_imports uses)
-    , su_asked_rules = so_asked_rules uses, su_close_co = so_close_co uses }
+    , su_asked_rules = so_asked_rules uses, su_close_co = so_close_co uses
+    -- 'whyCheckNotStored' ensures that these names are all names of the two environments.
+    , su_rule_types = [ (n, nameSetElemsStable types) | n <- names so_tables, Just types <- [lookupNameEnv (so_rule_types uses) n] ]
+    , su_proofs = [ (name, deps) | Just deps <- [lookupNameEnv (so_proofs uses) name] ]
+    , su_proof_uses = so_proof_uses uses }
   where
     names field = nameSetElemsStable (field uses)

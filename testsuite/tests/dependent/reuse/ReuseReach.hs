@@ -49,6 +49,13 @@ caller n = alone (alone n)
 inType :: alone Z :~: S Z
 inType = Refl
 
+-- A proof about a method of the instance above. GHC does not store it.
+self :: foreach (n :: Nat) -> n :~: n
+self n = Refl
+
+proofOfMethod :: S Z :~: S Z
+proofOfMethod = self (next Z)
+
 -- Not candidates: no signature, and a SPECIALISE pragma. All functions reach what
 -- these two mention.
 noSignature n = alone n

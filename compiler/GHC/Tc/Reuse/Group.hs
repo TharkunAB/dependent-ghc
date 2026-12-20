@@ -27,7 +27,8 @@ import GHC.Types.Name.Env (elemNameEnv, emptyNameEnv, extendNameEnv, lookupNameE
 import GHC.Unit.Module (Module)
 import GHC.Types.Name (Name, getName, isExternalName, nameIsLocalOrFrom, nameOccName)
 import GHC.Types.Name.Reader (globalRdrEnvElts, gre_lcl, greOccName, lookupGRE_Name)
-import GHC.Types.Name.Set (emptyNameSet, extendNameSetList, nameSetElemsStable, unionNameSet)
+import GHC.Types.Name.Set (emptyNameSet, extendNameSetList, mkNameSet, nameSetElemsStable, unionNameSet)
+import GHC.Types.SrcLoc (SrcSpan)
 import GHC.Types.TyThing (TyThing(..))
 import GHC.Types.TypeEnv (typeEnvElts)
 import GHC.Types.Var.Env (emptyVarEnv)
@@ -59,6 +60,9 @@ a state of its own:
   sets again, so this definition would miss a use that an earlier one has. Afterwards
   GHC takes the caches of the module again. They are still valid, because they only
   save work.
+* The uses of rules and proofs ('SourceRuleUses') also start empty. No check reads what
+  another function added there; the passes at the end of the module read them, and
+  check each rule again. Only the two fields that belong to signatures stay.
 * All other fields stay. If the check changes one of them, GHC does not store the
   result ('so_unclassified'). This compares pointers, so it can say "changed" without
   a reason, but it never misses a change. A new field in 'SourceCheckState' must get
@@ -234,6 +238,9 @@ checkAlone state check = do
           , so_local_bodies = local_bodies
           , so_rule_modules = Map.keys (scs_home_rule_deps after)
           , so_asked_rules = scs_asked_rules after
+          , so_rule_types = sourceRuleTypes (scs_rule_uses after)
+          , so_proofs = sourceProofDefinitions (scs_rule_uses after)
+          , so_proof_uses = [ (name, deps) | (name, _, deps) <- sourceProofOccurrences (scs_rule_uses after) ]
           , so_imports = used_gres, so_keep = keep, so_close_co = close_co
           , so_unclassified = unclassified_changed (alone before) after ++ changed }
           , lengthBag (getMessages messages_now) == lengthBag (getMessages messages))
@@ -292,34 +299,43 @@ other_references env =
 -- compared the source. Put back what the check added to the state of the module. With
 -- -dcheck-reused-definitions, only keep the result for the comparison.
 -- See Note [When GHC can reuse a definition] in GHC.Tc.Reuse.State.
-reuseDefinition :: ReuseState -> Name -> TcM (Maybe StoredDefinition)
-reuseDefinition st name = do
+reuseDefinition :: ReuseState -> SrcSpan -> Name -> TcM (Maybe StoredDefinition)
+reuseDefinition st loc name = do
     stored  <- liftIO (storedDefinition st name)
     visible <- visibleState st name
     compare_only <- goptM Opt_CheckReusedDefinitions
     case stored of
       Just def | Just (st_visible def) == visible -> do
         liftIO (setReused st def)
-        if compare_only then pure Nothing else Just def <$ putBack (st_uses def)
+        if compare_only then pure Nothing else Just def <$ putBack loc (st_uses def)
       _ -> pure Nothing
 
-putBack :: StoredUses -> TcM ()
-putBack uses = do
+-- | Put the uses back. A use of a proof gets the position of the whole function.
+putBack :: SrcSpan -> StoredUses -> TcM ()
+putBack loc uses = do
     env <- getGblEnv
     updTcRef (tcg_source_check env) $ \scs -> scs
       { scs_table_uses = extendNameSetList (scs_table_uses scs) (su_tables uses)
       , scs_evaluated_uses = extendNameSetList (scs_evaluated_uses scs) (su_evaluated uses)
       , scs_read_bodies = extendNameSetList (scs_read_bodies scs) (su_bodies uses)
       , scs_type_heads = extendNameSetList (scs_type_heads scs) (su_type_heads uses)
-      , scs_asked_rules = scs_asked_rules scs || su_asked_rules uses }
+      , scs_asked_rules = scs_asked_rules scs || su_asked_rules uses
+      , scs_rule_uses = plusSourceRuleUses rules (scs_rule_uses scs) }
     updTcRef (tcg_used_gres env) (mapMaybe (lookupGRE_Name (tcg_rdr_env env)) (su_imports uses) ++)
     updTcRef (tcg_keep env) (`extendNameSetList` su_keep uses)
     updTcRef (tcg_has_close_co env) (|| su_close_co uses)
+  where
+    rules = emptySourceRuleUses
+      { sourceRuleTypes = mkNameEnv [ (name, mkNameSet types) | (name, types) <- su_rule_types uses ]
+      , sourceProofDefinitions = mkNameEnv (su_proofs uses)
+      , sourceProofOccurrences = [ (name, loc, deps) | (name, deps) <- su_proof_uses uses ] }
 
 -- | The state for the check of one definition.
 alone :: SourceCheckState -> SourceCheckState
 alone scs = scs
     { scs_table_uses = emptyNameSet, scs_evaluated_uses = emptyNameSet, scs_read_bodies = emptyNameSet
+    , scs_rule_uses = (scs_rule_uses scs)
+        { sourceRuleTypes = emptyNameEnv, sourceProofDefinitions = emptyNameEnv, sourceProofOccurrences = [] }
     , scs_type_heads = emptyNameSet, scs_home_rule_deps = Map.empty, scs_asked_rules = False
     , scs_closed_eval_cache = Map.empty, scs_type_eval_bodies = Map.empty, scs_open_eval_ifaces = Map.empty
     , scs_open_eval_defs = emptyVarEnv
@@ -332,6 +348,7 @@ merged before after = after
     , scs_read_bodies = both scs_read_bodies, scs_type_heads = both scs_type_heads
     , scs_home_rule_deps = Map.union (scs_home_rule_deps after) (scs_home_rule_deps before)
     , scs_asked_rules = scs_asked_rules before || scs_asked_rules after
+    , scs_rule_uses = plusSourceRuleUses (scs_rule_uses after) (scs_rule_uses before)
     , scs_closed_eval_cache = scs_closed_eval_cache before, scs_type_eval_bodies = scs_type_eval_bodies before
     , scs_open_eval_ifaces = scs_open_eval_ifaces before, scs_open_eval_defs = scs_open_eval_defs before
     , scs_checked_source_uses = scs_checked_source_uses before
@@ -344,12 +361,16 @@ merged before after = after
 -- ('scs_visible_rules', 'scs_unloaded_heads').
 unclassified_changed :: SourceCheckState -> SourceCheckState -> [String]
 unclassified_changed before after = concat
-    [ changed "closed_eval_units" scs_closed_eval_units, changed "rule_uses" scs_rule_uses
+    [ changed "closed_eval_units" scs_closed_eval_units
+    -- These two belong to signatures.
+    , changed "proof_closed_results" (sourceProofClosedResults . scs_rule_uses)
+    , [ "proof_signature" | signature before /= signature after ]
     , changed "optional_uses" scs_optional_uses, changed "closed_reach" scs_closed_reach
     , changed "logical_rule_uses" scs_logical_rule_uses, changed "logical_bodies" scs_logical_bodies
     , changed "discarded" scs_discarded
     , [ "closed_eval_cache" | not (Map.null (scs_closed_eval_cache after)) ] ]   -- a type ran compiled code
   where
+    signature = sourceProofSignature . scs_rule_uses
     changed :: String -> (SourceCheckState -> a) -> [String]
     changed name field = [ name | not (same (field before) (field after)) ]
 

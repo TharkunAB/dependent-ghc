@@ -139,7 +139,7 @@ import GHC.Tc.Gen.SizeChange (SctGraph, SizeArg (..), SizePat (..), basicSct, ca
 import GHC.Tc.Instance.Family (tcGetFamInstEnvs, tcLookupDataFamInst_maybe)
 import GHC.Tc.TyCl.Build (newImplicitBinder)
 import GHC.Tc.Reuse.State (recordLocalBodies)
-import GHC.Tc.Types (SourceCheckState(..), SourceRuleUses(..), TcGblEnv(..), bootExports, tcVisibleOrphanMods)
+import GHC.Tc.Types (SourceCheckState(..), SourceRuleUses(..), TcGblEnv(..), plusRuleTypes, bootExports, tcVisibleOrphanMods)
 import GHC.Tc.Types.BasicTypes (IdBindingInfo(NotLetBound), TcBinder(TcIdBndr, TcIdBndr_ExpType), TcTyThing(ATcId, ATcTyCon, tct_id, tct_info))
 import GHC.Tc.Types.Constraint (ExpectedSourceDFun(..))
 import GHC.Tc.Types.ErrCtxt (FunAppCtxtFunArg(..), HsCtxt(..))
@@ -2425,7 +2425,7 @@ checkAndInstallSourceProofs env = do
         rhs_proofs = mkNameEnv
           [ (idName owner, deps)
           | not (null occurrences)
-          , L loc (XHsBindsLR (AbsBinds { abs_sig = True, abs_exports = [ABE { abe_poly = owner }] })) <- tcg_binds env
+          , bind@(L loc _) <- tcg_binds env, Just owner <- [signed_owner (unLoc bind)]
           , let deps = concat [ops | (_, site, ops) <- occurrences, site `isSubspanOf` locA loc]
           , not (null deps) ]
         definitions = plusNameEnv_C (++) rhs_proofs (plusNameEnv_C (++) (sourceProofDefinitions state) imported)
@@ -2463,6 +2463,12 @@ checkAndInstallSourceProofs env = do
           types = tcg_type_env env
       pure env { tcg_type_env = extendTypeEnvWithIds types (mapMaybe proof_id (typeEnvIds types)) }
   where
+    -- The function of a binding with a signature, or of a stand-in for it.
+    -- See Note [Stand-in for a reused definition] in GHC.Hs.Expr.
+    signed_owner (XHsBindsLR (AbsBinds { abs_sig = True, abs_exports = [ABE { abe_poly = owner }] })) = Just owner
+    signed_owner (VarBind { var_id = owner, var_rhs = L _ (XExpr ReusedDefinitionTc{}) }) = Just owner
+    signed_owner _ = Nothing
+
     changed units visible unloaded get_local_defs (owner, arg, mapper, checked) = do
       let relevant = filter (not . localSourceRuleApart owner checked) (tcg_rules env)
       raw_local <- sourceRuleOwnersAtTc arg relevant
@@ -3724,8 +3730,7 @@ recordUnfoldedSourceUses = recordSourceUses . map (\(v, a) -> (if isFinalCoreIde
 publishSourceUses :: [(Id, Maybe Name)] -> TcM ()
 publishSourceUses ops = do
     env <- getGblEnv
-    let combine a b | isEmptyNameSet a || isEmptyNameSet b = emptyNameSet | otherwise = unionNameSet a b
-        add !acc (v, arg) = extendNameEnv_C combine acc (idName v) (maybe emptyNameSet unitNameSet arg)
+    let add !acc (v, arg) = extendNameEnv_C plusRuleTypes acc (idName v) (maybe emptyNameSet unitNameSet arg)
     recordSourceTableUses env (map (idName . fst) ops)
     updTcRef (tcg_source_check env) $ \sc ->
       let s = scs_rule_uses sc

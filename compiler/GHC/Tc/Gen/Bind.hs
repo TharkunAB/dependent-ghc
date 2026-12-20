@@ -730,7 +730,7 @@ reuseOrCheck :: TcPragEnv -> TcCompleteSig -> LHsBind GhcRn -> TcM (LHsBinds Ghc
 reuseOrCheck prag_fn sig bind = do
     reuse  <- tcg_reuse <$> getGblEnv
     stored <- case (reuse, unLoc bind) of
-      (Just state, FunBind { fun_id = L _ name }) | name == idName (sig_bndr sig) -> reuseDefinition state name
+      (Just state, FunBind { fun_id = L _ name }) | name == idName (sig_bndr sig) -> reuseDefinition state (locA (getLoc bind)) name
       _ -> pure Nothing
     case stored of
       Nothing  -> solveWithGroup bind (tcPolyCheck prag_fn sig bind)

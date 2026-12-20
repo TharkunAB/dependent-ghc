@@ -1,0 +1,10 @@
+M-NOTHING: exit 0, as a new build: yes, reused: step two self viaSynonym down up count alone 
+M-EDIT: exit 0, as a new build: yes, reused: step two self viaSynonym down up alone 
+M-ADDED: exit 0, as a new build: yes, reused: step two self viaSynonym down up count alone 
+M-MOVED: exit 0, as a new build: yes, reused: step two alone self viaSynonym down up count 
+M-METHOD: exit 1, as a new build: yes, reused: 
+M-SYNONYM: exit 1, as a new build: yes, reused: 
+M-LOOP: exit 1, as a new build: yes, reused: step two self viaSynonym count alone 
+M-EXPORTS: exit 0, as a new build: yes, reused: 
+P-EDIT: exit 0, as a new build: yes, reused: partial first 
+P-MOVED: exit 0, as a new build: yes, reused: first second 

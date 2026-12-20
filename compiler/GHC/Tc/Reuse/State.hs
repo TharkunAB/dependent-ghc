@@ -26,12 +26,13 @@ import qualified GHC.LanguageExtensions as LangExt
 import GHC.Platform.Ways (Way(WayProf), hasWay)
 import GHC.Tc.Types.Evidence (EvBind)
 import GHC.Types.Id (Id, idName)
-import GHC.Types.Name (Name, OccName, isExternalName, nameIsLocalOrFrom, nameModule_maybe, nameOccName, occNameString)
-import GHC.Types.Name.Env (NameEnv, emptyNameEnv, extendNameEnv, extendNameEnvList, lookupNameEnv, mkNameEnv, nonDetNameEnvElts)
+import GHC.Types.Name (Name, OccName, SourceProofRule, isExternalName, nameIsLocalOrFrom, nameModule_maybe, nameOccName, occNameString)
+import GHC.Types.Name.Env (NameEnv, delFromNameEnv, elemNameEnv, emptyNameEnv, isEmptyNameEnv, extendNameEnv, extendNameEnvList, lookupNameEnv, mkNameEnv, nonDetNameEnvElts)
 import GHC.Types.Name.Reader (GlobalRdrElt)
 import GHC.Types.Name.Set (NameSet, emptyNameSet, extendNameSetList, nameSetElemsStable)
 import GHC.Types.SourceFile (HscSource(..))
 import GHC.Types.TyThing (TyThing)
+import GHC.Types.Unique.FM (sizeUFM)
 import GHC.Unit.Module (Module, ModuleSet, elemModuleSet, emptyModuleSet, mkModuleSet)
 import GHC.Unit.Types (isInteractiveModule)
 import GHC.Utils.Fingerprint (Fingerprint)
@@ -189,6 +190,10 @@ data SourceUses = SourceUses
   , so_local_bodies :: !NameSet   -- ^ Functions of this module whose body it read.
   , so_rule_modules :: ![Module]
   , so_asked_rules  :: !Bool             -- ^ It asked which rules count.
+  , so_rule_types   :: !(NameEnv NameSet)          -- ^ 'GHC.Tc.Types.sourceRuleTypes'
+  , so_proofs       :: !(NameEnv [SourceProofRule]) -- ^ 'GHC.Tc.Types.sourceProofDefinitions'
+  , so_proof_uses   :: ![(Name, [SourceProofRule])]
+    -- ^ 'GHC.Tc.Types.sourceProofOccurrences' without the position.
   , so_imports      :: ![GlobalRdrElt]   -- ^ The imported names that it used.
   , so_keep         :: !NameSet          -- ^ The names that GHC must keep for it.
   , so_close_co     :: !Bool             -- ^ 'tcg_has_close_co'.
@@ -221,6 +226,11 @@ whyCheckNotStored this_mod c
   | what : _ <- so_unclassified uses         = Just ("its check changed " ++ what)
   | not (null (so_rule_modules uses))        = Just "its check used rules of other modules"
   | any generated used                       = Just "its check evaluated an instance of this module"
+  -- An environment does not have the names of its entries, so GHC must know them.
+  | sizeUFM (so_rule_types uses) /= length (filter (`elemNameEnv` so_rule_types uses) (nameSetElemsStable (so_tables uses)))
+                                             = Just "its check used a rule without the function"
+  | not (isEmptyNameEnv (delFromNameEnv (so_proofs uses) (cd_name c)))
+                                             = Just "its check recorded a proof for another definition"
   | otherwise                                = Nothing
   where
     uses = cd_uses c
@@ -254,6 +264,8 @@ data StoredDefinition = StoredDefinition
 data StoredUses = StoredUses
   { su_tables, su_evaluated, su_bodies, su_type_heads, su_imports, su_keep :: ![Name]
   , su_asked_rules, su_close_co :: !Bool
+  , su_rule_types :: ![(Name, [Name])]
+  , su_proofs, su_proof_uses :: ![(Name, [SourceProofRule])]
   }
 
 setStoredDefinitions :: ReuseState -> [StoredDefinition] -> IO ()
