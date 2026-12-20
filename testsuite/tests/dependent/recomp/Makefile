@@ -17,6 +17,11 @@ HC_BASE = '$(TEST_HC)' $(TEST_HC_OPTS) -package-env -
 DepRecompBootFunction:
 	@HC='$(TEST_HC)' HC_OPTS='$(TEST_HC_OPTS) $(ghcThWayFlags) -package-env -' ./run.sh
 
+# The same modules, compiled with other uniques.
+.PHONY: DepStableNames
+DepStableNames:
+	@HC='$(TEST_HC)' HC_OPTS='$(TEST_HC_OPTS) $(ghcThWayFlags) -package-env - -v0 -fwrite-totality' ./run.sh
+
 # 1a. Home-rule interface-hash invalidation.
 DepRecompHomeRules:
 	@set -euo pipefail; \

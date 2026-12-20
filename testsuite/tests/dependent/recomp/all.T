@@ -129,3 +129,9 @@ test('DepRecompRuleFlag',
      [req_host_target_ghc, only_ways(['normal']),
       extra_files(['recomp_rule_flag/run.sh'])],
      makefile_test, ['DepRecompRuleFlag'])
+
+# The interface of a module does not depend on the uniques. See stable_names/run.sh.
+test('DepStableNames',
+     [req_host_target_ghc, only_ways(['normal']),
+      extra_files(['stable_names/Names.hs', 'stable_names/Client.hs', 'stable_names/run.sh'])],
+     makefile_test, ['DepStableNames'])
