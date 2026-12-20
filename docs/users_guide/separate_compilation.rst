@@ -729,7 +729,8 @@ The recompilation checker
     also checks a function again if its last check gave a warning, or if its type
     needed compiled code. :ghc-flag:`-ddump-reused-definitions` says what GHC reuses.
 
-    GHC does not reuse results with :ghc-flag:`-fforce-recomp`, in GHCi, with
+    GHC does not reuse results in a module with its own ``RULES``, with
+    :ghc-flag:`-fforce-recomp`, in GHCi, with
     Template Haskell or quasi-quotes, plugins, program coverage, profiling,
     :ghc-flag:`-g` or :ghc-flag:`-fwrite-ide-info`, with deferred type errors, or
     if a ``{-# SOURCE #-}`` import is below the module.

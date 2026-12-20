@@ -41,7 +41,7 @@ import GHC.Tc.Types.ErrCtxt( ReportRedundantConstraints(..) )
 import GHC.Tc.Utils.Env
 import GHC.Tc.Utils.Unify
 import GHC.Tc.Reuse.Group (checkAlone, reuseDefinition, visibleState)
-import GHC.Tc.Reuse.State (CheckedDefinition(..), StoredDefinition(..), addCheckedDefinition, addGroupEvidence, addTopIds, takeGroupEvidence)
+import GHC.Tc.Reuse.State (CheckedDefinition(..), StoredDefinition(..), addCheckedDefinition, addGroupEvidence, addTopIds, isReusableSource, takeGroupEvidence)
 import GHC.Tc.Solver
 import GHC.Tc.Types.Evidence
 import GHC.Tc.Types.Constraint
@@ -713,6 +713,8 @@ complete signature directly after its check:
   refuses a function with evidence of its own. 'tcTopBinds' takes it from the state.
 * What GHC cannot solve goes back to the module. So the module reports all errors
   together, and an error in one function can still hide one in another.
+* GHC does this only for a function that it can reuse. See 'recordSource' in
+  GHC.Tc.Reuse.Group.
 * GHC does not do this if the type of a sibling is not closed, as with the
   monomorphism restriction: a later binding can still refine that type. It does not
   do this for an expression hole either, because the message lists the bindings
@@ -750,9 +752,10 @@ solveWithGroup bind check = do
         let closed name = case lookupNameEnv type_env name of
               Just (ATcId { tct_id = sibling }) -> noFreeVarsOfType <$> liftZonkM (zonkTcType (idType sibling))
               _                                 -> pure True
+        let names = collectHsBindBinders CollNoDictBinders (unLoc bind)
+        reusable   <- liftIO (allM (isReusableSource state) names)
         all_closed <- allM closed (nameSetElemsStable (lHsBindFreeVars bind))
-        if not all_closed then check else do
-          let names = collectHsBindBinders CollNoDictBinders (unLoc bind)
+        if not (reusable && all_closed) then check else do
           visible <- forM names (visibleState state)
           ((result, evidence, solved), uses, silent) <- checkAlone state $ do
             (result, wanted) <- captureConstraints check

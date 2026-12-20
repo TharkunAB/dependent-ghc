@@ -14,6 +14,7 @@ import GHC.Hs
 import GHC.Iface.Recomp.Binary (fingerprintWriter, putNameLiterally)
 import GHC.Tc.Gen.Sig (isCompleteHsSig)
 import GHC.Tc.Reuse.State (DefinitionSource(..), SourceHashes(..))
+import GHC.Tc.Types.ErrCtxt (HsCtxt)
 import GHC.Types.Name
 import GHC.Types.Name.Env
 import GHC.Types.Name.Reader (RdrName)
@@ -29,6 +30,7 @@ import GHC.Utils.Fingerprint (Fingerprint, fingerprintFingerprints, fingerprintS
 import GHC.Utils.Outputable (ppr, showSDocUnsafe)
 
 import Control.Applicative ((<|>))
+import Control.Exception (ErrorCall(..), catch)
 import Control.Monad (when)
 import Data.ByteString (ByteString)
 import Data.Data
@@ -180,7 +182,10 @@ hashSyntax positions this_mod bound parts = do
     locals   <- newIORef (0, emptyNameEnv)
     known    <- newIORef True
     mentions <- newIORef Set.empty
-    hash     <- fingerprintWriter putNameLiterally (\bh -> parts (walk (Walk positions this_mod bh locals known mentions)))
+    -- Some Data instances raise an error. Such a type is one that the walk does not know.
+    hash     <- fingerprintWriter putNameLiterally $ \bh ->
+      parts (walk (Walk positions this_mod bh locals known mentions))
+        `catch` \(ErrorCall _) -> writeIORef known False
     complete <- readIORef known
     mentioned <- readIORef mentions
     pure (if complete && mentioned `Set.isSubsetOf` bound then Just hash else Nothing, mentioned)
@@ -257,7 +262,8 @@ ignored = Set.fromList
     , con (Proxy :: Proxy EpAnnComments)
     , con (Proxy :: Proxy UniqSet), con (Proxy :: Proxy UniqDSet), con (Proxy :: Proxy (UniqFM Name))
     , con (Proxy :: Proxy RdrName)  -- what the user wrote for a resolved name
-    , con (Proxy :: Proxy HsAppTypeSource) ]  -- the type argument as the user wrote it
+    , con (Proxy :: Proxy HsAppTypeSource)  -- the type argument as the user wrote it
+    , con (Proxy :: Proxy HsCtxt) ]         -- the expression before its expansion, for messages
 
 con :: Typeable t => Proxy t -> TyCon
 con = typeRepTyCon . typeRep
