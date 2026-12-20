@@ -9,6 +9,7 @@ module GHC.Tc.Gen.Totality.Scan
   , bindingCallees
   , enablePmcFlags
   , prepareSharedDesugar
+  , needsPrivateDesugar
   , completeMatchNames
   , BindScan (..)
   , scanBindForTotality
@@ -240,8 +241,7 @@ prepareSharedDesugar dflags pmc_dflags opts top_set has_local_complete complete_
             | all (\v -> not (idName v `elemNameSet` sd_extra_set))
                   (exprSomeFreeVarsList isId rhs)
             , let scan = scanBindForTotality True pmc_dflags complete_names outer
-            , not (rewrite_rules && bs_list_rewrite scan)
-            , not (bs_uses_complete scan) ->
+            , not (needsPrivateDesugar dflags scan) ->
                 Just BindingCore
                   { bc_coverage = Nothing
                   , bc_checked  = not (bs_has_pat_error scan) && bs_all_checked scan
@@ -250,7 +250,6 @@ prepareSharedDesugar dflags pmc_dflags opts top_set has_local_complete complete_
                   }
           _ -> Nothing
   where
-    rewrite_rules = gopt Opt_EnableRewriteRules dflags
     all_ms        = bagToList (getMessages (sd_msgs sd))
     has_err       = any isIntrinsicErrorMessage all_ms
     has_inc       = sd_skip_pmc_incomplete sd
@@ -269,6 +268,12 @@ prepareSharedDesugar dflags pmc_dflags opts top_set has_local_complete complete_
       | (b, _) <- sd_binds sd
       , not (idName b `elemNameSet` top_set)
       ]
+
+-- | Does this binding need the private settings even when the shared
+-- desugaring of the module had no coverage failures?
+needsPrivateDesugar :: DynFlags -> BindScan -> Bool
+needsPrivateDesugar dflags scan =
+  (gopt Opt_EnableRewriteRules dflags && bs_list_rewrite scan) || bs_uses_complete scan
 
 -- | Collect all constructor and result TyCon names referenced by @COMPLETE@
 -- pragmas in scope.

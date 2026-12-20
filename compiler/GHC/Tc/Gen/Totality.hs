@@ -8,6 +8,7 @@ module GHC.Tc.Gen.Totality
   , enableSharedPmcFlags
   , filterUserDsMessages
   , checkModuleTotality
+  , checkStoredCoverage
   , ordinaryTotalityRequested
   , setTotalityVerdicts
   , copyTotalityVerdicts
@@ -49,7 +50,7 @@ import GHC.Iface.RuleScope (countedRules, loadRuleScopeIO)
 import GHC.Iface.Syntax (IfaceDecl (IfaceId, ifIdTotality, ifName))
 import GHC.Platform (platformWordSizeInBits)
 import GHC.Tc.Gen.SourceTable (sourceRuleOwners)
-import GHC.Tc.Reuse.State (addCoreForm, countedFamInsts)
+import GHC.Tc.Reuse.State (addCoreForm, countedFamInsts, isStorableCheck)
 import GHC.Tc.Gen.Totality.Dict
   ( acyclicDictEnv, buildLocalDFunSummary, computeModuleDictFootprints
   , defaultMethodSelections, dfunPositivityReason, extractLocalDFun, extractLocalDefault
@@ -57,7 +58,8 @@ import GHC.Tc.Gen.Totality.Dict
 import GHC.Tc.Gen.Totality.Scan
   ( SharedDesugar (..), bindingCallees, collectTopBindings, compareTopBinding
   , completeMatchNames, desugarBinding, desugarEvBinds, enablePmcFlags
-  , enableSharedPmcFlags, filterUserDsMessages, occurrenceSpan, prepareSharedDesugar )
+  , enableSharedPmcFlags, filterUserDsMessages, needsPrivateDesugar, occurrenceSpan
+  , prepareSharedDesugar, scanBindForTotality )
 import GHC.Tc.Gen.Totality.SizeSummary (inferSccSizeSummaries)
 import GHC.Tc.Gen.Totality.Subterm (sameInductiveScc)
 import GHC.Tc.Gen.Totality.Types
@@ -124,7 +126,7 @@ import GHC.Utils.Panic (GhcException (Signal))
 import Control.Concurrent.MVar (readMVar)
 import Control.DeepSeq (rnf)
 import Control.Exception (bracket, catch, evaluate, throwIO)
-import Control.Monad (foldM, unless, when)
+import Control.Monad (foldM, forM_, unless, void, when)
 import Data.Char (isSpace)
 import Data.IORef (IORef, modifyIORef', newIORef, readIORef, writeIORef)
 import Data.List (sortBy)
@@ -345,6 +347,33 @@ ordinaryTotalityRequested hsc =
   where
     dflags = hsc_dflags hsc
 
+-- | Check candidates that a later totality check could not get from the
+-- shared desugaring. See Note [Coverage of stored definitions] in GHC.Tc.Reuse.Store.
+checkStoredCoverage :: HscEnv -> TcGblEnv -> IO ()
+checkStoredCoverage hsc_env tcg_env = forM_ (tcg_reuse tcg_env) $ \st -> do
+  eps <- hscEPS hsc_env
+  let this_mod = tcg_semantic_mod tcg_env
+      pmc_env = hscUpdateFlags enablePmcFlags hsc_env
+      local_complete = tcg_complete_match_env tcg_env
+      names = completeMatchNames (local_complete ++ eps_complete_matches eps)
+      needs_check bind = not (null local_complete)
+                      || needsPrivateDesugar (hsc_dflags hsc_env)
+                           (scanBindForTotality True (hsc_dflags pmc_env) names bind)
+  forM_ (collectTopBindings this_mod (tcg_binds tcg_env)) $ \tb ->
+    when (maybe False needs_check (tbOuterBind tb)) $ do
+      wanted <- isStorableCheck st this_mod (tbName tb)
+      when wanted $ void (privateBindingCore pmc_env tcg_env tb)
+
+-- | A private check also tests whether GHC can store this definition.
+-- See Note [Coverage of stored definitions] in GHC.Tc.Reuse.Store.
+privateBindingCore :: HscEnv -> TcGblEnv -> TopBinding -> IO BindingCore
+privateBindingCore pmc_env tcg_env tb = do
+  bc <- desugarBinding pmc_env tcg_env tb
+  forM_ (tcg_reuse tcg_env) $ \st ->
+    unless (bc_checked bc) $
+      addCoreForm st (tbName tb) (Left "the private coverage check failed")
+  pure bc
+
 -- | Analyze local datatypes and zonked top-level bindings, dumping totality
 -- output when @-ddump-totality@ is set, and return any requested
 -- @-Wnon-positive-datatypes@, @-Wnon-total-bindings@, or
@@ -426,14 +455,7 @@ checkModuleTotality hsc_env tcg_env mb_shared = do
             shared_ctx     = prepareSharedDesugar dflags pmc_dflags opts base_top_set has_local_complete complete_names <$> mb_shared
             get_core tb    = case shared_ctx >>= (\f -> f tb) of
               Just bc -> pure bc
-              Nothing -> do
-                bc <- desugarBinding pmc_hsc_env tcg_env tb
-                -- See Note [Coverage of stored definitions] in GHC.Tc.Reuse.Store.
-                case tcg_reuse tcg_env of
-                  Just st | not (bc_checked bc) ->
-                    addCoreForm st (tbName tb) (Left "the private coverage check failed")
-                  _ -> pure ()
-                pure bc
+              Nothing -> privateBindingCore pmc_hsc_env tcg_env tb
         cores <- mapM get_core tops
         rule_scope <- loadRuleScopeIO hsc_env tcg_env
         eps_now <- hscEPS hsc_env

@@ -121,6 +121,20 @@ EOF
   done
 
   # A new TOTAL pragma checks the unchanged callee for the first time.
+  # COMPLETE can hide a missing constructor even when the source has
+  # no constructor pattern. Check the original diagnostic in each case.
+  late() {
+    local mod=$1 expected=$2
+    local flags=(-freuse-definitions -ftotality-scope=logical -fwrite-totality
+                 -Wno-incomplete-patterns -ddump-reused-definitions -fno-force-recomp)
+    printf 'kept :: Bool -> Bool\nkept x = x\n' >> "$mod.hs"
+    ghc -c "$mod.hs" "${flags[@]}" > dump 2>&1
+    echo '{-# TOTAL use #-}' >> "$mod.hs"
+    if ghc -c "$mod.hs" "${flags[@]}" > dump 2>&1; then exit 1; fi
+    grep -qF 'GHC-92844' dump
+    grep -qF "$expected" dump
+    grep -qF 'kept: reused,' dump
+  }
   cat > Late.hs <<'EOF'
 {-# LANGUAGE DependentTypes, LogicalTypes #-}
 module Late where
@@ -129,14 +143,62 @@ pick True = True
 use :: %P Bool -> Bool
 use x = pick x
 EOF
-  late() {
-    ghc -c Late.hs -freuse-definitions -ftotality-scope=logical -fwrite-totality -Wno-incomplete-patterns > dump 2>&1
-  }
-  late
-  echo '{-# TOTAL use #-}' >> Late.hs
-  if late; then exit 1; fi
-  grep -qF 'GHC-92844' dump
-  grep -qF 'missing cases: False' dump
+  late Late 'missing cases: False'
+  cat > Indexed.hs <<'EOF'
+{-# LANGUAGE DataKinds, DependentTypes, EmptyCase, GADTs, LogicalTypes #-}
+module Indexed where
+data T (b :: Bool) where
+  A :: T False
+  B :: T True
+{-# COMPLETE A #-}
+pick :: %P T True -> Bool
+pick x = case x of {}
+use :: %P T True -> Bool
+use x = pick x
+EOF
+  late Indexed 'missing cases: B'
+  cat > StrictField.hs <<'EOF'
+{-# LANGUAGE DependentTypes, EmptyCase, LogicalTypes #-}
+module StrictField where
+import Data.Void (Void)
+data T = A !Void | B
+{-# COMPLETE A #-}
+pick :: %P T -> Bool
+pick x = case x of {}
+use :: %P T -> Bool
+use x = pick x
+EOF
+  late StrictField 'missing cases: B'
+  cat > Selector.hs <<'EOF'
+{-# LANGUAGE DependentTypes, LogicalTypes #-}
+module Selector where
+data T = A { field :: Bool } | B
+{-# COMPLETE A #-}
+pick :: %P T -> Bool
+pick t = field t
+use :: %P T -> Bool
+use t = pick t
+EOF
+  late Selector 'uses the partial field selector'
+
+  # With rewrite rules, the program uses build and the private check
+  # needs the list constructors. Without rules the same Core serves both.
+  for rules in -fenable-rewrite-rules -fno-enable-rewrite-rules; do
+    cat > LateList.hs <<'EOF'
+{-# LANGUAGE DependentTypes, LogicalTypes #-}
+module LateList where
+pick :: %P Bool -> [Bool]
+pick x = [x]
+use :: %P Bool -> [Bool]
+use x = pick x
+EOF
+    flags=(-c LateList.hs -O1 "$rules" -freuse-definitions -ftotality-scope=logical
+           -fwrite-totality -ddump-reused-definitions -fno-force-recomp)
+    ghc "${flags[@]}" > dump 2>&1
+    echo '{-# TOTAL use #-}' >> LateList.hs
+    ghc "${flags[@]}" -dcheck-reused-definitions -fno-force-recomp > dump 2>&1
+    if [ "$rules" = -fno-enable-rewrite-rules ]; then grep -qF 'pick: reused,' dump; fi
+  done
 
   # COMPLETE cannot prove coverage. A solved implication can still
   # report a redundant constraint. Both warnings must survive an edit.
