@@ -9355,9 +9355,12 @@ initDsTcNoPmCheck action = do
 {- Note [Desugaring for the final tables]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 At the end of a module, 'sourceTableTyCons' and then 'sourceCaseTables' read
-the Core of bindings. GHC installs no table between the two passes, so a
-binding has the same Core in both. 'shareBindingCore' keeps the Core of each
-binding that one of them desugars, and the other pass uses it again.
+the Core of bindings. Between the two passes, GHC does not change the types
+and tables of this module, so the desugarer writes the same calls in both.
+The first pass can give a table to an imported function. This does not change
+the Core: an occurrence in a checked binding keeps its Id, and the passes look
+up the table of an imported callee again. So 'shareBindingCore' keeps the Core
+of each binding that one pass desugars, and the other pass uses it again.
 
 Do not share this Core with other readers:
 
@@ -11242,7 +11245,6 @@ compileBooleanGuardCase mb_root public predicate owner body
 sourceCaseTables :: BindingCore -> NameSet -> LHsBinds GhcTc -> TcM ([(Id, TyCon)], [TyCon])
 sourceCaseTables core_of nominal_owners binds = do
   env <- getGblEnv
-  only_boot <- onlyBootInterfaces env
   char_tables <- xoptM LangExt.DependentTypes
   dflags <- getDynFlags
   rdr_env <- getGlobalRdrEnv
@@ -11259,7 +11261,7 @@ sourceCaseTables core_of nominal_owners binds = do
                                               gopt Opt_WriteSourceEquations dflags && not (gopt Opt_Hpc dflags))
         , cts_structural = generates_code || no_code_structural
         , cts_changed    = Nothing
-        , cts_all_cores  = not only_boot }
+        , cts_all_cores  = not <$> onlyBootInterfaces env }
       imported = ordinaryImport rdr_env
       -- See Note [Certifying imported callees during source-table construction].
       callee actual
@@ -11282,8 +11284,8 @@ data CaseTableScope = CaseTableScope
   , cts_changed    :: Maybe (Id -> Bool)
     -- ^ The functions that a rule can change. 'Nothing' asks the rules
     -- that the current module can see.
-  , cts_all_cores  :: Bool
-    -- ^ Read the Core of all functions before the next rule check.
+  , cts_all_cores  :: TcM Bool
+    -- ^ Must GHC read the Core of all functions before the next rule check?
     -- See Note [Desugaring for the final tables].
   }
 
@@ -11352,7 +11354,8 @@ caseTablesFromCore scope callee nominal_owners owners = do
     let prepare = safeSimpleOptExpr (initSimpleOpts dflags)
         finalOwner o t = setIdDetails o (SourceTableId (idName o) t FinalCoreSourceTable)
     -- See Note [Desugaring for the final tables].
-    all_bind_pairs <- if cts_all_cores scope || any (guarded_cand . snd) candidates
+    all_cores <- cts_all_cores scope
+    all_bind_pairs <- if all_cores || any (guarded_cand . snd) candidates
       then fmap catMaybes $ forM owners $ \(core, o) -> fmap (o,) <$> core
       else pure []
     prepared <- fmap catMaybes $ forM candidates $ \(bind, owner) -> do
@@ -11360,7 +11363,7 @@ caseTablesFromCore scope callee nominal_owners owners = do
       if ruled_owner && not (final_cand owner || id_cand owner || fold_cand owner || zip_cand owner || rev_wrap_cand owner)
         then pure Nothing
         else do
-          mb_body <- bind
+          mb_body <- maybe bind (pure . Just) (lookup owner all_bind_pairs)
           pure $ flip fmap mb_body $ \body ->
             let guarded_cct
                   | guarded_cand owner
