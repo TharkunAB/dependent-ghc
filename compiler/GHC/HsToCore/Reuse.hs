@@ -10,6 +10,7 @@ import GHC.Core
 import GHC.Core.FVs (exprFreeVarsList, exprSomeFreeVarsList)
 import GHC.Core.Lint.SubstTypeLets (substTypeLetsExpr)
 import GHC.Core.Seq (seqExpr)
+import GHC.Core.Termination (isLogicalProofType)
 import GHC.Core.Tidy (tidyExpr)
 import GHC.Core.TyCo.FVs (tyCoVarsOfCo, tyCoVarsOfType)
 import GHC.Core.Type (isManyTy)
@@ -32,7 +33,7 @@ import GHC.Types.Name.Env (lookupNameEnv)
 import GHC.Types.Name.Set (nameSetElemsStable)
 import GHC.Types.TypeEnv (TypeEnv, extendTypeEnvWithIds, lookupTypeEnv)
 import GHC.Types.Unique.Set (nonDetEltsUniqSet)
-import GHC.Types.Var (varType)
+import GHC.Types.Var (TerminationMode(LogicalMode), isNonCoVarId, varTermMode, varType)
 import GHC.Types.SrcLoc (SrcSpan(RealSrcSpan), srcSpanFile)
 import GHC.Types.Var.Env (emptyTidyEnv)
 import GHC.Types.Var.Set (emptyVarSet, unionVarSet, unionVarSets)
@@ -89,6 +90,11 @@ GHC does not store a function whose Core mentions evidence at the top level, or 
 linear case or let: interface syntax drops the multiplicity. Such a function keeps its
 Core, and so does each function that GHC cannot store for another reason.
 
+Keep the original Core for a logical proof parameter too. Interface syntax drops
+the source location of a local binder. Without it, the desugarer cannot warn
+about an unused proof. See Note [Unused logical proofs] in GHC.HsToCore.
+The interface also has no mode for a case or let binder.
+
 In an early round, the type environment is not complete. An instance, a table or a
 synthesized family that the Core mentions can be absent. An occurrence of a function can
 also have a table while the function in the environment has none: the type checker makes
@@ -117,6 +123,7 @@ storedForm bndr raw_rhs = do
           if | any (not . isExternalName . getName) (exprFreeVarsList rhs)
                -> no "its Core mentions evidence at the top level"
              | hasLinearBinder rhs -> no "its Core has a linear case or let"
+             | hasLogicalBinder rhs -> no "its Core needs the location or mode of a logical binder"
              | v : _ <- valuesInTypes rhs
                -> no ("a type in its Core mentions a value without a table: " ++ showSDocUnsafe (ppr v))
              | otherwise -> do
@@ -182,6 +189,18 @@ hasLinearBinder = anyExpr $ \case
     _                   -> False
   where
     linear bndr = isId bndr && not (isManyTy (idMult bndr))
+
+-- | Does the check need more information about a logical binder than the
+-- interface stores? See Note [Core in the form that GHC stores].
+hasLogicalBinder :: CoreExpr -> Bool
+hasLogicalBinder = anyExpr $ \case
+    Lam bndr _            -> isNonCoVarId bndr && logical bndr && isLogicalProofType (varType bndr)
+    Case _ bndr _ _       -> logical bndr
+    Let (NonRec bndr _) _ -> logical bndr
+    Let (Rec prs) _       -> any (logical . fst) prs
+    _                     -> False
+  where
+    logical bndr = varTermMode bndr == LogicalMode
 
 -- | Does the Core contain a position of the source? The desugarer writes a position as
 -- a string with the name of the source file, in the message of a failed match and in

@@ -288,6 +288,7 @@ other_references env =
     maybe [] (\ref -> [("local_open_demands", Reference ref)]) (tcg_local_open_demands env) ++
     [ ("synth_type_state", Reference (tcg_synth_type_state env)), ("has_dep_imports", Reference (tcg_has_dep_imports env)), ("has_logical_imports", Reference (tcg_has_logical_imports env))
     , ("terminating", Reference (tcg_terminating env)), ("total", Reference (tcg_total env)), ("partial", Reference (tcg_partial env)), ("programmatic", Reference (tcg_programmatic env))
+    , ("logical", Reference (tcg_logical env))
     , ("trusted", Reference (tcg_trusted env)), ("trusted_tcs", Reference (tcg_trusted_tcs env)), ("funext_proofs", Reference (tcg_funext_proofs env))
     , ("coinductive", Reference (tcg_coinductive env)), ("coinductive_checked", Reference (tcg_coinductive_checked env))
     , ("dfun_n", Reference (tcg_dfun_n env)), ("zany_n", Reference (tcg_zany_n env)), ("cc_st", Reference (tcg_cc_st env)), ("next_wrapper_num", Reference (tcg_next_wrapper_num env))
