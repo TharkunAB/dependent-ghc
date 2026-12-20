@@ -2,25 +2,30 @@
 -- | Check one definition and find what belongs to it.
 module GHC.Tc.Reuse.Group
   ( recordSource, checkAlone
+  , dumpDefinitionReuse
   ) where
 
 import GHC.Prelude
 
 import GHC.Data.Bag (lengthBag)
+import GHC.Driver.Flags (DumpFlag(Opt_D_dump_reused_definitions))
 import GHC.Hs (GhcPs, GhcRn, HsGroup, LIE)
 import GHC.Tc.Reuse.GroupHash (hashSource)
 import GHC.Tc.Reuse.State
 import GHC.Tc.Types
 import GHC.Tc.Utils.Monad
 import GHC.Types.Error (getMessages)
-import GHC.Types.Name.Env (emptyNameEnv)
+import GHC.Types.Name.Env (emptyNameEnv, lookupNameEnv, mkNameEnv)
 import GHC.Types.Name.Set (emptyNameSet, unionNameSet)
 import GHC.Types.Var.Env (emptyVarEnv)
 import GHC.Unit.Module.Env (installedModuleEnvElts)
+import GHC.Utils.Logger (DumpFormat(FormatText))
+import GHC.Utils.Outputable
 
 import Control.Monad (when)
 import Data.Foldable (for_)
 import qualified Data.Map.Strict as Map
+import Data.Maybe (isNothing)
 import GHC.Exts (isTrue#, reallyUnsafePtrEquality#)
 
 {- Note [Checking a definition alone]
@@ -58,6 +63,29 @@ recordSource has_header exports group = do
           SelfBoot{} -> False
     for_ (tcg_reuse env) $ \st -> when no_boot $ liftIO $
       setSourceHashes st =<< hashSource (tcg_semantic_mod env) has_header exports (tcg_rn_imports env) group
+
+-- | Say for each function with a signature if GHC can store its result, or why not.
+dumpDefinitionReuse :: TcM ()
+dumpDefinitionReuse = do
+    env <- getGblEnv
+    source  <- liftIO (maybe (pure Nothing) sourceHashes (tcg_reuse env))
+    checked <- liftIO (maybe (pure []) checkedDefinitions (tcg_reuse env))
+    let found = mkNameEnv [ (cd_name def, def) | def <- checked ]
+        line def = ppr (ds_name def) <> colon <+> case reason def (lookupNameEnv found (ds_name def)) of
+          Just why -> text "not stored:" <+> text why
+          Nothing  -> text "can be stored, reaches" <+> speakNOf (ds_reaches def) (text "other function")
+        reason def mb_checked
+          | isNothing (ds_hash def) = Just "its source has no hash"
+          | otherwise = case mb_checked of
+              Nothing -> Just "GHC does not check it alone"
+              Just c | not (cd_solved c)            -> Just "a constraint is open after its check"
+                     | not (cd_silent c)            -> Just "it gave a message"
+                     | so_unclassified (cd_uses c)  -> Just "its check changed other state of the module"
+                     | otherwise                    -> Nothing
+    dumpOptTcRn Opt_D_dump_reused_definitions "Reuse of definitions" FormatText $ case source of
+      Just hashes | Nothing <- sh_rest hashes -> text "No reuse: a declaration has no hash"
+                  | otherwise                 -> vcat (map line (sh_definitions hashes))
+      Nothing -> text "No reuse in this module"
 
 -- | Run the check of a definition with its own state. Return what it used, with a mark
 -- if it changed something that GHC cannot store, and if it gave no message.

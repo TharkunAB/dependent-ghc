@@ -1559,6 +1559,8 @@ dynamic_flags_deps = [
         (setDumpFlag Opt_D_dump_ds_preopt)
   , make_ord_flag defGhcFlag "ddump-totality"
         (setDumpFlag Opt_D_dump_totality)
+  , make_ord_flag defGhcFlag "ddump-reused-definitions"
+        (setDumpFlag Opt_D_dump_reused_definitions)
   , make_ord_flag defGhcFlag "ddump-foreign"
         (setDumpFlag Opt_D_dump_foreign)
   , make_ord_flag defGhcFlag "ddump-inlinings"

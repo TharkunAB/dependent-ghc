@@ -483,6 +483,7 @@ data DumpFlag
    | Opt_D_dump_ds
    | Opt_D_dump_ds_preopt
    | Opt_D_dump_totality
+   | Opt_D_dump_reused_definitions
    | Opt_D_dump_foreign
    | Opt_D_dump_inlinings
    | Opt_D_dump_verbose_inlinings

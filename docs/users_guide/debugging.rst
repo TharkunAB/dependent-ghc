@@ -1102,6 +1102,14 @@ Checking for consistency
     With :ghc-flag:`-freuse-definitions`, check each definition again as
     without the flag, and stop with an error if the stored result differs.
 
+.. ghc-flag:: -ddump-reused-definitions
+    :shortdesc: Say which functions :ghc-flag:`-freuse-definitions` can reuse
+    :type: dynamic
+
+    With :ghc-flag:`-freuse-definitions`, print a line for each top-level
+    function with a complete type signature. The line says if GHC can store the
+    result of its check, or why not.
+
 .. ghc-flag:: -dlinear-core-lint
     :shortdesc: Turn on internal sanity checking
     :type: dynamic
