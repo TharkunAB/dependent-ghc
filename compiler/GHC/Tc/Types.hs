@@ -392,7 +392,7 @@ data RewriteCoercionPolicy
 -- | Can this rewrite discard the derivation of its coercion when no
 -- type-evaluation plugin step contributed to the reduction?
 re_zap_coercions :: RewriteEnv -> Bool
-re_zap_coercions env = case re_coercion_policy env of
+re_zap_coercions env = not (re_keep_evidence env) && case re_coercion_policy env of
   ZapRewriteCoercions                -> True
   TrackDependentRewrite zap_flag _   -> zap_flag
   TrackTypeEvalEvidence zap_flag _ _ -> zap_flag
@@ -491,6 +491,10 @@ data RewriteEnv
           -- ^ Evidence required by this rewrite.
           --
           -- See Note [Coercion zapping] in GHC.Tc.Solver.Rewrite
+
+       , re_keep_evidence :: !Bool
+          -- ^ Never zap, also not for the family application cache.
+          -- See Note [Family steps in logical evidence] in GHC.Tc.Solver.Rewrite.
 
        , re_class_givens :: !(TcRef (Maybe ([Id], [Id])))
           -- ^ Lazy per-rewrite cache of zonked inert CDictCan Givens

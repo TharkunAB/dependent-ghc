@@ -1101,6 +1101,12 @@ test('MaybeResultContinuation',
                    'MaybeResultContinuationClient.hs', 'MaybeResultContinuationWithheld.hs'])],
      run_command, ['bash MaybeResultContinuation.sh "{compiler}" "{libdir}"'])
 
+test('LogicalFamilyEvidence',
+     [only_ways(['normal']), extra_files(['LogicalFamilyEvidence.sh'])],
+     run_command, ['bash LogicalFamilyEvidence.sh "{compiler}" "{libdir}"'])
+test('LogicalProjectionFail',
+     [only_ways(['normal']), extra_files(['LogicalProjectionFail.sh'])],
+     run_command, ['bash LogicalProjectionFail.sh "{compiler}" "{libdir}"'])
 test('LogicalGivenEquality',
      [only_ways(['normal']),
       extra_files(['LogicalGivenEquality.sh', 'LogicalGivenEquality.hs',

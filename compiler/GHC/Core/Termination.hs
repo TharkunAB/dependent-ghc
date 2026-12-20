@@ -76,7 +76,8 @@ import GHC.Builtin.WiredIn.Types (manyDataConTy, tupleTyCon, unboxedUnitDataCon,
 import GHC.Core (Alt(..), AltCon(..), Bind(..), CoreExpr, CoreProgram, CoreRule(..),
                  Expr(..), collectArgs, collectArgsTicks, collectBinders, flattenBinds, isAutoRule,
                  isTypeArg, isValArg, ltAlt, mkApps, ruleActivation)
-import GHC.Core.Coercion (Role(Nominal, Representational), coercionKind, coercionRole, coercionType, isReflCo)
+import GHC.Core.Coercion (Role(Nominal, Representational), coercionKind, coercionLKind, coercionRole,
+                          coercionType, isReflCo)
 import GHC.Core.Coercion.Axiom (Branched, ClosedTyFam(..), CoAxiom, CoAxiomRule(BranchedAxiom, UnbranchedAxiom),
                                 coAxBranchRHS, sourceProofAxiomRules,
                                 coAxBranchTyVars, coAxiomBranches, fromBranches)
@@ -130,11 +131,9 @@ import GHC.Core.TyCon (TyCon, closedTypeFamily_maybe, isBoxedDataTyCon, isAbstra
                        isLogicalResultTyCon, isNamedTyConBinder, isNewTyCon, isPrimTyCon, isPromotedDataCon,
                        isPromotedDataCon_maybe, isTcTyCon, isTypeFamilyTyCon, isTypeSynonymTyCon, newTyConRhs,
                        tyConArity, tyConBinders, tyConDataCons, tyConName, tyConResKind, tyConTyVars)
-import GHC.Core.Type (coreFullView, coreView,
-                      isManyTy, isNativeClosedIndexType, isOneTy, mkAppTys,
-                      mkVisFunTyManyU, nativeLiftedNewtypeField_maybe, nativeMachineFieldRep_maybe,
-                      splitAppTys,
-                      splitFunTy_maybe, splitTyConApp_maybe, substTy, substTyWith)
+import GHC.Core.Type (coreFullView, coreView, isLiftedTypeKind, isManyTy, isNativeClosedIndexType, isOneTy,
+                      mkAppTys, mkVisFunTyManyU, nativeLiftedNewtypeField_maybe, nativeMachineFieldRep_maybe,
+                      splitAppTys, splitFunTy_maybe, splitTyConApp_maybe, substTy, substTyWith, typeKind)
 import GHC.Core.Utils (applyTypeToArgs_maybe, exprType, isEmptyTy, stripTicksE)
 import GHC.Data.FastString (fsLit)
 import GHC.Data.Pair (Pair(..))
@@ -1391,7 +1390,7 @@ logicalProofValueWith indexed through_breakpoints certified values0 expr0 = prov
     prove values covars (Let (NonRec v (Coercion co)) body)
       | Just{} <- indexed, isCoVar v, coercionRole co == Nominal
       , coercionType co `eqType` varType v
-      , proofCoercionWithSelection True (knownGiven values covars) co
+      , proofCoercion (knownGiven values covars) co
       = prove values (extendVarSet covars v) body
     prove values covars (Let (NonRec v rhs) body)
       | isNonCoVarId v, not (isJoinId v), value values covars rhs
@@ -1523,7 +1522,7 @@ logicalProofValueWith indexed through_breakpoints certified values0 expr0 = prov
       , ty `eqType` target, box values source && box values target
       , Just (src, _) <- splitTyConApp_maybe source
       , Just (dst, _) <- splitTyConApp_maybe target, src == dst
-      = proofCoercionWithSelection True (knownGiven values covars) co
+      = proofCoercion (knownGiven values covars) co
     indexedCast _ _ _ _ = False
 
     -- Core lists DEFAULT first and constructor alternatives in tag order.
@@ -1539,7 +1538,7 @@ logicalProofValueWith indexed through_breakpoints certified values0 expr0 = prov
 
     indexedArg values covars arg
       | isValArg arg = value values covars arg
-      | Coercion co <- arg = proofCoercionWithSelection True (knownGiven values covars) co
+      | Coercion co <- arg = proofCoercion (knownGiven values covars) co
       | otherwise = proofArg values covars arg
 
     knownGiven values covars v =
@@ -1644,18 +1643,15 @@ proofCast known_given co =
 -- closed-family reductions. Reject opaque coercions and source proofs that
 -- depend on rules.
 proofCoercion :: (CoVar -> Bool) -> Coercion -> Bool
-proofCoercion = proofCoercionWithSelection False
-
--- | In an indexed case, allow a nominal projection from checked evidence.
-proofCoercionWithSelection :: Bool -> (CoVar -> Bool) -> Coercion -> Bool
-proofCoercionWithSelection indexed known_given = go
+proofCoercion known_given = go
   where
     go Refl{} = True
     go (GRefl _ _ MRefl) = True
     go (GRefl _ _ (MCo co)) = go co
     go (TyConAppCo _ _ cos) = all go cos
     go (AppCo fun arg) = go fun && go arg
-    go (SelCo (SelTyCon _ Nominal) co) = indexed && go co
+    -- See Note [Projections in logical evidence].
+    go c@(SelCo (SelTyCon _ Nominal) co) = isEvidenceKind (typeKind (coercionLKind c)) && go co
     go c@(CoVarCo v) = coercionRole c == Nominal && known_given v
     go (AxiomCo ax@BranchedAxiom{} cos) =
       null (sourceProofAxiomRules ax) && all go cos
@@ -1663,6 +1659,38 @@ proofCoercionWithSelection indexed known_given = go
     go (TransCo co1 co2) = go co1 && go co2
     go (SubCo co) = go co
     go _ = False
+
+    isEvidenceKind kind = isNativeClosedIndexType kind || isLiftedTypeKind (coreFullView kind)
+
+{- Note [Projections in logical evidence]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+The evidence for a logical proof can be one part of an equality:
+
+  data P (b :: Bool) = P
+  f b (q :: P b :~: P True) = case q of Refl -> reuse b Refl
+
+Here b ~ True is the first component of P b ~ P True. But a projection can also give a type
+constructor: from App t ~ App Maybe, we get t ~ Maybe. With such a step, a program can come back to
+itself without recursion and without a negative datatype, and so it can make a false proof. A
+logical proof must not depend on it.
+
+So proofCoercion accepts a projection only if its component has one of these kinds:
+
+* a closed structural kind, as Bool here;
+* exactly the kind Type. From Q (P b) ~ Q (P True) we get P b ~ P True, and then b ~ True. The type
+  checker can give each step a name, so the rule must accept the first step alone.
+
+Each other kind is refused, also if it shows no arrow. A data kind can contain a type constructor,
+and a family can take it out without a projection:
+
+  data Box = B (Type -> Type)
+  type family UnB (b :: Box) a where UnB (B f) a = f a
+
+From D (B t) ~ D (B f) at kind Type we would get B t ~ B f at kind Box. Congruence of UnB and its
+equation then give t a ~ f a. A kind variable is refused too, because it can stand for an arrow.
+
+Equality premises and indexed premises use the same rule.
+-}
 
 {- Note [Logical equality premises]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
