@@ -94,8 +94,14 @@ fingerprintDynFlags hsc_env this_mod nameio =
           mapMaybe (\f -> (if f `gopt` dflags then Just (IfaceGeneralFlag f) else Nothing)) [Opt_Ticky, Opt_Ticky_Allocd, Opt_Ticky_LNE, Opt_Ticky_Dyn_Thunk, Opt_Ticky_Tag]
 
         -- Other flags which affect code generation
+        -- See Note [Rewrite rules in the flags hash].
+        rule_flags
+          | rules_decide_types = [Opt_EnableRewriteRules]
+          | otherwise = []
+        rules_decide_types =
+          xopt LangExt.DependentTypes dflags || xopt LangExt.LogicalTypes dflags
         codegen = IfaceCodeGen
-          { ifaceCodeGenFlags = mapMaybe (\f -> (if f `gopt` dflags then Just (IfaceGeneralFlag f) else Nothing)) (EnumSet.toList codeGenFlags)
+          { ifaceCodeGenFlags = mapMaybe (\f -> (if f `gopt` dflags then Just (IfaceGeneralFlag f) else Nothing)) (EnumSet.toList codeGenFlags ++ rule_flags)
           , ifaceCodeGenDistinctConstructorTables = IfaceDistinctConstructorConfig distinctConstructorTables
           }
 
@@ -160,6 +166,22 @@ compiler accepts. Include it in the self-recompilation hash. The resulting
 kinds and partial applications use the existing interface format. Keep
 the new extension's enum tag out of IfaceDynFlags so a reader that
 supports those types can still read the interface.
+-}
+
+{- Note [Rewrite rules in the flags hash]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+Opt_EnableRewriteRules is one of the optimisationFlags. The optimisation
+hash covers it, and -fignore-optim-changes (which GHCi sets) skips that
+hash. In a module with DependentTypes or LogicalTypes, a rewrite rule can
+change a function that a type evaluates. So the flag decides which proofs
+the module can state, and a change of it must always cause a recompilation.
+
+Add the flag to the list of general flags in the flags hash when it is on
+and the module has one of these extensions. The mapMaybe keeps only flags
+that are on. The interface format does not change, because the list
+already holds general flags. Other modules keep their hash. Leave the flag
+in optimisationFlags, so that the module still compiles again when the
+optimisation level changes without -fignore-optim-changes.
 -}
 
 {- Note [Opting in to checked source equations]
