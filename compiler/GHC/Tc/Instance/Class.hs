@@ -13,7 +13,6 @@ import GHC.Prelude
 import GHC.Driver.DynFlags
 
 import GHC.Tc.Utils.Env
-import GHC.Tc.Reuse.State (askInstances)
 import GHC.Tc.Utils.Monad
 import GHC.Tc.Utils.TcType
 import GHC.Tc.Utils.Instantiate(instDFunType, tcInstType)
@@ -171,10 +170,7 @@ matchUnsatisfiable
 
 matchInstEnv :: DynFlags -> Bool -> Class -> [Type] -> TcM ClsInstResult
 matchInstEnv dflags short_cut_solver clas tys
-   = do { instEnvs <- tcGetInstEnvsRecorded
-          -- See Note [Recording the questions of a definition] in GHC.Tc.Reuse.State.
-        ; reuse <- tcg_reuse <$> getGblEnv
-        ; askInstances reuse clas tys
+   = do { instEnvs <- tcGetInstEnvs
         ; let safeOverlapCheck = safeHaskell dflags `elem` [Sf_Safe, Sf_Trustworthy]
               (matches, unify, unsafeOverlaps) = lookupInstEnv True instEnvs clas tys
               safeHaskFail = safeOverlapCheck && not (null unsafeOverlaps)

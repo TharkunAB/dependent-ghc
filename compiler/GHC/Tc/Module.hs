@@ -65,6 +65,7 @@ import GHC.Tc.Zonk.Type
 import GHC.Tc.Gen.Expr
 import GHC.Tc.Utils.Monad
 import GHC.Tc.Gen.Export
+import GHC.Tc.Reuse.Group (recordSource)
 import GHC.Tc.Reuse.State (setFamInstModules)
 import GHC.Tc.Types.Evidence
 import GHC.Tc.Types.Constraint
@@ -620,7 +621,7 @@ tcRnSrcDecls :: Bool  -- False => no 'module M(..) where' header at all
              -> TcM TcGblEnv
 tcRnSrcDecls explicit_mod_hdr export_ies decls
  = do { -- Do all the declarations
-      ; (tcg_env, tcl_env, lie) <- tc_rn_src_decls decls
+      ; (tcg_env, tcl_env, lie) <- tc_rn_src_decls (recordSource explicit_mod_hdr export_ies) decls
       ; traceTc "tcRnSrcDecls" (ppr (tcg_type_env tcg_env))
 
       ------ Simplify constraints ---------
@@ -1302,7 +1303,7 @@ run_th_modfinalizers = do
 
       -- Finalizers can add top-level declarations with addTopDecls, so
       -- we have to run tc_rn_src_decls to get them
-    (tcg_env, tcl_env, lie_top_decls) <- tc_rn_src_decls []
+    (tcg_env, tcl_env, lie_top_decls) <- tc_rn_src_decls (\_ -> pure ()) []
 
     restoreEnvs (tcg_env, tcl_env) $ do
       -- Subsequent rounds of finalizers run after any new constraints are
@@ -1486,12 +1487,13 @@ the type it names.
 logicalModuleError :: SDoc -> TcM a
 logicalModuleError = failWithTc . TcRnLogicalModuleRestriction
 
-tc_rn_src_decls :: [LHsDecl GhcPs]
+tc_rn_src_decls :: (HsGroup GhcRn -> TcM ())   -- What to do with the renamed declarations
+                -> [LHsDecl GhcPs]
                 -> TcM (TcGblEnv, TcLclEnv, WantedConstraints)
 -- Loops around dealing with each top level inter-splice group
 -- in turn, until it's dealt with the entire module
 -- Never emits constraints; calls captureTopConstraints internally
-tc_rn_src_decls ds
+tc_rn_src_decls renamed ds
  = {-# SCC "tc_rn_src_decls" #-}
    do { (first_group, group_tail) <- findSplice ds
                 -- If ds is [] we get ([], Nothing)
@@ -1544,6 +1546,7 @@ tc_rn_src_decls ds
       -- get reported w.r.t. the right GlobalRdrEnv. It is for this reason that
       -- the captureTopConstraints must go here, not in tcRnSrcDecls.
       ; traceRn "about to typechecke decls" (ppr rn_decls)
+      ; setGblEnv tcg_env (renamed rn_decls)
       ; demands <- maybe (pure []) (fmap reverse . readTcRef) local_demands
       ; ((tcg_env, tcl_env), lie1) <- setGblEnv (tcg_env { tcg_local_open_demands = Nothing }) $
                                       captureTopConstraints $
@@ -1579,7 +1582,7 @@ tc_rn_src_decls ds
                  -- Glue them on the front of the remaining decls and loop
                ; setGblEnv (tcg_env `addTcgDUs` usesOnly splice_fvs) $
                  addTopEvBinds ev_binds1                             $
-                 tc_rn_src_decls (spliced_decls ++ rest_ds)
+                 tc_rn_src_decls renamed (spliced_decls ++ rest_ds)
                }
           }
       }

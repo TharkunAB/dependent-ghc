@@ -55,7 +55,7 @@ module GHC.Tc.Utils.Env(
         tcExtendRecEnv,         -- For knot-tying
 
         -- Instances
-        tcLookupInstance, tcGetInstEnvs, tcGetInstEnvsRecorded,
+        tcLookupInstance, tcGetInstEnvs,
 
         -- Rules
         tcExtendRules,
@@ -95,7 +95,6 @@ import GHC.Iface.Env
 import GHC.Iface.Load
 
 import GHC.Tc.Errors.Types
-import GHC.Tc.Reuse.State (askGlobal, askUnrecorded)
 import GHC.Tc.Utils.Monad
 import GHC.Tc.Utils.TcType
 import GHC.Tc.Utils.TcMType ( tcCheckUsage )
@@ -275,8 +274,6 @@ tcLookupGlobal :: Name -> TcM TyThing
 tcLookupGlobal name
   = do  {    -- Try local envt
           env <- getGblEnv
-          -- See Note [Recording the questions of a definition] in GHC.Tc.Reuse.State.
-        ; askGlobal (tcg_reuse env) name
         ; case lookupNameEnv (tcg_type_env env) name of {
                 Just thing -> return thing ;
                 -- Should it have been in the local envt?
@@ -296,8 +293,6 @@ tcLookupImported_maybe :: Name -> TcM (MaybeErr IfaceMessage TyThing)
 -- Returns (Failed err) if we can't find the interface file for the thing
 tcLookupImported_maybe name
   = do  { hsc_env <- getTopEnv
-        ; reuse <- tcg_reuse <$> getGblEnv
-        ; askGlobal reuse name
         ; mb_thing <- liftIO (lookupType hsc_env name)
         ; case mb_thing of
             Just thing -> return (Succeeded thing)
@@ -457,25 +452,14 @@ lookupClsDefault hug module_env_defaults mod =
              Just hm -> pure $ Just $ md_defaults $ hm_details hm
              Nothing -> pure $ lookupModuleEnv module_env_defaults mod
 
--- | Gets both the external-package inst-env
--- and the home-pkg inst env (includes module being compiled).
---
--- A caller can ask this environment anything, so -freuse-definitions does not store
--- a check that calls this function.
--- See Note [Recording the questions of a definition] in GHC.Tc.Reuse.State.
 tcGetInstEnvs :: TcM InstEnvs
-tcGetInstEnvs = do { reuse <- tcg_reuse <$> getGblEnv
-                   ; askUnrecorded reuse
-                   ; tcGetInstEnvsRecorded }
-
--- | Like 'tcGetInstEnvs', for a caller that records its question with 'askInstances'.
-tcGetInstEnvsRecorded :: TcM InstEnvs
-tcGetInstEnvsRecorded
-  = do { eps <- getEps
-       ; env <- getGblEnv
-       ; return (InstEnvs { ie_global  = eps_inst_env eps
-                          , ie_local   = tcg_inst_env env
-                          , ie_visible = tcVisibleOrphanMods env }) }
+-- Gets both the external-package inst-env
+-- and the home-pkg inst env (includes module being compiled)
+tcGetInstEnvs = do { eps <- getEps
+                   ; env <- getGblEnv
+                   ; return (InstEnvs { ie_global  = eps_inst_env eps
+                                      , ie_local   = tcg_inst_env env
+                                      , ie_visible = tcVisibleOrphanMods env }) }
 
 -- Illegal term-level use of type things
 failIllegalTyCon :: WhatLooking -> WithUserRdr Name -> TcM a
