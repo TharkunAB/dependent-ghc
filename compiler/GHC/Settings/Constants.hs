@@ -8,7 +8,10 @@ import GHC.Settings.Config
 hiVersion :: Integer
 -- Increment the suffix whenever the binary interface format changes.
 -- See Note [Extension tags in interfaces] in GHC.Iface.Flags.
-hiVersion = read (cProjectVersionInt ++ cProjectPatchLevel ++ "103") :: Integer
+-- Version 106 also rejects earlier interfaces that could mark a partial
+-- function as total because an imported COMPLETE pragma hid a missing case.
+-- See Note [COMPLETE dependencies in shared coverage] in GHC.HsToCore.Pmc.Solver.
+hiVersion = read (cProjectVersionInt ++ cProjectPatchLevel ++ "106") :: Integer
 
 -- All pretty arbitrary:
 
