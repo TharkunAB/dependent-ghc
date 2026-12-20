@@ -1,5 +1,5 @@
 {-# LANGUAGE CPP, DependentTypes, NoListTuplePuns #-}
-module P (partial, first, second) where
+module P (partial, first, second, Tagged, tag, untag, unusedOne, unusedTwo) where
 
 import Base
 
@@ -16,4 +16,27 @@ second :: Nat -> Nat
 second n = S (S n)
 #else
 second n = S n
+#endif
+
+-- Nothing fixes the type variable of 'Tagged' in the last two functions, so GHC makes up a
+-- type with a number. The unfolding has the number. It must not depend on whether GHC
+-- reuses 'unusedOne'.
+data Tagged t = Tagged Nat
+
+tag :: Nat -> Tagged t
+tag n = Tagged n
+{-# NOINLINE tag #-}
+
+untag :: Tagged t -> Nat
+untag (Tagged n) = n
+{-# NOINLINE untag #-}
+
+unusedOne :: Nat -> Nat
+unusedOne n = untag (tag n)
+
+unusedTwo :: Nat -> Nat
+#if defined(EDIT)
+unusedTwo n = untag (tag (S n))
+#else
+unusedTwo n = untag (tag n)
 #endif

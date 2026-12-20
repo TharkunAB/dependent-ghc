@@ -6,5 +6,5 @@ M-METHOD: exit 1, as a new build: yes, reused:
 M-SYNONYM: exit 1, as a new build: yes, reused: 
 M-LOOP: exit 1, as a new build: yes, reused: step two self viaSynonym viaImported count alone 
 M-EXPORTS: exit 0, as a new build: yes, reused: 
-P-EDIT: exit 0, as a new build: yes, reused: partial first 
-P-MOVED: exit 0, as a new build: yes, reused: first second 
+P-EDIT: exit 0, as a new build: yes, reused: partial first tag untag unusedOne 
+P-MOVED: exit 0, as a new build: yes, reused: first second tag untag unusedOne unusedTwo 

@@ -4,7 +4,7 @@ module GHC.Tc.Reuse.State
   , addGroupEvidence, takeGroupEvidence
   , recordLocalBodies, takeLocalBodies
   , SourceHashes(..), DefinitionSource(..), setSourceHashes, sourceHashes
-  , isReusableSource, isStorableCheck, CoreForm(..), addCoreForm, coreForms
+  , isReusableSource, isCheckedAlone, isStorableCheck, CoreForm(..), addCoreForm, coreForms
   , StoredDefinition(..), StoredUses(..), setStoredDefinitions, storedDefinition, setReused, reusedDefinitions
   , addTopIds, topIds
   , setNewDefinitions, newDefinitions
@@ -306,6 +306,10 @@ isReusableSource st name = maybe False usable <$> sourceHashes st
   where
     usable hashes = isJust (sh_rest hashes)
                     && any (\def -> ds_name def == name && isJust (ds_hash def)) (sh_definitions hashes)
+
+-- | Did GHC check this function alone in this compilation?
+isCheckedAlone :: ReuseState -> Name -> IO Bool
+isCheckedAlone st name = any ((== name) . cd_name) <$> readIORef (rs_checked st)
 
 -- | Can GHC store the result of the check of this definition, as far as it knows before
 -- it looks at the Core?
