@@ -75,7 +75,7 @@ storedForm name rhs = do
               case mb_core of
                 Nothing   -> no "GHC cannot read its Core again"
                 Just core -> do
-                  liftIO (addCoreForm st name (Right (computeFingerprint putNameLiterally expr)))
+                  liftIO (addCoreForm st name (Right (computeFingerprint putNameLiterally expr, expr)))
                   pure (Just core)
 
 -- | The Core of a function that GHC did not check again.

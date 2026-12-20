@@ -900,6 +900,7 @@ Library
         GHC.Tc.Instance.Typeable
         GHC.Tc.Module
         GHC.Tc.Plugin
+        GHC.Tc.Reuse.File
         GHC.Tc.Reuse.Group
         GHC.Tc.Reuse.GroupHash
         GHC.Tc.Reuse.Key
