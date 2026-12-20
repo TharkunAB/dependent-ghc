@@ -105,13 +105,14 @@ import GHC.Iface.Ext.Binary ( readHieFile, writeHieFile , hie_file_result)
 import GHC.Iface.Ext.Debug  ( diffFile, validateScopes )
 
 import qualified GHC.ByteCode.Serialize as ByteCode
-import GHC.Builtin.KnownKeys (patErrorIdKey)
 
 import GHC.Core
-import GHC.Core.Dependent (hasExistentialExpr, hasNativeDependentExpr, hasNativeDependentProgram,
-                           rejectNativeDependentExpr, hasScopedDictionaryExpr, hasScopedDictionaryProgram,
-                           supportsScopedDictionaryCore, supportsNativeGentle, supportsNativeRuleBinds,
-                           supportsLocalUserRule, supportsNativeUserUnfolding, hasLogicalExpr)
+import GHC.Core.Dependent ( hasExistentialExpr
+                          , hasNativeDependentExpr, hasNativeDependentProgram
+                          , rejectNativeDependentExpr
+                          , hasScopedDictionaryExpr, hasScopedDictionaryProgram, supportsScopedDictionaryCore
+                          , supportsNativeGentle, supportsNativeRuleBinds, supportsLocalUserRule
+                          , supportsNativeUserUnfolding )
 import GHC.Core.Lint ( endScopedDictionaryPassIO, withLintLogicalBodies, withLogicalBodies )
 import GHC.Core.Lint.Interactive ( interactiveInScope )
 import GHC.Core.TyCon (TyCon, tyConName, tyConDataCons, isBoxedDataTyCon, isTypeDataTyCon)
@@ -119,9 +120,8 @@ import GHC.Core.DataCon (dataConName)
 import GHC.Core.FVs            ( exprSomeFreeVarsList, mkRuleInfo )
 import GHC.Core.Tidy           ( tidyExpr )
 import GHC.Core.Utils          ( exprType )
-import GHC.Core.Opt.Arity (ArityOpts(..))
 import GHC.Core.Opt.Pipeline
-import GHC.Core.Opt.Simplify ( SimplifyExprOpts(..), SimplifyOpts(..), simplifyPgm )
+import GHC.Core.Opt.Simplify ( SimplifyOpts(..), simplifyPgm )
 import GHC.Core.Opt.Simplify.Env (SimplMode(..))
 import GHC.Core.Opt.Simplify.Inline (activeUnfolding)
 import GHC.Core.Opt.Simplify.Utils (activeRule)
@@ -168,6 +168,7 @@ import GHC.Types.Avail (availsToNameSet)
 import GHC.Types.Error
 import GHC.Types.ForeignStubs
 import GHC.Types.Id
+import GHC.Core.Termination (certifiedResults)
 import GHC.Types.Id.Info (IdDetails(DFunId, VanillaId), LogicalResultStatus(DeclaredPremisesResult), hasDeclaredLogicalResult, isStrongLoopBreaker, setLogicalResultStatus)
 import GHC.Types.Var (setIdDetails)
 import GHC.Types.Name.Cache (NameCache)
@@ -178,7 +179,6 @@ import GHC.Types.Name.Set (NameSet, emptyNameSet, mkNameSet, elemNameSet, extend
 import GHC.Types.IPE
 import GHC.Types.Name
 import GHC.Types.Name.Ppr
-import GHC.Types.Unique (hasKey)
 import GHC.Types.Unique.DFM (emptyUDFM)
 import GHC.Types.SourceError
 import GHC.Types.SafeHaskell
@@ -1063,7 +1063,7 @@ hscDesugarAndSimplifyInternal opaque summary (FrontendTypecheck tc_result) tc_wa
 
           trusted_tcs <- liftIO $ readIORef (tcg_trusted_tcs tc_result)
           (cg_guts, original_details) <-
-              liftIO $ hscTidyWithLogicalMeta trusted_tcs mutated_names hsc_env simplified_guts
+              liftIO $ hscTidy hsc_env (withdrawMutatedCertificates trusted_tcs mutated_names desugared_guts simplified_guts)
 
           let exported_names = availsToNameSet (tcg_exports tc_result)
               want_closures = gopt Opt_WriteSourceEquations dflags
@@ -1123,7 +1123,7 @@ hscDesugarAndSimplifyInternal opaque summary (FrontendTypecheck tc_result) tc_wa
           mutated_names <- read_plugin_mutations
           trusted_tcs <- liftIO $ readIORef (tcg_trusted_tcs tc_result)
           (cg_guts, tidy_details) <-
-              liftIO $ hscTidyWithLogicalMeta trusted_tcs mutated_names hsc_env simplified_guts
+              liftIO $ hscTidy hsc_env (withdrawMutatedCertificates trusted_tcs mutated_names desugared_guts simplified_guts)
 
           let exported_names = availsToNameSet (tcg_exports tc_result)
           checkSimplifiedSourceInvariants hsc_env hsc_src logger print_config diag_opts tc_result
@@ -2661,50 +2661,18 @@ myCoreToStg logger dflags ic_inscope for_bytecode this_mod ml prepd_binds = do
 hscTidyScopedDictionary :: HscEnv -> ModGuts -> IO (CgGuts, ModDetails)
 hscTidyScopedDictionary = hscTidy
 
-hscTidy :: HscEnv -> ModGuts -> IO (CgGuts, ModDetails)
-hscTidy = hscTidyWithLogicalMeta emptyNameSet emptyNameSet
-
--- | Simplify a failed legacy result body that contains a pattern failure.
--- See Note [Retrying legacy result checks after retained desugaring].
-retryLegacyLogicalBody :: HscEnv -> Id -> CoreExpr -> IO (Maybe CoreExpr)
-retryLegacyLogicalBody env b rhs
-  | not (null (exprSomeFreeVarsList (`hasKey` patErrorIdKey) rhs))
-  , not (hasNativeDependentExpr rhs || hasLogicalExpr rhs)
-  = withTiming logger (text "Logical result retry" <+> brackets (ppr b)) (const ()) $
-      Just <$> simplifyExpr logger (ue_eps (hsc_unit_env env)) opts rhs
-  | otherwise = pure Nothing
+-- | Take the certificate from each binding that a Core plugin changed, and from each binding
+-- that depends on it. See Note [Certificates of the checked Core] in GHC.Core.Termination.
+withdrawMutatedCertificates :: NameSet -> NameSet -> ModGuts -> ModGuts -> ModGuts
+withdrawMutatedCertificates trusted_tcs mutated desugared guts
+  | isEmptyNameSet mutated || isEmptyNameSet (mg_certified guts) = guts
+  | otherwise = guts { mg_certified = mg_certified guts `intersectNameSet` unchanged }
   where
-    logger = hsc_logger env
-    opts0 = initSimplifyExprOpts (hsc_dflags env) (hsc_IC env)
-    mode = se_mode opts0
-    opts = opts0 { se_mode = mode
-      { sm_rules = False
-      , sm_eta_expand = False
-      , sm_do_eta_reduction = False
-      , sm_arity_opts = (sm_arity_opts mode) { ao_ped_bot = True }
-      } }
+    -- The first set already leaves out the functions with a visible rule.
+    unchanged = certifiedResults (const False) (mg_rules desugared) trusted_tcs mutated (mg_binds desugared)
 
-{- Note [Retrying legacy result checks after retained desugaring]
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-The retained -O0 path can leave a pattern failure in an ordinary RHS
-that the Gentle simplifier would remove. Adding a separate retained
-proof can select that path for the module. The legacy result checker
-then rejects the failure and withholds certificates from its callers.
-
-Retry a failed ordinary RHS containing patError with the existing
-standalone Gentle simplifier with unfolding inlining, rewrite rules and
-eta transformations disabled. Enable pedantic bottoms because the emitted
-body is unaffected by this simplification. Check the simplified expression
-with the same logical-result checker. Keep the emitted body, its totality verdict,
-and the legacy finite-argument requirements. A reachable failure still
-fails the body check.
--}
-
--- | Tidy Core while passing local @TRUSTED@ datatypes and Core-plugin-mutated
--- bindings to logical-result certification.
--- See Note [Totality-certified logical return values] in GHC.Core.Termination.
-hscTidyWithLogicalMeta :: NameSet -> NameSet -> HscEnv -> ModGuts -> IO (CgGuts, ModDetails)
-hscTidyWithLogicalMeta trusted_tcs plugin_mutated hsc_env guts = do
+hscTidy :: HscEnv -> ModGuts -> IO (CgGuts, ModDetails)
+hscTidy hsc_env guts = do
   -- See Note [Timing the native dependent passes]
   native <- if mg_has_dep_constructs guts || hasActiveCorePlugins hsc_env
             then withTiming (hsc_logger hsc_env)
@@ -2730,14 +2698,12 @@ hscTidyWithLogicalMeta trusted_tcs plugin_mutated hsc_env guts = do
 
   -- See Note [Private dictionary programs] and
   -- Note [Serializing native DepFunTy unfoldings] in GHC.Iface.Tidy.
-  opts <- initTidyOpts native scoped trusted_tcs plugin_mutated hsc_env guts
+  opts <- initTidyOpts native scoped hsc_env guts
   (cgguts, details) <- withTiming logger
     (text "CoreTidy"<+>brackets (ppr this_mod))
     (const ())
     $! {-# SCC "CoreTidy" #-}
-      if native && not scoped && isNothing (nativeOptLevel (hsc_dflags hsc_env))
-        then tidyProgramWithLogicalRetry (retryLegacyLogicalBody hsc_env) opts guts
-        else tidyProgram opts guts
+      tidyProgram opts guts
 
   -- post tidy pretty-printing and linting...
   let tidy_rules     = md_rules details

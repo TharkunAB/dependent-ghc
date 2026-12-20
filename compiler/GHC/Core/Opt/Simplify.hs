@@ -58,6 +58,9 @@ import Data.Foldable ( for_ )
 -- The values of this datatype are /only/ driven by the demands of that function.
 data SimplifyExprOpts = SimplifyExprOpts
   { se_fam_inst :: ![FamInst]
+  , se_in_scope :: !VarSet
+    -- ^ Variables that are in scope besides the free variables of the expression.
+    -- For a variable in both sets, this one counts.
   , se_mode :: !SimplMode
   , se_top_env_cfg :: !TopEnvConfig
   }
@@ -78,7 +81,8 @@ simplifyExpr logger euc opts expr
                          )
               -- See Note [Seed the in-scope set for open expressions]
               simpl_env = setInScopeSet base_env
-                            (getInScope base_env `extendInScopeSetSet` exprFreeVars expr)
+                            (getInScope base_env `extendInScopeSetSet` exprFreeVars expr
+                                                 `extendInScopeSetSet` se_in_scope opts)
               base_env  = mkSimplEnv (se_mode opts) fam_envs
               top_env_cfg = se_top_env_cfg opts
               read_eps_rules = eps_rule_base <$> eucEPS euc
@@ -112,15 +116,18 @@ adds nothing.
 
 But how can 'simplifyExpr' be handed an /open/ expression in the first place?
 The whole-module pipeline never does so: 'simplifyPgm' only ever simplifies
-closed bindings.  The one caller that can is 'hscCompileCoreExpr' (in
-GHC.Driver.Main.Passes), which compiles a single Core expression, and is itself
-reached from just two places:
+closed bindings.  One caller is 'certifyProgram' in GHC.HsToCore, which simplifies
+the right-hand side of one top-level binding.  It gives all top-level binders of
+the module in 'se_in_scope'.
+
+The other one is 'hscCompileCoreExpr' (in GHC.Driver.Main.Passes), which compiles
+a single Core expression, and is itself reached from just two places:
 
   * GHCi, for an expression typed at the prompt, and in particular in the
     debugger (see below);
   * Template Haskell, when running a splice (see GHC.Tc.Gen.Splice).
 
-So this is never on the critical path for mainstream compilation.
+So that one is never on the critical path for mainstream compilation.
 
 Here is how the debugger hands us an open expression (test break006).  We are
 stopped at a breakpoint in

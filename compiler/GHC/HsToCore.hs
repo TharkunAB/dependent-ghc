@@ -21,6 +21,7 @@ import GHC.Prelude
 import GHC.Driver.DynFlags
 import GHC.Driver.Config
 import GHC.Driver.Config.Core.Lint ( endPassHscEnvIOWithBodies )
+import GHC.Driver.Config.Core.Opt.Simplify ( initSimplifyExprOpts )
 import GHC.Driver.Config.HsToCore.Ticks
 import GHC.Driver.Env
 import GHC.Driver.Backend
@@ -58,11 +59,12 @@ import GHC.Tc.Gen.Totality
 
 import GHC.Core.Type
 import Data.List ( nub )
-import GHC.Core.Termination (checkLogicalDefinitionBindsWithBreakpoints, isFiniteLogicalArgument)
+import GHC.Core.Termination (certifiedResults, checkLogicalDefinitionBindsWithBreakpoints,
+                            isFiniteLogicalArgument, logicalConstructorFnSig_maybe)
 import GHC.Core.TyCo.Compare( eqType )
 import GHC.Core.TyCon       ( tyConDataCons )
 import GHC.Core
-import GHC.Core.Dependent ( hasExistentialExpr, hasNativeDependentExpr )
+import GHC.Core.Dependent ( hasExistentialExpr, hasLogicalExpr, hasNativeDependentExpr )
 import GHC.Core.FVs       ( exprFreeIdsList, exprSomeFreeVars, exprsSomeFreeVarsList, exprFreeVars, exprsFreeVars )
 import GHC.Core.SimpleOpt ( simpleOptExpr, simpleOptNativeExpr )
 import GHC.Core.Subst     ( extendIdSubst, substExpr )
@@ -73,7 +75,11 @@ import GHC.Core.Predicate( scopedSort, mkNomEqPred )
 import GHC.Core.DataCon ( dataConWrapId )
 import GHC.Core.Make
 import GHC.Core.Rules
+import GHC.Core.Rules.Config ( RuleOpts(roBuiltinRules) )
+import GHC.Core.Opt.Arity ( ArityOpts(..) )
 import GHC.Core.Opt.Pipeline.Types ( CoreToDo(..) )
+import GHC.Core.Opt.Simplify ( SimplifyExprOpts(..), simplifyExpr )
+import GHC.Core.Opt.Simplify.Env ( SimplMode(..) )
 import GHC.Core.Ppr
 
 import GHC.Builtin.KnownKeys
@@ -129,6 +135,7 @@ import GHC.Unit
 import GHC.Unit.Module.ModGuts
 import GHC.Unit.Module.ModIface
 import GHC.Unit.Module.Deps
+import GHC.Unit.Env (ue_eps)
 import GHC.Unit.External (eps_rule_base)
 
 import Control.Monad (when)
@@ -340,13 +347,17 @@ deSugar hsc_env
 
         ; safe_mode <- finalSafeMode dflags tcg_env
 
-        -- Before the usages, because this check asks for rules.
+        -- Before the usages, because these checks ask for rules.
         -- See Note [Rules that count for a module] in GHC.Iface.RuleScope.
         ; has_logical <- hasLogicalDeclarations dflags tcg_env
         ; (checked_binds, logical_msgs) <-
             if has_logical
-              then checkLogicalModuleBinds hsc_env tcg_env ds_binds
+              then checkLogicalModuleBinds hsc_env tcg_env ds_rules_for_imps ds_binds
               else pure (ds_binds, emptyMessages)
+          -- A logical declaration has its own certificate.
+        ; let certifies = (xopt LangExt.LogicalTypes dflags || xopt LangExt.DependentTypes dflags)
+                          && any (hasClosedResult . idType) (bindersOfBinds ds_binds)
+        ; has_rule <- if certifies then visibleUserRules hsc_env tcg_env else pure (const False)
 
         ; usages <- mkRecompUsageInfo hsc_env tcg_env
         ; proof_units <- mkInstalledProofUnits hsc_env tcg_env
@@ -375,6 +386,11 @@ deSugar hsc_env
                 | b <- bindersOfBinds checked_binds
                 , hasDeclaredLogicalResult (idInfo b)
                 ]
+        ; trusted_tcs <- readIORef (tcg_trusted_tcs tcg_env)
+        ; let checked_program = setTotalityVerdicts verdicts checked_binds
+        ; certified <- if certifies
+            then certifyProgram hsc_env (certifiedResults has_rule ds_rules_for_imps trusted_tcs emptyNameSet) checked_program
+            else pure emptyNameSet
         ; let mod_guts = ModGuts {
                 mg_module       = mod,
                 mg_hsc_src      = hsc_src,
@@ -396,7 +412,7 @@ deSugar hsc_env
                 mg_boot_exports = bootExports self_boot,
                 mg_patsyns      = patsyns,
                 mg_rules        = ds_rules_for_imps,
-                mg_binds        = setTotalityVerdicts verdicts checked_binds,
+                mg_binds        = checked_program,
                 mg_foreign      = ds_fords,
                 mg_foreign_files = foreign_files,
                 mg_hpc_info     = ds_hpc_info,
@@ -407,13 +423,80 @@ deSugar hsc_env
                 mg_docs         = docs,
                 mg_has_dep_constructs = xopt LangExt.DependentTypes dflags || has_dep_imports,
                 mg_has_logical_constructs = has_logical_constructs,
-                mg_logical_bodies = logical_bodies
+                mg_logical_bodies = logical_bodies,
+                mg_certified = certified
               }
         ; let all_msgs = msgs `unionMessages` totality_msgs `unionMessages` logical_msgs
         ; if errorsFound all_msgs
             then return (all_msgs, Nothing)
             else return (all_msgs, Just mod_guts)
         }}}}
+
+-- | Can a function of this type have a certificate for its result?
+hasClosedResult :: Type -> Bool
+hasClosedResult ty = isNativeClosedIndexType ty || isJust (logicalConstructorFnSig_maybe ty)
+
+-- | Certify the results of a program. Simplify a body with a pattern failure first, if it has no
+-- certificate without that. See Note [Pattern failures and certificates].
+certifyProgram :: HscEnv -> (CoreProgram -> NameSet) -> CoreProgram -> IO NameSet
+certifyProgram hsc certify program
+  | not (any fails (flattenBinds program)) = pure certified
+  | otherwise = (certified `unionNameSet`) . certify <$> mapM simplify_bind program
+  where
+    certified = certify program
+
+    fails (b, rhs) =
+      not (idName b `elemNameSet` certified)
+      && hasClosedResult (idType b)
+      && not (null (exprsSomeFreeVarsList (`hasKey` patErrorIdKey) [rhs]))
+      && not (hasNativeDependentExpr rhs || hasLogicalExpr rhs)
+
+    simplify_bind (NonRec b rhs) = uncurry NonRec <$> simplify (b, rhs)
+    simplify_bind (Rec pairs)    = Rec <$> mapM simplify pairs
+
+    simplify (b, rhs)
+      | fails (b, rhs) = (b,) <$> simplifyExpr (hsc_logger hsc) (ue_eps (hsc_unit_env hsc)) opts rhs
+      | otherwise      = pure (b, rhs)
+
+    opts0 = initSimplifyExprOpts (hsc_dflags hsc) (hsc_IC hsc)
+    mode  = se_mode opts0
+    opts  = opts0 { se_in_scope = mkVarSet [ b `setIdUnfolding` noUnfolding | b <- bindersOfBinds program ], se_mode = mode
+      { sm_rules = False
+      , sm_rule_opts = (sm_rule_opts mode) { roBuiltinRules = False }
+      , sm_eta_expand = False
+      , sm_do_eta_reduction = False
+      , sm_arity_opts = (sm_arity_opts mode) { ao_ped_bot = True }
+      } }
+
+{- Note [Pattern failures and certificates]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+The desugarer does not know that the equations of choose cover each case:
+
+  choose :: Small -> Maybe Small -> Small
+  choose _   (Just x) = x
+  choose One Nothing  = One
+  choose Two Nothing  = Two
+
+It tests the second argument in the first equation and again in the others, and it adds a pattern
+failure for the last test. Nothing can reach this failure. But the check of a result sees a body
+that can fail, and gives no certificate.
+
+So simplify such a body alone, and check the result again. The simplifier removes a failure that
+nothing can reach. It uses -fpedantic-bottoms, and no inlining, no eta expansion and no rule. So the
+answer does not depend on the optimisation level. The program keeps its body. A failure that a call
+can reach stays in the simplified body, and the function gets no certificate.
+
+Here the other bindings of the module are local names. The simplifier must not look into their
+definitions, because these can mention names that the body does not mention:
+
+  instance Num Nat where { .. }
+  f n (Just m) = n - m
+  ..
+
+A built-in rule would replace (-) by the method in the definition of the instance $fNumNat. This
+method is not free in f. So the built-in rules are off, and all top-level names are in scope
+without their definitions.
+-}
 
 -- | The values that the source of a module defines.
 sourceDefinitions :: TcGblEnv -> [Name]
@@ -426,16 +509,11 @@ hasLogicalDeclarations dflags env
   | not (xopt LangExt.LogicalTypes dflags) = pure False
   | otherwise = (`any` sourceDefinitions env) <$> logicalDeclarations dflags env
 
--- | Check source declarations before an optimisation can discard their bodies.
--- See Note [Checking logical module definitions] in GHC.Core.Termination.
-checkLogicalModuleBinds :: HscEnv -> TcGblEnv -> CoreProgram
-                        -> IO (CoreProgram, Messages DsMessage)
-checkLogicalModuleBinds hsc env binds = do
-  programmatic <- readIORef (tcg_programmatic env)
-  is_logical <- logicalDeclarations (hsc_dflags hsc) env
-  proof_hosts <- mkNameEnv . map (\(host, (proof, _)) -> (proof, host))
-                    <$> readIORef (tcg_funext_proofs env)
-  trusted_tcs <- readIORef (tcg_trusted_tcs env)
+-- | Does a user rule of a module below this one rewrite the function? Such a rule can give a
+-- call another result. So neither the check of a logical declaration nor a certificate relies on
+-- a function with a rule.
+visibleUserRules :: HscEnv -> TcGblEnv -> IO (Id -> Bool)
+visibleUserRules hsc env = do
   scope <- loadRuleScopeIO hsc env
   eps <- hscEPS hsc
   let mod = tcg_mod env
@@ -448,8 +526,22 @@ checkLogicalModuleBinds hsc env binds = do
                              , re_visible_orphs = orphans }
       blocks_rule BuiltinRule{} = False
       blocks_rule r = not (isAutoRule r) && not (isNeverActive (ruleActivation r))
-      has_rule v = idName v `elemNameSet` unloaded
-                   || any blocks_rule (getRules visible (globaliseId v))
+  pure $ \v -> idName v `elemNameSet` unloaded || any blocks_rule (getRules visible (globaliseId v))
+
+-- | Check source declarations before an optimisation can discard their bodies.
+-- See Note [Checking logical module definitions] in GHC.Core.Termination.
+checkLogicalModuleBinds :: HscEnv -> TcGblEnv -> [CoreRule] -> CoreProgram
+                        -> IO (CoreProgram, Messages DsMessage)
+checkLogicalModuleBinds hsc env rules binds = do
+  programmatic <- readIORef (tcg_programmatic env)
+  is_logical <- logicalDeclarations (hsc_dflags hsc) env
+  proof_hosts <- mkNameEnv . map (\(host, (proof, _)) -> (proof, host))
+                    <$> readIORef (tcg_funext_proofs env)
+  trusted_tcs <- readIORef (tcg_trusted_tcs env)
+  visible_rule <- visibleUserRules hsc env
+  let has_rule v = visible_rule v || idName v `elemNameSet` rewritten
+      -- The rules of this module for functions of other modules.
+      rewritten = mkNameSet [ ru_fn r | r@Rule{} <- rules, not (isAutoRule r), not (isNeverActive (ruleActivation r)) ]
       definitions = sourceDefinitions env
       selected = mkNameSet (filter is_logical definitions)
       (checked, indexed_failures) =

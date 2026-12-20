@@ -25,10 +25,12 @@ import GHC.Runtime.Context ( InteractiveContext(..) )
 
 import GHC.Types.InlinePragma ( CompilerPhase(..) )
 import GHC.Types.Var ( Var )
+import GHC.Types.Var.Set ( emptyVarSet )
 
 initSimplifyExprOpts :: DynFlags -> InteractiveContext -> SimplifyExprOpts
 initSimplifyExprOpts dflags ic = SimplifyExprOpts
   { se_fam_inst = snd $ ic_instances ic
+  , se_in_scope = emptyVarSet
   , se_mode = (initSimplMode dflags InitialPhase "GHCi")
     { sm_inline = False
       -- Do not do any inlining, in case we expose some

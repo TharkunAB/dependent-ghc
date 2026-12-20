@@ -34,7 +34,6 @@ module GHC.Iface.Tidy
   ( TidyOpts (..)
   , UnfoldingExposure (..)
   , tidyProgram
-  , tidyProgramWithLogicalRetry
   , mkBootModDetailsTc
   )
 where
@@ -51,7 +50,6 @@ import GHC.Core.DataCon ( dataConTyCon, dataConUnivTyVars, dataConWorkId, dataCo
 import GHC.Core.Unfold
 import GHC.Core.FVs
 import GHC.Core.Rules ( canShareRetainedSpecRule, mkRule )
-import GHC.Core.Termination ( certifyLogicalResultBindsWith )
 import GHC.Core.Dependent
     ( hasExistentialExpr, hasNativeDepFunType, hasNativeDependentExprRhs
     , hasNativeDependentProgram, hasRetainedRuleHead, hasScopedDictionaryExpr
@@ -428,21 +426,13 @@ data TidyOpts = TidyOpts
       -- ^ Options for generated static pointers, if enabled (/= Nothing).
   , opt_has_retained_core :: !Bool
   , opt_has_scoped_dict_core :: !Bool
-  , opt_certify_logical_results :: !Bool
-  , opt_trusted_tcs :: !NameSet
-  , opt_plugin_mutated :: !NameSet
   , opt_check_imported_rule :: CoreRule -> IO (Maybe (Id, Bool))
   , opt_keep_auto_rules :: !Bool
   , opt_keep_internal_prags :: !Bool
   }
 
 tidyProgram :: TidyOpts -> ModGuts -> IO (CgGuts, ModDetails)
-tidyProgram = tidyProgramWithLogicalRetry (\_ _ -> pure Nothing)
-
--- | Tidy with a retry for an equivalent legacy logical-result body.
-tidyProgramWithLogicalRetry :: (Id -> CoreExpr -> IO (Maybe CoreExpr))
-                            -> TidyOpts -> ModGuts -> IO (CgGuts, ModDetails)
-tidyProgramWithLogicalRetry retry_body opts (ModGuts { mg_module           = mod
+tidyProgram opts (ModGuts { mg_module           = mod
                           , mg_exports          = exports
                           , mg_tcs              = tcs
                           , mg_defaults         = cls_defaults
@@ -462,6 +452,7 @@ tidyProgramWithLogicalRetry retry_body opts (ModGuts { mg_module           = mod
                           , mg_has_dep_constructs = has_dep_constructs
                           , mg_has_logical_constructs = has_logical_constructs
                           , mg_logical_bodies   = logical_bodies
+                          , mg_certified        = certified
                           }) = do
 
   let marked = retainedUserReferences binds
@@ -511,11 +502,10 @@ tidyProgramWithLogicalRetry retry_body opts (ModGuts { mg_module           = mod
   local_index_binds <- if opt_has_retained_core opts
                          then localiseNativeTopIndices (opt_name_cache opts) trimmed_binds
                          else pure trimmed_binds
-  certified_lr <- if opt_certify_logical_results opts
-    then certifyLogicalResultBindsWith retry_body trimmed_rules
-           (opt_trusted_tcs opts) (opt_plugin_mutated opts) local_index_binds
-    else pure emptyVarSet
-  let certified_binds
+  -- See Note [Certificates of the checked Core] in GHC.Core.Termination.
+  let certified_lr = mkVarSet [ b | not (isEmptyNameSet certified)
+                                  , b <- bindersOfBinds local_index_binds, idName b `elemNameSet` certified ]
+      certified_binds
         | isEmptyVarSet certified_lr = local_index_binds
         | otherwise =
             let mark_lr b
