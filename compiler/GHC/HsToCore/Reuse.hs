@@ -20,6 +20,7 @@ import GHC.Tc.Types (IfGblEnv(if_rec_types))
 import GHC.Tc.Utils.Monad (getGblEnv, setEnvs, tryM, updTopEnv)
 import GHC.Types.Id (idName)
 import GHC.Types.Name (Name, getName, isExternalName)
+import GHC.Types.Name.Env (lookupNameEnv)
 import GHC.Types.TypeEnv (extendTypeEnvWithIds, lookupTypeEnv)
 import GHC.Types.Var.Env (emptyTidyEnv)
 import GHC.Driver.Env.KnotVars (KnotVars(..))
@@ -83,7 +84,7 @@ storedForm name rhs = do
 reusedCore :: Name -> DsM CoreExpr
 reusedCore name = do
     reuse  <- ds_reuse <$> getGblEnv
-    stored <- liftIO (maybe (pure Nothing) (`storedDefinition` name) reuse)
+    stored <- liftIO (maybe (pure Nothing) (fmap (`lookupNameEnv` name) . reusedDefinitions) reuse)
     core <- case (reuse, stored) of
       (Just st, Just def) -> readStored st (st_core def)
       _                   -> pure Nothing

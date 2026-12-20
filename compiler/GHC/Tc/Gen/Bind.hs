@@ -40,8 +40,8 @@ import GHC.Tc.Types.Origin
 import GHC.Tc.Types.ErrCtxt( ReportRedundantConstraints(..) )
 import GHC.Tc.Utils.Env
 import GHC.Tc.Utils.Unify
-import GHC.Tc.Reuse.Group (checkAlone, visibleState)
-import GHC.Tc.Reuse.State (CheckedDefinition(..), addCheckedDefinition, addGroupEvidence, addTopIds, takeGroupEvidence)
+import GHC.Tc.Reuse.Group (checkAlone, reuseDefinition, visibleState)
+import GHC.Tc.Reuse.State (CheckedDefinition(..), StoredDefinition(..), addCheckedDefinition, addGroupEvidence, addTopIds, takeGroupEvidence)
 import GHC.Tc.Solver
 import GHC.Tc.Types.Evidence
 import GHC.Tc.Types.Constraint
@@ -675,7 +675,7 @@ tcPolyBinds top_lvl sig_fn prag_fn rec_group rec_tc closed bind_list
          NoGen              -> tcPolyNoGen top_lvl rec_tc prag_fn sig_fn bind_list
          InferGen           -> tcPolyInfer top_lvl rec_tc prag_fn sig_fn bind_list
          CheckGen lbind sig
-           | isTopLevel top_lvl -> solveWithGroup lbind (tcPolyCheck prag_fn sig lbind)
+           | isTopLevel top_lvl -> reuseOrCheck prag_fn sig lbind
            | otherwise          -> tcPolyCheck prag_fn sig lbind
 
     ; let poly_ids = map scaledThing scaled_poly_ids
@@ -720,6 +720,23 @@ complete signature directly after its check:
 
 The cost is that two functions do not share a dictionary.
 -}
+
+-- | Take the result of a top-level function from the last compilation, or check the
+-- function. See Note [When GHC can reuse a definition] in GHC.Tc.Reuse.State and
+-- Note [Stand-in for a reused definition] in GHC.Hs.Expr.
+reuseOrCheck :: TcPragEnv -> TcCompleteSig -> LHsBind GhcRn -> TcM (LHsBinds GhcTc, [Scaled TcId])
+reuseOrCheck prag_fn sig bind = do
+    reuse  <- tcg_reuse <$> getGblEnv
+    stored <- case (reuse, unLoc bind) of
+      (Just state, FunBind { fun_id = L _ name }) | name == idName (sig_bndr sig) -> reuseDefinition state name
+      _ -> pure Nothing
+    case stored of
+      Nothing  -> solveWithGroup bind (tcPolyCheck prag_fn sig bind)
+      Just def -> do
+        poly_id <- addInlinePrags (sig_bndr sig) (lookupPragEnv prag_fn (st_name def))
+        let rhs = XExpr (ReusedDefinitionTc poly_id (st_facts def))
+        pure ( [L (getLoc bind) (VarBind { var_ext = noExtField, var_id = poly_id, var_rhs = L (getLoc bind) rhs })]
+             , [Scaled ManyTy poly_id] )
 
 -- | Check a function with a complete signature. With -freuse-definitions, solve its
 -- constraints too. See Note [Solving the constraints of a group with the group].

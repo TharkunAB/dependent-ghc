@@ -2,7 +2,7 @@
 -- | The file M.defs with the results of the checked definitions of a module.
 module GHC.Tc.Reuse.File
   ( ModuleKey(..), compilerIdentity, interfaceIdentity
-  , definitionsFile, writeDefinitions, readDefinitions
+  , definitionsFile, writeDefinitions, readDefinitions, definitionHash
   ) where
 
 import GHC.Prelude
@@ -78,26 +78,32 @@ interfaceIdentity iface = hash <$> mi_self_recomp_info iface
 definitionsFile :: ModLocation -> FilePath
 definitionsFile location = ml_hi_file location -<.> "defs"
 
-writeDefinitions :: FilePath -> ModuleKey -> [StoredDefinition] -> IO ()
-writeDefinitions file key defs = do
+-- | Write the key, the interfaces to load before a reuse, and the definitions.
+writeDefinitions :: FilePath -> ModuleKey -> [Module] -> [StoredDefinition] -> IO ()
+writeDefinitions file key loaded defs = do
     bh <- openBinMem (1024 * 1024)
-    putWithUserData QuietBinIFace NormalCompression bh (key, defs)
+    putWithUserData QuietBinIFace NormalCompression bh (key, loaded, defs)
     withBinBuffer bh $ \contents ->
       withAtomicRename file $ \temp ->
         BS.writeFile temp (BS.concat [checksum contents, contents])
 
--- | The stored definitions, if the file exists, is complete and has an equal key.
-readDefinitions :: NameCache -> FilePath -> ModuleKey -> IO [StoredDefinition]
+-- | The interfaces and the definitions, if the file exists, is complete and has an
+-- equal key.
+readDefinitions :: NameCache -> FilePath -> ModuleKey -> IO ([Module], [StoredDefinition])
 readDefinitions name_cache file key = do
     found <- try (BS.readFile file) :: IO (Either IOException BS.ByteString)
     case BS.splitAt checksum_size <$> found of
       Right (expected, contents) | expected == checksum contents -> do
         decoded <- tryMost $ do
           bh <- unsafeUnpackBinBuffer contents
-          (key', defs) <- getWithUserData name_cache bh
-          if key' == key then defs <$ void (evaluate (length defs)) else pure []
-        pure (either (const []) id decoded)
-      _ -> pure []
+          (key', loaded, defs) <- getWithUserData name_cache bh
+          if key' == key then (loaded, defs) <$ void (evaluate (length defs)) else pure ([], [])
+        pure (either (const ([], [])) id decoded)
+      _ -> pure ([], [])
+
+-- | Hash a stored definition, for -dcheck-reused-definitions.
+definitionHash :: StoredDefinition -> Fingerprint
+definitionHash = computeFingerprint putNameLiterally
 
 checksum :: BS.ByteString -> BS.ByteString
 checksum contents = BC.pack ("GHC definitions " ++ show (fingerprintByteString contents) ++ "\n")

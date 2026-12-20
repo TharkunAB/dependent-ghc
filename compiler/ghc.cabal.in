@@ -902,6 +902,7 @@ Library
         GHC.Tc.Reuse.Group
         GHC.Tc.Reuse.GroupHash
         GHC.Tc.Reuse.Key
+        GHC.Tc.Reuse.Load
         GHC.Tc.Reuse.State
         GHC.Tc.Reuse.Store
         GHC.Tc.Solver

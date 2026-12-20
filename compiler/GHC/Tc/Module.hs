@@ -66,6 +66,7 @@ import GHC.Tc.Gen.Expr
 import GHC.Tc.Utils.Monad
 import GHC.Tc.Gen.Export
 import GHC.Tc.Reuse.Group (recordSource)
+import GHC.Tc.Reuse.Load (loadDefinitions)
 import GHC.Tc.Reuse.State (setFamInstModules)
 import GHC.Tc.Types.Evidence
 import GHC.Tc.Types.Constraint
@@ -227,7 +228,7 @@ import qualified Data.List.NonEmpty as NE
 import Data.Ord
 import qualified Data.Set as S
 import qualified Data.Map as M
-import Data.Foldable ( for_ )
+import Data.Foldable ( for_, traverse_ )
 import Data.Traversable ( for )
 import Data.IORef( newIORef )
 
@@ -389,7 +390,7 @@ tcRnModuleTcRnM hsc_env mod_sum
                          }
                     HsSrcFile ->
                       {-# SCC "tcRnSrcDecls" #-}
-                        tcRnSrcDecls explicit_mod_hdr export_ies local_decls
+                        tcRnSrcDecls (Just mod_sum) explicit_mod_hdr export_ies local_decls
 
                ; whenM (goptM Opt_DoCoreLinting) $
                  lintGblEnv (hsc_logger hsc_env) (hsc_dflags hsc_env) tcg_env
@@ -615,13 +616,15 @@ tcRnImports hsc_env import_decls
 ************************************************************************
 -}
 
-tcRnSrcDecls :: Bool  -- False => no 'module M(..) where' header at all
+tcRnSrcDecls :: Maybe ModSummary  -- Nothing: declarations at the GHCi prompt
+             -> Bool  -- False => no 'module M(..) where' header at all
              -> Maybe [LIE GhcPs]
              -> [LHsDecl GhcPs]               -- Declarations
              -> TcM TcGblEnv
-tcRnSrcDecls explicit_mod_hdr export_ies decls
+tcRnSrcDecls mod_sum explicit_mod_hdr export_ies decls
  = do { -- Do all the declarations
-      ; (tcg_env, tcl_env, lie) <- tc_rn_src_decls (recordSource explicit_mod_hdr export_ies) decls
+      ; let renamed group = recordSource explicit_mod_hdr export_ies group >> traverse_ loadDefinitions mod_sum
+      ; (tcg_env, tcl_env, lie) <- tc_rn_src_decls renamed decls
       ; traceTc "tcRnSrcDecls" (ppr (tcg_type_env tcg_env))
 
       ------ Simplify constraints ---------
@@ -6572,7 +6575,7 @@ tcRnDeclsi hsc_env local_decls
     whenXOptM LangExt.Logical $
       logicalModuleError (text "Logical declarations require a source module.")
     checkLogicalModuleSource hsc_env HsSrcFile False local_decls
-    tcRnSrcDecls False Nothing local_decls
+    tcRnSrcDecls Nothing False Nothing local_decls
 
 externaliseAndTidyId :: Module -> Id -> TcM Id
 externaliseAndTidyId this_mod id
