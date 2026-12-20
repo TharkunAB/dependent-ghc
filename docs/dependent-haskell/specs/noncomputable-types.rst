@@ -601,24 +601,39 @@ Adjoint-logic and set-theoretic metatheory
 The four-mode system ``{ModeL, ModeP, ModeNC, Prop}`` has these model and
 erasure obligations:
 
-1. **Adjoint framing and Ghost Doubling.**
-   Following adjoint logic foundations (Reed 2009; Licata, Shulman, and Riley
-   2017; Pruiksma and Pfenning 2021), Aram Hăvărneanu (*Adjoint Logic*,
-   manuscript, December 2026) introduces three specific mechanisms directly
-   applicable to ``%NC``:
+1. **Names that a program holds, and names that a type mentions.**
+   Adjoint logic relates modes by shifts (Reed 2009; Licata, Shulman, and
+   Riley 2017; Pruiksma and Pfenning 2021). Quantitative type theory
+   separates the use of a name in a term from its mention in a type
+   (McBride 2016; Atkey 2018). The judgment for ``%NC`` has both parts:
 
-   * **Dependent modal box (Definition 9.6, ``box_D``):** encapsulates a
-     dependent derivation at mode ``m`` so its type can be referenced from a
-     higher mode without leaking ``m``-only operations downward.
-   * **Mode-shifted telescope application (Definition 9.7, ``MSTApp``):**
-     governs applying a function across a mode shift (such as lifting a ``%L``
-     function to ``%NC`` arguments or indexing a ``Prop`` predicate by a
-     ``%NC`` term).
-   * **Ghost Doubling (``M_G``):** duplicates a computational mode ``L`` into
-     an executable copy ``L`` and a non-executable ghost copy ``NC`` with a
-     one-way embedding ``L <= NC`` and no return morphism ``NC ≰ L``.
-     This motivates the source judgment. The compiler must also check
-     indirect uses through indices, elimination, and coercions.
+   * **Scope and context.** A derivation has a *context* of names that it
+     holds, and a *scope* of names that its types may mention. For ``%L``
+     and ``%P`` code, each ``%NC`` name is in the scope and not in the
+     context: types may mention it, and terms cannot use it. This is the
+     execution wall as a condition on two lists of names. In the body of an
+     ``%NC`` definition, the same name is in the context.
+   * **Binders that extend the scope only.** In executable code,
+     ``forall (x %NC :: a). b`` adds ``x`` to the scope and not to the
+     context. The mode of ``x`` puts no condition on the sort of ``b``. So a
+     ``Prop`` predicate can have an ``%NC`` index without a separate rule
+     for application across modes.
+   * **Erasure.** Erasure removes such a binder and its argument. So a
+     change of the argument must not change the erased term.
+     ``DHCore.Dep.NonComputable.BoxErasure`` proves a statement of this kind
+     for a small calculus with ``choice``.
+   * **Distinct data.** ``choice`` returns data, so conversion must keep
+     ``True`` and ``False`` distinct at ``%NC``. A rule
+     ``choice (Squash x) = x`` would equate them, because all proofs of
+     ``Squash Bool`` are equal. Weakening and contraction on both sides of a
+     sequent have the same effect: a cut of two weakened proofs reduces to
+     either proof (Girard, Taylor, and Lafont 1989, Appendix B.1). Thus
+     ``choice`` must not get a reduction rule, and ``%NC`` must not get
+     control operators.
+
+   These are conditions on the rules. They do not prove the two walls. The
+   compiler must also check indirect uses through indices, elimination, and
+   coercions.
 2. **Candidate set-theoretic interpretation of ``ModeNC`` and ``choice``.**
    Following Carneiro's model of Lean (2019), a candidate interpretation
    for the total fragment uses ZFC with inaccessible cardinals
@@ -660,8 +675,10 @@ steps:
    to ``Expr``.
 2. **Execution-wall and soundness-wall theorems
    (``DHCore.Dep.NonComputable.ModeWall``).**
-   Formalize the typing rules for ``ModeNC`` (incorporating ``box_D`` /
-   ``MSTApp`` mode-shifted application) and prove the phase-separation theorem:
+   Formalize the typing rules for ``ModeNC``. Keep two lists of names in the
+   judgment: the names that a derivation holds, and the names that its types
+   may mention. In an executable derivation, a ``ModeNC`` name occurs only in
+   the second list. Then prove the phase-separation theorem:
    any closed ``ModeL`` derivation erases all ``ModeNC`` bindings and embeds
    into the pure constructive ``LogicalHasType`` judgment, preserving
    constructive canonicity and ``True /= False`` without re-proving NbE.
@@ -795,8 +812,13 @@ References
 * Klaas Pruiksma and Frank Pfenning, *A Message-Passing Interpretation of
   Adjoint Logic*, Journal of Logical and Algebraic Methods in Programming
   120:100637, 2021.
-* Aram Hăvărneanu, *Adjoint Logic*, manuscript, December 2026 (Definition 9.6
-  ``box_D``; Definition 9.7 ``MSTApp``; Ghost Doubling ``M_G``).
+* Conor McBride, *I Got Plenty o' Nuttin'*, in *A List of Successes That Can
+  Change the World*, LNCS 9600, pp. 207–233, 2016.
+* Robert Atkey, *Syntax and Semantics of Quantitative Type Theory*, LICS 2018,
+  pp. 56–65, 2018.
+* Jean-Yves Girard, Paul Taylor, and Yves Lafont,
+  `Proofs and Types <https://www.paultaylor.eu/stable/Proofs%252BTypes.html>`_,
+  Cambridge University Press, 1989, Appendix B.1.
 * Yiyun Liu and Stephanie Weirich, *Dependently-Typed Programming with Logical
   Equality Reflection* (System DE), PACMPL 7(ICFP):202, 2023.
 * Andreas Abel and Brigitte Pientka, *Well-Founded Recursion with Copatterns
