@@ -3,6 +3,7 @@
 -- | Hashes of the renamed source of a module.
 module GHC.Tc.Reuse.GroupHash
   ( hashSource
+  , sourceFunctionOcc
   ) where
 
 import GHC.Prelude
@@ -113,11 +114,12 @@ withoutGroups groups group = case hs_valds group of
     is_group _                                  = False
 
 -- | Hash the renamed declarations of a module, and what is written before them: the
--- header with the exports, and the imports.
+-- header with the exports, and the imports. The set has all names that the module
+-- binds at the top level.
 -- See Note [When GHC can reuse a definition] in GHC.Tc.Reuse.State.
-hashSource :: Module -> Bool -> Maybe [LIE GhcPs] -> [LImportDecl GhcRn] -> HsGroup GhcRn -> IO SourceHashes
-hashSource this_mod has_header exports imports group = do
-    (rest, rest_mentions) <- hashSyntax this_mod (\part -> part imports >> part (withoutGroups groups group))
+hashSource :: Module -> Set.Set OccName -> Bool -> Maybe [LIE GhcPs] -> [LImportDecl GhcRn] -> HsGroup GhcRn -> IO SourceHashes
+hashSource this_mod bound has_header exports imports group = do
+    (rest, rest_mentions) <- hashSyntax this_mod bound (\part -> part imports >> part (withoutGroups groups group))
     own <- mapM hash_group groups
     let header = fingerprintString (show has_header ++ maybe "" (showSDocUnsafe . ppr) exports)
         table  = Map.fromList [ (nameOccName (sg_name g), result) | (g, result) <- zip groups own ]
@@ -131,7 +133,7 @@ hashSource this_mod has_header exports imports group = do
         definition g = DefinitionSource
             { ds_name = sg_name g
             , ds_hash = fingerprintFingerprints . concat <$> mapM reached_hash (Set.toAscList reached)
-            , ds_reaches = Set.size reached - 1 }
+            , ds_reaches = reached }
           where reached = reach from_rest [nameOccName (sg_name g)]
         -- The order of the set does not depend on uniques.
         reached_hash occ = do
@@ -143,7 +145,7 @@ hashSource this_mod has_header exports imports group = do
   where
     groups = sourceGroups group
     hash_group g =
-      hashSyntax this_mod (\part -> part (sg_name g) >> part (sg_bind g) >> part (sg_sigs g))
+      hashSyntax this_mod bound (\part -> part (sg_name g) >> part (sg_bind g) >> part (sg_sigs g))
 
 -- | The definitions that a signature or pragma names.
 sigOwners :: LSig GhcRn -> [Name]
@@ -161,18 +163,20 @@ sigOwners (L _ sig) = case sig of
     ProgrammaticSig _ name   -> [unLoc name]
     _                        -> []
 
--- | Hash some parts of the syntax. Return no hash if the walk finds a part that it
--- does not know. Also return the names of the module that the parts mention; a table
--- stands for its function. See Note [The hash of a definition].
-hashSyntax :: Module -> ((forall a. Data a => a -> IO ()) -> IO ()) -> IO (Maybe Fingerprint, Set.Set OccName)
-hashSyntax this_mod parts = do
+-- | Hash some parts of the syntax. Also return the names of the module that the parts
+-- mention; a table stands for its function. Return no hash if the walk finds a part
+-- that it does not know, or a name of the module that is not in the given set:
+-- 'hashSource' could not follow it. See Note [The hash of a definition].
+hashSyntax :: Module -> Set.Set OccName -> ((forall a. Data a => a -> IO ()) -> IO ())
+           -> IO (Maybe Fingerprint, Set.Set OccName)
+hashSyntax this_mod bound parts = do
     locals   <- newIORef (0, emptyNameEnv)
     known    <- newIORef True
     mentions <- newIORef Set.empty
     hash     <- fingerprintWriter putNameLiterally (\bh -> parts (walk (Walk this_mod bh locals known mentions)))
     complete <- readIORef known
     mentioned <- readIORef mentions
-    pure (if complete then Just hash else Nothing, mentioned)
+    pure (if complete && mentioned `Set.isSubsetOf` bound then Just hash else Nothing, mentioned)
 
 -- | The state of a walk.
 data Walk = Walk
@@ -203,9 +207,8 @@ walk w x
     bh = w_handle w
     put_name name
       | isExternalName name = do
-          let occ = nameOccName name
           when (nameModule name == w_module w) $
-            modifyIORef' (w_mentions w) (Set.insert (fromMaybe occ (sourceTableTermOcc occ <|> uninterpretedTermOcc occ)))
+            modifyIORef' (w_mentions w) (Set.insert (sourceFunctionOcc (nameOccName name)))
           put_ bh True
           putNameLiterally bh name
       | otherwise = do
@@ -213,6 +216,10 @@ walk w x
           let number = fromMaybe next (lookupNameEnv env name)
           when (number == next) $ writeIORef (w_locals w) (next + 1, extendNameEnv env name next)
           put_ bh False; put_ bh number; put_ bh (nameOccName name)
+
+-- | The function of a table `T:f` or `U:f`. Another name stays.
+sourceFunctionOcc :: OccName -> OccName
+sourceFunctionOcc occ = fromMaybe occ (sourceTableTermOcc occ <|> uninterpretedTermOcc occ)
 
 -- | The types that do not change the meaning of a definition.
 -- See Note [The hash of a definition].

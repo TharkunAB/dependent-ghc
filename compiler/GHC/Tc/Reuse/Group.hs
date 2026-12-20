@@ -10,13 +10,15 @@ import GHC.Prelude
 import GHC.Data.Bag (lengthBag)
 import GHC.Driver.Flags (DumpFlag(Opt_D_dump_reused_definitions))
 import GHC.Hs (GhcPs, GhcRn, HsGroup, LIE)
-import GHC.Tc.Reuse.GroupHash (hashSource)
+import GHC.Tc.Reuse.GroupHash (hashSource, sourceFunctionOcc)
 import GHC.Tc.Reuse.State
 import GHC.Tc.Types
 import GHC.Tc.Utils.Monad
 import GHC.Types.Error (getMessages)
 import GHC.Types.Name.Env (emptyNameEnv, lookupNameEnv, mkNameEnv)
-import GHC.Types.Name.Set (emptyNameSet, unionNameSet)
+import GHC.Types.Name (isExternalName, nameIsLocalOrFrom, nameOccName)
+import GHC.Types.Name.Reader (globalRdrEnvElts, gre_lcl, greOccName)
+import GHC.Types.Name.Set (emptyNameSet, nameSetElemsStable, unionNameSet)
 import GHC.Types.Var.Env (emptyVarEnv)
 import GHC.Unit.Module.Env (installedModuleEnvElts)
 import GHC.Utils.Logger (DumpFormat(FormatText))
@@ -26,6 +28,7 @@ import Control.Monad (when)
 import Data.Foldable (for_)
 import qualified Data.Map.Strict as Map
 import Data.Maybe (isNothing)
+import qualified Data.Set as Set
 import GHC.Exts (isTrue#, reallyUnsafePtrEquality#)
 
 {- Note [Checking a definition alone]
@@ -62,18 +65,41 @@ recordSource has_header exports group = do
           NoSelfBoot -> null (installedModuleEnvElts (imp_boot_mods (tcg_imports env)))
           SelfBoot{} -> False
     for_ (tcg_reuse env) $ \st -> when no_boot $ liftIO $
-      setSourceHashes st =<< hashSource (tcg_semantic_mod env) has_header exports (tcg_rn_imports env) group
+      setSourceHashes st =<< hashSource (tcg_semantic_mod env) (bound env) has_header exports (tcg_rn_imports env) group
+  where
+    bound env = Set.fromList [greOccName gre | gre <- globalRdrEnvElts (tcg_rdr_env env), gre_lcl gre]
 
 -- | Say for each function with a signature if GHC can store its result, or why not.
+--
+-- Each local function that the check used must be one that the source reaches, see
+-- Note [When GHC can reuse a definition] in GHC.Tc.Reuse.State. Print a use that is
+-- not: it is an error in GHC. The last line tells how much GHC can reuse after an
+-- edit of one function, as a mean over all functions.
 dumpDefinitionReuse :: TcM ()
 dumpDefinitionReuse = do
     env <- getGblEnv
     source  <- liftIO (maybe (pure Nothing) sourceHashes (tcg_reuse env))
     checked <- liftIO (maybe (pure []) checkedDefinitions (tcg_reuse env))
     let found = mkNameEnv [ (cd_name def, def) | def <- checked ]
-        line def = ppr (ds_name def) <> colon <+> case reason def (lookupNameEnv found (ds_name def)) of
+        result def = lookupNameEnv found (ds_name def)
+        report defs = vcat (map line defs ++ concatMap escapes defs ++ [summary])
+          where
+            occs  = Set.fromList (map (nameOccName . ds_name) defs)
+            count = length defs
+            -- After an edit of one function, GHC reuses each function that does not reach it.
+            reused = sum [ count - Set.size (ds_reaches def) | def <- defs, isNothing (reason def (result def)) ]
+            summary = int (length (filter (\def -> isNothing (reason def (result def))) defs)) <+> text "of"
+              <+> speakNOf count (text "function") <+> text "can be stored."
+              <+> text "Reused after an edit of one function:"
+              <+> int reused <+> text "of" <+> int (count * count)
+            escapes def =
+              [ text "ERROR:" <+> ppr (ds_name def) <+> text "used" <+> ppr occ <+> text "but does not reach it"
+              | Just used <- [local_uses (tcg_semantic_mod env) . cd_uses <$> result def]
+              , occ <- Set.toList ((used `Set.intersection` occs) `Set.difference` ds_reaches def) ]
+        line def = ppr (ds_name def) <> colon <+> case reason def (result def) of
           Just why -> text "not stored:" <+> text why
-          Nothing  -> text "can be stored, reaches" <+> speakNOf (ds_reaches def) (text "other function")
+          Nothing  -> text "can be stored, reaches"
+                      <+> speakNOf (Set.size (ds_reaches def) - 1) (text "other function")
         reason def mb_checked
           | isNothing (ds_hash def) = Just "its source has no hash"
           | otherwise = case mb_checked of
@@ -84,14 +110,20 @@ dumpDefinitionReuse = do
                      | otherwise                    -> Nothing
     dumpOptTcRn Opt_D_dump_reused_definitions "Reuse of definitions" FormatText $ case source of
       Just hashes | Nothing <- sh_rest hashes -> text "No reuse: a declaration has no hash"
-                  | otherwise                 -> vcat (map line (sh_definitions hashes))
+                  | otherwise                 -> report (sh_definitions hashes)
       Nothing -> text "No reuse in this module"
+  where
+    local_uses this_mod uses = Set.fromList
+      [ sourceFunctionOcc (nameOccName name)
+      | name <- concatMap nameSetElemsStable
+                  [so_tables uses, so_evaluated uses, so_bodies uses, so_type_heads uses, so_local_bodies uses]
+      , isExternalName name, nameIsLocalOrFrom this_mod name ]
 
 -- | Run the check of a definition with its own state. Return what it used, with a mark
 -- if it changed something that GHC cannot store, and if it gave no message.
 -- See Note [Checking a definition alone].
-checkAlone :: TcM a -> TcM (a, SourceUses, Bool)
-checkAlone check = do
+checkAlone :: ReuseState -> TcM a -> TcM (a, SourceUses, Bool)
+checkAlone state check = do
     env <- getGblEnv
     let source_ref = tcg_source_check env
         synth_ref  = tcg_synth_type_state env
@@ -99,16 +131,19 @@ checkAlone check = do
     synth_before <- readTcRef synth_ref
     messages     <- message_count
     writeTcRef source_ref (alone before)
+    _            <- liftIO (takeLocalBodies state)
     outcome     <- tryM check
     after       <- readTcRef source_ref
     synth_after <- readTcRef synth_ref
     silent      <- (== messages) <$> message_count
+    local_bodies <- liftIO (takeLocalBodies state)
     writeTcRef source_ref (merged before after)
     case outcome of
       Left _       -> failM
       Right result -> pure (result, SourceUses
         { so_tables = scs_table_uses after, so_evaluated = scs_evaluated_uses after
         , so_bodies = scs_read_bodies after, so_type_heads = scs_type_heads after
+        , so_local_bodies = local_bodies
         , so_rule_modules = Map.keys (scs_home_rule_deps after)
         , so_unclassified = unclassified_changed (alone before) after || not (same synth_before synth_after) }, silent)
   where

@@ -138,6 +138,7 @@ import GHC.Tc.Errors.Types (RetainedQuantificationError(..), TcRnMessage(..))
 import GHC.Tc.Gen.SizeChange (SctGraph, SizeArg (..), SizePat (..), basicSct, callGraph, checkSctGraphs)
 import GHC.Tc.Instance.Family (tcGetFamInstEnvs, tcLookupDataFamInst_maybe)
 import GHC.Tc.TyCl.Build (newImplicitBinder)
+import GHC.Tc.Reuse.State (recordLocalBodies)
 import GHC.Tc.Types (SourceCheckState(..), SourceRuleUses(..), TcGblEnv(..), bootExports, tcVisibleOrphanMods)
 import GHC.Tc.Types.BasicTypes (IdBindingInfo(NotLetBound), TcBinder(TcIdBndr, TcIdBndr_ExpType), TcTyThing(ATcId, ATcTyCon, tct_id, tct_info))
 import GHC.Tc.Types.Constraint (ExpectedSourceDFun(..))
@@ -213,7 +214,7 @@ import Data.Data (Data, cast, gmapQ)
 import Data.Functor.Const (Const(..))
 import Data.Functor.Identity (Identity(..))
 import Data.Foldable (asum)
-import Data.List (elemIndex, find, findIndex, isPrefixOf, nubBy, sortBy, stripPrefix, transpose, unsnoc)
+import Data.List (elemIndex, find, findIndex, isPrefixOf, nubBy, partition, sortBy, stripPrefix, transpose, unsnoc)
 import Data.List.NonEmpty (NonEmpty(..))
 import Data.Maybe (catMaybes, fromMaybe, isJust, isNothing, listToMaybe, mapMaybe, maybeToList)
 import Data.Semigroup ((<>))
@@ -402,7 +403,8 @@ recordSourceTableUse env name =
 recordReadBodies :: [Name] -> TcM ()
 recordReadBodies names = do
     env <- getGblEnv
-    let imported = filter (not . nameIsLocalOrFrom (tcg_semantic_mod env)) names
+    let (local, imported) = partition (nameIsLocalOrFrom (tcg_semantic_mod env)) names
+    liftIO (recordLocalBodies (tcg_reuse env) local)
     unless (null imported) $
       updTcRef (tcg_source_check env) (\s -> s { scs_read_bodies = extendNameSetList (scs_read_bodies s) imported })
 

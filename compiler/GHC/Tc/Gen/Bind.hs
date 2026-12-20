@@ -732,7 +732,7 @@ solveWithGroup bind check = do
               _                                 -> pure True
         all_closed <- allM closed (nameSetElemsStable (lHsBindFreeVars bind))
         if not all_closed then check else do
-          ((result, evidence, solved), uses, silent) <- checkAlone $ do
+          ((result, evidence, solved), uses, silent) <- checkAlone state $ do
             (result, wanted) <- captureConstraints check
             if wcHasExprHole wanted
               then emitConstraints wanted >> pure (result, emptyBag, False)
