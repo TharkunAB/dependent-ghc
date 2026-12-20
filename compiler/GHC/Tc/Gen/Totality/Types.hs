@@ -39,6 +39,7 @@ module GHC.Tc.Gen.Totality.Types
   , mkCastReason
   , mkCastAssumedTrusted
   , castReason
+  , largeProjection
   , dfunContext
   , dfunHead
   , isEqualityEvidence
@@ -53,13 +54,15 @@ import GHC.Core
   ( Alt (..), AltCon (..), Bind (..), CoreArg, CoreExpr, Expr (..)
   , collectArgs )
 import GHC.Core.Class (Class)
-import GHC.Core.Coercion (coercionKind)
+import GHC.Core.Coercion (coercionKind, coercionLKind)
+import GHC.Core.Coercion.Axiom (CoAxiomRule (..), matchableProjectionDirection)
 import GHC.Core.DataCon (DataCon, dataConTyCon)
 import GHC.Core.FamInstEnv (FamInstEnvs)
 import GHC.Core.FVs (exprFreeVars, exprsFreeVars)
 import GHC.Core.Positivity
   ( FamReachCache
   , isAlgOrClassTyCon
+  , isLargerKind
   , normaliseField
   , reachableFromTyConsWith
   , reachableTyConsWith
@@ -68,7 +71,7 @@ import GHC.Core.Predicate (Pred (..), classifyPredType, isDictTy, isEqualityClas
 import GHC.Core.Subst (extendSubstList, mkEmptySubst, substCo, substExprSC)
 import GHC.Core.TyCo.Compare (eqType)
 import GHC.Core.TyCo.FVs (tyConsOfType, tyConsOfTypes)
-import GHC.Core.TyCo.Rep (Coercion (..), MCoercion (..), Type (..), UnivCoDeps (..))
+import GHC.Core.TyCo.Rep (CoSel (..), Coercion (..), MCoercion (..), Type (..), UnivCoDeps (..))
 import GHC.Core.TyCon
   ( TyCon
   , isCoinductiveTyCon
@@ -77,6 +80,7 @@ import GHC.Core.TyCon
   , isTypeSynonymTyCon
   , synTyConRhs_maybe
   , tyConName
+  , isPromotedDataCon
   )
 import GHC.Core.Type
   ( coreFullView
@@ -84,6 +88,7 @@ import GHC.Core.Type
   , splitAppTys
   , tcIsLiftedTypeKind
   , tyConAppTyCon_maybe
+  , typeKind
   )
 import GHC.Core.Utils (exprType)
 import GHC.Data.FastString (fsLit)
@@ -117,9 +122,9 @@ import GHC.Types.Var.Set (dVarSetElems, elemVarSet, emptyVarSet, extendVarSet, e
 import GHC.Unit.Module (Module)
 import GHC.Utils.Outputable
 
-import Control.Monad (mfilter)
+import Control.Monad (mfilter, mplus)
 import Data.List (sortBy)
-import Data.Maybe (fromMaybe, listToMaybe)
+import Data.Maybe (fromMaybe, isJust, listToMaybe)
 
 -- | Totality classification for one binding.
 -- See Note [Advisory totality report] in GHC.Tc.Gen.Totality and
@@ -162,6 +167,9 @@ data TotalityReason
   | MissingRecordField
   | NonPositiveType !Name
     -- ^ A match, construction or cast at a non-positive datatype or class
+  | LargeProjection
+    -- ^ A cast takes something large out of an equality of types.
+    -- See Note [Taking something large out of a type] in GHC.Tc.Gen.Totality.
   | EscapingRecursion !Name
     -- ^ A recursive function occurs as a value inside its own recursion
   | NoDecrease ![Name]
@@ -203,6 +211,7 @@ reasonRank r = case r of
   DeferredTypeError      -> 2
   MissingRecordField     -> 2
   NonPositiveType {}     -> 3
+  LargeProjection        -> 3
   EscapingRecursion {}   -> 4
   NoDecrease {}          -> 5
   TooManyGraphs          -> 6
@@ -242,6 +251,7 @@ instance Outputable TotalityReason where
     DeferredTypeError     -> text "deferred type error"
     MissingRecordField    -> text "a record construction leaves a field undefined"
     NonPositiveType n     -> text "uses the non-positive type" <+> quotes (ppr n)
+    LargeProjection       -> text "takes a type constructor out of an equality of types"
     EscapingRecursion n   -> text "recursive function" <+> quotes (ppr n) <+> text "is used as a value"
     NoDecrease ns         -> text "recursion does not decrease:"
                                <+> hsep (punctuate (text " ->") (map (quotes . ppr) ns))
@@ -288,6 +298,7 @@ pprReasonKind k culprit = case k of
   ReasonNonPositiveType    -> case culprit of
     Just n  -> text "uses the non-positive type" <+> quotes (ppr n)
     Nothing -> text "uses a non-positive type"
+  ReasonLargeProjection    -> text "takes a type constructor out of an equality of types"
   ReasonEscapingRecursion  -> text "a recursive function is used as a value"
   ReasonNoDecrease         -> text "recursion does not decrease"
   ReasonTooManyGraphs      -> text "the size-change test exceeded" <+> int maxSctGraphs <+> text "call graphs"
@@ -341,6 +352,10 @@ data BindingCore = BindingCore
     -- ^ The coverage check covered every match, so @patError@ is unreachable.
     -- Lazy: only a call of @patError@ needs it.
   , bc_pairs    :: ![(Id, CoreExpr)]
+  , bc_large_step :: Bool
+    -- ^ The binding uses a coercion that takes something large out of an equality
+    -- ('usesLargeProjection'), before the simple optimiser runs. Lazy.
+    -- See Note [Taking something large out of a type] in GHC.Tc.Gen.Totality.
   }
 
 -- | Convert one classification status into a serializable interface verdict.
@@ -443,6 +458,7 @@ reasonKind r = case r of
   DeferredTypeError      -> ReasonDeferredTypeError
   MissingRecordField     -> ReasonMissingRecordField
   NonPositiveType {}     -> ReasonNonPositiveType
+  LargeProjection        -> ReasonLargeProjection
   EscapingRecursion {}   -> ReasonEscapingRecursion
   NoDecrease {}          -> ReasonNoDecrease
   TooManyGraphs          -> ReasonTooManyGraphs
@@ -878,6 +894,24 @@ family is reachable:
      back to the exact normalised 'reachableTyCons' check.
 -}
 
+-- | Does the coercion take something large out of an equality of types?
+-- See Note [Taking something large out of a type] in GHC.Tc.Gen.Totality.
+largeProjection :: Coercion -> Bool
+largeProjection co = here || any largeProjection (coercionParts co)
+  where
+    here = case co of
+      SelCo (SelTyCon {}) whole -> not (is_promoted whole) && larger_than whole
+      LRCo _ whole              -> larger_than whole
+      AxiomCo (BuiltInRule name _ _ _) (whole : _)
+        | isJust (matchableProjectionDirection name) -> larger_than whole
+      _                         -> False
+
+    larger_than whole = isLargerKind (typeKind (coercionLKind co)) (typeKind (coercionLKind whole))
+
+    -- Data does not store something of a higher order than its own kind.
+    is_promoted whole =
+      maybe False isPromotedDataCon (tyConAppTyCon_maybe (coreFullView (coercionLKind whole)))
+
 -- | The types where a step with an equation of a type family can be: the end
 -- types of each axiom and 'UnivCo' in the coercion, and the types of the coercion
 -- variables that a 'UnivCo' depends on. If one of these variables is an equality of
@@ -938,9 +972,8 @@ coercionParts co = case co of
 mkCastReason :: FamReachCache -> FamInstEnvs -> (TyCon -> Bool) -> ([Type] -> [Name]) -> [TyCon]
              -> Coercion -> Maybe TotalityReason
 mkCastReason fam_cache fam_envs non_pos bad_equation universe = \co ->
-  case nubSortNames (bad_equation (familyStepTypes co)) of
-    fam : _ -> Just (NonPositiveType fam)
-    []      -> checkCo co
+  if largeProjection co then Just LargeProjection
+  else checkCo co `mplus` badEquation co
   where
     risky_memo = mkNameEnv [ (tyConName tc, computeRisky tc) | tc <- universe ]
     isRisky tc = fromMaybe (computeRisky tc) (lookupNameEnv risky_memo (tyConName tc))
@@ -974,6 +1007,9 @@ mkCastReason fam_cache fam_envs non_pos bad_equation universe = \co ->
       in if not (any isRisky raw)
            then Nothing
            else firstNonPositive (reachableFromTyConsWith fam_cache fam_envs raw)
+
+    badEquation co =
+      listToMaybe (map NonPositiveType (nubSortNames (bad_equation (familyStepTypes co))))
 
     -- An interface stores the reason, so the choice must not depend on uniques.
     firstNonPositive tcs =

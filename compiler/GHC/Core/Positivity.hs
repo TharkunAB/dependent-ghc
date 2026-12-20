@@ -35,6 +35,8 @@ module GHC.Core.Positivity
   , isOpaqueEmptyClosed
   , kindHoldsTypes
   , kindHoldsTypesState
+  , isLargerKind
+  , isProjectingFamily
   , hasDirectRecTyCon
   , mentionsTyConsWith
   , hasHigherKinded
@@ -53,7 +55,8 @@ import GHC.Core.Coercion.Axiom
 import GHC.Core.Size (expandDelayedBody)
 import GHC.Core.DataCon
   ( DataCon, dataConEqSpecPreds, dataConFullSig, dataConImplBangs
-  , dataConOrigArgTys, dataConRepArgBinders, eqSpecPair, isBanged )
+  , dataConOrigArgTys, dataConRepArgBinders, dataConUnivTyVars, eqSpecPair, isBanged
+  , isVanillaDataCon )
 import GHC.Core.FamInstEnv
   ( FamInstEnvs, famInstAxiom, familyInstances, familyInstancesFor, normaliseTypeWithFuel
   , reduceTyFamApp_maybe )
@@ -96,6 +99,7 @@ import GHC.Core.Type
   , getTyVar_maybe
   , isCoercionTy
   , isLiftedTypeKind
+  , isTypeLikeKind
   , mkTvSubstPrs
   , mkTyVarTy
   , mkTyVarTys
@@ -105,6 +109,7 @@ import GHC.Core.Type
   , substVarBndrs
   , tyConAppTyCon_maybe
   , typeKind
+  , splitFunTys
   )
 import GHC.Core.Unify (UnifyResultM (..), alwaysBindFam, alwaysBindTv, tcUnifyTysFG)
 import GHC.Data.Graph.Directed
@@ -136,7 +141,7 @@ import GHC.Types.Unique (hasKey)
 import GHC.Types.Unique.Set
   ( UniqSet, emptyUniqSet, minusUniqSet, mkUniqSet, nonDetEltsUniqSet
   , unionManyUniqSets, unionUniqSets )
-import GHC.Types.Var (Var, binderType, binderVar, tyVarKind, varType)
+import GHC.Types.Var (Var, binderType, binderVar, isCoVar, tyVarKind, varType)
 import GHC.Types.Var.Env (mkInScopeSet)
 import GHC.Types.Var.Set
   ( VarSet
@@ -146,6 +151,7 @@ import GHC.Types.Var.Set
   , emptyVarSet
   , extendVarSet
   , intersectVarSet
+  , mapUnionVarSet
   , isEmptyVarSet
   , minusVarSet
   , mkVarSet
@@ -154,7 +160,7 @@ import GHC.Types.Var.Set
   , unitVarSet
   )
 import GHC.Unit.Module (Module, moduleUnit)
-import GHC.Utils.Misc (equalLength, lengthAtLeast)
+import GHC.Utils.Misc (equalLength, lengthAtLeast, lengthIs)
 
 import Data.Bifunctor (first, second)
 import qualified Data.IntMap as IntMap
@@ -167,6 +173,8 @@ data PosFamEnv = PosFamEnv
   { pfe_resolve       :: TyCon -> TyCon
   , pfe_is_source_imp :: Name -> Bool
   , pfe_safe_empty    :: !NameSet
+  , pfe_projecting    :: !(NameEnv Bool)
+    -- ^ For the families of the module: the result of 'isProjectingFamily'.
   , pfe_open_ok       :: !Bool
     -- ^ An application of an open family is not an occurrence. Only
     -- 'declPositivity' sets it, to find the classes that it defers.
@@ -182,6 +190,7 @@ defaultPosFamEnv = PosFamEnv
   { pfe_resolve       = id
   , pfe_is_source_imp = const False
   , pfe_safe_empty    = emptyNameSet
+  , pfe_projecting    = emptyNameEnv
   , pfe_open_ok       = False
   , pfe_stuck_ok      = False
   }
@@ -800,13 +809,15 @@ isOpaqueFamilyWith pos_env tc0 =
   in isFamilyTyCon tc
        && not (pfe_open_ok pos_env && isOpenFamilyTyCon tc)
        && (case closedTypeFamily_maybe tc of
-             Just (CTF (Just _))     -> False
-             Just (CTF_Scoped _ _ _) -> False
+             Just (CTF (Just _))     -> projecting tc
+             Just (CTF_Scoped _ _ _) -> projecting tc
              Just (CTF Nothing)      -> isOpaqueEmptyClosed pos_env tc
              Just CTF_Abstract       -> True
              Just (CTF_BuiltIn _)    -> True
              Nothing                 -> True)
        && kindHoldsTypes (tyConResKind tc)
+  where
+    projecting tc = fromMaybe (isProjectingFamily tc) (lookupNameEnv (pfe_projecting pos_env) (tyConName tc))
 
 -- | Does this TyCon hide what it stands for: an opaque family, or an abstract
 -- type of an hs-boot file that the module does not define itself?
@@ -944,6 +955,97 @@ kindHoldsTypesState known_safe k0 = case go emptyNameSet known_safe k0 of
                    ++ map (substTy subst2 . scaledThing) orig_args
                    ++ extra_args
       in anyState (go seen') no_types tys_to_check
+
+-- | Is the kind of a part of a type larger than the kind of the whole type?
+-- See Note [Taking something large out of a type] in GHC.Tc.Gen.Totality.
+isLargerKind :: Kind -> Kind -> Bool
+isLargerKind part whole
+  | part `eqType` whole, (_, _, res) <- splitFunTys part, isTypeLikeKind res = False
+  | otherwise = maybe True (> fst (kindOrder whole)) (snd (kindOrder part))
+
+-- | The lowest and the highest order that a kind can have. The order is -1 for a
+-- kind that holds no types, and 0 for 'Type'. There is no highest order for a kind
+-- variable, and for data that stores something large or hidden.
+-- See Note [Taking something large out of a type] in GHC.Tc.Gen.Totality.
+kindOrder :: Kind -> (Int, Maybe Int)
+kindOrder k = case coreFullView k of
+  _ | isTypeLikeKind k -> (0, Just 0)
+  FunTy { ft_arg = a, ft_res = r } ->
+    let (arg_low, arg_high) = kindOrder a
+        (res_low, res_high) = kindOrder r
+    in (above arg_low `max` res_low, max <$> (above <$> arg_high) <*> res_high)
+  _ | not (kindHoldsTypes k) -> (-1, Just (-1))
+    | storesPlainTypes [] k  -> (0, Just 0)
+    | otherwise              -> (-1, Nothing)
+  where
+    above n = if n < 0 then n else n + 1
+
+-- | Does this kind hold only types of kind 'Type', as @[Type]@ does?
+storesPlainTypes :: [TyCon] -> Kind -> Bool
+storesPlainTypes seen k = case coreFullView k of
+  _ | isTypeLikeKind k -> True
+  TyConApp tc args
+    | isFamilyTyCon tc || isAbstractTyCon tc || not (isAlgTyCon tc) -> not (kindHoldsTypes k)
+    | not (all (storesPlainTypes seen) [ arg | (tv, arg) <- zip (tyConTyVars tc) args
+                                             , isTypeLikeKind (tyVarKind tv) ]) -> False
+    | tc `elem` seen -> True
+    | otherwise ->
+        all (\dc -> let (univ_tvs, ex_tvs, _, _, orig_args, _) = dataConFullSig dc
+                    in (all isCoVar ex_tvs || not (kindHoldsTypes k))
+                         && equalLength univ_tvs args
+                         && all (storesPlainTypes (tc : seen) . substTyWithUnchecked univ_tvs args . scaledThing)
+                                orig_args)
+            (tyConDataCons tc)
+  _ -> not (kindHoldsTypes k)
+
+-- | Does an equation of this closed family take something too large out of a
+-- pattern? See Note [Taking something large out of a type] in GHC.Tc.Gen.Totality.
+isProjectingFamily :: TyCon -> Bool
+isProjectingFamily = any (isProjectingEquation (const False)) . closedFamilyBranches
+
+-- | Does an equation take something too large out of a pattern, and use it on the
+-- right side? A variable that a pattern also gives without such a step does not
+-- count: its other occurrences only have to match. A field type of a datatype in
+-- the patterns does not count either, if the first argument accepts the datatype.
+-- See Note [Taking something large out of a type] in GHC.Tc.Gen.Totality.
+isProjectingEquation :: (TyCon -> Bool) -> CoAxBranch -> Bool
+isProjectingEquation use_fields br =
+  any (\tv -> not (tv `elemVarSet` given) && tv `elemVarSet` used) [ tv | (tv, True) <- occs ]
+  where
+    lhs   = map expandTypeSynonyms (coAxBranchLHS br)
+    used  = used_in (expandTypeSynonyms (coAxBranchRHS br))
+    occs  = concatMap (walk False) lhs
+    given = mkVarSet [ tv | (tv, False) <- occs ]
+
+    -- Each variable of a pattern, and if a step that leads to it is too large.
+    walk :: Bool -> Type -> [(Var, Bool)]
+    walk too_large pat = case coreFullView pat of
+      TyVarTy tv -> [(tv, too_large)]
+      TyConApp con args
+        | isPromotedDataCon con -> concatMap (walk too_large) args
+        | otherwise             -> concatMap (step too_large pat) args
+      AppTy f a -> concatMap (step too_large pat) [f, a]
+      FunTy { ft_arg = a, ft_res = r } -> walk too_large a ++ walk too_large r
+      CastTy t _ -> walk too_large t
+      _ -> []
+
+    step too_large whole part =
+      walk (too_large || isLargerKind (typeKind part) (typeKind whole)) part
+
+    -- The variables of the right side outside the field types.
+    used_in ty
+      | any (eqType ty) fields = emptyVarSet
+      | otherwise = case ty of
+          TyConApp _ args -> mapUnionVarSet used_in args
+          AppTy f a       -> used_in f `unionVarSet` used_in a
+          _               -> tyCoVarsOfType ty
+
+    fields =
+      [ substTyWithUnchecked (dataConUnivTyVars dc) args (scaledThing field)
+      | TyConApp con args <- lhs
+      , isAlgDataTyCon con, use_fields con, args `lengthIs` tyConArity con
+      , dc <- tyConDataCons con, isVanillaDataCon dc
+      , field <- dataConOrigArgTys dc ]
 
 -- | Does @ty@ contain a non-family, non-synonym 'TyCon' in @rec_tcs@ outside
 -- any type-family application or coercion? Normalisation cannot remove such
@@ -1726,11 +1828,12 @@ data EquationTable = EquationTable
 -- equation? The result names these families, in no fixed order. An equation is
 -- non-positive if its right side has an application of an opaque family that is not
 -- in a strictly positive position, seen with the family instances of its own module
--- (@home_envs@).
+-- (@home_envs@), or if it takes something too large out of a pattern
+-- ('isProjectingEquation').
 -- See Note [Non-positive equations of type families] in GHC.Tc.Gen.Totality.
-nonPositiveEquation :: PosFamEnv -> FamReachCache -> FamInstEnvs -> (Name -> FamInstEnvs) -> [TyCon]
-                    -> [Type] -> [Name]
-nonPositiveEquation pos_env fam_cache fam_envs home_envs universe =
+nonPositiveEquation :: PosFamEnv -> FamReachCache -> FamInstEnvs -> (Name -> FamInstEnvs) -> (TyCon -> Bool)
+                    -> [TyCon] -> [Type] -> [Name]
+nonPositiveEquation pos_env fam_cache fam_envs home_envs non_pos universe =
   search . concatMap famApps
   where
     search apps =
@@ -1840,7 +1943,7 @@ nonPositiveEquation pos_env fam_cache fam_envs home_envs universe =
       { fe_id         = 0
       , fe_branch     = br
       , fe_rough      = roughMatchTcs (coAxBranchLHS br)
-      , fe_bad        = bad home br
+      , fe_bad        = isProjectingEquation (not . non_pos) br || bad home br
       }
 
     -- Is an opaque family reachable from this family?

@@ -1196,6 +1196,24 @@ decisions. Entry E3 there (syntactic unification) also has status Partial.
   `T` again in a module that sees the definition, if it is harmless. A strictly
   positive occurrence, as in `data T = C K`, is accepted
   (`TotalityBootAbstract`, `TotalityBootAbstractFail`).
+- **C18. A step that takes a type constructor out of a type.** A match that
+  concludes `f ~ h` from `t () ~ N ()` or from `Compose f g a ~ Compose h k a`
+  makes the binding unverified, because such a step gives Russell's paradox
+  without recursion. `outer` and `inner` of `Data.Type.Equality` contain it. A
+  closed family that does the same, as in `Arg (t x) b = t b`, counts as an
+  opaque family in the positivity check, and a cast that can use such an
+  equation of any family is unverified. Steps to a part that is not larger than
+  the whole stay verified: `[a] ~ [b]` gives `a ~ b`, and
+  `Compose f g ~ Compose h k` gives `f ~ h`. An equation that gives only a field
+  type of a positive datatype stays verified too, as the derived
+  `Rep (Alt f a)` does (`TotalityLargeProjection`, `TotalityGenericHigherKind`,
+  `TotalityLargeProjectionFail`, `TotalityLargeProjectionDiagFail`). The check
+  rejects more than is known to be necessary. `from1` and `to1` of `Compose` and
+  `:.:` are unverified, because their `Rep1` applies `f` to `Rec1 g`, which no
+  field does, and the instances are polymorphic in the kind of the last
+  argument. A named product pattern in a type-level `let`, as in
+  `let (Grid a b) = g in ...`, uses such a family for every kind, so a cast that
+  evaluates it is unverified too.
 - **Where:** `GHC.Tc.Gen.Totality`.
 - **Status:** Open (design items C1 and C10, remaining partial/IO/Show
   bindings in C9, unchecked primops in C12, and the rule for type-equality

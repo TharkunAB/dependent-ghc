@@ -267,8 +267,8 @@ data CallSite = CallSite
 
 -- | A lazy obligation recorded during 'walkNode'. Deferred cast checks are
 -- skipped in 'resolveBestReason' as soon as an earlier obligation of rank
--- @<= 3@ is found, because 'castReason' can only return 'NonPositiveType'
--- (rank 3).
+-- @<= 3@ is found, because 'castReason' can only return 'NonPositiveType' or
+-- 'LargeProjection' (rank 3).
 data BadItem
   = BadReason !TotalityReason
   | BadCast !Coercion
@@ -456,6 +456,7 @@ analyseUnit ctx status_env dfun_summaries size_summaries members =
                        ++ [ BadReason UncheckedLargeElim | isLargeElim (idType b), not (cc_certified ctx (idName b)) ]
                        ++ [ BadReason RuleHead | idName b `elemNameSet` cc_rule_heads ctx || cc_rewritten ctx b ]
                        ++ [ BadReason r | Just r <- [cc_dfun_reason ctx b] ]
+                       ++ [ BadReason LargeProjection | bc_large_step bc ]
                        ++ map BadCast rhs_cos
           , nd_extra_assumed = case concatMap (cc_cast_assumed_trusted ctx) rhs_cos of
               [] -> emptyTotalityAssumptions

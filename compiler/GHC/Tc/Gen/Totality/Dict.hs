@@ -479,6 +479,7 @@ buildLocalDFunSummary ctx status_env dfun_summaries size_summaries ldf status
     isDFunOwnFailure r = case r of
       MissingCases {}      -> True
       NonPositiveType {}   -> True
+      LargeProjection      -> True
       EscapingRecursion {} -> True
       NoDecrease {}        -> True
       TooManyGraphs        -> True
