@@ -48,18 +48,24 @@ import GHC.Types.Unique
 import GHC.Types.SrcLoc
 import GHC.Types.Name.Cache
 import GHC.Types.Unique.FM
+import GHC.Types.Id.Info (LogicalResultStatus(..))
+import GHC.Types.Totality (TotalityInfo(..))
 
 import GHC.Unit
 import GHC.Unit.Module.ModIface
+import GHC.Unit.Module.Deps (Dependencies, Usage(..), dep_rule_mods, dep_rule_mods_update)
+import GHC.Core.Coercion.Axiom (BranchIndex)
 
 import GHC.Platform.Profile
 import GHC.Platform
 import GHC.Settings.Constants
-import GHC.Iface.Ext.Fields ( readFieldWith, writeFieldWith, deleteField, charTablesField, installedProofDepsField, installedProofUnitsField
-                            , ReadDefinitions(..), getIfaceFields, getExtensibleFields, reusableDefinitionsField )
-import GHC.Utils.Fingerprint (Fingerprint)
+import GHC.Iface.Ext.Fields ( ExtensibleFields(..), readFieldWith, writeFieldWith, deleteField
+                            , definitionStampsField, sourceRuleHeadsField
+                            , ReadDefinitions(..), getIfaceFields, reusableDefinitionsField
+                            , charTablesField, installedProofDepsField, installedProofUnitsField )
+import GHC.Utils.Fingerprint (Fingerprint, fingerprint0, fingerprintData, fingerprintFingerprints)
 import GHC.Iface.Syntax ( IfaceAxBranch(..), IfaceCharTable(..), IfaceCharTableKind(..)
-                        , IfaceDecl(..) )
+                        , IfaceDecl(..), IfaceClassBody(..), IfaceAT(..), IfaceSourceProofRule )
 import GHC.Iface.Type ( IfaceAppArgs(..), IfaceForAllTyFlag(..), IfaceTyLit(..), IfaceType(..),
                         getIfaceType, putIfaceType, ifaceTypeSharedByte )
 import GHC.Types.Var ( ForAllTyFlag(Required) )
@@ -75,6 +81,8 @@ import Data.Array.Unsafe
 import qualified Data.ByteString as BS
 import Data.Char
 import Data.IORef
+import Data.Functor.Identity (Identity(..))
+import Foreign.ForeignPtr (withForeignPtr)
 import Data.Map.Strict (Map)
 import qualified Data.Map.Strict as Map
 import Data.Word
@@ -235,6 +243,7 @@ getIfaceFieldsAndBody mode name_cache bh = do
   -- Start offset for the byte array that contains the serialised 'ModIface'.
   start <- tellBinReader bh
   extFields_p_rel <- getRelBin bh
+  evidence_hash <- get bh
 
   body <- tellBinReader bh
   seekBinReaderRel bh extFields_p_rel
@@ -249,7 +258,8 @@ getIfaceFieldsAndBody mode name_cache bh = do
       reader <- thawBinHandle bytes
       pure (reader, Strict.Just bytes)
   seekBinReader reader body
-  mod_iface <- getWithUserData name_cache reader
+  bare_iface <- getWithUserData name_cache reader
+  mod_iface <- readEvidence name_cache evidence_hash extFields bare_iface
   stored_chars <- readFieldWith charTablesField (getWithUserData name_cache) extFields
   let char_restored_iface = case stored_chars of
         Nothing -> mod_iface
@@ -355,21 +365,226 @@ putIfaceWithExtFields traceBinIface compressionLevel bh mod_iface =
     FullIfaceBinHandle Strict.Nothing -> do
       let fields = mi_ext_fields mod_iface
           (stripped_decls, char_tables) = compressCharAxioms (mi_decls mod_iface)
-          iface_to_write
+          compact_iface
             | null char_tables = mod_iface
             | otherwise        = set_mi_decls stripped_decls mod_iface
+          (iface_to_write, evidence) = splitEvidence compact_iface
       fields1 <- case sourceTableLocations (mi_decls mod_iface) of
         []   -> pure (deleteField sourceTableField fields)
         locs -> writeFieldWith sourceTableField
                     (\h -> putWithUserData QuietBinIFace NormalCompression h locs) fields
-      fields' <- case char_tables of
+      fields2 <- case char_tables of
         [] -> pure (deleteField charTablesField fields1)
         ts -> writeFieldWith charTablesField
                     (\h -> putWithUserData QuietBinIFace NormalCompression h ts) fields1
-      forwardPutRel_ bh (\_ -> put_ bh fields') $
+      fields' <- if noEvidence evidence
+        then pure (deleteField evidenceField fields2)
+        else writeFieldWith evidenceField
+               (\h -> putWithUserData QuietBinIFace NormalCompression h evidence) fields2
+      evidence_hash <- evidenceFingerprint fields'
+      forwardPutRel_ bh (\_ -> put_ bh fields') $ do
+        put_ bh evidence_hash
         putWithUserData traceBinIface compressionLevel bh iface_to_write
     FullIfaceBinHandle (Strict.Just binData) ->
       putFullBinData bh binData
+
+{- Note [Declaration evidence in interfaces]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+Compute fingerprints on the full declarations, dependencies and usages.
+The ordinary and full fingerprints must still distinguish the same changes.
+Only split out the evidence when writing a complete interface. Keep the
+Binary instances used for fingerprinting unchanged. In particular, compress
+character axioms before removing their proof rules. Otherwise an axiom
+with rules could incorrectly qualify for compression.
+
+A missing proof rule, trust assumption or usage can invalidate a proof.
+Record a fingerprint of the proof fields in the main stream. Include
+the rule heads, installed proofs and definition stamps in fixed slots.
+Keep the field directory pointer first, then write this fingerprint.
+The optional definition cache has its own checksum. An importer skips
+that field. See Note [Reading stored definitions]. Check the fingerprint
+of the proof fields before exposing the interface, even if the caller
+needs no declarations.
+This check reads bytes only. Decode the field with its own name tables
+and the same NameCache on demand. A declaration lookup reads the index
+but leaves each payload lazy until the caller asks for its evidence.
+
+Keep ordinary fingerprint overrides in the same declaration order as
+'mi_decls'. Restore the cache with them. Preserve the order of the usage
+list, including full-interface checks interspersed with ordinary imports.
+An installed interface can omit the whole self-recompilation record.
+Keep installed proof dependencies independent of that record. See
+Note [Installed proof dependencies] in GHC.Iface.Make.
+-}
+
+-- | The field for proof information and fingerprint overrides.
+evidenceField :: String
+evidenceField = "ghc.declaration-evidence.v1"
+
+-- | Each section is independent. A recompilation check need not load
+-- the declaration evidence.
+data IfaceEvidence = IfaceEvidence
+  { evidenceDecls    :: [(OccName, DeclEvidence)]
+  , evidenceHashes   :: [(Int, Fingerprint)]
+  , evidenceRuleMods :: [Module]
+  , evidenceUsages   :: [(Int, Maybe (Module, Fingerprint))]
+  }
+
+instance Binary IfaceEvidence where
+  put_ bh (IfaceEvidence decls hashes mods usages) = do
+    lazyPut bh decls
+    lazyPut bh hashes
+    lazyPut bh mods
+    lazyPut bh usages
+  get bh = IfaceEvidence <$> lazyGet bh <*> lazyGet bh <*> lazyGet bh <*> lazyGet bh
+
+-- | Omit the field for an interface with no proof information.
+noEvidence :: IfaceEvidence -> Bool
+noEvidence (IfaceEvidence decls hashes mods usages) =
+  null decls && null hashes && null mods && null usages
+
+-- | Information that the checker needs from a single declaration.
+data DeclEvidence
+  = IdEvidence [IfaceSourceProofRule] TotalityInfo LogicalResultStatus
+  | SynonymEvidence [IfaceSourceProofRule]
+  | AxiomEvidence [(BranchIndex, [IfaceSourceProofRule])]
+  | LogicalFamily
+  | TrustedData
+
+instance Binary DeclEvidence where
+  put_ = lazyPut' putEvidence
+    where
+      putEvidence bh (IdEvidence rules verdict result) = do
+        putByte bh $ case result of
+          NoLogicalResult        -> 0
+          FiniteArgumentsResult  -> 1
+          DeclaredPremisesResult -> 2
+        put_ bh rules
+        put_ bh verdict
+      putEvidence bh (SynonymEvidence rules) = putByte bh 3 >> put_ bh rules
+      putEvidence bh (AxiomEvidence rules)   = putByte bh 4 >> put_ bh rules
+      putEvidence bh LogicalFamily           = putByte bh 5
+      putEvidence bh TrustedData             = putByte bh 6
+  get = lazyGet' $ \bh -> do
+    let getId result = IdEvidence <$> get bh <*> get bh <*> pure result
+    tag <- getByte bh
+    case tag of
+      0 -> getId NoLogicalResult
+      1 -> getId FiniteArgumentsResult
+      2 -> getId DeclaredPremisesResult
+      3 -> SynonymEvidence <$> get bh
+      4 -> AxiomEvidence <$> get bh
+      5 -> pure LogicalFamily
+      6 -> pure TrustedData
+      _ -> fail "Invalid declaration evidence tag"
+
+-- | Check the proof fields without decoding any name tables.
+evidenceFingerprint :: ExtensibleFields -> IO (Maybe Fingerprint)
+evidenceFingerprint fields
+  | all isNothing entries = pure Nothing
+  | otherwise = Just . fingerprintFingerprints <$> mapM (maybe (pure fingerprint0) hash) entries
+  where
+    entries = [ Map.lookup key (getExtensibleFields fields)
+              | key <- [evidenceField, sourceRuleHeadsField, installedProofDepsField,
+                        installedProofUnitsField, definitionStampsField] ]
+    hash (BinData size bytes) = withForeignPtr bytes (\ptr -> fingerprintData ptr size)
+
+-- | Separate the evidence after semantic fingerprinting.
+splitEvidence :: ModIface -> (ModIface, IfaceEvidence)
+splitEvidence iface =
+  ( iface & set_mi_decls decls
+          & set_mi_ordinary_hashes []
+          & set_mi_deps (withRuleMods [] (mi_deps iface))
+          & set_mi_self_recomp (fmap (\sr -> sr { mi_sr_usages = usages }) (mi_self_recomp_info iface))
+  , IfaceEvidence (concat entries) (mi_abi_ordinary_hashes (mi_abi_hashes iface))
+                  (dep_rule_mods (mi_deps iface)) changes )
+  where
+    (decls, entries) = unzip [ ((fp, bare), es)
+                             | (fp, d) <- mi_decls iface
+                             , let (bare, es) = splitDecl d ]
+    (usages, changes) = foldr split ([], []) (zip [0..] (fromMaybe [] (mi_usages iface)))
+    split (i, UsageHomeModuleInterface m h) ~(us, cs) = (us, (i, Just (m, h)) : cs)
+    split (i, u@UsageHomeModule{usg_ordinary = True}) ~(us, cs) =
+      (u { usg_ordinary = False } : us, (i, Nothing) : cs)
+    split (_, u) ~(us, cs) = (u : us, cs)
+
+-- | Include associated families. Their names share the module namespace.
+splitDecl :: IfaceDecl -> (IfaceDecl, [(OccName, DeclEvidence)])
+splitDecl d = case d of
+  IfaceId{ifIdTotality = tot, ifIdLogicalResult = lr, ifIdSourceProofRules = rules}
+    | tot /= TotalityUnchecked || lr /= NoLogicalResult || not (null rules) ->
+      ( d { ifIdTotality = TotalityUnchecked, ifIdLogicalResult = NoLogicalResult
+          , ifIdSourceProofRules = [] }, entry (IdEvidence rules tot lr) )
+  IfaceSynonym{ifSynSourceProofRules = rules@(_:_)} ->
+    (d { ifSynSourceProofRules = [] }, entry (SynonymEvidence rules))
+  IfaceAxiom{ifAxSourceProofRules = rules@(_:_)} ->
+    (d { ifAxSourceProofRules = [] }, entry (AxiomEvidence rules))
+  IfaceData{ifAssumedTrusted = True} ->
+    (d { ifAssumedTrusted = False }, entry TrustedData)
+  IfaceFamily{ifFamLogicalResult = True} ->
+    (d { ifFamLogicalResult = False }, entry LogicalFamily)
+  IfaceClass{ifBody = body@IfConcreteClass{ifATs = ats@(_:_)} } ->
+    let (bare, entries) = unzip [ (IfaceAT decl def, es)
+                                | IfaceAT at def <- ats
+                                , let (decl, es) = splitDecl at ]
+    in (d { ifBody = body { ifATs = bare } }, concat entries)
+  _ -> (d, [])
+  where
+    entry e = [(getOccName d, e)]
+
+-- | Set the cross-module rule dependencies in canonical order.
+withRuleMods :: [Module] -> Dependencies -> Dependencies
+withRuleMods mods deps = runIdentity (dep_rule_mods_update deps (const (Identity mods)))
+
+-- | Check presence and integrity before installing lazy evidence.
+readEvidence :: NameCache -> Maybe Fingerprint -> ExtensibleFields -> ModIface -> IO ModIface
+readEvidence nc expected fields iface = do
+  actual <- evidenceFingerprint fields
+  when (actual /= expected) $
+    throwGhcExceptionIO (ProgramError "Missing or inconsistent declaration evidence. Rebuild the module.")
+  stored <- readFieldWith evidenceField (\h -> unsafeInterleaveIO (getWithUserData nc h)) fields
+  pure $ case stored of
+    Nothing -> iface
+    Just evidence ->
+      let table = mkOccEnv (evidenceDecls evidence)
+          decls = [ (fp, restoreDecl table d) | (fp, d) <- mi_decls iface ]
+          restore sr = sr { mi_sr_usages = restoreUsages 0 (evidenceUsages evidence) (mi_sr_usages sr) }
+      in iface & set_mi_decls decls
+               & set_mi_ordinary_hashes (evidenceHashes evidence)
+               & set_mi_deps (withRuleMods (evidenceRuleMods evidence) (mi_deps iface))
+               & set_mi_self_recomp (fmap restore (mi_self_recomp_info iface))
+
+-- | Read a row only when the corresponding metadata is needed.
+restoreDecl :: OccEnv DeclEvidence -> IfaceDecl -> IfaceDecl
+restoreDecl table d@IfaceClass{ifBody = body@IfConcreteClass{ifATs = ats}} =
+  d { ifBody = body { ifATs = [ IfaceAT (restoreDecl table at) def | IfaceAT at def <- ats ] } }
+restoreDecl table d = case lookupOccEnv table (getOccName d) of
+  Nothing -> d
+  Just row -> case d of
+    IfaceId{} ->
+      let (rules, tot, lr) = case row of
+            IdEvidence rs t l -> (rs, t, l)
+            _ -> invalid
+      in d { ifIdSourceProofRules = rules, ifIdTotality = tot, ifIdLogicalResult = lr }
+    IfaceSynonym{} -> d { ifSynSourceProofRules = case row of SynonymEvidence rs -> rs; _ -> invalid }
+    IfaceAxiom{} -> d { ifAxSourceProofRules = case row of AxiomEvidence rs -> rs; _ -> invalid }
+    IfaceFamily{} -> d { ifFamLogicalResult = case row of LogicalFamily -> True; _ -> invalid }
+    IfaceData{} -> d { ifAssumedTrusted = case row of TrustedData -> True; _ -> invalid }
+    _ -> invalid
+  where
+    invalid = throwGhcException (ProgramError "Declaration evidence does not match the declaration.")
+
+-- | A position either inserts a full-interface check or marks a home usage
+-- as ordinary. Positions refer to the original, complete list.
+restoreUsages :: Int -> [(Int, Maybe (Module, Fingerprint))] -> [Usage] -> [Usage]
+restoreUsages _ [] us = us
+restoreUsages i changes@((j, change) : rest) us
+  | i == j, Just (m, h) <- change =
+      UsageHomeModuleInterface m h : restoreUsages (i+1) rest us
+  | i == j, Nothing <- change, u@UsageHomeModule{} : more <- us =
+      u { usg_ordinary = True } : restoreUsages (i+1) rest more
+  | i < j, u : more <- us = u : restoreUsages (i+1) changes more
+  | otherwise = throwGhcException (ProgramError "Invalid position in interface usage evidence.")
 
 {- Note [Source table locations in interfaces]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
