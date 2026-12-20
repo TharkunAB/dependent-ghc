@@ -16,14 +16,16 @@ import GHC.Driver.Env (HscEnv, hsc_NC, hsc_all_home_unit_ids, hsc_units)
 import GHC.Iface.Env (lookupNameCache)
 import GHC.Iface.Recomp.Binary (computeFingerprint, putNameLiterally)
 import GHC.Tc.Utils.Env (lookupGlobal_maybe)
-import GHC.Types.Name (Name, OccName, isTcOcc, isWiredInName, mkTcOcc, nameModule, nameModule_maybe, nameOccName, occNameString, stableNameCmp)
+import GHC.Types.Name (Name, OccName, isTcOcc, isWiredInName, mkTcOcc, nameModule, nameModule_maybe, nameOccName, occNameFS, occNameString, stableNameCmp)
 import GHC.Types.TyThing (TyThing(ATyCon))
 import GHC.Types.Unique.Set (addOneToUniqSet, elementOfUniqSet, emptyUniqSet, nonDetEltsUniqSet)
 import GHC.Types.Var (varType)
 import GHC.Unit.Types (moduleUnitId)
+import GHC.Data.FastString (fastStringToShortByteString)
 import GHC.Data.Maybe (MaybeErr(..))
 import GHC.Utils.Fingerprint (Fingerprint)
 
+import qualified Data.ByteString.Short as SBS
 import Data.List (sortBy, stripPrefix)
 import Data.Maybe (fromMaybe, maybeToList)
 import qualified Data.Set as Set
@@ -68,13 +70,15 @@ Only a family `T:f` or `U:f` holds the body of a function. The families of a
 -- | The family of a function, from the name of the family or of its axiom.
 functionTable_maybe :: OccName -> Maybe OccName
 functionTable_maybe occ
-  | not (isTcOcc occ) = Nothing
+  -- Each name that enters a hash comes here, so do not build a string first.
+  | not (isTcOcc occ) || SBS.length spelling < 3 || SBS.index spelling 1 /= 58 {- ':' -} = Nothing
   | otherwise = case occNameString occ of
       'T' : ':' : _ -> Just occ
       'U' : ':' : _ -> Just occ
       'D' : ':' : axiom@(_ : ':' : _) -> functionTable_maybe (mkTcOcc axiom)
       'D' : ':' : axiom | Just family <- stripPrefix "early:" axiom -> functionTable_maybe (mkTcOcc family)
       _ -> Nothing
+  where spelling = fastStringToShortByteString (occNameFS occ)
 
 -- | The closed families that the equations of some families reach, with the
 -- families themselves. The predicate tells which families to follow.
