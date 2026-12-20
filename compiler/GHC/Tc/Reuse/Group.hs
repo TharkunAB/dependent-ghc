@@ -1,18 +1,25 @@
 {-# LANGUAGE MagicHash #-}
--- | Check one definition so that its result depends only on its questions.
+-- | Check one definition and find what belongs to it.
 module GHC.Tc.Reuse.Group
-  ( checkAlone
+  ( recordSource, checkAlone
   ) where
 
 import GHC.Prelude
 
+import GHC.Data.Bag (lengthBag)
+import GHC.Hs (GhcPs, GhcRn, HsGroup, LIE)
+import GHC.Tc.Reuse.GroupHash (hashSource)
 import GHC.Tc.Reuse.State
 import GHC.Tc.Types
 import GHC.Tc.Utils.Monad
+import GHC.Types.Error (getMessages)
 import GHC.Types.Name.Env (emptyNameEnv)
 import GHC.Types.Name.Set (emptyNameSet, unionNameSet)
 import GHC.Types.Var.Env (emptyVarEnv)
+import GHC.Unit.Module.Env (installedModuleEnvElts)
 
+import Control.Monad (when)
+import Data.Foldable (for_)
 import qualified Data.Map.Strict as Map
 import GHC.Exts (isTrue#, reallyUnsafePtrEquality#)
 
@@ -24,9 +31,10 @@ a state of its own:
 
 * The sets of uses start empty, so they hold the uses of this definition afterwards.
   Then GHC adds them to the sets of the module.
-* The caches start empty. A cache answers a question that an earlier definition
-  asked, and this definition would not record it. Afterwards GHC takes the caches of
-  the module again. They are still valid, because they only save work.
+* The caches start empty. With a result from a cache, GHC does not add the use to the
+  sets again, so this definition would miss a use that an earlier one has. Afterwards
+  GHC takes the caches of the module again. They are still valid, because they only
+  save work.
 * All other fields stay. If the check changes one of them, GHC does not store the
   result ('so_unclassified'). This compares pointers, so it can say "changed" without
   a reason, but it never misses a change. A new field in 'SourceCheckState' must get
@@ -39,28 +47,44 @@ GHC.Tc.Gen.HsType.
 If the check fails, GHC still adds the uses to the module.
 -}
 
--- | Run the check of a definition with its own state. Return what it asked, what it
--- used, and if it changed something that GHC cannot store.
+-- | Hash the renamed source of the module, if GHC can reuse definitions in it. A
+-- boot file below the module can stand for definitions that change later.
+-- See Note [When GHC can reuse a definition] in GHC.Tc.Reuse.State.
+recordSource :: Bool -> Maybe [LIE GhcPs] -> HsGroup GhcRn -> TcM ()
+recordSource has_header exports group = do
+    env <- getGblEnv
+    let no_boot = case tcg_self_boot env of
+          NoSelfBoot -> null (installedModuleEnvElts (imp_boot_mods (tcg_imports env)))
+          SelfBoot{} -> False
+    for_ (tcg_reuse env) $ \st -> when no_boot $ liftIO $
+      setSourceHashes st =<< hashSource (tcg_semantic_mod env) has_header exports (tcg_rn_imports env) group
+
+-- | Run the check of a definition with its own state. Return what it used, with a mark
+-- if it changed something that GHC cannot store, and if it gave no message.
 -- See Note [Checking a definition alone].
-checkAlone :: ReuseState -> TcM a -> TcM (a, Questions, SourceUses)
-checkAlone state check = do
+checkAlone :: TcM a -> TcM (a, SourceUses, Bool)
+checkAlone check = do
     env <- getGblEnv
     let source_ref = tcg_source_check env
         synth_ref  = tcg_synth_type_state env
     before       <- readTcRef source_ref
     synth_before <- readTcRef synth_ref
+    messages     <- message_count
     writeTcRef source_ref (alone before)
-    (outcome, questions) <- recordQuestions state (tryM check)
+    outcome     <- tryM check
     after       <- readTcRef source_ref
     synth_after <- readTcRef synth_ref
+    silent      <- (== messages) <$> message_count
     writeTcRef source_ref (merged before after)
     case outcome of
       Left _       -> failM
-      Right result -> pure (result, questions, SourceUses
+      Right result -> pure (result, SourceUses
         { so_tables = scs_table_uses after, so_evaluated = scs_evaluated_uses after
         , so_bodies = scs_read_bodies after, so_type_heads = scs_type_heads after
         , so_rule_modules = Map.keys (scs_home_rule_deps after)
-        , so_unclassified = unclassified_changed (alone before) after || not (same synth_before synth_after) })
+        , so_unclassified = unclassified_changed (alone before) after || not (same synth_before synth_after) }, silent)
+  where
+    message_count = fmap (lengthBag . getMessages) . readTcRef =<< getErrsVar
 
 -- | The state for the check of one definition.
 alone :: SourceCheckState -> SourceCheckState

@@ -2,32 +2,28 @@
 module GHC.Tc.Reuse.State
   ( ReuseState, newReuseState
   , addGroupEvidence, takeGroupEvidence
-  , Questions(..), recordQuestions
-  , askGlobal, askInstances, askUnrecorded
+  , SourceHashes(..), DefinitionSource(..), setSourceHashes, sourceHashes
   , SourceUses(..), CheckedDefinition(..), addCheckedDefinition, checkedDefinitions
   , setFamInstModules, countedFamInsts
   ) where
 
 import GHC.Prelude
 
-import GHC.Core.Class (Class)
 import GHC.Core.Coercion.Axiom (coAxiomName)
 import GHC.Core.FamInstEnv
-import GHC.Core.TyCo.Rep (Type)
 import GHC.Data.Bag (Bag, emptyBag, unionBags)
 import GHC.Driver.DynFlags
 import qualified GHC.LanguageExtensions as LangExt
 import GHC.Platform.Ways (Way(WayProf), hasWay)
 import GHC.Tc.Types.Evidence (EvBind)
 import GHC.Types.Name (Name, nameModule_maybe)
-import GHC.Types.Name.Set (NameSet, emptyNameSet, extendNameSet, unionNameSet)
+import GHC.Types.Name.Set (NameSet)
 import GHC.Types.SourceFile (HscSource(..))
 import GHC.Unit.Module (Module, ModuleSet, elemModuleSet, emptyModuleSet, mkModuleSet)
 import GHC.Unit.Types (isInteractiveModule)
+import GHC.Utils.Fingerprint (Fingerprint)
 
-import Control.Monad.IO.Class (MonadIO(..))
 import Data.IORef
-import Data.Maybe (fromMaybe)
 
 {- Note [Family instances that count for a reused definition]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -52,8 +48,8 @@ data ReuseState = ReuseState
     -- ^ The external instances that count, with the number of all external instances.
   , rs_evidence    :: !(IORef (Bag EvBind))
     -- ^ The evidence of the groups that GHC solved, until 'tcTopBinds' takes it.
-  , rs_questions   :: !(IORef (Maybe Questions))
-    -- ^ The questions of the group that GHC checks now, if it checks one.
+  , rs_source      :: !(IORef (Maybe SourceHashes))
+    -- ^ The hashes of the renamed source, after the renamer.
   , rs_checked     :: !(IORef [CheckedDefinition])
     -- ^ The definitions that GHC checked alone, the last one first.
   }
@@ -69,7 +65,7 @@ newReuseState dflags has_plugins hsc_src this_mod
     allowed = hsc_src == HsSrcFile
       && not (isInteractiveModule this_mod)
       && not has_plugins
-      && not (xopt LangExt.TemplateHaskell dflags)
+      && not (any (`xopt` dflags) [LangExt.TemplateHaskell, LangExt.TemplateHaskellQuotes, LangExt.QuasiQuotes])
       && not (ways dflags `hasWay` WayProf) && debugLevel dflags == 0
       && not (any (`gopt` dflags)
                [ Opt_Hpc, Opt_WriteHie, Opt_InsertBreakpoints
@@ -88,39 +84,53 @@ takeGroupEvidence (Just st) = do
   writeIORef (rs_evidence st) emptyBag
   pure evs
 
-{- Note [Recording the questions of a definition]
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-The check of a definition depends on its source and on the answers to its questions:
-what is the declaration of this name, which instances match these types, and so on.
-GHC can reuse the result if the source is the same and each question still has the
-same answer. So it must record each question. A question that nobody records lets GHC
-reuse a wrong result, and that can be a false proof.
+{- Note [When GHC can reuse a definition]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+The result of a check depends on the source of the definition and on everything that
+the check reads. The check reads the local type environment in many places, so a list
+of what it read can miss something. A wrong reuse can be a false proof. So GHC does
+not record what a check read. It reuses the result of a function only if all of this
+is the same as in the last compilation:
 
-* 'askGlobal' is in front of the type environment and of the interfaces, so also in
-  front of their caches. It records names of this module and of other modules.
-* 'askInstances' records a class constraint that the solver looks up, also one without
-  a match. Its answer must cover the instances that only unify.
-* Other code takes the whole instance environment and asks it directly. GHC cannot
-  see the question then. So 'GHC.Tc.Utils.Env.tcGetInstEnvs' calls 'askUnrecorded',
-  and GHC does not store the result of such a check. A new reader of the environment
-  can only cost a reuse.
-* The questions about tables and bodies are in 'SourceCheckState' already. The check
-  of a group starts with empty sets and caches there, because a cache answers a
-  question that an earlier group asked, and then nobody records it.
+1. Everything outside the module. The recompilation check of the old interface
+   answers this: it must accept the interface, apart from the hash of the source.
+2. Everything in the module that is not a function with a complete signature: the
+   imports and exports, types, classes, instances, rules, families, and so on
+   ('sh_rest').
+3. The function and all functions that it reaches ('ds_hash'). The renamer tells
+   which names a definition mentions. The check can use the other declarations of the
+   module without a name, for example an instance. So each function also reaches the
+   functions that those declarations mention.
 
-GHC records more than it needs: also the questions of an attempt that fails, because
-it could succeed with another answer.
+By 3, two functions that call each other are always checked together. This matters for
+the totality check: if one of them changes, the verdict of the other one can change.
+
+After a change of a local type, GHC checks the whole module again. After a change of a
+function, it checks the functions again that reach it. This is more than necessary.
 -}
 
--- | What the check of one definition asked for.
-data Questions = Questions
-  { qs_globals   :: !NameSet            -- ^ The names whose declaration it read.
-  , qs_instances :: ![(Class, [Type])]  -- ^ The class constraints that it looked up.
-  , qs_unrecorded :: !Bool              -- ^ It asked something else. Do not store the result.
+-- | The hashes of the renamed source of a module.
+-- See Note [When GHC can reuse a definition].
+data SourceHashes = SourceHashes
+  { sh_rest        :: !(Maybe Fingerprint)
+    -- ^ Everything that is not in 'sh_definitions'. 'Nothing' if it contains syntax
+    -- that has no hash.
+  , sh_definitions :: ![DefinitionSource]   -- ^ In source order.
   }
 
-noQuestions :: Questions
-noQuestions = Questions emptyNameSet [] False
+-- | The source of one function with a complete signature.
+data DefinitionSource = DefinitionSource
+  { ds_name    :: !Name
+  , ds_hash    :: !(Maybe Fingerprint)
+    -- ^ The function and all that it reaches. 'Nothing' if one of them has no hash.
+  , ds_reaches :: !Int   -- ^ How many other functions it reaches.
+  }
+
+setSourceHashes :: ReuseState -> SourceHashes -> IO ()
+setSourceHashes st = writeIORef (rs_source st) . Just
+
+sourceHashes :: ReuseState -> IO (Maybe SourceHashes)
+sourceHashes st = readIORef (rs_source st)
 
 -- | What the check of one definition used, from 'SourceCheckState'.
 -- See Note [Checking a definition alone] in GHC.Tc.Reuse.Group.
@@ -132,11 +142,11 @@ data SourceUses = SourceUses
 
 -- | A definition that GHC checked alone.
 data CheckedDefinition = CheckedDefinition
-  { cd_name      :: !Name
-  , cd_questions :: !Questions
-  , cd_uses      :: !SourceUses
-  , cd_evidence  :: !(Bag EvBind)
-  , cd_solved    :: !Bool   -- ^ GHC solved all its constraints with it.
+  { cd_name     :: !Name
+  , cd_uses     :: !SourceUses
+  , cd_evidence :: !(Bag EvBind)
+  , cd_solved   :: !Bool   -- ^ GHC solved all its constraints with it.
+  , cd_silent   :: !Bool   -- ^ The check gave no message.
   }
 
 addCheckedDefinition :: ReuseState -> CheckedDefinition -> IO ()
@@ -145,37 +155,6 @@ addCheckedDefinition st def = modifyIORef' (rs_checked st) (def :)
 -- | The definitions that GHC checked alone, in the order of the checks.
 checkedDefinitions :: ReuseState -> IO [CheckedDefinition]
 checkedDefinitions st = reverse <$> readIORef (rs_checked st)
-
--- | Run the check of a definition and record its questions. A check inside another
--- one adds its questions to the outer one.
-recordQuestions :: MonadIO m => ReuseState -> m a -> m (a, Questions)
-recordQuestions st check = do
-  outer <- liftIO (readIORef ref)
-  liftIO (writeIORef ref (Just noQuestions))
-  result <- check
-  asked <- fromMaybe noQuestions <$> liftIO (readIORef ref)
-  liftIO (writeIORef ref (add asked <$> outer))
-  pure (result, asked)
-  where
-    ref = rs_questions st
-    add (Questions g i u) (Questions g' i' u') = Questions (g `unionNameSet` g') (i ++ i') (u || u')
-
--- | Record that the check read the declaration of a name.
-askGlobal :: MonadIO m => Maybe ReuseState -> Name -> m ()
-askGlobal Nothing   _    = pure ()
-askGlobal (Just st) name = liftIO $ modifyIORef' (rs_questions st) $
-  fmap (\qs -> qs { qs_globals = extendNameSet (qs_globals qs) name })
-
--- | Record that the check looked for the instances of a class at some types.
-askInstances :: MonadIO m => Maybe ReuseState -> Class -> [Type] -> m ()
-askInstances Nothing   _   _   = pure ()
-askInstances (Just st) cls tys = liftIO $ modifyIORef' (rs_questions st) $
-  fmap (\qs -> qs { qs_instances = (cls, tys) : qs_instances qs })
-
--- | Record that the check can ask something that GHC does not see.
-askUnrecorded :: MonadIO m => Maybe ReuseState -> m ()
-askUnrecorded Nothing   = pure ()
-askUnrecorded (Just st) = liftIO $ modifyIORef' (rs_questions st) (fmap (\qs -> qs { qs_unrecorded = True }))
 
 -- | Set the modules whose family instances count.
 setFamInstModules :: Maybe ReuseState -> [Module] -> IO ()

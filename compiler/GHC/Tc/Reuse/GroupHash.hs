@@ -1,8 +1,8 @@
 {-# LANGUAGE PolyKinds #-}
--- | A hash of the renamed source of one definition.
+{-# LANGUAGE RankNTypes #-}
+-- | Hashes of the renamed source of a module.
 module GHC.Tc.Reuse.GroupHash
-  ( SourceGroup(..), sourceGroups
-  , hashSourceGroup
+  ( hashSource
   ) where
 
 import GHC.Prelude
@@ -12,9 +12,11 @@ import GHC.Data.ShortText (ShortText)
 import GHC.Hs
 import GHC.Iface.Recomp.Binary (fingerprintWriter, putNameLiterally)
 import GHC.Tc.Gen.Sig (isCompleteHsSig)
+import GHC.Tc.Reuse.State (DefinitionSource(..), SourceHashes(..))
 import GHC.Types.Name
 import GHC.Types.Name.Env
 import GHC.Types.Name.Reader (RdrName)
+import GHC.Types.Name.Set (elemNameSet, mkNameSet)
 import GHC.Types.SourceText (SourceText)
 import GHC.Types.SrcLoc
 import GHC.Types.Unique.DSet (UniqDSet)
@@ -22,12 +24,17 @@ import GHC.Types.Unique.FM (UniqFM)
 import GHC.Types.Unique.Set (UniqSet)
 import GHC.Unit.Module (Module, ModuleName)
 import GHC.Utils.Binary (WriteBinHandle, put_)
-import GHC.Utils.Fingerprint (Fingerprint)
+import GHC.Utils.Fingerprint (Fingerprint, fingerprintFingerprints, fingerprintString)
+import GHC.Utils.Outputable (ppr, showSDocUnsafe)
 
+import Control.Applicative ((<|>))
 import Control.Monad (when)
 import Data.ByteString (ByteString)
 import Data.Data
+import Data.Function (on)
 import Data.IORef
+import Data.List (sortBy)
+import qualified Data.Map.Strict as Map
 import Data.Maybe (fromMaybe)
 import qualified Data.Set as Set
 
@@ -35,7 +42,9 @@ import qualified Data.Set as Set
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 With -freuse-definitions, GHC hashes the renamed binding of a function with its
 signature and pragmas. If the hash is equal to the one of the last compilation, the
-source says the same. The hash is a walk over the syntax with "Data.Data":
+source says the same. 'hashSource' gives these hashes for the conditions 2 and 3 of
+Note [When GHC can reuse a definition] in GHC.Tc.Reuse.State. A hash is a walk over
+the syntax with "Data.Data":
 
 * A global name is its unit, module and spelling. A local name is its spelling and
   the number of its first occurrence in the definition. The spelling counts, because
@@ -43,7 +52,7 @@ source says the same. The hash is a walk over the syntax with "Data.Data":
   is another one in each session.
 * Locations, exact-print annotations and source text do not count ('ignored'). The
   renamer makes the sets of names from other parts of the syntax, so these do not
-  count either.
+  count either. The same is true for the copies of types that only messages show.
 * The renamer arranges operators by their fixity, so the hash covers fixities.
 
 The walk must not leave out a part that it does not know. So there is no hash if a
@@ -54,8 +63,9 @@ The hash has no positions. If the result of a check contains one, for example th
 text of a failed match, GHC must add the spans.
 -}
 
--- | A definition whose result GHC can store: a function with a complete signature,
--- alone in its binding group or not, because a signature cuts the group.
+-- | A definition whose result GHC can store: a function with a complete signature
+-- and without a SPECIALISE pragma. It can be in a recursive group with others,
+-- because the signature cuts the group.
 data SourceGroup = SourceGroup
   { sg_name :: Name
   , sg_bind :: LHsBind GhcRn
@@ -63,7 +73,7 @@ data SourceGroup = SourceGroup
   }
 
 -- | The functions of a renamed group that have a complete signature of their own,
--- in the order of the binding groups.
+-- in source order.
 sourceGroups :: HsGroup GhcRn -> [SourceGroup]
 sourceGroups group = case hs_valds group of
     XValBindsLR (HsVBG binds sigs) ->
@@ -71,15 +81,69 @@ sourceGroups group = case hs_valds group of
           add sig env = foldr (\n e -> extendNameEnv_C (++) e n [sig]) env (sigOwners sig)
           complete (L _ (TypeSig _ _ [_] ty)) = isCompleteHsSig ty
           complete _                          = False
-      in [ SourceGroup name bind owned
+      in sortBy (leftmost_smallest `on` (nameSrcSpan . sg_name))
+         [ SourceGroup name bind owned
          | (_, group_binds) <- binds
          , bind@(L _ FunBind{ fun_id = L _ name }) <- group_binds
          , let owned = fromMaybe [] (lookupNameEnv sig_env name)
-         , length (filter isTypeSig owned) == 1, any complete owned ]
+         , length (filter isTypeSig owned) == 1, any complete owned
+         , not (any isSpecialise owned) ]
     ValBinds{} -> []
   where
     isTypeSig (L _ TypeSig{}) = True
     isTypeSig _               = False
+    isSpecialise (L _ SpecSig{})  = True
+    isSpecialise (L _ SpecSigE{}) = True
+    isSpecialise _                = False
+
+-- | The declarations without some functions.
+withoutGroups :: [SourceGroup] -> HsGroup GhcRn -> HsGroup GhcRn
+withoutGroups groups group = case hs_valds group of
+    XValBindsLR (HsVBG binds sigs) -> group
+      { hs_docs  = []
+      , hs_valds = XValBindsLR (HsVBG
+          [ (rec_flag, rest) | (rec_flag, group_binds) <- binds
+                             , let rest = filter (not . is_group) group_binds, not (null rest) ]
+          [ sig | sig <- sigs, let owners = sigOwners sig, null owners || any (not . is_name) owners ]) }
+    ValBinds{} -> group
+  where
+    names     = mkNameSet (map sg_name groups)
+    is_name   = (`elemNameSet` names)
+    is_group (L _ FunBind{ fun_id = L _ name }) = is_name name
+    is_group _                                  = False
+
+-- | Hash the renamed declarations of a module, and what is written before them: the
+-- header with the exports, and the imports.
+-- See Note [When GHC can reuse a definition] in GHC.Tc.Reuse.State.
+hashSource :: Module -> Bool -> Maybe [LIE GhcPs] -> [LImportDecl GhcRn] -> HsGroup GhcRn -> IO SourceHashes
+hashSource this_mod has_header exports imports group = do
+    (rest, rest_mentions) <- hashSyntax this_mod (\part -> part imports >> part (withoutGroups groups group))
+    own <- mapM hash_group groups
+    let header = fingerprintString (show has_header ++ maybe "" (showSDocUnsafe . ppr) exports)
+        table  = Map.fromList [ (nameOccName (sg_name g), result) | (g, result) <- zip groups own ]
+        -- All functions that one of these functions mentions, directly or not.
+        reach seen [] = seen
+        reach seen (occ : todo)
+          | occ `Set.member` seen = reach seen todo
+          | Just (_, mentions) <- Map.lookup occ table = reach (Set.insert occ seen) (Set.toList mentions ++ todo)
+          | otherwise = reach seen todo
+        from_rest = reach Set.empty (Set.toList rest_mentions)
+        definition g = DefinitionSource
+            { ds_name = sg_name g
+            , ds_hash = fingerprintFingerprints . concat <$> mapM reached_hash (Set.toAscList reached)
+            , ds_reaches = Set.size reached - 1 }
+          where reached = reach from_rest [nameOccName (sg_name g)]
+        -- The order of the set does not depend on uniques.
+        reached_hash occ = do
+            (hash, _) <- Map.lookup occ table
+            (\h -> [fingerprintString (occNameString occ), h]) <$> hash
+    pure SourceHashes
+      { sh_rest = (\h -> fingerprintFingerprints [header, h]) <$> rest
+      , sh_definitions = map definition groups }
+  where
+    groups = sourceGroups group
+    hash_group g =
+      hashSyntax this_mod (\part -> part (sg_name g) >> part (sg_bind g) >> part (sg_sigs g))
 
 -- | The definitions that a signature or pragma names.
 sigOwners :: LSig GhcRn -> [Name]
@@ -97,23 +161,31 @@ sigOwners (L _ sig) = case sig of
     ProgrammaticSig _ name   -> [unLoc name]
     _                        -> []
 
--- | Hash a definition. 'Nothing' if the walk finds a part that it does not know.
--- See Note [The hash of a definition].
-hashSourceGroup :: SourceGroup -> IO (Maybe Fingerprint)
-hashSourceGroup (SourceGroup name bind sigs) = do
-    locals <- newIORef (0, emptyNameEnv)
-    known  <- newIORef True
-    hash   <- fingerprintWriter putNameLiterally $ \bh -> do
-      walk bh locals known name
-      walk bh locals known bind
-      walk bh locals known sigs
+-- | Hash some parts of the syntax. Return no hash if the walk finds a part that it
+-- does not know. Also return the names of the module that the parts mention; a table
+-- stands for its function. See Note [The hash of a definition].
+hashSyntax :: Module -> ((forall a. Data a => a -> IO ()) -> IO ()) -> IO (Maybe Fingerprint, Set.Set OccName)
+hashSyntax this_mod parts = do
+    locals   <- newIORef (0, emptyNameEnv)
+    known    <- newIORef True
+    mentions <- newIORef Set.empty
+    hash     <- fingerprintWriter putNameLiterally (\bh -> parts (walk (Walk this_mod bh locals known mentions)))
     complete <- readIORef known
-    pure (if complete then Just hash else Nothing)
+    mentioned <- readIORef mentions
+    pure (if complete then Just hash else Nothing, mentioned)
 
--- | Write a part of the syntax. The first reference numbers the local names, the
--- second one becomes False at a part that the walk does not know.
-walk :: Data a => WriteBinHandle -> IORef (Int, NameEnv Int) -> IORef Bool -> a -> IO ()
-walk bh locals known x
+-- | The state of a walk.
+data Walk = Walk
+  { w_module   :: !Module
+  , w_handle   :: !WriteBinHandle
+  , w_locals   :: !(IORef (Int, NameEnv Int))  -- ^ The numbers of the local names.
+  , w_known    :: !(IORef Bool)                -- ^ False after a part that the walk does not know.
+  , w_mentions :: !(IORef (Set.Set OccName))   -- ^ The names of the module.
+  }
+
+-- | Write a part of the syntax.
+walk :: Data a => Walk -> a -> IO ()
+walk w x
     | Just name <- cast x      = put_name name
     | Just occ <- cast x       = put_ bh (occ :: OccName)
     | Just fs <- cast x        = put_ bh (fs :: FastString)
@@ -124,16 +196,22 @@ walk bh locals known x
     | typeRepTyCon (typeOf x) `Set.member` ignored = pure ()
     | otherwise = case dataTypeRep (dataTypeOf x) of
         AlgRep _ -> do put_ bh (constrIndex (toConstr x))
-                       sequence_ (gmapQ (walk bh locals known) x)
-        NoRep    -> writeIORef known False
+                       sequence_ (gmapQ (walk w) x)
+        NoRep    -> writeIORef (w_known w) False
         _        -> put_ bh (showConstr (toConstr x))   -- a number or a character
   where
+    bh = w_handle w
     put_name name
-      | isExternalName name = put_ bh True >> putNameLiterally bh name
+      | isExternalName name = do
+          let occ = nameOccName name
+          when (nameModule name == w_module w) $
+            modifyIORef' (w_mentions w) (Set.insert (fromMaybe occ (sourceTableTermOcc occ <|> uninterpretedTermOcc occ)))
+          put_ bh True
+          putNameLiterally bh name
       | otherwise = do
-          (next, env) <- readIORef locals
+          (next, env) <- readIORef (w_locals w)
           let number = fromMaybe next (lookupNameEnv env name)
-          when (number == next) $ writeIORef locals (next + 1, extendNameEnv env name next)
+          when (number == next) $ writeIORef (w_locals w) (next + 1, extendNameEnv env name next)
           put_ bh False; put_ bh number; put_ bh (nameOccName name)
 
 -- | The types that do not change the meaning of a definition.
@@ -146,7 +224,8 @@ ignored = Set.fromList
     , con (Proxy :: Proxy NoEpAnns), con (Proxy :: Proxy DeltaPos), con (Proxy :: Proxy NameAnn)
     , con (Proxy :: Proxy TrailingAnn), con (Proxy :: Proxy AnnList), con (Proxy :: Proxy AnnParen)
     , con (Proxy :: Proxy UniqSet), con (Proxy :: Proxy UniqDSet), con (Proxy :: Proxy (UniqFM Name))
-    , con (Proxy :: Proxy RdrName) ]  -- what the user wrote for a resolved name
+    , con (Proxy :: Proxy RdrName)  -- what the user wrote for a resolved name
+    , con (Proxy :: Proxy HsAppTypeSource) ]  -- the type argument as the user wrote it
   where
     con :: Typeable t => Proxy t -> TyCon
     con = typeRepTyCon . typeRep

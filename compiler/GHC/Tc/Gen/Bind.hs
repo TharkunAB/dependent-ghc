@@ -732,7 +732,7 @@ solveWithGroup bind check = do
               _                                 -> pure True
         all_closed <- allM closed (nameSetElemsStable (lHsBindFreeVars bind))
         if not all_closed then check else do
-          ((result, evidence, solved), questions, uses) <- checkAlone state $ do
+          ((result, evidence, solved), uses, silent) <- checkAlone $ do
             (result, wanted) <- captureConstraints check
             if wcHasExprHole wanted
               then emitConstraints wanted >> pure (result, emptyBag, False)
@@ -743,7 +743,7 @@ solveWithGroup bind check = do
           liftIO $ do
             addGroupEvidence state evidence
             forM_ (collectHsBindBinders CollNoDictBinders (unLoc bind)) $ \name ->
-              addCheckedDefinition state (CheckedDefinition name questions uses evidence solved)
+              addCheckedDefinition state (CheckedDefinition name uses evidence solved silent)
           pure result
 
 --------------
