@@ -8,6 +8,7 @@ module GHC.Tc.Reuse.State
   , StoredDefinition(..), StoredUses(..), setStoredDefinitions, storedDefinition, setReused, reusedDefinitions
   , addTopIds, topIds
   , setNewDefinitions, newDefinitions
+  , rs_thing_hashes
   , SourceUses(..), CheckedDefinition(..), addCheckedDefinition, checkedDefinitions
   , setFamInstModules, countedFamInsts
   ) where
@@ -30,6 +31,7 @@ import GHC.Types.Name.Env (NameEnv, emptyNameEnv, extendNameEnv, extendNameEnvLi
 import GHC.Types.Name.Reader (GlobalRdrElt)
 import GHC.Types.Name.Set (NameSet, emptyNameSet, extendNameSetList)
 import GHC.Types.SourceFile (HscSource(..))
+import GHC.Types.TyThing (TyThing)
 import GHC.Unit.Module (Module, ModuleSet, elemModuleSet, emptyModuleSet, mkModuleSet)
 import GHC.Unit.Types (isInteractiveModule)
 import GHC.Utils.Fingerprint (Fingerprint)
@@ -76,6 +78,8 @@ data ReuseState = ReuseState
   , rs_top_ids     :: !(IORef (NameEnv Id))
     -- ^ The functions of the module that GHC checked or reused. In an early round, the
     -- type environment does not have them yet.
+  , rs_thing_hashes :: !(IORef (NameEnv (TyThing, Fingerprint)))
+    -- ^ The hash of each entry of the type environment that 'visibleState' hashed last.
   , rs_core_forms  :: !(IORef (NameEnv [Either String CoreForm]))
     -- ^ The different stored forms of the Core of each function, or why it has none.
     -- See Note [Core in the form that GHC stores] in GHC.HsToCore.Reuse.
@@ -88,7 +92,7 @@ data ReuseState = ReuseState
 newReuseState :: DynFlags -> Bool -> HscSource -> Module -> IO (Maybe ReuseState)
 newReuseState dflags has_plugins hsc_src this_mod
   | not (gopt Opt_ReuseDefinitions dflags) = pure Nothing
-  | allowed   = Just <$> (ReuseState <$> newIORef emptyModuleSet <*> newIORef (-1, emptyFamInstEnv) <*> newIORef emptyBag <*> newIORef Nothing <*> newIORef emptyNameSet <*> newIORef emptyNameEnv <*> newIORef emptyNameEnv <*> newIORef [] <*> newIORef emptyNameEnv <*> newIORef emptyNameEnv <*> newIORef [])
+  | allowed   = Just <$> (ReuseState <$> newIORef emptyModuleSet <*> newIORef (-1, emptyFamInstEnv) <*> newIORef emptyBag <*> newIORef Nothing <*> newIORef emptyNameSet <*> newIORef emptyNameEnv <*> newIORef emptyNameEnv <*> newIORef [] <*> newIORef emptyNameEnv <*> newIORef emptyNameEnv <*> newIORef emptyNameEnv <*> newIORef [])
   | otherwise = pure Nothing
   where
     allowed = hsc_src == HsSrcFile
