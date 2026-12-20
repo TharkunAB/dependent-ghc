@@ -1347,3 +1347,15 @@ for level in ['O1', 'O2']:
 test('LogicalEvidenceOnce',
      [only_ways(['normal']), extra_files(['LogicalEvidenceOnce.sh'])],
      run_command, ['bash LogicalEvidenceOnce.sh "{compiler}" "{libdir}"'])
+test('LogicalCheckedCertificates',
+     [only_ways(['normal']), extra_files(['LogicalCheckedCertificates.sh'])],
+     run_command, ['bash LogicalCheckedCertificates.sh "{compiler}" "{libdir}"'])
+test('LogicalBootFile',
+     [only_ways(['normal']), extra_files(['LogicalBootFile.sh'])],
+     run_command, ['bash LogicalBootFile.sh "{compiler}" "{libdir}"'])
+test('LogicalStagedCalls',
+     [req_th, req_interp, req_rts_linker, only_ways(['normal']), extra_files(['LogicalStagedCalls.sh'])],
+     run_command, ['bash LogicalStagedCalls.sh "{compiler}" "{libdir}" ' + config.ghc_th_way_flags])
+test('LogicalPluginChanges',
+     [req_plugins, req_rts_linker, only_ways(['normal']), extra_files(['LogicalPluginChanges.sh'])],
+     run_command, ['bash LogicalPluginChanges.sh "{compiler}" "{libdir}"'])

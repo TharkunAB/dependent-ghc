@@ -112,8 +112,12 @@ data ModGuts
                                                 -- is enabled, an imported interface
                                                 -- carries logical constructs, or
                                                 -- logical-result bodies are present.
-        mg_logical_bodies :: !(VarEnv CoreExpr) -- ^ Published Core bodies for imported
+        mg_logical_bodies :: !(VarEnv CoreExpr), -- ^ Published Core bodies for imported
                                                 -- logical-result functions.
+        mg_certified :: NameSet
+          -- ^ The bindings with a certificate for their result, from the Core directly
+          -- after the desugarer. Lazy, because only Tidy needs it.
+          -- See Note [Certificates of the checked Core] in GHC.Core.Termination.
     }
 
 mg_mnwib :: ModGuts -> ModuleNameWithIsBoot

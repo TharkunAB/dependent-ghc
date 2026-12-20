@@ -15,7 +15,7 @@ module GHC.Core.Termination
   , logicalConstructorFnSig_maybe
   , logicalResultFnSig_maybe
   , certifyLogicalResultBinds
-  , certifyLogicalResultBindsWith
+  , certifiedResults
   , checkLogicalDefinitionBinds
   , checkLogicalDefinitionBindsWithBreakpoints
   , LogicalIndexedFailure(..)
@@ -178,7 +178,6 @@ import GHC.Utils.Misc (equalLength, splitAtList)
 
 import Control.Monad (foldM, forM_, unless, when)
 import GHC.Data.Graph.Directed (Node(..), SCC(..), stronglyConnCompFromEdgedVerticesUniq)
-import Data.Functor.Identity (runIdentity)
 import Data.Maybe (fromMaybe, isJust, isNothing)
 
 -- | Finite values and the validated continuation used by match compilation.
@@ -1179,8 +1178,11 @@ finiteLogicalFunctionBody domain_check is_declared is_certified domains res_ty b
         (fromMaybe False . lookupVarEnv bound) e
 
     go bound bound_list doms expr = case strip expr of
+      -- A let after the last parameter belongs to the body. The check of the body knows that
+      -- such a binding can be the shared fallback of a match, for example fail = \_ -> False.
       Let (NonRec v rhs) inner
-        | isNonCoVarId v
+        | not (null doms)
+        , isNonCoVarId v
         , not (isJoinId v)
         -> let finite = finite_in bound rhs
            in (isNothing domain_check || finite)
@@ -2172,6 +2174,39 @@ Core Lint checks the body of a debugger tick and verifies the tick's
 variables separately. The interface reader retains its existing check.
 -}
 
+-- | The names of the bindings of 'certifyLogicalResultBinds', for the program directly after
+-- the desugarer. The predicate tells if a rule of another module rewrites a function. See
+-- Note [Certificates of the checked Core].
+certifiedResults :: (Id -> Bool) -> [CoreRule] -> NameSet -> NameSet -> CoreProgram -> NameSet
+certifiedResults visible_rule rules trusted_tcs plugin_mutated =
+  mkNameSet . map idName . nonDetEltsUniqSet
+    . certifyLogicalResultBinds visible_rule rules trusted_tcs plugin_mutated
+  -- A set does not depend on the order of its elements.
+
+{- Note [Certificates of the checked Core]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+GHC judges logical evidence on the Core directly after the desugarer, see Note [Judging logical
+evidence one time] in GHC.Core.Lint. It certifies results on this same Core:
+
+1. The desugarer computes the names of the certified bindings, in mg_certified.
+2. Tidy gives each of these bindings its certificate, by its name.
+
+So a certificate does not depend on the optimisation level. Consider
+
+  viaCall :: Nat %L -> Nat
+  viaCall n = observe (Just n)        -- observe has no certificate
+
+The optimiser can inline observe, and the rest is then simple enough for a certificate. But a user
+cannot see when that happens. viaCall gets no certificate at any level.
+
+* A binding that the optimiser makes (a worker, a specialised copy, a constant that floats to the top
+  level) has no certificate. It needs none, because no source program can name it.
+* The optimised body can be different from the checked body. It has the same value, so the certificate
+  stays true.
+* A Core plugin can change a body. Then GHC computes the names again, without each binding that the
+  plugin changed and without each binding that depends on it.
+-}
+
 -- | Certify top-level bindings in a module whose results are guaranteed to be
 -- hereditarily finite values over closed structural domains.
 --
@@ -2184,25 +2219,20 @@ variables separately. The interface reader retains its existing check.
 --
 -- See Note [Certified logical return values] and
 -- Note [Totality-certified logical return values].
-certifyLogicalResultBinds :: [CoreRule] -> NameSet -> NameSet -> CoreProgram -> VarSet
-certifyLogicalResultBinds rules trusted_tcs plugin_mutated binds =
-    runIdentity $ certifyLogicalResultBindsWith (\_ _ -> pure Nothing)
-      rules trusted_tcs plugin_mutated binds
-
--- | Retry a rejected legacy body with an equivalent expression when available.
--- See Note [Retrying legacy result checks after retained desugaring]
--- in GHC.Driver.Main.Passes.
-certifyLogicalResultBindsWith :: Monad m
-                              => (Id -> CoreExpr -> m (Maybe CoreExpr))
-                              -> [CoreRule] -> NameSet -> NameSet -> CoreProgram -> m VarSet
-certifyLogicalResultBindsWith retry_body extra_rules trusted_tcs plugin_mutated binds = do
-    (rev_deps, init_bad, init_bad_wl) <- inspect_all
-    let final_bad = propagate_bad rev_deps init_bad init_bad_wl
-    pure $ extendVarSetList base_certified
+certifyLogicalResultBinds :: (Id -> Bool) -> [CoreRule] -> NameSet -> NameSet -> CoreProgram -> VarSet
+certifyLogicalResultBinds visible_rule extra_rules trusted_tcs plugin_mutated binds =
+    let (rev_deps, init_bad, init_bad_wl) = inspect_all
+        final_bad = propagate_bad rev_deps init_bad init_bad_wl
+    in extendVarSetList base_certified
          [ v | (v, _) <- all_cands, not (v `elemVarSet` final_bad) ]
   where
     pairs = flattenBinds binds
     local_bind_env = mkVarEnv pairs
+
+    -- Only Tidy copies the facts of a definition to each use of its name: the pragmas, the rules, and
+    -- if it is exported. This check runs before Tidy, so read the facts from the definition.
+    definitions = mkVarEnv [ (v, v) | (v, _) <- pairs ]
+    definition u = fromMaybe u (lookupVarEnv definitions u)
 
     blocks_rule BuiltinRule{} = False
     blocks_rule r = not (isAutoRule r) && not (isNeverActive (ruleActivation r))
@@ -2210,7 +2240,8 @@ certifyLogicalResultBindsWith retry_body extra_rules trusted_tcs plugin_mutated 
     rule_blocked_names = mkNameSet [ru_fn r | r <- extra_rules, blocks_rule r]
 
     has_active_rule v =
-      idName v `elemNameSet` rule_blocked_names
+      visible_rule v
+      || idName v `elemNameSet` rule_blocked_names
       || any blocks_rule (idCoreRules v)
 
     infer_ty_lvl :: LogicalCheckCache
@@ -2378,7 +2409,7 @@ certifyLogicalResultBindsWith retry_body extra_rules trusted_tcs plugin_mutated 
         in (ok, deps_seen, deps_rev, st')
       Var u
         | u `elemVarSet` bound -> (True, deps_seen, deps_rev, st)
-        | otherwise -> check_free_id self deps_seen deps_rev st u
+        | otherwise -> check_free_id self deps_seen deps_rev st (definition u)
       Cast e co ->
         let (ok_co, st') = check_co st co
         in if ok_co
@@ -2506,7 +2537,7 @@ certifyLogicalResultBindsWith retry_body extra_rules trusted_tcs plugin_mutated 
     -- dependency edges for greatest-fixpoint failure propagation.
     inspect_all = go emptyVarSet emptyVarEnv emptyVarSet [] init_state (map fst all_cands)
       where
-        go !_ !rev_deps !bad_set !bad_wl !_ [] = pure (rev_deps, bad_set, bad_wl)
+        go !_ !rev_deps !bad_set !bad_wl !_ [] = (rev_deps, bad_set, bad_wl)
         go !seen !rev_deps !bad_set !bad_wl !st (v : wl)
           | v `elemVarSet` seen = go seen rev_deps bad_set bad_wl st wl
           | otherwise =
@@ -2514,15 +2545,9 @@ certifyLogicalResultBindsWith retry_body extra_rules trusted_tcs plugin_mutated 
               in case lookupVarEnv local_bind_env v of
                    Nothing ->
                      go seen' rev_deps (extendVarSet bad_set v) (v : bad_wl) st wl
-                   Just rhs -> do
-                     let check = bodyLogicalPredicative v emptyVarSet emptyVarSet []
-                         first@(ok_first, _, _, st_first) = check st rhs
-                     (ok, _, deps, st') <- if ok_first
-                       then pure first
-                       else do
-                         retry <- retry_body v rhs
-                         pure $ maybe first (check st_first) retry
-                     if not ok
+                   Just rhs ->
+                     let (ok, _, deps, st') = bodyLogicalPredicative v emptyVarSet emptyVarSet [] st rhs
+                     in if not ok
                           then go seen' rev_deps (extendVarSet bad_set v) (v : bad_wl) st' wl
                           else
                             let add_rev !m u =
@@ -2768,7 +2793,7 @@ A signature such as @copy :: Bool %L -> Maybe Bool@ constrains its input, not
 its result: a function of that same type may still return @Just undefined@.
 To accept @copy b@ in a %L argument or an erased @@(copy b) position across a
 separately compiled, source-hidden interface, the producer certifies the body
-in 'certifyLogicalResultBinds' during 'GHC.Iface.Tidy.tidyProgram'.
+in 'certifyLogicalResultBinds'. See Note [Certificates of the checked Core].
 
 Certification runs a monotone bottom-up fixpoint over the module's tidied
 bindings, verifying every constructor, lazy field, nonrecursive let, and
@@ -2816,11 +2841,11 @@ signature, subject to four soundness invariants:
    skips rewrite rules on certified global identifiers, so recursive bodies
    stay as @Var f@ for Core Lint and cannot rewrite into uncertified helpers
    or expose internal callees to client orphan rules.
-3. Local @TRUSTED@ datatypes: 'TidyOpts' threads @opt_trusted_tcs@ from
-   'tcg_trusted_tcs' into 'certifyLogicalResultBinds', so local @{-# TRUSTED T #-}@
+3. Local @TRUSTED@ datatypes: the desugarer gives
+   'tcg_trusted_tcs' to 'certifyLogicalResultBinds', so local @{-# TRUSTED T #-}@
    datatypes are rejected during both domain and body checks.
-4. Core plugin mutations: 'TidyOpts' threads @opt_plugin_mutated@ from
-   'hscSimplifyWithPluginMutations' into 'certifyLogicalResultBinds', so any
+4. Core plugin mutations: 'withdrawMutatedCertificates' gives the names from
+   'hscSimplifyWithPluginMutations' to 'certifyLogicalResultBinds', so any
    binding or local helper rewritten by a Core plugin after desugaring is
    never certified.
 -}
