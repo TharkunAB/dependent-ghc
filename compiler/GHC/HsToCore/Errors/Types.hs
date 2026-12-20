@@ -139,6 +139,14 @@ data DsMessage
   | DsLogicalDefinition !Name !(Maybe LogicalIndexedFailure) ![Name]
     -- ^ The values of this module that the definition uses, and that are not logical
 
+  {-| DsUnusedLogicalProof is a warning (controlled by the -Wunused-logical-proofs flag)
+      that occurs when a function has a logical proof as a parameter, and nothing in the
+      function uses it. See Note [Unused logical proofs] in GHC.HsToCore.
+
+      Test case: LogicalRequires
+  -}
+  | DsUnusedLogicalProof !Name
+
   | DsAggregatedViewExpressions [[LHsExpr GhcTc]]
 
   | DsUnbangedStrictPatterns !(HsBindLR GhcTc GhcTc)

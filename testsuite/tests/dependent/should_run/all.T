@@ -1356,6 +1356,12 @@ test('LogicalEvidenceOnce',
 test('LogicalCheckedCertificates',
      [only_ways(['normal']), extra_files(['LogicalCheckedCertificates.sh'])],
      run_command, ['bash LogicalCheckedCertificates.sh "{compiler}" "{libdir}"'])
+test('LogicalRequires',
+     [only_ways(['normal']), extra_files(['LogicalRequires.sh'])],
+     run_command, ['bash LogicalRequires.sh "{compiler}" "{libdir}"'])
+test('LogicalModes',
+     [only_ways(['normal']), extra_files(['LogicalModes.sh'])],
+     run_command, ['bash LogicalModes.sh "{compiler}" "{libdir}"'])
 test('LogicalReadsInTurn',
      [only_ways(['normal']), extra_files(['LogicalReadsInTurn.sh'])],
      run_command, ['bash LogicalReadsInTurn.sh "{compiler}" "{libdir}"'])

@@ -1167,6 +1167,7 @@ data WarningFlag =
    | Opt_WarnNonTotalBindings                       -- ^ @since 10.2
    | Opt_WarnTerminatingPragmas                     -- ^ @since 10.2
    | Opt_WarnTrustedPragmas                         -- ^ @since 10.2
+   | Opt_WarnUnusedLogicalProofs                    -- ^ @since 10.2
    | Opt_WarnExportedBodyUsesWithheld               -- ^ @since 10.2
    | Opt_WarnMissingBodyImports                     -- ^ @since 10.2
    | Opt_WarnImplicitFunctionQuantification         -- ^ @since 10.2
@@ -1303,6 +1304,7 @@ warnFlagNames wflag = case wflag of
   Opt_WarnNonTotalBindings                        -> "non-total-bindings" :| []
   Opt_WarnTerminatingPragmas                      -> "terminating-pragmas" :| []
   Opt_WarnTrustedPragmas                          -> "trusted-pragmas" :| []
+  Opt_WarnUnusedLogicalProofs                     -> "unused-logical-proofs" :| []
   Opt_WarnExportedBodyUsesWithheld                -> "exported-body-uses-withheld" :| []
   Opt_WarnMissingBodyImports                      -> "missing-body-imports" :| []
   Opt_WarnImplicitFunctionQuantification          -> "implicit-function-quantification" :| []
@@ -1417,6 +1419,7 @@ smallestWarningGroupsForCategory = [W_extended_warnings]
 standardWarnings :: [WarningFlag]
 standardWarnings -- see Note [Documenting warning flags]
     = [ Opt_WarnOverlappingPatterns,
+        Opt_WarnUnusedLogicalProofs,
         Opt_WarnDeprecatedFlags,
         Opt_WarnDeferredTypeErrors,
         Opt_WarnTypedHoles,

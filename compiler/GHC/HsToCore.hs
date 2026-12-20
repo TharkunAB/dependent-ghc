@@ -58,12 +58,14 @@ import GHC.Tc.Gen.Totality
   )
 
 import GHC.Core.Type
+import GHC.Driver.Config.Diagnostic ( initDiagOpts )
+import GHC.Data.Bag ( listToBag )
 import Data.List ( nub )
-import GHC.Core.Termination (certifiedResults, checkLogicalDefinitionBindsWithBreakpoints,
-                            isFiniteLogicalArgument, logicalConstructorFnSig_maybe)
+import GHC.Core.Termination (certifiedResults, checkLogicalDefinitionBindsWithBreakpoints, isFiniteLogicalArgument, isLogicalIndexedPremise, isLogicalProofResultType, logicalConstructorFnSig_maybe)
 import GHC.Core.TyCo.Compare( eqType )
 import GHC.Core.TyCon       ( tyConDataCons )
 import GHC.Core
+import qualified GHC.Core as Core ( Expr(Tick) )
 import GHC.Core.Dependent ( hasExistentialExpr, hasLogicalExpr, hasNativeDependentExpr )
 import GHC.Core.FVs       ( exprFreeIdsList, exprSomeFreeVars, exprsSomeFreeVarsList, exprFreeVars, exprsFreeVars )
 import GHC.Core.SimpleOpt ( simpleOptExpr, simpleOptNativeExpr )
@@ -141,7 +143,7 @@ import GHC.Unit.External (eps_rule_base)
 import Control.Monad (when)
 import Data.List (partition)
 import Data.IORef
-import Data.Maybe (isJust)
+import Data.Maybe (isJust, listToMaybe)
 
 {-
 ************************************************************************
@@ -350,6 +352,7 @@ deSugar hsc_env
         -- Before the usages, because these checks ask for rules.
         -- See Note [Rules that count for a module] in GHC.Iface.RuleScope.
         ; has_logical <- hasLogicalDeclarations dflags tcg_env
+        ; is_logical <- logicalDeclarations dflags tcg_env
         ; (checked_binds, logical_msgs) <-
             if has_logical
               then checkLogicalModuleBinds hsc_env tcg_env ds_rules_for_imps ds_binds
@@ -426,11 +429,73 @@ deSugar hsc_env
                 mg_logical_bodies = logical_bodies,
                 mg_certified = certified
               }
-        ; let all_msgs = msgs `unionMessages` totality_msgs `unionMessages` logical_msgs
+        ; let unused_msgs
+                | xopt LangExt.LogicalTypes dflags
+                , wopt Opt_WarnUnusedLogicalProofs dflags
+                = mkMessages $ listToBag
+                    [ mkPlainMsgEnvelope (initDiagOpts dflags) (nameSrcSpan proof) (DsUnusedLogicalProof proof)
+                    | proof <- unusedLogicalProofs [ rhs | (b, rhs) <- flattenBinds ds_binds, not (is_logical (idName b)) ] ]
+                | otherwise = emptyMessages
+              all_msgs = msgs `unionMessages` totality_msgs `unionMessages` logical_msgs `unionMessages` unused_msgs
         ; if errorsFound all_msgs
             then return (all_msgs, Nothing)
             else return (all_msgs, Just mod_guts)
         }}}}
+
+-- | The logical proofs that a function takes, and that nothing in its body uses.
+-- See Note [Unused logical proofs].
+unusedLogicalProofs :: [CoreExpr] -> [Name]
+unusedLogicalProofs = nub . concatMap go
+  where
+    go :: CoreExpr -> [Name]
+    go expr = case expr of
+      Lam b body
+        | isNonCoVarId b, varTermMode b == LogicalMode
+        , isLogicalIndexedPremise (idType b) || isLogicalProofResultType (idType b)
+        , Just proof <- unused b body -> proof : go body
+        | otherwise       -> go body
+      App fun arg         -> go fun ++ go arg
+      Let bind body       -> concatMap go (rhssOfBind bind) ++ go body
+      Case scrut _ _ alts -> go scrut ++ concat [go rhs | Alt _ _ rhs <- alts]
+      Cast body _         -> go body
+      Core.Tick _ body    -> go body
+      _                   -> []
+
+    -- The name that the source gives to the proof, if nothing uses it.
+    unused :: Id -> CoreExpr -> Maybe Name
+    unused v body
+      | v `elemVarSet` exprFreeVars (dropAliases v body) = Nothing
+      | otherwise = listToMaybe (filter (isGoodSrcSpan . nameSrcSpan) (map idName (v : aliases v body)))
+
+    -- The desugarer can bind the name of an equation to the parameter: let p = ds in ..
+    -- Such a binding alone is no use.
+    aliases v body = [x | Let (NonRec x (Var v')) _ <- spine body, v' == v]
+    spine body = body : case body of { Let _ rest -> spine rest; Lam _ rest -> spine rest; Core.Tick _ rest -> spine rest; _ -> [] }
+    dropAliases v body = case body of
+      Let (NonRec x (Var v')) rest | v' == v, not (x `elemVarSet` exprFreeVars rest) -> dropAliases v rest
+      Let bind rest -> Let bind (dropAliases v rest)
+      Lam x rest    -> Lam x (dropAliases v rest)
+      Core.Tick t rest -> Core.Tick t (dropAliases v rest)
+      _             -> body
+
+{- Note [Unused logical proofs]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+A function can take a proof because one of its operations is unsafe without it:
+
+  readAt :: forall k n a. Lt k n %L -> Idx k -> Arr n a -> a
+  readAt _p (UnsafeIdx i) (UnsafeArr a) = case indexArray# a i of (# x #) -> x
+
+Nothing connects the read with the proof here. GHC can move the read out of the function, and
+before the match that proves Lt k n. The author must write (requires# p a), see Note [requires#
+magic] in GHC.Builtin.WiredIn.Ids.
+
+An author who forgets requires# often names the proof _p, because GHC warns about an unused p. So
+an underscore does not silence this warning. An author who needs no protection writes requires# p
+before the result. -Wno-unused-logical-proofs turns the warning off.
+
+A logical declaration is a proof and has no unsafe operation, so it gets no warning. A lemma may
+ignore a premise.
+-}
 
 -- | Can a function of this type have a certificate for its result?
 hasClosedResult :: Type -> Bool
