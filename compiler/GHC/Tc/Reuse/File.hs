@@ -122,9 +122,11 @@ instance Binary StoredDefinition where
   get bh = StoredDefinition <$> get bh <*> get bh <*> get bh <*> get bh <*> get bh <*> get bh <*> get bh
 
 instance Binary StoredUses where
-  put_ bh (StoredUses a b c d e f g h) =
+  put_ bh (StoredUses a b c d e f g h i j k) =
     put_ bh a >> put_ bh b >> put_ bh c >> put_ bh d >> put_ bh e >> put_ bh f >> put_ bh g >> put_ bh h
+      >> put_ bh i >> put_ bh j >> put_ bh k
   get bh = StoredUses <$> get bh <*> get bh <*> get bh <*> get bh <*> get bh <*> get bh <*> get bh <*> get bh
+                      <*> get bh <*> get bh <*> get bh
 
 instance Binary SourceFacts where
   put_ bh (SourceFacts a b c d e f) = put_ bh a >> put_ bh b >> put_ bh c >> put_ bh d >> put_ bh e >> put_ bh f

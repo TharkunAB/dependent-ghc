@@ -23,7 +23,7 @@ module GHC.Tc.Types(
 
         -- The environment types
         Env(..),
-        TcGblEnv(..), SourceRuleUses(..), emptySourceRuleUses,
+        TcGblEnv(..), SourceRuleUses(..), emptySourceRuleUses, plusSourceRuleUses, plusRuleTypes,
         SourceCheckState(..), emptySourceCheckState,
         SynthTypeState(..), emptySynthTypeState,
         TcLclEnv(..), modifyLclCtxt, TcLclCtxt(..),
@@ -649,6 +649,19 @@ data SourceRuleUses = SourceRuleUses
 -- | No checked source applications or imported proof occurrences.
 emptySourceRuleUses :: SourceRuleUses
 emptySourceRuleUses = SourceRuleUses emptyNameEnv Nothing emptyNameEnv [] emptyNameSet
+
+-- | The types and proofs of both. The signature and the closed results come from the
+-- second argument.
+plusSourceRuleUses :: SourceRuleUses -> SourceRuleUses -> SourceRuleUses
+plusSourceRuleUses new old = old
+    { sourceRuleTypes        = plusNameEnv_C plusRuleTypes (sourceRuleTypes new) (sourceRuleTypes old)
+    , sourceProofDefinitions = plusNameEnv_C (++) (sourceProofDefinitions new) (sourceProofDefinitions old)
+    , sourceProofOccurrences = sourceProofOccurrences new ++ sourceProofOccurrences old }
+
+-- | No type means that any type is possible.
+plusRuleTypes :: NameSet -> NameSet -> NameSet
+plusRuleTypes a b | isEmptyNameSet a || isEmptyNameSet b = emptyNameSet
+                  | otherwise                            = unionNameSet a b
 
 -- | Accumulated source-equation, evaluated-term, and rewrite-rule dependencies
 -- for the module being typechecked.
