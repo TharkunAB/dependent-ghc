@@ -2,7 +2,7 @@
 {-# LANGUAGE MagicHash #-}
 -- | Check one definition and find what belongs to it.
 module GHC.Tc.Reuse.Group
-  ( recordSource, visibleState, checkAlone
+  ( recordSource, visibleState, checkAlone, reuseDefinition
   , dumpDefinitionReuse, whyNotStored
   ) where
 
@@ -13,7 +13,7 @@ import GHC.Core.FamInstEnv (famInstAxiom)
 import GHC.Core.InstEnv (instanceDFunId)
 import GHC.Core.TyCon (closedFamilyTyConCoAxiom_maybe, tyConName)
 import GHC.Data.Bag (lengthBag)
-import GHC.Driver.Flags (DumpFlag(Opt_D_dump_reused_definitions))
+import GHC.Driver.Flags (DumpFlag(Opt_D_dump_reused_definitions), GeneralFlag(Opt_CheckReusedDefinitions))
 import GHC.Hs (GhcPs, GhcRn, HsGroup, LIE)
 import GHC.Iface.Decl (tyThingToIfaceDecl)
 import GHC.Iface.Recomp.Binary (computeFingerprint, putNameLiterally)
@@ -23,10 +23,10 @@ import GHC.Tc.Types
 import GHC.Tc.Utils.Monad
 import GHC.Types.Error (getMessages)
 import GHC.Types.Id (idDetails, idName)
-import GHC.Types.Name.Env (emptyNameEnv, lookupNameEnv, mkNameEnv, nonDetNameEnvElts)
+import GHC.Types.Name.Env (elemNameEnv, emptyNameEnv, lookupNameEnv, mkNameEnv, nonDetNameEnvElts)
 import GHC.Types.Name (Name, getName, isExternalName, nameIsLocalOrFrom, nameOccName)
-import GHC.Types.Name.Reader (globalRdrEnvElts, gre_lcl, greOccName)
-import GHC.Types.Name.Set (emptyNameSet, nameSetElemsStable, unionNameSet)
+import GHC.Types.Name.Reader (globalRdrEnvElts, gre_lcl, greOccName, lookupGRE_Name)
+import GHC.Types.Name.Set (emptyNameSet, extendNameSetList, nameSetElemsStable, unionNameSet)
 import GHC.Types.TyThing (TyThing(..))
 import GHC.Types.TypeEnv (typeEnvElts)
 import GHC.Types.Var.Env (emptyVarEnv)
@@ -40,7 +40,7 @@ import Data.Foldable (find, for_)
 import Data.List (sort)
 import qualified Data.Map.Strict as Map
 import Data.Either (lefts)
-import Data.Maybe (isNothing, listToMaybe)
+import Data.Maybe (isNothing, listToMaybe, mapMaybe)
 import qualified Data.Set as Set
 import GHC.Exts (isTrue#, reallyUnsafePtrEquality#)
 
@@ -122,6 +122,7 @@ dumpDefinitionReuse logger name_ppr_ctx env = do
     source  <- maybe (pure Nothing) sourceHashes (tcg_reuse env)
     checked <- maybe (pure []) checkedDefinitions (tcg_reuse env)
     forms   <- maybe (pure emptyNameEnv) coreForms (tcg_reuse env)
+    reused_now <- maybe (pure emptyNameEnv) reusedDefinitions (tcg_reuse env)
     let found = mkNameEnv [ (cd_name def, def) | def <- checked ]
         result def = lookupNameEnv found (ds_name def)
         report defs = vcat (map line defs ++ concatMap escapes defs ++ [summary])
@@ -140,12 +141,15 @@ dumpDefinitionReuse logger name_ppr_ctx env = do
               , occ <- Set.toList ((used `Set.intersection` occs) `Set.difference` ds_reaches def) ]
         line def = ppr (ds_name def) <> colon <+> case reason def (result def) of
           Just why -> text "not stored:" <+> text why
-          Nothing  -> text "can be stored, reaches"
+          Nothing  -> text (if ds_name def `elemNameEnv` reused_now then "reused," else "can be stored,")
+                      <+> text "reaches"
                       <+> speakNOf (Set.size (ds_reaches def) - 1) (text "other function")
                       <> case lookupNameEnv forms (ds_name def) of
                            Just (_ : _ : _) -> text ", has several forms of Core"
                            _                -> empty
-        reason def mb_checked = whyNotStored def mb_checked (lookupNameEnv forms (ds_name def))
+        reason def mb_checked
+          | ds_name def `elemNameEnv` reused_now = Nothing
+          | otherwise = whyNotStored def mb_checked (lookupNameEnv forms (ds_name def))
     putDumpFileMaybe' logger name_ppr_ctx Opt_D_dump_reused_definitions "Reuse of definitions" FormatText $ case source of
       Just hashes | Nothing <- sh_rest hashes -> text "No reuse: a declaration has no hash"
                   | otherwise                 -> report (sh_definitions hashes)
@@ -245,6 +249,34 @@ other_references env =
     , Reference (tcg_th_foreign_files env), Reference (tcg_th_topnames env), Reference (tcg_th_modfinalizers env)
     , Reference (tcg_th_coreplugins env), Reference (tcg_th_state env), Reference (tcg_th_remote_state env)
     , Reference (tcg_th_docs env) ]
+
+-- | The stored result of a function, if its check would see the same. GHC already
+-- compared the source. Put back what the check added to the state of the module. With
+-- -dcheck-reused-definitions, only keep the result for the comparison.
+-- See Note [When GHC can reuse a definition] in GHC.Tc.Reuse.State.
+reuseDefinition :: ReuseState -> Name -> TcM (Maybe StoredDefinition)
+reuseDefinition st name = do
+    stored  <- liftIO (storedDefinition st name)
+    visible <- visibleState st name
+    compare_only <- goptM Opt_CheckReusedDefinitions
+    case stored of
+      Just def | Just (st_visible def) == visible -> do
+        liftIO (setReused st def)
+        if compare_only then pure Nothing else Just def <$ putBack (st_uses def)
+      _ -> pure Nothing
+
+putBack :: StoredUses -> TcM ()
+putBack uses = do
+    env <- getGblEnv
+    updTcRef (tcg_source_check env) $ \scs -> scs
+      { scs_table_uses = extendNameSetList (scs_table_uses scs) (su_tables uses)
+      , scs_evaluated_uses = extendNameSetList (scs_evaluated_uses scs) (su_evaluated uses)
+      , scs_read_bodies = extendNameSetList (scs_read_bodies scs) (su_bodies uses)
+      , scs_type_heads = extendNameSetList (scs_type_heads scs) (su_type_heads uses)
+      , scs_asked_rules = scs_asked_rules scs || su_asked_rules uses }
+    updTcRef (tcg_used_gres env) (mapMaybe (lookupGRE_Name (tcg_rdr_env env)) (su_imports uses) ++)
+    updTcRef (tcg_keep env) (`extendNameSetList` su_keep uses)
+    updTcRef (tcg_has_close_co env) (|| su_close_co uses)
 
 -- | The state for the check of one definition.
 alone :: SourceCheckState -> SourceCheckState

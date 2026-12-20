@@ -6,29 +6,35 @@ module GHC.Tc.Reuse.Store
 import GHC.Prelude
 
 import GHC.Data.Bag (bagToList, isEmptyBag)
-import GHC.Driver.DynFlags (DynFlags)
+import GHC.Driver.DynFlags (DynFlags, GeneralFlag(Opt_CheckReusedDefinitions), gopt)
 import GHC.Driver.Env (HscEnv, hscEPS, hsc_dflags)
+import GHC.Driver.Ppr (showSDoc)
 import GHC.Hs
 import GHC.HsToCore.Errors.Types (DsMessage)
 import GHC.Iface.Syntax (freeNamesIfExpr)
 import GHC.Tc.Gen.SourceTable (nominalBindPrecheck, readEmbSpec)
 import GHC.Tc.Gen.Totality.Scan
+import GHC.Tc.Reuse.File (definitionHash)
 import GHC.Tc.Reuse.Group (whyNotStored)
 import GHC.Tc.Reuse.State
 import GHC.Tc.Types (TcGblEnv(..))
 import GHC.Tc.Types.Evidence (TcEvBinds(..))
 import GHC.Types.Error (Messages, errMsgSpan, getMessages)
 import GHC.Types.Id (idName)
-import GHC.Types.Name (Name, nameIsLocalOrFrom)
+import GHC.Types.Name (Name, nameIsLocalOrFrom, stableNameCmp)
 import GHC.Types.Name.Env
 import GHC.Types.Name.Reader (greName)
 import GHC.Types.Name.Set (NameSet, filterNameSet, nameSetElemsStable)
 import GHC.Types.SrcLoc
 import GHC.Unit.External (eps_complete_matches)
 import GHC.Unit.Module (Module)
+import GHC.Utils.Outputable
+import GHC.Utils.Panic (GhcException(ProgramError), throwGhcExceptionIO)
 
+import Control.Monad (unless)
 import Data.Either (rights)
 import Data.Foldable (for_)
+import Data.List (sortBy)
 import Data.Maybe (isJust, mapMaybe)
 
 -- | Keep the results of the module that GHC can store, after the desugarer. The
@@ -43,7 +49,7 @@ collectDefinitions hsc_env env messages gave_up = for_ (tcg_reuse env) $ \st -> 
     source  <- sourceHashes st
     checked <- checkedDefinitions st
     forms   <- coreForms st
-    reused  <- storedDefinitions st
+    reused  <- reusedDefinitions st
     eps     <- hscEPS hsc_env
     let found = mkNameEnv [ (cd_name def, def) | def <- checked ]
         binds = mkNameEnv [ (idName v, bind) | bind <- tcg_binds env
@@ -55,7 +61,7 @@ collectDefinitions hsc_env env messages gave_up = for_ (tcg_reuse env) $ \st -> 
         facts     = sourceFacts (tcg_semantic_mod env) (enablePmcFlags (hsc_dflags hsc_env))
                                 (completeMatchNames (tcg_complete_match_env env ++ eps_complete_matches eps))
         store def
-          | Just old <- lookupNameEnv reused (ds_name def) = Just old
+          | Just old <- lookupNameEnv reused (ds_name def), not compare_only = Just old
           | Nothing <- whyNotStored def checked_def shapes
           , Just c <- checked_def, Just hash <- ds_hash def, Just visible <- cd_visible c
           , Just [(_, core)] <- rights <$> shapes
@@ -67,9 +73,18 @@ collectDefinitions hsc_env env messages gave_up = for_ (tcg_reuse env) $ \st -> 
           where checked_def = lookupNameEnv found (ds_name def)
                 shapes      = lookupNameEnv forms (ds_name def)
         local = nameIsLocalOrFrom (tcg_semantic_mod env)
-    setNewDefinitions st $ case source of
-      Just hashes | isJust (sh_rest hashes), placed, not gave_up -> mapMaybe store (sh_definitions hashes)
-      _ -> []
+        compare_only = gopt Opt_CheckReusedDefinitions (hsc_dflags hsc_env)
+        new = case source of
+          Just hashes | isJust (sh_rest hashes), placed, not gave_up -> mapMaybe store (sh_definitions hashes)
+          _ -> []
+        -- GHC would have reused these, but a new check has another result.
+        wrong = [ name | compare_only, old <- nonDetNameEnvElts reused, let name = st_name old
+                       , fmap definitionHash (lookupNameEnv (mkNameEnv [ (st_name def, def) | def <- new ]) name)
+                         /= Just (definitionHash old) ]
+    unless (null wrong) $ throwGhcExceptionIO $ ProgramError $ showSDoc (hsc_dflags hsc_env) $
+      text "-dcheck-reused-definitions: a new check has another result for"
+        <+> pprWithCommas ppr (sortBy stableNameCmp wrong)
+    setNewDefinitions st new
 
 -- | What later passes read from the syntax of a checked function. 'Nothing' if they
 -- need more than 'SourceFacts' has.

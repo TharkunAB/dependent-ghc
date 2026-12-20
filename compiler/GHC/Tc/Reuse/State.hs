@@ -5,7 +5,7 @@ module GHC.Tc.Reuse.State
   , recordLocalBodies, takeLocalBodies
   , SourceHashes(..), DefinitionSource(..), setSourceHashes, sourceHashes
   , isReusableSource, addCoreForm, coreForms
-  , StoredDefinition(..), StoredUses(..), setStoredDefinitions, storedDefinition, storedDefinitions
+  , StoredDefinition(..), StoredUses(..), setStoredDefinitions, storedDefinition, setReused, reusedDefinitions
   , addTopIds, topIds
   , setNewDefinitions, newDefinitions
   , SourceUses(..), CheckedDefinition(..), addCheckedDefinition, checkedDefinitions
@@ -17,6 +17,7 @@ import GHC.Prelude
 import GHC.Core.Coercion.Axiom (coAxiomName)
 import GHC.Core.FamInstEnv
 import GHC.Data.Bag (Bag, emptyBag, unionBags)
+import GHC.Driver.Backend (backendWritesFiles)
 import GHC.Driver.DynFlags
 import GHC.Hs.Expr (SourceFacts)
 import GHC.Iface.Syntax (IfaceExpr)
@@ -66,7 +67,10 @@ data ReuseState = ReuseState
     -- ^ The functions of this module whose body GHC read, for -ddump-reused-definitions.
     -- 'scs_read_bodies' has only imported functions.
   , rs_stored      :: !(IORef (NameEnv StoredDefinition))
-    -- ^ The results of the last compilation that GHC reuses.
+    -- ^ The results of the last compilation for functions with the same source.
+  , rs_reused      :: !(IORef (NameEnv StoredDefinition))
+    -- ^ The ones that GHC reuses. With -dcheck-reused-definitions, it checks these
+    -- functions again and compares the results.
   , rs_new         :: !(IORef [StoredDefinition])
     -- ^ The results of this compilation that GHC can store.
   , rs_top_ids     :: !(IORef (NameEnv Id))
@@ -84,7 +88,7 @@ data ReuseState = ReuseState
 newReuseState :: DynFlags -> Bool -> HscSource -> Module -> IO (Maybe ReuseState)
 newReuseState dflags has_plugins hsc_src this_mod
   | not (gopt Opt_ReuseDefinitions dflags) = pure Nothing
-  | allowed   = Just <$> (ReuseState <$> newIORef emptyModuleSet <*> newIORef (-1, emptyFamInstEnv) <*> newIORef emptyBag <*> newIORef Nothing <*> newIORef emptyNameSet <*> newIORef emptyNameEnv <*> newIORef [] <*> newIORef emptyNameEnv <*> newIORef emptyNameEnv <*> newIORef [])
+  | allowed   = Just <$> (ReuseState <$> newIORef emptyModuleSet <*> newIORef (-1, emptyFamInstEnv) <*> newIORef emptyBag <*> newIORef Nothing <*> newIORef emptyNameSet <*> newIORef emptyNameEnv <*> newIORef emptyNameEnv <*> newIORef [] <*> newIORef emptyNameEnv <*> newIORef emptyNameEnv <*> newIORef [])
   | otherwise = pure Nothing
   where
     allowed = hsc_src == HsSrcFile
@@ -92,6 +96,7 @@ newReuseState dflags has_plugins hsc_src this_mod
       && not has_plugins
       && not (any (`xopt` dflags) [LangExt.TemplateHaskell, LangExt.TemplateHaskellQuotes, LangExt.QuasiQuotes])
       && not (ways dflags `hasWay` WayProf) && debugLevel dflags == 0
+      && backendWritesFiles (backend dflags)
       && not (any (`gopt` dflags)
                [ Opt_Hpc, Opt_WriteHie, Opt_InsertBreakpoints
                , Opt_DeferTypeErrors, Opt_DeferTypedHoles, Opt_DeferOutOfScopeVariables ])
@@ -226,9 +231,12 @@ setNewDefinitions st = writeIORef (rs_new st)
 newDefinitions :: ReuseState -> IO [StoredDefinition]
 newDefinitions st = readIORef (rs_new st)
 
+setReused :: ReuseState -> StoredDefinition -> IO ()
+setReused st def = modifyIORef' (rs_reused st) (\env -> extendNameEnv env (st_name def) def)
+
 -- | The definitions that GHC reuses in this compilation.
-storedDefinitions :: ReuseState -> IO (NameEnv StoredDefinition)
-storedDefinitions st = readIORef (rs_stored st)
+reusedDefinitions :: ReuseState -> IO (NameEnv StoredDefinition)
+reusedDefinitions st = readIORef (rs_reused st)
 
 -- | Record functions of the module that GHC checked or reused.
 addTopIds :: Maybe ReuseState -> [Id] -> IO ()
