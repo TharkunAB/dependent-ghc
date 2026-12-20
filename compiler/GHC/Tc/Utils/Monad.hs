@@ -1,3 +1,4 @@
+{-# LANGUAGE MagicHash #-}
 {-# LANGUAGE RecordWildCards #-}
 
 {-# OPTIONS_GHC -fno-warn-orphans #-}
@@ -176,6 +177,7 @@ module GHC.Tc.Utils.Monad(
   ) where
 
 import GHC.Prelude
+import GHC.Base (reallyUnsafePtrEquality#)
 
 
 import GHC.Builtin.KnownKeys
@@ -260,7 +262,6 @@ import GHC.Types.Var.Set
 import GHC.Types.SrcLoc
 import GHC.Types.Name.Env
 import GHC.Types.Name.Set
-import GHC.Types.Unique.Set (sizeUniqSet)
 import GHC.Types.Name.Ppr
 import GHC.Types.Unique.FM ( UniqFM, emptyUFM, sequenceUFMList )
 import GHC.Types.Unique.DFM
@@ -2156,9 +2157,11 @@ tryTcDiscardingErrsUnless hard recover thing_inside
 -- See Note [Functions whose bodies GHC reads] in GHC.Tc.Gen.SourceTable.
 restoreSourceCheck :: TcGblEnv -> SourceCheckState -> TcM ()
 restoreSourceCheck gbl old = updTcRef (tcg_source_check gbl) $ \new ->
-  let grown field = sizeUniqSet (field new) /= sizeUniqSet (field old)
-      names = [field new | field <- [scs_read_bodies, scs_table_uses, scs_evaluated_uses], grown field]
-  in old { scs_read_bodies = foldr unionNameSet (scs_read_bodies old) names }
+  let add names field
+        -- Most attempts record nothing. This test is cheaper than a union.
+        | 1# <- reallyUnsafePtrEquality# (field new) (field old) = names
+        | otherwise = names `unionNameSet` field new
+  in old { scs_read_bodies = foldl' add (scs_read_bodies old) [scs_read_bodies, scs_table_uses, scs_evaluated_uses] }
 
 {- Note [Constraints and errors]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
