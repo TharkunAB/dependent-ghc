@@ -786,24 +786,42 @@ Adjoint-logic and hyperdoctrine metatheory
 These results motivate the design. A model for the proposed compiler sort
 must interpret its formation, conversion, and elimination rules together:
 
-1. **Three-mode dual HOL mode theory (``v >= c >= d``).**
-   Aram Hăvărneanu (*Adjoint Logic*, manuscript, December 2026) embeds
-   higher-order logic in adjoint logic using a three-mode dual mode theory
-   ``v >= c >= d`` equipped with an involution ``v̄ = d``, ``c̄ = c``, ``d̄ = v``
-   and structural-rule assignments ``σ(v) = σ(c) = {W, C}`` (weakening and
-   contraction) and ``σ(d) = ∅``:
+1. **Programs and classical proofs at separate modes (``v >= c >= d``).**
+   ``Data.Logic.Adjoint.HOL.Dependent`` in ``dependent-math`` formalizes a
+   calculus with three modes. The modes have an involution ``v̄ = d``,
+   ``c̄ = c``, ``d̄ = v`` and the structural rules ``σ(v) = σ(c) = {W, C}``
+   (weakening and contraction) and ``σ(d) = ∅``:
 
-   * Mode ``v`` represents computational terms and datatypes (GHC's ``ModeL``
-     / ``TYPE r``).
-   * Mode ``c`` is self-dual (``c̄ = c``) with both weakening and contraction,
-     representing proof-irrelevant propositions (``Prop``).
-   * Mode ``d`` is the linear dual refutation mode (``v̄ = d``).
-   * Adjoint shifts motivate ``Squash`` and its restricted elimination.
-     The mode theory leaves the compiler's coercion rules to be justified.
+   * Mode ``v`` has the programs and their data (GHC's ``ModeL`` /
+     ``TYPE r``).
+   * Mode ``c`` has the classical propositions and their proofs. Weakening
+     applies on both sides of a sequent at ``c``. From this,
+     ``holCProofIrrel`` relates each two derivations of one sequent by cut
+     reduction steps. In this draft, proof irrelevance is a conversion rule.
+   * Mode ``d`` has the hypotheses that stand for programs.
+   * In a sequent with a conclusion at ``v``, each hypothesis is at ``d``
+     (``lemma92ForcedShape``). So a program cannot use a proof at ``c``.
+     This corresponds to the elimination wall. ``holNoHerbelinCollapse``
+     shows that the calculus does not equate ``True`` and ``False``, also
+     with excluded middle and an ``epsilon`` operator at ``c``.
+
+   This correspondence has three limits:
+
+   * The logic at ``c`` is classical. It corresponds to ``Prop`` with
+     ``Data.Prop.Classical``. ``Prop`` without those axioms is
+     intuitionistic.
+   * The two exceptions of the elimination wall, empty propositions and
+     ``EqP``, have no counterpart from ``c`` to ``v``. They need a separate
+     justification.
+   * The calculus has Booleans as its only data. It has no quantification
+     over propositions and no inductive types. So it does not model the
+     impredicative rule for ``forall`` or the ``data`` declarations of this
+     draft.
 2. **Lafont's critical pair.**
    Appendix B.1 of *Proofs and Types* exhibits a cut with weakened premises
    that reduces to either of two classical proofs of the same conclusion.
-   The library formalizes this as an explicit proof-equivalence relation.
+   The library formalizes this as an explicit proof-equivalence relation,
+   for each mode with weakening on both sides.
    The compiler's definitional conversion rule is a separate obligation.
 3. **Tripos and hyperdoctrine bridge.**
    Tripos theory (Hyland, Johnstone, and Pitts 1980) gives conditions for
@@ -811,6 +829,12 @@ must interpret its formation, conversion, and elimination rules together:
    predicate fibers, generic predicate, and quantifier adjoints over a
    predicative base. The library's tripos bridge packages an existing
    tripos and a nucleus. It does not interpret the proposed GHC sort.
+4. **Erasure and totality.**
+   Erasure of a proof discards it. In the model of sets and relations,
+   composition with a relation respects weakening exactly when the relation
+   is total. This is a second reason for the totality rules above, besides
+   consistency: it is not safe to erase a proof that is not total. The
+   corresponding statement for Core remains a proof obligation.
 
 ``dependent-haskell-core`` mechanization plan
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -965,8 +989,6 @@ References
 * Klaas Pruiksma and Frank Pfenning, *A Message-Passing Interpretation of
   Adjoint Logic*, Journal of Logical and Algebraic Methods in Programming
   120:100637, 2021.
-* Aram Hăvărneanu, *Adjoint Logic*, manuscript, December 2026 (three-mode dual
-  ``v >= c >= d`` higher-order logic mode theory).
 * Yiyun Liu and Stephanie Weirich, *Dependently-Typed Programming with Logical
   Equality Reflection* (System DE), PACMPL 7(ICFP):202, 2023.
 * GHC Proposals: `#242 (Unsaturated Type Families) <https://ghc-proposals.readthedocs.io/en/latest/proposals/0242-unsaturated-type-families.html>`_,
