@@ -32,6 +32,9 @@ import GHC.Platform
 import GHC.Float
 
 import GHC.Builtin.WiredIn.Ids ( unboxedUnitExpr )
+import GHC.Core.TyCo.FVs ( tyCoVarsOfCoDSet, tyCoVarsOfTypeDSet )
+import GHC.Types.Var ( CoVar, isCoVar )
+import GHC.Types.Var.Set ( dVarSetElems, mkDVarSet )
 import GHC.Types.Id
 import GHC.Types.Literal
 import GHC.Types.Literal.Floating
@@ -2203,11 +2206,41 @@ builtinRules
                   modIntIdKey 2 modIntRule
     , mkBasicRule (fsLit "coerceSize#")
                   coerceSizePrimIdKey 5 coerceSizeRule
+    , mkBasicRule (fsLit "requires#")
+                  requiresIdKey 5 requiresRule
     , mkBasicRule (fsLit "forceDelay#")
                   forcePrimIdKey 6 forceDelayRule
     ]
  ++ builtinBignumRules
 {-# NOINLINE builtinRules #-}
+
+-- | Drop @requires#@ if its proof has no condition: nothing in the proof is local. Then the
+-- mark keeps no evidence. See Note [requires# magic] in
+-- GHC.Builtin.WiredIn.Ids and Note [Conditions of an erased proof] in GHC.Core.Opt.Pipeline.
+requiresRule :: RuleM CoreExpr
+requiresRule = do
+  [Type _, Type _, Type _, proof, x] <- getArgs
+  ISE _ id_unf <- getInScopeEnv
+  guard (evidenceConditions id_unf proof == Just [])
+  return x
+
+-- | The coercion variables that a proof uses. Nothing if the proof uses a local value. Then GHC
+-- does not know its conditions.
+evidenceConditions :: IdUnfoldingFun -> CoreExpr -> Maybe [CoVar]
+evidenceConditions id_unf = fmap (dVarSetElems . mkDVarSet) . go
+  where
+    go expr = case expr of
+      Var v | isCoVar v                                  -> Just [v]
+            | isGlobalId v                               -> Just []
+            | Just rhs <- expandUnfolding_maybe (id_unf v) -> go rhs
+      App fun arg -> (++) <$> go fun <*> go arg
+      Cast e co   -> (conditions co ++) <$> go e
+      Coercion co -> Just (conditions co)
+      Type ty     -> Just (coVars (tyCoVarsOfTypeDSet ty))
+      Tick _ e    -> go e
+      _           -> Nothing
+    conditions = coVars . tyCoVarsOfCoDSet
+    coVars     = filter isCoVar . dVarSetElems
 
 -- | Reflexivity elimination and transitivity fusion for @coerceSize#@.
 coerceSizeRule :: RuleM CoreExpr

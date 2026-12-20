@@ -5657,6 +5657,8 @@ data LogicalArrowRestriction
   | LogicalArrowIndexedOperand
   | LogicalArrowIndexMismatch !Type !Type -- ^ Actual and expected types
   | LogicalArrowNamedProof !Name !NamedProofProblem
+  | LogicalArrowRequires
+      -- ^ An argument of @requires#@. See Note [The proof of requires#] in GHC.Tc.Gen.App.
 
 -- | The reason that a named constant is no logical proof.
 -- See Note [Named proofs] in GHC.Tc.Gen.App.

@@ -2438,6 +2438,8 @@ instance Diagnostic TcRnMessage where
         text "A logical argument must be a finite constructor tree of the expected type, a variable bound by a logical arrow, or a conditional with a logical guard and branches. The same rule applies to every constructor field."
       LogicalArrowEqualityOperand ->
         text "A logical equality argument must be Refl or a variable bound by a logical arrow."
+      LogicalArrowRequires ->
+        text "requires# needs two arguments. The first one must be a proof in scope: a constructor applied to proofs, or a variable bound by a logical arrow."
       LogicalArrowIndexedOperand ->
         text "A logical proof must be a constructor applied to all its fields, or a variable bound by a logical arrow. The same rule applies to every field."
       LogicalArrowIndexMismatch actual expected ->

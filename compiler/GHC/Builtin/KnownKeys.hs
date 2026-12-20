@@ -946,6 +946,10 @@ runRWKey                      = mkPreludeMiscIdUnique 107
 nospecIdKey :: KnownKey
 nospecIdKey                   = mkPreludeMiscIdUnique 109
 
+-- | See Note [requires# magic] in GHC.Builtin.WiredIn.Ids
+requiresIdKey :: KnownKey
+requiresIdKey                 = mkPreludeMiscIdUnique 137
+
 inlineIdKey, noinlineIdKey, noinlineConstraintIdKey :: KnownKey
 inlineIdKey                   = mkPreludeMiscIdUnique 120
 

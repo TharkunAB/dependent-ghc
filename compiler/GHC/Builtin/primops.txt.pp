@@ -4143,6 +4143,16 @@ pseudoop "proxy#"
    { Witness for an unboxed 'Proxy#' value, which has no runtime
    representation. }
 
+pseudoop   "requires#"
+   a -> b_reppoly -> b_reppoly
+   { The value of @'requires#' p x@ is @x@. It checks nothing at run time. The first argument
+     is a proof, and GHC does not move the expression out of the scope of this proof. Use it on
+     an operand of an unsafe operation that is safe only because of the proof:
+
+     > readAt p (UnsafeIdx i) (UnsafeArr a) = case indexArray# (requires# p a) i of (# x #) -> x
+
+     Without it, GHC can run the read before the program has checked the proof. }
+
 pseudoop   "seq"
    a -> b_reppoly -> b_reppoly
    { The value of @'seq' a b@ is bottom if @a@ is bottom, and
