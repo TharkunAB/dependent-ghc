@@ -761,7 +761,8 @@ solveWithGroup bind check = do
               else do
                 (evidence, rest) <- simplifyGroup wanted
                 emitConstraints rest
-                pure (result, evidence, isEmptyWC rest)
+                -- The rest keeps solved implications, for the warnings.
+                pure (result, evidence, isSolvedWC rest)
           liftIO $ do
             addGroupEvidence state evidence
             forM_ (zip names visible) $ \(name, seen) ->
