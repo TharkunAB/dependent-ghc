@@ -295,8 +295,16 @@ tcLookupImported_maybe name
   = do  { hsc_env <- getTopEnv
         ; mb_thing <- liftIO (lookupType hsc_env name)
         ; case mb_thing of
-            Just thing -> return (Succeeded thing)
+            Just thing -> do { note_constructs hsc_env; return (Succeeded thing) }
             Nothing    -> tcImportDecl_maybe name }
+  where
+    -- See Note [Constructs of an interface that is already loaded] in GHC.Iface.Load.
+    note_constructs hsc_env = do
+      { has_dep     <- tcHasDepImports
+      ; has_logical <- tcHasLogicalImports
+      ; unless (has_dep && has_logical) $ forM_ (nameModule_maybe name) $ \mod ->
+          liftIO (lookupIfaceByModuleHsc hsc_env mod) >>= mapM_ (\iface ->
+            initIfaceTcRn (noteDependentConstructs iface >> noteLogicalConstructs iface)) }
 
 tcImportDecl_maybe :: Name -> TcM (MaybeErr IfaceMessage TyThing)
 -- Entry point for *source-code* uses of importDecl

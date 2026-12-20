@@ -14,7 +14,7 @@
 -- | Loading interface files
 module GHC.Iface.Load (
         -- Importing one thing
-        importDecl,
+        importDecl, noteDependentConstructs, noteLogicalConstructs,
         checkWiredInTyCon, ifCheckWiredInThing,
         loadGlobalName,
         synthUninterpretedFamilySpec,
@@ -524,6 +524,38 @@ also turn out to be needed by the code that e2 expands to.
 -}
 
 
+-- | Record that the module uses an interface with dependent constructs, or with logical constructs.
+-- See Note [Constructs of an interface that is already loaded].
+noteDependentConstructs, noteLogicalConstructs :: ModIface -> IfM lcl ()
+noteDependentConstructs = noteConstructs if_has_dep_imports mi_has_dep_constructs
+noteLogicalConstructs   = noteConstructs if_has_logical_imports mi_has_logical_constructs
+
+noteConstructs :: (IfGblEnv -> Maybe (TcRef Bool)) -> (ModIface -> Bool) -> ModIface -> IfM lcl ()
+noteConstructs flag has_constructs iface = do
+    gbl_env <- getGblEnv
+    forM_ (flag gbl_env) $ \ref -> when (has_constructs iface) $ writeTcRef ref True
+
+{- Note [Constructs of an interface that is already loaded]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+tcg_has_dep_imports and tcg_has_logical_imports tell the type checker and the optimiser that a
+module can contain dependent or logical code. For example, the Simplifier handles the type of
+wrap :: foreach (a %L :: One) -> .. only in its mode for dependent code.
+
+loadInterface sets them. But a module can use a function after another part of GHC has loaded the
+interface. Suppose package r exports a function of package p again, and the client imports r:
+
+  import Re          -- exports wrap, from p
+  client a = wrap a ..
+
+The renamer asks for the kind of entity that wrap is (GHC.Rename.Env.lookupGREInfo). This loads the
+interface of p outside of the type checker. Then tcLookupGlobal finds wrap in the type environment
+and does not call loadInterface. With --make, an earlier module can also have loaded p.
+
+So tcLookupImported_maybe records the constructs in the interface of each imported name that it
+finds. It looks only at loaded interfaces and never loads one. The mandatory Lint of logical
+evidence also depends on this: it runs only in a module with logical code.
+-}
+
 importDecl :: HasDebugCallStack => Name -> IfM lcl (MaybeErr IfaceMessage TyThing)
 -- Get the TyThing for this Name from an interface file
 -- It's not a wired-in thing -- the caller caught that
@@ -997,17 +1029,10 @@ loadInterface doc_str mod from
                 -- Check whether we have the interface already
         ; hsc_env <- getTopEnv
         ; let mhome_unit = ue_homeUnit (hsc_unit_env hsc_env)
-              note_dep_iface :: ModIface -> IfM any ()
-              note_dep_iface iface = do
-                case if_has_dep_imports gbl_env of
-                  Just ref | mi_has_dep_constructs iface -> writeTcRef ref True
-                  _ -> pure ()
-                case if_has_logical_imports gbl_env of
-                  Just ref | mi_has_logical_constructs iface -> writeTcRef ref True
-                  _ -> pure ()
         ; liftIO (lookupIfaceByModule hug (eps_PIT eps) mod) >>= \case {
             Just iface
-                -> do { note_dep_iface iface
+                -> do { noteDependentConstructs iface
+                      ; noteLogicalConstructs iface
                       ; return (Succeeded iface) } ;   -- Already loaded
             _ -> do {
 
@@ -1048,7 +1073,8 @@ loadInterface doc_str mod from
         withIfaceTrackLogical (mi_has_logical_constructs iface) $
 
         dontLeakTheHUG $ do
-        ; note_dep_iface iface
+        ; noteDependentConstructs iface
+        ; noteLogicalConstructs iface
 
         --      Load the new ModIface into the External Package State
         -- Even home-package interfaces loaded by loadInterface
