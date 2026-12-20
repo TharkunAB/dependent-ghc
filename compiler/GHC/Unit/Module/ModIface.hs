@@ -119,6 +119,7 @@ module GHC.Unit.Module.ModIface
    , mkIfaceHashCache
    , emptyIfaceHashCache
    , lookupUsageFingerprint
+   , ordinaryFingerprint
    , forceModIface
    )
 where
@@ -207,6 +208,10 @@ data IfaceAbiHashes = IfaceAbiHashes
   , mi_abi_orphan_hash :: !Fingerprint
     -- ^ Hash for orphan rules, class and family instances combined
     -- NOT transitive
+  , mi_abi_ordinary_hashes :: ![(Int, Fingerprint)]
+    -- ^ The ordinary fingerprints that are not the fingerprint in 'mi_decls',
+    -- with the position of the declaration, in ascending order.
+    -- See Note [Ordinary fingerprints] in GHC.Iface.Recomp.Tables.
   }
 
 data IfaceCache = IfaceCache
@@ -221,6 +226,8 @@ data IfaceCache = IfaceCache
     -- the thing isn't in decls. It's useful to know that when seeing if we are
     -- up to date wrt. the old interface. The 'OccName' is the parent of the
     -- name, if it has one.
+  , mi_cache_ordinary_hash_fn :: OccName -> Maybe Fingerprint
+    -- ^ Cached lookup for 'mi_abi_ordinary_hashes'. See 'ordinaryFingerprint'.
   }
 
 data ModIfacePhase
@@ -460,7 +467,8 @@ mkIfacePublic exports decls fixities warns anns defaults insts fam_insts rules t
     mi_cache_decl_warn_fn = mkIfaceDeclWarnCache $ fromIfaceWarnings warns,
     mi_cache_export_warn_fn = mkIfaceExportWarnCache $ fromIfaceWarnings warns,
     mi_cache_fix_fn = mkIfaceFixCache fixities,
-    mi_cache_hash_fn = mkIfaceHashCache decls
+    mi_cache_hash_fn = mkIfaceHashCache decls,
+    mi_cache_ordinary_hash_fn = mkIfaceOrdinaryCache decls (mi_abi_ordinary_hashes abi_hashes)
   },
   mi_abi_hashes_ = abi_hashes
 }
@@ -793,6 +801,7 @@ instance Binary IfaceAbiHashes where
                               , mi_abi_export_avails_hash = vis_hash
                               , mi_abi_orphan_like_hash = invis_hash
                               , mi_abi_orphan_hash = orphan_hash
+                              , mi_abi_ordinary_hashes = ordinary_hashes
                               }) = do
     put_ bh mod_hash
     put_ bh orphan
@@ -800,6 +809,7 @@ instance Binary IfaceAbiHashes where
     put_ bh vis_hash
     put_ bh invis_hash
     put_ bh orphan_hash
+    put_ bh ordinary_hashes
   get bh =  do
     mod_hash <- get bh
     orphan <- get bh
@@ -807,13 +817,15 @@ instance Binary IfaceAbiHashes where
     vis_hash <- get bh
     invis_hash <- get bh
     orphan_hash <- get bh
+    ordinary_hashes <- get bh
     return $ IfaceAbiHashes  {
                    mi_abi_mod_hash = mod_hash,
                    mi_abi_orphan = orphan,
                    mi_abi_finsts = hasFamInsts,
                    mi_abi_export_avails_hash = vis_hash,
                    mi_abi_orphan_like_hash = invis_hash,
-                   mi_abi_orphan_hash = orphan_hash
+                   mi_abi_orphan_hash = orphan_hash,
+                   mi_abi_ordinary_hashes = ordinary_hashes
                    }
 
 instance Binary IfaceSimplifiedCore where
@@ -876,7 +888,8 @@ emptyModIfaceCache = IfaceCache {
   mi_cache_decl_warn_fn = emptyIfaceWarnCache,
   mi_cache_export_warn_fn = emptyIfaceWarnCache,
   mi_cache_fix_fn = emptyIfaceFixCache,
-  mi_cache_hash_fn = emptyIfaceHashCache
+  mi_cache_hash_fn = emptyIfaceHashCache,
+  mi_cache_ordinary_hash_fn = const Nothing
 }
 
 emptyIfaceBackend :: IfaceAbiHashes
@@ -886,7 +899,8 @@ emptyIfaceBackend = IfaceAbiHashes
           mi_abi_finsts = False,
           mi_abi_export_avails_hash = fingerprint0,
           mi_abi_orphan_like_hash = fingerprint0,
-          mi_abi_orphan_hash = fingerprint0
+          mi_abi_orphan_hash = fingerprint0,
+          mi_abi_ordinary_hashes = []
         }
 
 emptyFullModIface :: Module -> ModIface
@@ -898,9 +912,11 @@ emptyFullModIface mod =
 
 
 -- | Look up the fingerprint to record or compare for a used name.
-lookupUsageFingerprint :: ModIface -> OccName -> Maybe (OccName, Fingerprint)
-lookupUsageFingerprint iface occ =
-  case mi_hash_fn iface occ of
+-- | The fingerprint of a used definition, for 'usg_entities'. The first argument
+-- asks for the ordinary fingerprint.
+lookupUsageFingerprint :: Bool -> ModIface -> OccName -> Maybe (OccName, Fingerprint)
+lookupUsageFingerprint ordinary iface occ =
+  case if ordinary then (occ,) <$> ordinaryFingerprint iface occ else mi_hash_fn iface occ of
     Nothing | Just term <- sourceTableTermOcc occ <|> uninterpretedTermOcc occ ->
       Just (occ, maybe fingerprint0 snd (mi_hash_fn iface (owner term)))
     entry -> entry
@@ -945,6 +961,21 @@ mkIfaceHashCache pairs
       where
         add env0 (occ,hash) = extendOccEnv env0 occ (occ,hash)
 
+-- | Constructs the cache for 'mi_abi_ordinary_hashes'.
+mkIfaceOrdinaryCache :: [(Fingerprint, IfaceDecl)] -> [(Int, Fingerprint)] -> OccName -> Maybe Fingerprint
+mkIfaceOrdinaryCache pairs ordinary = lookupOccEnv (mkOccEnv (go (zip [0 ..] pairs) ordinary))
+  where
+    go ((i, (_, decl)) : decls) hashes@((j, hash) : rest)
+      | i == j    = ifaceDeclFingerprints hash decl ++ go decls rest
+      | otherwise = go decls hashes
+    go _ _ = []
+
+-- | The ordinary fingerprint of a declaration.
+-- See Note [Ordinary fingerprints] in GHC.Iface.Recomp.Tables.
+ordinaryFingerprint :: ModIface -> OccName -> Maybe Fingerprint
+ordinaryFingerprint iface occ =
+  mi_cache_ordinary_hash_fn (mi_caches_ (mi_public iface)) occ <|> (snd <$> mi_hash_fn iface occ)
+
 emptyIfaceHashCache :: OccName -> Maybe (OccName, Fingerprint)
 emptyIfaceHashCache _occ = Nothing
 
@@ -977,13 +1008,14 @@ instance NFData IfaceSimplifiedCore where
   rnf (IfaceSimplifiedCore eds mbs fs) = rnf eds `seq` rnf mbs `seq` rnf fs
 
 instance NFData IfaceAbiHashes where
-  rnf (IfaceAbiHashes a1 a2 a3 a4 a5 a6)
+  rnf (IfaceAbiHashes a1 a2 a3 a4 a5 a6 a7)
     =  rnf a1
     `seq` rnf a2
     `seq` rnf a3
     `seq` rnf a4
     `seq` rnf a5
     `seq` rnf a6
+    `seq` rnf a7
 
 instance (NFData (IfaceAbiHashesExts phase), NFData (IfaceDeclExts phase)) => NFData (IfacePublic_ phase) where
   rnf (IfacePublic a1 a2 a3 a4 a5 a6 a7 a8 a9 a10 a11 a12 a13 a14)

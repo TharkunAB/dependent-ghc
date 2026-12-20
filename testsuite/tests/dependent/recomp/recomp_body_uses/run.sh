@@ -493,7 +493,7 @@ pick :: N -> N -> N
 pick Z y = y
 pick (S x) y = if leq x y then y else x
 EOF
-    edit='s/^leq Z _ = True/leq Z Z = True\nleq Z (S _) = True/' again=B opts=0 ;;
+    edit='s/^leq Z _ = True/leq Z Z = True\nleq Z (S _) = True/' again=B ;;
   arity)
     mod A <<EOF
 $dependent
@@ -563,7 +563,11 @@ build() {
       # writes. Give both files the same time.
       touch -r "$(at "$m").hi" "$(at "$m").o"
       hc --show-iface "$(at "$m").hi" > "$m.dump"
-      sed -E -e '/^Self-Recomp/,/^  orphan hash/d' -e 's/\b[0-9a-f]{32}\b//g' "$m.dump" > "$m.iface"
+      # The proof dependencies are interface hashes, and those cover the usages. A
+      # module that GHC skips keeps its old usages. The size of the field depends
+      # on the hashes.
+      sed -E -e '/^Self-Recomp/,/^  orphan hash/d' -e '/ghc\.installed-proof-deps\.v1 - /d' \
+        -e 's/\b[0-9a-f]{32}\b//g' "$m.dump" > "$m.iface"
     fi
   done
 }

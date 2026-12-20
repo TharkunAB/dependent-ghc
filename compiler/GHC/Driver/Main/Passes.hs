@@ -1046,6 +1046,7 @@ hscDesugarAndSimplifyInternal opaque summary (FrontendTypecheck tc_result) tc_wa
   case mb_desugar of
       -- Just cause we desugared doesn't mean we are generating code, see above.
       Just desugared_guts | backendGeneratesCode bcknd -> do
+          early_uses <- liftIO $ readIORef (tcg_source_check tc_result)
           let plugins = th_core_plugins
           optimized <- hscSimplifyWithPluginMutations mb_mut_ref plugins desugared_guts
           mutated_names <- read_plugin_mutations
@@ -1091,6 +1092,7 @@ hscDesugarAndSimplifyInternal opaque summary (FrontendTypecheck tc_result) tc_wa
                   method_details { md_types = md_types method_details `plusTypeEnv` typeEnvFromEntities ids fams [] [] }
                 _ -> method_details
 
+          iface_guts <- liftIO $ lateRecompUsageInfo hsc_env tc_result early_uses simplified_guts
           public_details <- case opaque of
             Nothing -> pure details
             Just i -> do
@@ -1102,7 +1104,7 @@ hscDesugarAndSimplifyInternal opaque summary (FrontendTypecheck tc_result) tc_wa
                 -- This `force` saves 2M residency in test T10370
                 -- See Note [Avoiding space leaks in toIface*] for details.
                 fmap force (mkPartialIfaceWithRuleHeads hsc_env (cg_binds cg_guts) public_details summary
-                              (tcg_import_decls tc_result) simplified_guts
+                              (tcg_import_decls tc_result) iface_guts
                               (sourceRuleOwners (tcg_rules tc_result))
                               (tcg_withheld_bodies tc_result)
                               trusted_tcs noDefinitionStamps)

@@ -79,16 +79,15 @@ test('DepRecompClosedOptimised',
 # Each case changes one function body in a home module, builds again with
 # --make and -c, and compares the result with a clean build.
 # See recomp_body_uses/run.sh.
-def body_uses_test(name, case, *setup):
+def body_uses_test(name, case):
     test(name,
          [req_host_target_ghc, req_interp, req_rts_linker, only_ways(['normal']),
-          extra_files(['recomp_body_uses/run.sh']), *setup],
+          extra_files(['recomp_body_uses/run.sh'])],
          makefile_test, ['DepRecompBodyUses CASE=' + case])
 
-# The other modules only call the function. A module with DependentTypes records
-# one fingerprint for every use, so GHC compiles them again.
-body_uses_test('DepRecompBodySmall', 'small', expect_fail)
-body_uses_test('DepRecompBodyBig', 'big', expect_fail)
+# The other modules only call the function, so GHC must not compile them again.
+body_uses_test('DepRecompBodySmall', 'small')
+body_uses_test('DepRecompBodyBig', 'big')
 body_uses_test('DepRecompBodySmallPlain', 'small-plain')
 body_uses_test('DepRecompBodyBigPlain', 'big-plain')
 

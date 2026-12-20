@@ -15,6 +15,7 @@ module GHC.Iface.Make
    , mkFullIface
    , mkIfaceTc
    , mkRecompUsageInfo
+   , lateRecompUsageInfo
    , mkInstalledProofUnits
    , mkIfaceExports
    )
@@ -31,7 +32,7 @@ import GHC.StgToCmm.Types (CmmCgInfos (..))
 import GHC.Tc.Utils.TcType
 import GHC.Tc.Utils.Monad
 import GHC.Tc.Gen.OpenTypeEval (openTypeConstantSignature, openTypeFunctionSignature)
-import GHC.Tc.Gen.SourceTable (isImportedTableWithoutEquations, sourceEquationOwnerOcc, sourceRuleOwners, withheldBodyUses, withholdSourceBodies)
+import GHC.Tc.Gen.SourceTable (isImportedTableWithoutEquations, isStructuralSourceTable, sourceEquationOwnerOcc, sourceRuleOwners, withheldBodyUses, withholdSourceBodies)
 import GHC.Tc.Errors.Types ( TcRnMessage(TcRnExportedBodyUsesWithheld) )
 import GHC.Driver.Errors ( printOrThrowDiagnostics )
 import GHC.Driver.Errors.Types ( GhcMessage(GhcTcRnMessage) )
@@ -552,11 +553,19 @@ mkRecompUsageInfo hsc_env tc_result = do
     then return (if Map.null proofs then Nothing else Just (addHomeRuleUsageInfo proofs []))
     else do
      let home_rule_deps = scs_home_rule_deps scs
-         used_names = mkUsedNames tc_result `unionNameSet` body_names
+         source_names = mkUsedNames tc_result
+         used_names = source_names `unionNameSet` body_names
+         -- See Note [Ordinary fingerprints] in GHC.Iface.Recomp.Tables.
+         can_change n = not (isWiredInName n) && not (nameIsLocalOrFrom (tcg_semantic_mod tc_result) n)
+                        && canChange hsc_env n
+         uses_body = nameSetAny can_change body_names ||
+                     nameSetAny (\n -> isJust (functionTable_maybe (nameOccName n)) && can_change n) source_names
+         no_plugins = null (loadedPlugins (hsc_plugins hsc_env)) && null (staticPlugins (hsc_plugins hsc_env))
      dep_files <- (readIORef (tcg_dependent_files tc_result))
      dep_dirs  <- (readIORef (tcg_dependent_dirs tc_result))
      (needed_links, needed_pkgs) <- readIORef (tcg_th_needed_deps tc_result)
-     let uc = initUsageConfig hsc_env
+     let uc = (initUsageConfig hsc_env)
+                { uc_ordinary = tcg_src tc_result == HsSrcFile && no_plugins && not uses_body }
          plugins = hsc_plugins hsc_env
          fc = hsc_FC hsc_env
          unit_env = hsc_unit_env hsc_env
@@ -580,6 +589,21 @@ mkRecompUsageInfo hsc_env tc_result = do
           needed_links
           needed_pkgs
      return (Just (addHomeRuleUsageInfo (Map.union proofs home_rule_deps) usages))
+
+-- | The usages after the driver published tables from the final Core. If this read
+-- more bodies, compute the usages again. The second argument is the state at the
+-- time of the first usages.
+-- See Note [Ordinary fingerprints] in GHC.Iface.Recomp.Tables.
+lateRecompUsageInfo :: HscEnv -> TcGblEnv -> SourceCheckState -> ModGuts -> IO ModGuts
+lateRecompUsageInfo hsc_env tc_result early guts = do
+  late <- readIORef (tcg_source_check tc_result)
+  let same field = field late == field early
+  if same scs_read_bodies && same scs_table_uses && same scs_evaluated_uses
+    then pure guts
+    else do
+      usages <- mkRecompUsageInfo hsc_env tc_result
+      proof_units <- mkInstalledProofUnits hsc_env tc_result
+      pure guts { mg_usages = usages, mg_proof_units = proof_units }
 
 mkIface_ :: HscEnv -> Module -> CoreProgram -> HscSource
          -> Dependencies -> GlobalRdrEnv -> [ImportUserSpec]
@@ -700,14 +724,20 @@ mkIface_ hsc_env
       Just teb -> writeFieldWith typeEvalBodiesField
                     (\bh -> putWithUserData QuietBinIFace NormalCompression bh teb)
                     fields0
+    -- See Note [Ordinary fingerprints] in GHC.Iface.Recomp.Tables.
+    let structural = sortBy stableNameCmp [tyConName tc | ATyCon tc <- entities, isStructuralSourceTable tc]
+    fields_structural <- if null structural
+      then pure fields1
+      else writeFieldWith structuralTablesField
+             (\bh -> putWithUserData QuietBinIFace NormalCompression bh structural) fields1
     -- See Note [Installed proof dependencies].
     let proof_deps = [ (m, fp) | Just sr <- [self_recomp]
                               , UsageHomeModuleInterface m fp <- mi_sr_usages sr
                               , moduleUnitId m `Set.notMember` hsc_all_home_unit_ids hsc_env ]
     fields2 <- if null proof_deps
-      then pure fields1
+      then pure fields_structural
       else writeFieldWith installedProofDepsField
-             (\bh -> putWithUserData QuietBinIFace NormalCompression bh proof_deps) fields1
+             (\bh -> putWithUserData QuietBinIFace NormalCompression bh proof_deps) fields_structural
     fields3 <- if null proof_units
       then pure fields2
       else writeFieldWith installedProofUnitsField

@@ -24,7 +24,7 @@ import GHC.Types.TyThing (TyThing(ATyCon))
 import GHC.Types.TypeEnv (TypeEnv, lookupTypeEnv)
 import GHC.Unit.Module (Module, getModuleInstantiation, moduleUnitId)
 import GHC.Unit.Module.Env (ModuleEnv, emptyModuleEnv, extendModuleEnv, lookupModuleEnv)
-import GHC.Unit.Module.ModIface (ModIface, ModIface_, mi_boot, mi_ext_fields, mi_hash_fn, mi_iface_hash)
+import GHC.Unit.Module.ModIface (ModIface, ModIface_, mi_boot, mi_ext_fields, mi_hash_fn, mi_iface_hash, ordinaryFingerprint)
 import GHC.Unit.Types (IsBootInterface(IsBoot, NotBoot))
 import GHC.Data.Maybe (MaybeErr(..))
 import GHC.Utils.Binary (Binary(..), getByte, putByte)
@@ -65,6 +65,8 @@ the name of one definition and its fingerprint at the time of the use.
 * A stamp reads only the interface of the module that defines the name. A
   fingerprint from another module on the path can be out of date. So a use of a
   body needs one stamp for each function that its equations reach.
+* A use of a declaration stamps the ordinary fingerprint, which does not cover
+  the body. See Note [Ordinary fingerprints] in GHC.Iface.Recomp.Tables.
 * A stamp does not tell that a definition below its own has changed. If f uses
   g, and g uses h, then the stamp that f has for g does not cover h. Read the
   stamps of the module of g with 'loadDefinitionStamps' for that.
@@ -331,8 +333,9 @@ currentFingerprint _ ifaces StampedWiredIn _ = pure (ifaces, Just fingerprint0)
 currentFingerprint hsc_env ifaces part name  = fmap (>>= fingerprint) <$> currentInterface hsc_env ifaces name
   where
     fingerprint iface
-      | StampedInterface <- part = Just (mi_iface_hash iface)
-      | otherwise                = snd <$> mi_hash_fn iface (nameOccName name)
+      | StampedInterface <- part   = Just (mi_iface_hash iface)
+      | StampedDeclaration <- part = ordinaryFingerprint iface (nameOccName name)
+      | otherwise                  = snd <$> mi_hash_fn iface (nameOccName name)
 
 -- | The interface that declares a name now.
 currentInterface :: HscEnv -> Interfaces -> Name -> IO (Interfaces, Maybe ModIface)
