@@ -907,6 +907,7 @@ addTransitiveDepInfo avails deps =
   -- because we do not "import" the signature.
   avails { imp_orphs = imp_orphs avails ++ dep_orphs deps
          , imp_finsts = imp_finsts avails ++ dep_finsts deps
+         , imp_rule_mods = imp_rule_mods avails ++ dep_rule_mods deps
          , imp_sig_mods = imp_sig_mods avails ++ dep_sig_mods deps }
 
 -- | Top-level driver for signature instantiation (run when compiling

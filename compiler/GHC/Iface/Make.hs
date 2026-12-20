@@ -51,6 +51,7 @@ import GHC.Iface.DefinitionStamp (DefinitionStamps, noDefinitionStamps, writeDef
 import GHC.Iface.Recomp
 import GHC.Iface.Recomp.Tables
 import GHC.Iface.Load
+import GHC.Iface.RuleScope (ruleModulesBelow, ruleModulesForInterface)
 import GHC.Iface.Ext.Fields
 import GHC.HsToCore.Breakpoints.Types (ModBreaks)
 
@@ -360,6 +361,7 @@ mkIfaceTc hsc_env safe_mode mod_details mod_summary mb_program mb_modBreaks
                                     (tcg_mod tc_result)
                                     (tcg_imports tc_result)
                                     (map mi_module pluginModules)
+                                    (ruleModulesForInterface hsc_env tc_result (sourceRuleOwners (tcg_rules tc_result)))
 
           usage <- mkRecompUsageInfo hsc_env tc_result
           proof_units <- mkInstalledProofUnits hsc_env tc_result
@@ -493,12 +495,18 @@ installedProofUses :: HscEnv -> TcGblEnv -> NameSet -> IO (Map.Map Module Finger
 installedProofUses hsc_env env body_names = do
     let this_mod = tcg_mod env
         external m = moduleUnitId m `Set.notMember` hsc_all_home_unit_ids hsc_env
-        providers = Set.fromList [ m | n <- nonDetEltsUniqSet body_names
+        body_modules = Set.fromList [ m | n <- nonDetEltsUniqSet body_names
                                     , not (isWiredInName n)
                                     , Just m <- [nameModule_maybe n]
                                     , not (isHoleModule m || isInteractiveModule m)
                                     , external m ]
         imports = Map.keysSet (imp_mods (tcg_imports env))
+    -- If GHC looked at rules, record the modules whose rules count.
+    -- See Note [Rules that count for a module] in GHC.Iface.RuleScope.
+    scs <- readIORef (tcg_source_check env)
+    let looked = isJust (scs_visible_rules scs) || isJust (scs_unloaded_heads scs)
+        rule_modules = if looked then Set.fromList (ruleModulesBelow hsc_env env) else Set.empty
+        providers = Set.union body_modules rule_modules
         modules = Set.delete this_mod (Set.union providers imports)
     checked <- forM (Set.toList modules) $ \m -> do
         if m `Set.member` providers
