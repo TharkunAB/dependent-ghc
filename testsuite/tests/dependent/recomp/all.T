@@ -3,6 +3,11 @@ test('DepRecompHomeRules',
       extra_files(['recomp_home_rules'])],
      makefile_test, ['DepRecompHomeRules'])
 
+test('DepRecompBootFunction',
+     [req_host_target_ghc, req_interp, req_rts_linker, only_ways(['normal']),
+      extra_files(['recomp_boot_function/run.sh'])],
+     makefile_test, ['DepRecompBootFunction'])
+
 test('DepRecompScopedDictionary',
      [req_host_target_ghc, req_th, req_interp, req_rts_linker, only_ways(['normal']),
       extra_files(['recomp_home_rules'])],

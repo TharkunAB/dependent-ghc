@@ -552,6 +552,13 @@ decisions. Entry E3 there (syntactic unification) also has status Partial.
     continuation (mutually recursive Type-valued large eliminations that pass
     size-change termination now certify, including indexed GADT domains and
     groups mutual with datatype declarations; see `MutualLargeElim`);
+  - a function that calls a function without a table (see L2), if the boot
+    file of its own module exports it. A module that imports the boot file
+    can use the call in a type. GHC cannot tell the users of that type when
+    the body changes, so the function gets no equations. This is an open
+    limit of the recompilation check, not a rule of the language. See
+    Note [Equations of functions in a boot file] in
+    `GHC.Tc.Gen.SourceTable` (`DepRecompBootFunction`);
   - a recursive local function that captures non-logical runtime variables,
     has free type variables, sits under enclosing givens, or is called on an
     open rigid argument in its own lexical scope (`LargeElimLocalsRecFail`,

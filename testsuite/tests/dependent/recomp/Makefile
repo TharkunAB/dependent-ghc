@@ -11,6 +11,11 @@ HC_BASE = '$(TEST_HC)' $(TEST_HC_OPTS) -package-env -
         DepRecompClosedProjection DepRecompClosedNested DepRecompClosedSum \
         DepRecompClosedOptimised DepRecompBodyUses DepDefinitionStamps
 
+# A type that uses a function of a boot file.
+.PHONY: DepRecompBootFunction
+DepRecompBootFunction:
+	@HC='$(TEST_HC)' HC_OPTS='$(TEST_HC_OPTS) $(ghcThWayFlags) -package-env -' ./run.sh
+
 # 1a. Home-rule interface-hash invalidation.
 DepRecompHomeRules:
 	@set -euo pipefail; \
