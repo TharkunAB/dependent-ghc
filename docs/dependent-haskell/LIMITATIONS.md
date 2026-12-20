@@ -1007,11 +1007,15 @@ decisions. Entry E3 there (syntactic unification) also has status Partial.
   `datatype InitialMor: non-positive`. The same container at universal
   parameters is accepted.
 
-  The rule also holds for a class, because a dictionary is a record. A class
-  with an associated type in an argument of a method is non-positive, and its
-  instances are not total. `Generic`, `Generic1` and `IsList` are examples.
-  Section 8 of `TotalityClassPositivityFail` shows a loop that only the
-  equation of the instance makes visible.
+  For a class, GHC moves this check to each instance, because the family
+  reduces there. `Generic`, `Generic1` and `IsList` are such classes. An
+  instance is not total if the type of its dictionary reaches an application
+  of an open family that is still stuck, or an abstract `.hs-boot` datatype.
+  The search goes through the constructors of datatypes and classes. So an
+  instance of one of these classes is also not total when its type contains
+  the dictionary of another such class, or when its context has such a class
+  (`TotalityOpenFamilyClass`, `TotalityOpenFamilyClassFail`,
+  `TotalityOpenFamilyModFail`, `TotalityOpenFamilyBootFail`).
 - **C2. An existential of a kind that can hold types, in an index-only
   position (resolved).** Promoted data constructors in strictly positive
   index positions (such as `PairView` and `Sorted`) are traversed

@@ -453,6 +453,16 @@ test('TotalityClassPositivityModFail',
      [extra_files(['TotalityClassPositivityModFailClass.hs', 'TotalityClassPositivityModFailInst.hs'])],
      multimod_compile_fail, ['TotalityClassPositivityModFail', '-v0 -fwrite-interface -fwrite-totality'])
 test('TotalityTypeEqualityEvidenceFail', normal, compile_fail, [''])
+test('TotalityOpenFamilyClassFail', normal, compile_fail, ['-fmax-errors=20'])
+test('TotalityOpenFamilyModFail',
+     [extra_files(['TotalityOpenFamilyModFailClass.hs', 'TotalityOpenFamilyModFailA.hs',
+                   'TotalityOpenFamilyModFailB.hs', 'TotalityOpenFamilyModFailLate.hs'])],
+     multimod_compile_fail, ['TotalityOpenFamilyModFail', '-v0 -fwrite-interface -fwrite-totality'])
+test('TotalityOpenFamilyBootFail',
+     [extra_files(['TotalityOpenFamilyBootFailBox.hs-boot', 'TotalityOpenFamilyBootFailBox.hs',
+                   'TotalityOpenFamilyBootFailInst.hs',
+                   'TotalityOpenFamilyModFailClass.hs'])],
+     multimod_compile_fail, ['TotalityOpenFamilyBootFail', '-v0 -fwrite-interface -fwrite-totality'])
 test('TotalitySoundnessBypassesFail',
      [grep_errmsg(r'(Binding .boom(?:List|AppDo|Line). has a TOTAL pragma, but could not be verified as total)', [1])],
      compile_fail, [''])
