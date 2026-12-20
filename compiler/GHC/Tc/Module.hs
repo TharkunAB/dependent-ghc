@@ -274,6 +274,7 @@ tcRnModule hsc_env mod_sum
 
   where
     hsc_src = ms_hsc_src mod_sum
+    -- A named proof needs its definition. See Note [Named proofs] in GHC.Tc.Gen.App.
     keep_syntax = save_rn_syntax || xopt LangExt.LogicalTypes (hsc_dflags hsc_env)
     logger  = hsc_logger hsc_env
     home_unit = hsc_home_unit hsc_env

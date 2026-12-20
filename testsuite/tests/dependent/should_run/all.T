@@ -1132,6 +1132,10 @@ test('LogicalStructuralSynonyms',
      [only_ways(['normal']), extra_files(['LogicalStructuralSynonyms.sh'])],
      run_command, ['bash LogicalStructuralSynonyms.sh "{compiler}" "{libdir}"'])
 
+test('LogicalNamedProof',
+     [only_ways(['normal']), extra_files(['LogicalNamedProof.sh'])],
+     run_command, ['bash LogicalNamedProof.sh "{compiler}" "{libdir}"'])
+
 test('LogicalIndexedPremise',
      [only_ways(['normal']),
       extra_files(['LogicalIndexedPremise.sh', 'LogicalIndexedPremise.hs',

@@ -5,7 +5,7 @@ module GHC.Tc.Errors.Types (
     TcRnMessage(..)
   , TcRnMessageOpts(..)
   , RetainedQuantificationError(..)
-  , LogicalArrowRestriction(..)
+  , LogicalArrowRestriction(..), NamedProofProblem(..)
   , ErasedLogicalProblem(..)
   , DeclarationModeProblem(..)
   , ReflectEqProblem(..)
@@ -5656,6 +5656,15 @@ data LogicalArrowRestriction
   | LogicalArrowEqualityOperand
   | LogicalArrowIndexedOperand
   | LogicalArrowIndexMismatch !Type !Type -- ^ Actual and expected types
+  | LogicalArrowNamedProof !Name !NamedProofProblem
+
+-- | The reason that a named constant is no logical proof.
+-- See Note [Named proofs] in GHC.Tc.Gen.App.
+data NamedProofProblem
+  = NamedProofDefinition !SrcSpan -- ^ The definition is no proof. The span is the use.
+  | NamedProofCycle
+  | NamedProofTooLarge !Int       -- ^ The largest number of constructors
+  | NamedProofImported !Module
 
 -- | The restriction that prevented erased logical forall checking.
 data ErasedLogicalProblem
