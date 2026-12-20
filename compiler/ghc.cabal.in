@@ -899,6 +899,7 @@ Library
         GHC.Tc.Instance.Typeable
         GHC.Tc.Module
         GHC.Tc.Plugin
+        GHC.Tc.Reuse.GroupHash
         GHC.Tc.Solver
         GHC.Tc.Solver.Default
         GHC.Tc.Solver.Rewrite
