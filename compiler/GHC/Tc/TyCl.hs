@@ -8541,7 +8541,7 @@ checkCoinductiveDatatypes tycl_groups = do
             non_pos_set = mkNameSet
               (map tyConName (findNonPositiveDatatypes pos_env fam_envs this_mod emptyNameSet (tcg_tcs tcg_env)))
             fam_cache = mkFamReachCache pos_env fam_envs local_tcs
-            scc_env = computeDatatypeSccs fam_cache fam_envs local_tcs
+            scc_env = computeDatatypeSccs pos_env fam_cache fam_envs local_tcs
         forM_ valid_coind_tcs $ \tc -> do
           let tc_nm = tyConName tc
           when (tc_nm `elemNameSet` non_pos_set) $
@@ -8593,7 +8593,7 @@ checkSizedDatatypes tycl_groups = do
         non_pos_set = mkNameSet
           (map tyConName (findNonPositiveDatatypes pos_env fam_envs this_mod emptyNameSet (tcg_tcs tcg_env)))
         fam_cache = mkFamReachCache pos_env fam_envs local_tcs
-        scc_env = computeDatatypeSccs fam_cache fam_envs local_tcs
+        scc_env = computeDatatypeSccs pos_env fam_cache fam_envs local_tcs
     forM_ sized_tcs $ \tc -> do
       let tc_nm = tyConName tc
           fixpoint = tyConFixpoint tc

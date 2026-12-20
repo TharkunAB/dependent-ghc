@@ -1190,6 +1190,12 @@ decisions. Entry E3 there (syntactic unification) also has status Partial.
   `fromException` takes a `SomeException`, which holds an `Exception`
   dictionary. So the instances of both classes, and the functions that match
   or build a `SomeException`, are `unknown`.
+- **C17. An abstract type of an `.hs-boot` file.** A datatype that uses such a
+  type to the left of an arrow, as in `data T = C (K -> Int)`, is non-positive
+  in its own module, because the definition of `K` can hold `T`. GHC accepts
+  `T` again in a module that sees the definition, if it is harmless. A strictly
+  positive occurrence, as in `data T = C K`, is accepted
+  (`TotalityBootAbstract`, `TotalityBootAbstractFail`).
 - **Where:** `GHC.Tc.Gen.Totality`.
 - **Status:** Open (design items C1 and C10, remaining partial/IO/Show
   bindings in C9, unchecked primops in C12, and the rule for type-equality
