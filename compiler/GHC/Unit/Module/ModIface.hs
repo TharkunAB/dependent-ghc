@@ -156,6 +156,7 @@ import qualified GHC.Data.Strict as Strict
 import GHC.Utils.Fingerprint
 import GHC.Utils.Binary
 
+import Control.Applicative ((<|>))
 import Control.DeepSeq
 import Control.Exception
 import Data.Word (Word8)
@@ -900,7 +901,7 @@ emptyFullModIface mod =
 lookupUsageFingerprint :: ModIface -> OccName -> Maybe (OccName, Fingerprint)
 lookupUsageFingerprint iface occ =
   case mi_hash_fn iface occ of
-    Nothing | Just term <- sourceTableTermOcc occ ->
+    Nothing | Just term <- sourceTableTermOcc occ <|> uninterpretedTermOcc occ ->
       Just (occ, maybe fingerprint0 snd (mi_hash_fn iface (owner term)))
     entry -> entry
   where
@@ -922,6 +923,8 @@ declaration fingerprint.
 Use the same lookup when checking the client's entity usages. A change to
 the equations, addition of a table or removal of a table then invalidates
 the client. Unrelated edits to the producer preserve the recorded hash.
+Do the same for the family U:f. An importer makes it without equations if no
+interface declares it. If the producer later declares U:f, the hash changes.
 Use the module where the term was defined, including for a re-export.
 
 A retained class method can use a concrete dictionary field that aliases
