@@ -7,7 +7,7 @@ module GHC.HsToCore.Reuse
 import GHC.Prelude
 
 import GHC.Core
-import GHC.Core.FVs (exprFreeVarsList)
+import GHC.Core.FVs (exprFreeVarsList, exprSomeFreeVarsList)
 import GHC.Core.Lint.SubstTypeLets (substTypeLetsExpr)
 import GHC.Core.Seq (seqExpr)
 import GHC.Core.Tidy (tidyExpr)
@@ -23,7 +23,8 @@ import GHC.IfaceToCore (tcIfaceExpr)
 import GHC.Tc.Reuse.State
 import GHC.Tc.Types (IfGblEnv(if_rec_types))
 import GHC.Tc.Utils.Monad (getGblEnv, setEnvs, tryAllM, updTopEnv)
-import GHC.Types.Id (Id, idMult, idName)
+import GHC.Types.Id (Id, idDetails, idMult, idName)
+import GHC.Types.Id.Info (IdDetails(..))
 import GHC.Types.Literal (Literal(LitString))
 import GHC.Types.Name (Name, getName, isExternalName, nameSrcSpan)
 import GHC.Types.Name.Env (lookupNameEnv)
@@ -32,12 +33,13 @@ import GHC.Types.SrcLoc (SrcSpan(RealSrcSpan), srcSpanFile)
 import GHC.Types.Var.Env (emptyTidyEnv)
 import GHC.Driver.Env.KnotVars (KnotVars(..))
 import GHC.Utils.Logger (pushLogHook)
-import GHC.Utils.Outputable (ppr)
+import GHC.Utils.Outputable (ppr, showSDocUnsafe, text, (<+>))
 import GHC.Utils.Panic (pprPanic)
 
 import Control.Exception (evaluate)
 import Control.Monad.IO.Class (liftIO)
 import qualified Data.ByteString as BS
+import Data.IORef (newIORef, readIORef, writeIORef)
 import Data.Maybe (isNothing)
 
 {- Note [Core in the form that GHC stores]
@@ -65,9 +67,15 @@ environment at that time, so a call has the table that the function has then. Th
 program also sees the evidence of the module ('nospec'). If the forms of one function
 differ, then GHC must store more than one ('rs_core_forms' counts them).
 
-GHC does not store a function whose Core mentions evidence at the top level, whose Core
-has a linear case or let (interface syntax drops the multiplicity), or whose Core it
-cannot read again. Such a function keeps its Core.
+GHC does not store a function whose Core mentions evidence at the top level, or has a
+linear case or let: interface syntax drops the multiplicity. Such a function keeps its
+Core, and so does each function that GHC cannot store for another reason.
+
+An occurrence of a function can have a table that the type environment does not have
+yet: the type checker makes the table `U:f` when a type first needs it, and puts it into
+the environment at the end of a round. The reader would take f without the table. Then
+`f x` is not an index any more, and Core that uses it in a type is ill-typed.
+'lostTables' finds this, and GHC does not store the function.
 -}
 
 -- | The Core of a function after GHC wrote and read it. 'Nothing' without
@@ -75,11 +83,12 @@ cannot read again. Such a function keeps its Core.
 -- See Note [Core in the form that GHC stores].
 storedForm :: Id -> CoreExpr -> DsM (Maybe CoreExpr)
 storedForm bndr raw_rhs = do
-    reuse <- ds_reuse <$> getGblEnv
-    case reuse of
+    env <- getGblEnv
+    case ds_reuse env of
       Nothing -> pure Nothing
       Just st -> do
-        wanted <- liftIO (isReusableSource st name)
+        -- All other functions keep their Core.
+        wanted <- liftIO (isStorableCheck st (ds_mod env) name)
         if not wanted then pure Nothing else do
           let rhs  = substTypeLetsExpr raw_rhs
               expr = toIfaceExpr (tidyExpr emptyTidyEnv rhs)
@@ -88,14 +97,31 @@ storedForm bndr raw_rhs = do
                -> no "its Core mentions evidence at the top level"
              | hasLinearBinder rhs -> no "its Core has a linear case or let"
              | otherwise -> do
-              mb_core <- readStored st expr
-              case mb_core of
-                Nothing   -> no "GHC cannot read its Core again"
-                Just core -> do
-                  liftIO (addCoreForm st name (Right (CoreForm (computeFingerprint putNameLiterally expr) expr (mentionsSource name rhs))))
+              result <- readStored st expr
+              case result of
+                Left why   -> no ("ERROR: GHC cannot read its Core again: " ++ why)
+                Right core
+                  | lost : _ <- lostTables rhs core
+                  -> no ("the environment has no table yet for " ++ showSDocUnsafe (ppr lost))
+                  | otherwise -> do
+                  liftIO (addCoreForm st name
+                            (Right (CoreForm (computeFingerprint putNameLiterally expr) expr (mentionsSource name rhs))))
                   pure (Just core)
   where
     name = idName bndr
+
+-- | The functions that have a table in the first expression and none in the second one.
+-- See Note [Core in the form that GHC stores].
+lostTables :: CoreExpr -> CoreExpr -> [Name]
+lostTables before after = [ idName v | v <- ids before, hasTable v, idName v `notElem` with_table ]
+  where
+    ids        = exprSomeFreeVarsList isId
+    with_table = [ idName v | v <- ids after, hasTable v ]
+    hasTable v = case idDetails v of
+      SourceTableId{}               -> True
+      UninterpTableId{}             -> True
+      CheckedClosureSourceTableId{} -> True
+      _                             -> False
 
 -- | Interface syntax has no multiplicity for the binder of a case or a let.
 hasLinearBinder :: CoreExpr -> Bool
@@ -146,16 +172,17 @@ reusedCore name = do
     stored <- liftIO (maybe (pure Nothing) (fmap (`lookupNameEnv` name) . reusedDefinitions) reuse)
     core <- case (reuse, stored) of
       (Just st, Just def) -> readStored st (st_core def)
-      _                   -> pure Nothing
+      _                   -> pure (Left "GHC has no stored Core")
     case core of
-      Just rhs -> pure rhs
-      Nothing  -> pprPanic "reusedCore" (ppr name)
+      Right rhs -> pure rhs
+      Left why  -> pprPanic "reusedCore" (ppr name <+> text why)
 
--- | Read stored Core in the current environment.
-readStored :: ReuseState -> IfaceExpr -> DsM (Maybe CoreExpr)
+-- | Read stored Core in the current environment, or say why that fails.
+readStored :: ReuseState -> IfaceExpr -> DsM (Either String CoreExpr)
 readStored st expr = do
     env     <- getGblEnv
     checked <- liftIO (topIds st)
+    printed <- liftIO (newIORef "")
     let (if_gbl, if_lcl) = ds_if_env env
         this_mod  = ds_mod env
         type_env  = ds_type_env env
@@ -163,10 +190,15 @@ readStored st expr = do
         type_env' = extendTypeEnvWithIds type_env [ v | v <- checked, isNothing (lookupTypeEnv type_env (idName v)) ]
         if_gbl'   = if_gbl { if_rec_types = KnotVars [this_mod] $ \mod ->
                                if mod == this_mod then Just (pure type_env') else Nothing }
-        quiet     = updTopEnv (\hsc -> hsc { hsc_logger = pushLogHook (\_ _ _ _ _ -> pure ()) (hsc_logger hsc) })
-    -- Force the result here. An error in it must not stop the compiler later.
+        -- The reader prints why it fails. Keep the text for -ddump-reused-definitions.
+        keep _ _ _ message = writeIORef printed (showSDocUnsafe message)
+        quiet = updTopEnv (\hsc -> hsc { hsc_logger = pushLogHook (const keep) (hsc_logger hsc) })
+    -- Force the result, so that an error in it does not stop the compiler later.
     result <- quiet $ tryAllM $ setEnvs (if_gbl', if_lcl) $ do
       core <- tcIfaceExpr expr
       _ <- liftIO (evaluate (seqExpr core))
       pure core
-    pure (either (const Nothing) Just result)
+    reason <- liftIO (readIORef printed)
+    pure $ case result of
+      Right core -> Right core
+      Left err   -> Left (unwords (words (if null reason then show err else reason)))
