@@ -124,3 +124,9 @@ test('DepDefinitionStamps',
      [req_host_target_ghc, only_ways(['normal']),
       extra_files(['definition_stamps/Stamps.hs', 'definition_stamps/run.sh'])],
      makefile_test, ['DepDefinitionStamps'])
+
+# See recomp_rule_flag/run.sh.
+test('DepRecompRuleFlag',
+     [req_host_target_ghc, only_ways(['normal']),
+      extra_files(['recomp_rule_flag/run.sh'])],
+     makefile_test, ['DepRecompRuleFlag'])
