@@ -1110,8 +1110,8 @@ Checking for consistency
     function with a complete type signature. The line says if GHC reused its
     result, if GHC can store the result for the next compilation, or why not. The
     last line says how many functions GHC can reuse after an edit of one function.
-    If the coverage checker gave up in the module, then GHC stores nothing, and the
-    output says so.
+    If the coverage checker finds a missing case or gives up, GHC skips
+    the affected definition.
 
 .. ghc-flag:: -dlinear-core-lint
     :shortdesc: Turn on internal sanity checking

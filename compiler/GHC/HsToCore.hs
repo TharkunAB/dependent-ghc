@@ -240,11 +240,14 @@ deSugar hsc_env
                 || (not (isHsBootOrSig hsc_src)
                     && (wopt Opt_WarnNonPositiveDatatypes dflags
                         || isJust (tcg_module_trusted tcg_env)))
+              -- A later edit can start a totality check of an unchanged function.
+              -- See Note [Coverage of stored definitions] in GHC.Tc.Reuse.Store.
+              want_coverage = want_binding_totality || isJust (tcg_reuse tcg_env)
               ds_hsc_env
-                | want_binding_totality = hscUpdateFlags enableSharedPmcFlags hsc_env
-                | otherwise             = hsc_env
+                | want_coverage = hscUpdateFlags enableSharedPmcFlags hsc_env
+                | otherwise     = hsc_env
 
-        ; mb_tot_inc_ref <- if want_binding_totality
+        ; mb_tot_inc_ref <- if want_coverage
                               then Just <$> newIORef False
                               else pure Nothing
         ; (raw_msgs, mb_res) <- initDs ds_hsc_env tcg_env $
@@ -269,8 +272,8 @@ deSugar hsc_env
                                    , ds_fords `appendStubC` hpc_init) } }
 
         ; let msgs
-                | want_binding_totality = filterUserDsMessages dflags raw_msgs
-                | otherwise             = raw_msgs
+                | want_coverage = filterUserDsMessages dflags raw_msgs
+                | otherwise     = raw_msgs
 
         ; case mb_res of {
            Nothing -> return (msgs, Nothing) ;
@@ -398,8 +401,8 @@ deSugar hsc_env
             else pure emptyNameSet
 
         ; when (gopt Opt_ReuseDefinitions dflags) $ do
-            dumpDefinitionReuse logger name_ppr_ctx tcg_env skip_pmc_inc
-            collectDefinitions hsc_env tcg_env raw_msgs skip_pmc_inc
+            dumpDefinitionReuse logger name_ppr_ctx tcg_env
+            collectDefinitions hsc_env tcg_env raw_msgs
 
         ; let mod_guts = ModGuts {
                 mg_module       = mod,

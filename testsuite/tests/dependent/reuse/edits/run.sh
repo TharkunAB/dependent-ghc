@@ -119,6 +119,54 @@ EOF
     ghc -c Defaults.hs -X"$extension" -freuse-definitions -ddump-reused-definitions -fno-force-recomp > dump 2>&1
     grep -qF 'one: can be stored,' dump
   done
+
+  # A new TOTAL pragma checks the unchanged callee for the first time.
+  cat > Late.hs <<'EOF'
+{-# LANGUAGE DependentTypes, LogicalTypes #-}
+module Late where
+pick :: %P Bool -> Bool
+pick True = True
+use :: %P Bool -> Bool
+use x = pick x
+EOF
+  late() {
+    ghc -c Late.hs -freuse-definitions -ftotality-scope=logical -fwrite-totality -Wno-incomplete-patterns > dump 2>&1
+  }
+  late
+  echo '{-# TOTAL use #-}' >> Late.hs
+  if late; then exit 1; fi
+  grep -qF 'GHC-92844' dump
+  grep -qF 'missing cases: False' dump
+
+  # COMPLETE cannot prove coverage. A solved implication can still
+  # report a redundant constraint. Both warnings must survive an edit.
+  cat > Complete.hs <<'EOF'
+{-# LANGUAGE DependentTypes, LogicalTypes #-}
+module Complete where
+data T = A | B
+{-# COMPLETE A #-}
+f :: %P T -> Bool
+f A = True
+EOF
+  cat > Redundant.hs <<'EOF'
+{-# LANGUAGE LogicalTypes #-}
+module Redundant where
+f :: %P Eq a => a -> a
+f x = x
+EOF
+  warning() {
+    local mod=$1 code=$2
+    shift 2
+    printf 'kept :: Bool -> Bool\nkept x = x\n' >> "$mod.hs"
+    for pass in first edited; do
+      echo "-- $pass" >> "$mod.hs"
+      ghc -c "$mod.hs" -freuse-definitions -ddump-reused-definitions "$@" -fno-force-recomp > dump 2>&1
+      grep -qF "$code" dump
+    done
+    grep -qF 'kept: reused,' dump
+  }
+  warning Complete GHC-92842 -ftotality-scope=all -fwrite-totality -ddump-totality -Wnon-total-bindings
+  warning Redundant GHC-30606 -Wredundant-constraints
 )
 if [ "$?" != 0 ]; then echo "Interface cache check failed"; exit 1; fi
 

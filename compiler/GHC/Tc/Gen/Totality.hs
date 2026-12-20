@@ -49,7 +49,7 @@ import GHC.Iface.RuleScope (countedRules, loadRuleScopeIO)
 import GHC.Iface.Syntax (IfaceDecl (IfaceId, ifIdTotality, ifName))
 import GHC.Platform (platformWordSizeInBits)
 import GHC.Tc.Gen.SourceTable (sourceRuleOwners)
-import GHC.Tc.Reuse.State (countedFamInsts)
+import GHC.Tc.Reuse.State (addCoreForm, countedFamInsts)
 import GHC.Tc.Gen.Totality.Dict
   ( acyclicDictEnv, buildLocalDFunSummary, computeModuleDictFootprints
   , defaultMethodSelections, dfunPositivityReason, extractLocalDFun, extractLocalDefault
@@ -426,7 +426,14 @@ checkModuleTotality hsc_env tcg_env mb_shared = do
             shared_ctx     = prepareSharedDesugar dflags pmc_dflags opts base_top_set has_local_complete complete_names <$> mb_shared
             get_core tb    = case shared_ctx >>= (\f -> f tb) of
               Just bc -> pure bc
-              Nothing -> desugarBinding pmc_hsc_env tcg_env tb
+              Nothing -> do
+                bc <- desugarBinding pmc_hsc_env tcg_env tb
+                -- See Note [Coverage of stored definitions] in GHC.Tc.Reuse.Store.
+                case tcg_reuse tcg_env of
+                  Just st | not (bc_checked bc) ->
+                    addCoreForm st (tbName tb) (Left "the private coverage check failed")
+                  _ -> pure ()
+                pure bc
         cores <- mapM get_core tops
         rule_scope <- loadRuleScopeIO hsc_env tcg_env
         eps_now <- hscEPS hsc_env

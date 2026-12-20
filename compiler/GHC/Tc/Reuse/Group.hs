@@ -145,18 +145,16 @@ visibleState st name = do
 -- Each local function that the check used must be one that the source reaches, see
 -- Note [When GHC can reuse a definition] in GHC.Tc.Reuse.State. Print a use that is
 -- not: it is an error in GHC. The last line tells how much GHC can reuse after an
--- edit of one function, as a mean over all functions. If the coverage checker gave up
--- ('gave_up'), GHC stores nothing, see 'GHC.Tc.Reuse.Store.collectDefinitions'.
-dumpDefinitionReuse :: Logger -> NamePprCtx -> TcGblEnv -> Bool -> IO ()
-dumpDefinitionReuse logger name_ppr_ctx env gave_up = do
+-- edit of one function, as a mean over all functions.
+dumpDefinitionReuse :: Logger -> NamePprCtx -> TcGblEnv -> IO ()
+dumpDefinitionReuse logger name_ppr_ctx env = do
     source  <- maybe (pure Nothing) sourceHashes (tcg_reuse env)
     checked <- maybe (pure []) checkedDefinitions (tcg_reuse env)
     forms   <- maybe (pure emptyNameEnv) coreForms (tcg_reuse env)
     reused_now <- maybe (pure emptyNameEnv) reusedDefinitions (tcg_reuse env)
     let found = mkNameEnv [ (cd_name def, def) | def <- checked ]
         result def = lookupNameEnv found (ds_name def)
-        report defs = vcat (map line defs ++ concatMap escapes defs ++ [summary] ++
-                             [ text "GHC stores nothing: the coverage checker gave up in this module." | gave_up ])
+        report defs = vcat (map line defs ++ concatMap escapes defs ++ [summary])
           where
             occs  = Set.fromList (map (nameOccName . ds_name) defs)
             count = length defs

@@ -740,7 +740,10 @@ The recompilation checker
     the equations of a function of this module, then GHC checks that other module
     completely after each edit, also after an edit of a comment. GHC
     also checks a function again if its last check gave a warning, or if its type
-    needed compiled code. A function with a logical proof parameter also
+    needed compiled code. GHC checks coverage before storing a function,
+    even when incomplete pattern warnings are off. It skips functions
+    with incomplete matches or patterns that can depend on a ``COMPLETE``
+    pragma. A function with a logical proof parameter also
     needs a new check because the stored Core omits the location of that
     parameter. :ghc-flag:`-ddump-reused-definitions` says what GHC reuses.
 
