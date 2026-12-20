@@ -1075,10 +1075,7 @@ data SynthTypeState = SynthTypeState
   , sts_source_funs     :: !(NameEnv (Id, LHsBind GhcTc, TyCon))
   , sts_simple_funs     :: !(Maybe (NameEnv (Maybe (LocatedN Name), LHsExpr GhcRn)))
   , sts_ordinals        :: !(OccEnv Int)
-  , sts_module_ordinals :: !(OccEnv Int)
-    -- ^ The numbers of synthesized names that do not name a declaration. They
-    -- count for the whole module. See Note [Names of synthesized families] in
-    -- GHC.Tc.Gen.HsType.
+    -- ^ See Note [Names of synthesized families] in GHC.Tc.Gen.HsType.
   , sts_sig_cases       :: !(NameEnv [(Bool, [TyVar], Type, [([Name], LHsType GhcRn, LHsType GhcRn)], TyCon)])
   , sts_pending_checks  :: ![TcM ()]
   , sts_synth_fun_ids   :: ![Id]
@@ -1087,7 +1084,7 @@ data SynthTypeState = SynthTypeState
 
 emptySynthTypeState :: SynthTypeState
 emptySynthTypeState =
-  SynthTypeState emptyNameEnv emptyNameEnv Nothing emptyOccEnv emptyOccEnv emptyNameEnv [] [] emptyNameEnv
+  SynthTypeState emptyNameEnv emptyNameEnv Nothing emptyOccEnv emptyNameEnv [] [] emptyNameEnv
 
 {- Note [Type checker state and Template Haskell state]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
