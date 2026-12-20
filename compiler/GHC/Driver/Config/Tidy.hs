@@ -18,7 +18,7 @@ import GHC.Driver.Backend
 
 import GHC.Core (CoreProgram, CoreRule(..), bindersOfBinds)
 import GHC.Core.Dependent (supportsImportedUserRule)
-import GHC.Core.Lint (lintRule)
+import GHC.Core.Lint (lintRule, trustLogicalEvidence)
 import GHC.Driver.Config.Core.Lint (initLintConfig)
 import GHC.Core.Make (getMkStringIds)
 import GHC.Builtin.KnownKeys
@@ -85,8 +85,12 @@ checkImportedUserRule hsc_env owner binds rule@Rule{ru_fn = name, ru_origin = or
       thing <- lookupType hsc_env name
       pure $ case thing of
         Just (AnId fun) -> Just (fun, supportsImportedUserRule fun rule &&
-          isNothing (lintRule (initLintConfig (hsc_dflags hsc_env) (bindersOfBinds binds)) fun rule))
+          isNothing (lintRule lint_config fun rule))
         _ -> Nothing
+  where
+    -- The optimiser has changed the rule since GHC judged its evidence.
+    -- See Note [Judging logical evidence one time] in GHC.Core.Lint.
+    lint_config = trustLogicalEvidence (initLintConfig (hsc_dflags hsc_env) (bindersOfBinds binds))
 checkImportedUserRule _ _ _ _ = pure Nothing
 
 initStaticPtrOpts :: HscEnv -> ModGuts -> IO StaticPtrOpts

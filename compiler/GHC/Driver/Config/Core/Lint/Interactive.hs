@@ -43,4 +43,7 @@ lintInteractiveExprWith after_prep what hsc_env expr
     dflags = hsc_dflags hsc_env
     logger = hsc_logger hsc_env
     initial = initLintConfig dflags (interactiveInScope (hsc_IC hsc_env))
-    config = initial { l_flags = (l_flags initial) { lf_after_core_prep = after_prep } }
+    -- The check before CorePrep has judged the evidence.
+    -- See Note [Judging logical evidence one time] in GHC.Core.Lint.
+    config = initial { l_flags = (l_flags initial) { lf_after_core_prep = after_prep
+                                                   , lf_judge_evidence = not after_prep } }

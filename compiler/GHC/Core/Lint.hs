@@ -15,7 +15,7 @@ module GHC.Core.Lint (
     LintPassResultConfig (..),
     LintFlags (..),
     StaticPtrCheck (..),
-    LintConfig (..),
+    LintConfig (..), trustLogicalEvidence,
     WarnsAndErrs,
 
     lintCoreBindings, lintUnfolding,
@@ -396,6 +396,9 @@ data LintPassResultConfig = LintPassResultConfig
                                    -- See Note [Substituting type-lets]
   , lpr_localsInScope    :: ![Var]
   , lpr_logicalBodies    :: !(VarEnv CoreExpr)
+  , lpr_importedRules    :: ![(Id, CoreRule)]
+      -- ^ The rules of this module for imported functions, with their heads.
+      -- See Note [Judging logical evidence one time].
   }
 
 -- | Attach published logical-result bodies to an 'EndPassConfig'.
@@ -468,7 +471,7 @@ lintPassResultWith mb_scoped logger cfg binds
 
        -- Do the main Lint pass itself
        -- See Note [Deferred scoped dictionary Lint]
-       ; let lint scoped = lintCoreBindingsWith scoped lint_config binds1
+       ; let lint scoped = lintCoreBindingsWith scoped (lpr_importedRules cfg) lint_config binds1
              warns_and_errs = case mb_scoped of
                Just scoped -> lint scoped
                Nothing
@@ -517,10 +520,10 @@ lintCoreBindings :: LintConfig -> CoreProgram -> WarnsAndErrs
 --   Returns (warnings, errors)
 -- If you edit this function, you may need to update the GHC formalism
 -- See Note [GHC Formalism]
-lintCoreBindings = lintCoreBindingsWith False
+lintCoreBindings = lintCoreBindingsWith False []
 
-lintCoreBindingsWith :: Bool -> LintConfig -> CoreProgram -> WarnsAndErrs
-lintCoreBindingsWith scoped cfg binds
+lintCoreBindingsWith :: Bool -> [(Id, CoreRule)] -> LintConfig -> CoreProgram -> WarnsAndErrs
+lintCoreBindingsWith scoped imported_rules cfg binds
   = initL cfg $
     withScopedDictionaryLint scoped $
     addLoc TopLevelBindings           $
@@ -533,7 +536,10 @@ lintCoreBindingsWith scoped cfg binds
        ; checkL (null ext_dups) (dupExtVars ext_dups)
 
          -- Typecheck the bindings
-       ; lintRecBindings TopLevel all_pairs binds $ return () }
+         -- The rules can mention the binders, so check them in the same scope
+       ; lintRecBindings TopLevel all_pairs binds $
+         forM_ imported_rules $ \(fun, rule) ->
+           addLoc (RuleOf fun) $ lintCoreRule fun (idType fun) rule }
   where
     all_pairs = flattenBinds binds
      -- Put all the top-level binders in scope at the start
@@ -1971,7 +1977,7 @@ lintRetainedArgument vis b body arg = do
 
 -- | Check a logical operand in the current lexical context.
 lintLogicalArgument :: CoreExpr -> LintM ()
-lintLogicalArgument arg = do
+lintLogicalArgument arg = whenJudgingEvidence $ do
   finite <- logicalArgumentFact arg
   lintL finite
     (text "Logical argument requires a finite constructor value:" <+> ppr arg)
@@ -4465,7 +4471,37 @@ data LintFlags
            --
            -- See 'lintTcCoercion' and Note [Core Lint and zapped coercions]
            -- in GHC.Tc.Solver.Rewrite.
+       , lf_judge_evidence     :: Bool -- ^ See Note [Judging logical evidence one time]
     }
+
+-- | Accept the evidence of each logical argument. Use this for Core that GHC checked before it
+-- optimised it. See Note [Judging logical evidence one time].
+trustLogicalEvidence :: LintConfig -> LintConfig
+trustLogicalEvidence cfg = cfg { l_flags = (l_flags cfg) { lf_judge_evidence = False } }
+
+{- Note [Judging logical evidence one time]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+The argument of a logical arrow needs evidence that it is a finite value or a proof. Core Lint
+judges this evidence one time, on the Core directly after the desugarer. See Note [Always-on
+pre-erasure logical verification] in GHC.Driver.Config.Core.Lint.
+
+A later Lint run checks types, scopes and modes as before, but it does not judge evidence.
+The optimiser keeps the meaning of a program, and not the form of its evidence. Consider
+
+  direct a q i = case q of Refl co -> .. reuse a (Refl |> co) ..
+
+Worker/wrapper unboxes q. The worker has co as an argument:
+
+  $wdirect a co i = .. reuse a (Refl |> co) ..
+
+The match that gave co is now in the wrapper. So the worker alone has no evidence, although the
+program is correct. The same holds for an unfolding or a rule from an interface: GHC judged its
+evidence when it compiled that module.
+
+GHC judges the rules of a module for imported functions together with its bindings. Such a rule
+hangs on no binder of the module, so lintCoreBindingsWith gets it separately. A false rule
+could otherwise put false evidence into the code of another module.
+-}
 
 -- See Note [Checking StaticPtrs]
 data StaticPtrCheck
@@ -4925,7 +4961,7 @@ withLogicalIndexBinder LogicalMode v body
 
 -- | Check a type argument against the original logical binding in this scope.
 lintLogicalIndex :: Type -> Type -> LintM ()
-lintLogicalIndex domain arg = LintM $ \env errs ->
+lintLogicalIndex domain arg = whenJudgingEvidence $ LintM $ \env errs ->
   let bound v = case lookupInScope (le_in_scope env) v of
         Just actual | isTyVar actual == isTyVar v, varType actual `eqType` varType v ->
           if isTyVar actual then actual `elemVarSet` le_logical_tyvars env
@@ -4933,6 +4969,13 @@ lintLogicalIndex domain arg = LintM $ \env errs ->
         _ -> False
   in unLintM (lintL (isFiniteLogicalIndex bound domain arg)
                 (text "Logical type argument requires a finite constructor index:" <+> ppr arg)) env errs
+
+-- | Run a check of logical evidence, if this Lint run judges evidence.
+-- See Note [Judging logical evidence one time].
+whenJudgingEvidence :: LintM () -> LintM ()
+whenJudgingEvidence check = do
+  flags <- getLintFlags
+  when (lf_judge_evidence flags) check
 
 markLetVars :: [Id] -> LintM a -> LintM a
 markLetVars ids m = LintM $ \env errs ->

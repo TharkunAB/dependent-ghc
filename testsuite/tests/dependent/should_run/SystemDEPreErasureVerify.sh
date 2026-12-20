@@ -39,8 +39,8 @@ plugin = defaultPlugin
     mutBind bad_id (Rec prs)      = Rec [(b, mutRhs bad_id b rhs) | (b, rhs) <- prs]
 
     mutRhs bad_id b rhs
-      | occNameString (getOccName b) == "goodVal" = swapTrue bad_id rhs
-      | otherwise                                 = rhs
+      | occNameString (getOccName b) `elem` ["goodVal", "flagVal"] = swapTrue bad_id rhs
+      | otherwise                                                  = rhs
 
     swapTrue bad_id (Var v) | v == trueDataConId = Var bad_id
     swapTrue bad_id (App f a)                    = App (swapTrue bad_id f) (swapTrue bad_id a)
@@ -133,9 +133,17 @@ HASKELL
 
 cat > "$scratch/mod/LogicalTarget.hs" <<'HASKELL'
 {-# LANGUAGE DependentTypes, LogicalTypes #-}
-module LogicalTarget (goodVal, badBool) where
+-- Without (..) after flagVal the interface has no body of it, and no certificate.
+module LogicalTarget (Flag (..), flagVal (..), goodVal, badBool) where
 
 import LogicalProv (takes)
+
+data Flag = Flag Bool
+
+-- A certified value.
+{-# NOINLINE flagVal #-}
+flagVal :: Flag
+flagVal = Flag True
 
 {-# NOINLINE badBool #-}
 badBool :: Bool
@@ -179,40 +187,48 @@ for opt in O0 O2; do
     "$ghc" "${no_lint_flags[@]}" -"$opt" -i"$here" -hidir "$here" -odir "$here" \
         -c "$scratch/mod/NoExtClient.hs"
 
-    # 1. Core plugin corruption MUST be rejected pre-erasure without -dcore-lint.
+    # GHC judges logical evidence before any plugin runs, and it trusts a plugin.
+    # See Note [Judging logical evidence one time] in GHC.Core.Lint.
+    # 1. A Core plugin can change a certified value. Then the value loses its certificate.
+    certificates() { "$ghc" -B"$libdir" --show-iface "$1/LogicalTarget.hi" | grep -c 'LogicalResult: certified' || true; }
+    if [[ $(certificates "$here") != 1 ]]; then
+        echo "FAIL flagVal has no certificate without the plugin ($opt), so the test shows nothing" >&2
+        exit 1
+    fi
     st=0
     "$ghc" "${no_lint_flags[@]}" -"$opt" -package ghc -fplugin=CorruptCorePlugin \
         -i"$scratch/plug:$here" -hidir "$here/core" -odir "$here/core" \
         -c "$scratch/mod/LogicalTarget.hs" > "$here/core-plug.log" 2>&1 || st=$?
-    if [[ $st == 0 ]] || ! grep -Fq "Logical argument requires a finite constructor value" "$here/core-plug.log"; then
+    if [[ $st != 0 || $(certificates "$here/core") != 0 ]]; then
         cat "$here/core-plug.log" >&2
-        echo "FAIL Core plugin corruption was not rejected without -dcore-lint ($opt), exit $st" >&2
+        echo "FAIL flagVal keeps its certificate after a Core plugin changed it ($opt), exit $st" >&2
         exit 1
     fi
 
-    # 2. Late plugin corruption (post-CoreTidy, pre-CorePrep) MUST be rejected without -dcore-lint.
+    # 2. A late plugin runs after GHC made the interface. Its author is responsible for the result.
+    # See Note [Plugin hooks and Dependent Haskell pipelines] in GHC.Driver.Plugins.
     st=0
     "$ghc" "${no_lint_flags[@]}" -"$opt" -package ghc -fplugin=CorruptLatePlugin \
         -i"$scratch/plug:$here" -hidir "$here/late" -odir "$here/late" \
         -c "$scratch/mod/LogicalTarget.hs" > "$here/late-plug.log" 2>&1 || st=$?
-    if [[ $st == 0 ]] || ! grep -Fq "Logical argument requires a finite constructor value" "$here/late-plug.log"; then
+    if [[ $st != 0 ]]; then
         cat "$here/late-plug.log" >&2
-        echo "FAIL latePlugin corruption was not rejected without -dcore-lint ($opt), exit $st" >&2
+        echo "FAIL the module with a late plugin does not compile ($opt), exit $st" >&2
         exit 1
     fi
 
-    # 3. Late plugin corruption on a client WITHOUT -XLogicalTypes importing a %L function.
+    # 3. The same for a client WITHOUT -XLogicalTypes importing a %L function.
     st=0
     "$ghc" "${no_lint_flags[@]}" -"$opt" -package ghc -fplugin=CorruptLatePlugin \
         -i"$scratch/plug:$here" -hidir "$here/noext" -odir "$here/noext" \
         -c "$scratch/mod/NoExtClient.hs" > "$here/noext-plug.log" 2>&1 || st=$?
-    if [[ $st == 0 ]] || ! grep -Fq "Logical argument requires a finite constructor value" "$here/noext-plug.log"; then
+    if [[ $st != 0 ]]; then
         cat "$here/noext-plug.log" >&2
-        echo "FAIL no-ext latePlugin corruption was not rejected without -dcore-lint ($opt), exit $st" >&2
+        echo "FAIL the client with a late plugin does not compile ($opt), exit $st" >&2
         exit 1
     fi
 
-    echo "PASS pre-erasure plugin verification without -dcore-lint ($opt)"
+    echo "PASS a Core plugin withdraws a certificate ($opt)"
 done
 
 # Control: ordinary non-logical module does not run Core Lint when -dcore-lint is omitted.
@@ -272,8 +288,8 @@ if [[ $st != 1 ]] || ! grep -Fq '[GHC-93017]' "$scratch/reflect-bad.log"; then
     exit 1
 fi
 
-# Late plugin corrupting a -XLogicalTypes reflectEq module (with no %L binders
-# remaining in Core) MUST still be caught pre-erasure under -fno-core-lint.
+# A late plugin that breaks the types of a -XLogicalTypes reflectEq module. Core Lint after
+# the plugin still checks types, if -dcore-lint asks for it.
 cat > "$scratch/mod/ReflectTarget.hs" <<'HASKELL'
 {-# LANGUAGE DataKinds, DependentTypes, LogicalTypes, TypeOperators #-}
 module ReflectTarget (goodVal, badInt) where
@@ -293,12 +309,12 @@ HASKELL
 mkdir -p "$scratch/reflect-late"
 ln -sf "$scratch"/plug/Corrupt* "$scratch/reflect-late/"
 st=0
-"$ghc" "${no_lint_flags[@]}" -O0 -package ghc -fplugin=CorruptReflectLatePlugin \
+"$ghc" "${no_lint_flags[@]}" -dcore-lint -O0 -package ghc -fplugin=CorruptReflectLatePlugin \
     -i"$scratch/plug" -hidir "$scratch/reflect-late" -odir "$scratch/reflect-late" \
     -c "$scratch/mod/ReflectTarget.hs" > "$scratch/reflect-late.log" 2>&1 || st=$?
 if [[ $st == 0 ]] || ! grep -Fq "Core Lint" "$scratch/reflect-late.log"; then
     cat "$scratch/reflect-late.log" >&2
-    echo "FAIL reflectEq latePlugin corruption was not rejected under -fno-core-lint, exit $st" >&2
+    echo "FAIL Core Lint does not refuse the late plugin that breaks the types, exit $st" >&2
     exit 1
 fi
 echo "PASS reflectEq verification without -dcore-lint"

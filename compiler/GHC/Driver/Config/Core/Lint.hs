@@ -28,8 +28,10 @@ import GHC.Core.Coercion
 
 import qualified GHC.LanguageExtensions as LangExt
 import GHC.Types.InlinePragma ( CompilerPhase(..) )
+import GHC.Types.TyThing ( TyThing(..) )
 import GHC.Types.Var.Env ( VarEnv, emptyVarEnv, isEmptyVarEnv )
 
+import GHC.Utils.Monad ( mapMaybeM )
 import GHC.Utils.Outputable as Outputable
 
 {-
@@ -61,9 +63,23 @@ endPassHscEnvIOWithBodies has_logical logical_bodies hsc_env name_ppr_ctx pass b
              cfg0 = withLogicalBodies logical_bodies $
                initEndPassConfig dflags extra_vars name_ppr_ctx pass
              cfg = ensureLogicalEndPassLint dflags extra_vars has_logical logical_bodies pass binds rules cfg0
+       ; imported <- if judgesEvidence pass && requiresLogicalLint dflags has_logical logical_bodies binds rules
+                       then mapMaybeM with_head rules
+                       else pure []
        -- See Note [Deferred scoped dictionary Lint] in GHC.Core.Lint
-       ; endDetectedScopesPassIO (hsc_logger hsc_env) cfg binds rules
+       ; endDetectedScopesPassIO (hsc_logger hsc_env) (with_rules imported cfg) binds rules
        }
+  where
+    with_rules imported cfg = cfg { ep_lintPassResult =
+      fmap (\lint_cfg -> lint_cfg { lpr_importedRules = imported }) (ep_lintPassResult cfg) }
+
+    -- The type checker has loaded the head of the rule.
+    with_head rule@Rule{ ru_fn = name } = do
+      thing <- lookupType hsc_env name
+      pure $ case thing of
+        Just (AnId fun) -> Just (fun, rule)
+        _               -> Nothing
+    with_head BuiltinRule{} = pure Nothing
 
 {- Note [Always-on pre-erasure logical verification]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -73,19 +89,17 @@ whole-program Lint for non-logical modules (see Note [Native Core Lint is opt-in
 in GHC.Driver.Main.Passes), this pre-erasure check must run even when
 -dcore-lint is off or -fno-core-lint is set.
 
-Enable Core Lint unconditionally at the verification boundaries whenever a
-module enables -XLogicalTypes, carries logical-result lint bodies, or has
-logical-mode Core evidence ('hasLogicalProgram'):
+Enable Core Lint unconditionally whenever a module enables -XLogicalTypes, carries
+logical-result lint bodies, or has logical-mode Core evidence ('hasLogicalProgram'):
 
-1. 'CoreDesugar' ('GHC.HsToCore.deSugar') so -fno-code builds check desugared
-   logical Core.
-2. 'CoreDoPluginPass' ('GHC.Core.Opt.Pipeline.runCorePasses') so Core plugins
-   cannot corrupt logical Core.
-3. 'CoreTidy' ('GHC.Driver.Main.Passes.hscTidy') before interface writing.
-4. 'CorePrep' ('GHC.Driver.Main.Compile.hscGenHardCode' after late plugins,
-   'hscInteractive', and 'GHC.Driver.Main.Passes.hscLoadSameModuleClosedBcos')
-   immediately before 'CoreToStg' erasure.
-5. Interactive expressions ('GHC.Driver.Config.Core.Lint.Interactive').
+1. After 'CoreDesugar' ('GHC.HsToCore.deSugar'), before any other pass. This is also
+   the check of a build with -fno-code. It includes the rules of the module for
+   imported functions.
+2. For interactive expressions ('GHC.Driver.Config.Core.Lint.Interactive').
+
+No later check is mandatory, because a later check does not judge evidence. See
+Note [Judging logical evidence one time] in GHC.Core.Lint. A Core plugin runs after
+this check. GHC trusts it, as it trusts unsafeCoerce.
 
 Checked structural induction and boxed transport entries in
 'GHC.Driver.NativeNatTransport' already run unconditionally without
@@ -109,13 +123,13 @@ requiresLogicalLint dflags has_logical logical_bodies binds rules
 -- See Note [Always-on pre-erasure logical verification].
 needsPreErasureLogicalLint :: DynFlags -> CoreToDo -> Bool -> VarEnv CoreExpr -> CoreProgram -> [CoreRule] -> Bool
 needsPreErasureLogicalLint dflags pass has_logical logical_bodies binds rules
-  = is_boundary pass && requiresLogicalLint dflags has_logical logical_bodies binds rules
-  where
-    is_boundary CoreDesugar          = True
-    is_boundary CoreTidy             = True
-    is_boundary CorePrep             = True
-    is_boundary (CoreDoPluginPass{}) = True
-    is_boundary _                    = False
+  = judgesEvidence pass && requiresLogicalLint dflags has_logical logical_bodies binds rules
+
+-- | Does Core Lint judge the evidence of logical arguments after this pass?
+-- See Note [Judging logical evidence one time] in GHC.Core.Lint.
+judgesEvidence :: CoreToDo -> Bool
+judgesEvidence CoreDesugar = True
+judgesEvidence _           = False
 
 -- | Enable Core Lint on an 'EndPassConfig' at pre-erasure verification
 -- boundaries when the program requires logical verification.
@@ -182,6 +196,7 @@ initLintPassResultConfig dflags extra_vars pass = LintPassResultConfig
   , lpr_preSubst      = doPreSubst pass
   , lpr_localsInScope = extra_vars
   , lpr_logicalBodies = emptyVarEnv
+  , lpr_importedRules = []
   }
 
 doPreSubst :: CoreToDo -> Bool
@@ -200,7 +215,8 @@ perPassFlags dflags pass
                , lf_check_rubbish_lits         = check_rubbish
                , lf_allow_beta_joins           = allow_beta_joins
                , lf_allow_weak_joins           = allow_weak_joins
-               , lf_allow_dead_occs            = False }
+               , lf_allow_dead_occs            = False
+               , lf_judge_evidence             = judgesEvidence pass }
   where
     -- See Note [Checking for global Ids]
     check_globals = case pass of
@@ -269,4 +285,5 @@ defaultLintFlags dflags = LF { lf_check_global_ids = False
                              , lf_allow_dead_occs  = False
                              , lf_after_core_prep  = False
                              , lf_tc_coercion      = False
+                             , lf_judge_evidence   = True
                              }
