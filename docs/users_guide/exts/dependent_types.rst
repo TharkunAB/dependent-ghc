@@ -30,6 +30,106 @@ Dependent types
     The default mode is programmatic. Write ``%P`` to select it explicitly.
     The result of either function can diverge.
 
+    The argument type must be closed and structural. The result type can be
+    any type with no quantifier or constraint. It can mention type variables,
+    and it can be a function type. For example, ``Nat %L -> Maybe a`` and
+    ``Nat %L -> b -> Handle a %1 -> (b, Handle a)`` are valid. A logical
+    declaration also requires a closed structural result.
+
+    The argument type can also be an indexed proof type. For example::
+
+        data Lt (k :: Nat) (n :: Nat) where
+          LtZero :: forall (m :: Nat). Lt Zero (Succ m)
+          LtSucc :: forall (k :: Nat) (m :: Nat). Lt k m -> Lt (Succ k) (Succ m)
+
+        readAt :: forall k n a. Lt k n %L -> Idx k -> MArr n a %1 -> (Ur a, MArr n a)
+
+    A caller passes a complete tree of constructors, such as
+    ``LtSucc LtZero``, a variable that a logical arrow binds, or a constant of
+    the same module whose definition is such a tree. GHC rejects ``undefined``,
+    a programmatic variable, and the result of a call. A proof can use an
+    equation that an enclosing pattern match gives. It cannot use an equation
+    from a constraint. So the body can rely on ``k < n`` and does not have to
+    evaluate the proof. This assumes that no module of the program uses
+    :ghc-flag:`-fdefer-type-errors`.
+
+    GHC checks each proof one time, before it optimises the module. After the
+    check, a proof is ordinary code. If a function does not inspect its proof,
+    GHC with optimisation does not build the proof at run time. A logical number,
+    such as ``k`` in ``foreach (k %L :: Nat) -> Idx k -> ..``, stays a parameter if
+    the type of another parameter mentions it.
+
+    Two things protect an unsafe operation.
+
+    The first one is the order of evaluation. GHC runs an operation that can
+    fail, such as a read, only after each match and each test that the source has
+    around it::
+
+        case lemma n of Refl -> readAt LtZero i m
+
+    Here ``LtZero`` is a proof for the type of ``i`` only if ``lemma n`` gives
+    ``Refl``. If ``lemma n`` fails, the program stops before the read. GHC can
+    compute the read one time for all steps of a loop, but only when a step needs
+    it. ``seq`` gives no order of evaluation.
+
+    The second one is ``requires#``. The evidence of a proof can fail without a
+    match in the source, for example an equality from the dictionary of a class.
+    GHC does not evaluate evidence that nothing uses. So an unsafe operation must
+    name the proof that makes it safe. Write ``requires# p x``, where ``x`` is an
+    operand of the operation::
+
+        readAt p (UnsafeIdx i) (UnsafeMArr m) =
+          case runRW# (readArray# (requires# p m) i) of
+            (# _, x #) -> (Ur x, UnsafeMArr m)
+
+    Then the program evaluates the evidence before it reads. The result of
+    ``requires# p x`` is ``x``, and it has no cost at run time. ``GHC.Exts`` exports
+    ``requires#``.
+
+    GHC warns if a function does not use its proof. See
+    :ghc-flag:`-Wunused-logical-proofs`. A test in an ``if`` expression gives no
+    proof.
+
+    A proof fixes the index in the types of the other arguments. If you build a
+    constructor again next to a proof, as in ``step p (SSucc j)``, GHC can miss
+    an optimisation of that call. Pass the matched value itself:
+    ``loop p k@(SSucc j) = .. step p k ..``.
+
+    The safety of a read also depends on each total equality that the types of
+    its operands use. GHC can erase a call of a function that returns an equality,
+    if the totality checker accepts the function. Then a match on the result tests
+    nothing at run time. The totality checker cannot exclude a paradox from
+    ``Type :: Type``, so a function without recursion can have the verdict
+    ``total`` and still never give a result. With
+    :ghc-flag:`-fno-erase-total-proofs`, GHC keeps each call, and such a program
+    stops or runs on before it reads. The check of a ``%L`` proof does not use the
+    verdicts of the totality checker.
+
+    GHC trusts ``unsafeCoerce``. An equality that a program makes with
+    ``unsafeCoerce`` counts as evidence after a match on it.
+
+    Two things do not work yet:
+
+    * A proof cannot be the result of a call, as in ``readAt (weaken p) i m``. Use
+      a proposition with a constructor for the step that the program needs. For a
+      lemma that returns an equality, match on ``Refl`` and pass ``Refl`` in that
+      branch.
+    * A program cannot use a proof that it finds at run time, for example in a
+      field of ``Maybe (Lt k n)``. Test with a function to ``Bool`` and take the
+      equation as a constraint. The match on the test gives this constraint::
+
+        readIf :: forall k n a. (lt k n ~ True) => Idx k -> Arr n a -> a
+        readIf (UnsafeIdx i) (UnsafeArr a) =
+          case indexArray# (requires# (Refl :: lt k n :~: True) a) i of (# x #) -> x
+
+    An indexed proof type is a ``data`` type. Each of its parameters has a
+    closed structural kind, such as ``Nat``. Each constructor field is again an
+    indexed proof type. A constructor cannot have a context, or an existential
+    variable that its result type does not mention. An index in the signature
+    cannot contain a type family application. A logical declaration cannot
+    have a parameter of this form yet. For example, GHC refuses
+    ``weaken :: %L forall k n. Lt k n %L -> Lt k (Succ n)``.
+
     Use ``GHC.TerminationMode.reflectEq proof body`` to check a proof before
     using its equality in the body. An ordinary case on ``Refl`` brings the
     equality into scope. The proof call is subject to
@@ -38,14 +138,21 @@ Dependent types
     mode in the interface. Add :extension:`DependentTypes` to write a
     ``foreach`` binder with a logical argument.
 
+    A logical parameter binds a variable. Match on this variable with ``case``
+    in the body. A constructor pattern in the equation, a pattern with a type
+    signature, ``\case`` and ``\cases`` are not possible yet. A logical argument
+    is a constructor tree, a value with a certificate, or a variable that a
+    logical arrow binds. A field that a match on a logical variable binds, a
+    ``let`` that renames a logical variable, and a pattern synonym are not
+    logical arguments yet. GHC reports each of these forms at the source.
+
     In a programmatic module with :extension:`LogicalTypes`, a fully applied
     unary call to a named, monomorphic function with no class constraints
-    can evaluate an ordinary Boolean argument. The result type must have a
-    known boxed data type constructor at its head. The check expands type
-    synonyms. For example, with ``report :: Bool %L -> Maybe Bool``,
-    ``report (Map.null m)`` evaluates ``Map.null m`` when demanded. The
-    contents of the map retain their usual laziness. An unused call stays
-    lazy.
+    can evaluate an ordinary Boolean argument. The result type must be closed
+    and structural. The check expands type synonyms. For example, with
+    ``report :: Bool %L -> Maybe Bool``, ``report (Map.null m)`` evaluates
+    ``Map.null m`` when demanded. The contents of the map retain their usual
+    laziness. An unused call stays lazy.
 
     This rule applies outside Quick Look inference. See
     :ref:`impredicative-polymorphism`. For this example with
@@ -57,8 +164,8 @@ Dependent types
     If an imported ``curried`` has type ``Bool %L -> Bool %P -> Bool``, the
     partial call ``curried b`` still requires static evidence that ``b`` is
     finite. Static evidence is also required for calls that instantiate a
-    type parameter, even implicitly, erased arguments, and modules using
-    :extension:`Logical`.
+    type parameter, even implicitly, for erased arguments, and in logical
+    declarations.
 
     A logical argument of a closed container type requires a finite value
     in every field. This includes nested keys, elements, and subtrees in
@@ -81,110 +188,136 @@ Dependent types
     ``{-# PROGRAMMATIC T #-}`` to select ordinary checking for a datatype.
 
 .. extension:: Logical
-    :shortdesc: Check the bodies of logical definitions.
+    :shortdesc: Make value arrows and definitions logical by default.
     :implies: :extension:`LogicalData`
     :status: Experimental
 
-    Default written value arrows to ``%L``. The default also applies to a
-    named, annotated binder such as ``foreach (b :: Bool) ->`` in the leading
-    visible ``foreach`` telescope of a complete top-level value signature.
-    The signature must have no outer type quantifiers. A binder with domain
-    ``Type`` keeps the type-witness interpretation. The logical binder rules
-    still apply. In particular, the binder must occur in its result type.
-    Use ``%P`` on the binder to choose the programmatic mode.
-    ``LogicalTypes`` alone keeps the programmatic default.
+    Make each unmarked value arrow and each unmarked top-level definition
+    logical, as if they had the mode ``%L``. Write ``%P`` to choose the
+    programmatic mode. This extension changes only these defaults, as
+    :extension:`Strict` does for bindings. See :extension:`LogicalTypes` for the
+    meaning of the modes, and :ref:`logical-declarations`.
 
-    Check each definition in the logical fragment under its declared
-    arguments. A ``%P`` parameter supplies no logical assumption. For example,
-    a checked definition can ignore it.
+    The default for an arrow also applies to a named, annotated binder such as
+    ``foreach (b :: Bool) ->`` in the leading visible ``foreach`` telescope of a
+    complete top-level value signature without outer type quantifiers. A binder
+    with domain ``Type`` keeps the type-witness interpretation.
 
-    Write ``f :: %P Bool -> Bool`` to check the definition of ``f`` as ordinary
-    Haskell. Its arrow keeps the module's ``%L`` default. For a definition
-    without a signature, write ``{-# PROGRAMMATIC f #-}``. A checked logical
-    result remains available to importers when the export list hides the
-    source body. The interface still withholds the source equations.
-    A call through this certificate requires finite values at the logical
-    parameters. Earlier certificates require finite values at every parameter.
-
-    This implementation checks signed, first-order definitions over closed
-    structural types. It supports nonrecursive dependencies with checked
-    logical results. Programmatic declarations can use general ``forall``
-    and ``foreach`` signatures.
-
-    A ``Logical`` module can declare a synonym such as ``type Path = [Nat]``.
-    The synonym takes no type parameters. After expanding aliases, its
-    right-hand side must be a closed structural type with no function
-    types or type families. It must pass the same logical checks as the
-    type used directly.
-
-    A checked declaration can return a lifted equality over a closed
-    enumeration without an equality parameter. With :extension:`DependentTypes`,
-    the declaration can take one retained logical index. For example::
+    These two modules have the same meaning::
 
         {-# LANGUAGE DependentTypes, Logical #-}
-        module CheckedBoolProof where
-
+        module Proofs where
         import Data.Type.Equality ((:~:)(Refl))
 
-        boolReflexive :: foreach (b :: Bool) -> b :~: b
-        boolReflexive _ = Refl
+        reflexive :: foreach (b :: Bool) -> b :~: b
+        reflexive _ = Refl
 
-        trueReflexive :: %L True :~: True
-        trueReflexive = boolReflexive True
+        {-# LANGUAGE DependentTypes, LogicalData, LogicalTypes #-}
+        module Proofs where
+        import Data.Type.Equality ((:~:)(Refl))
 
-    GHC checks both declarations under their own premises. The body of
-    ``trueReflexive`` can use the checked result of ``boolReflexive True``.
+        reflexive :: %L foreach (b %L :: Bool) -> b :~: b
+        reflexive _ = Refl
 
-    A checked proof can also take retained indices over closed enumerations
-    and an equality witness. For example, suppose a module exports the
-    following equations with ``andBool (..)``::
+.. _logical-declarations:
 
-        andBool :: Bool -> Bool -> Bool
-        andBool True b  = b
-        andBool False _ = False
+Logical declarations
+--------------------
 
-    In a module with :extension:`Logical`, :extension:`DependentTypes` and
-    :extension:`EmptyCase`, import ``andBool (..)``, ``(:~:)(Refl)`` from
-    ``Data.Type.Equality`, and ``Tuple2`` from ``GHC.Tuple``. The following
-    proof recovers both operands from a true conjunction::
+With :extension:`LogicalTypes`, the signature of a top-level value can have a
+mode. ``f :: %L T`` says that ``f`` is a logical declaration. GHC checks that the
+definition gives a finite value or a proof for all logical arguments, and it
+reports an error at the definition. An importer can then rely on the result.
+``f :: %P T`` says that ``f`` is an ordinary definition. This is the default
+without :extension:`Logical`. For a definition without a signature, write
+``{-# PROGRAMMATIC f #-}``.
 
-        andBoolSound :: %L foreach (a %L :: Bool) (b %L :: Bool)
-                     -> (andBool a b :~: True) %L -> Tuple2 (a :~: True) (b :~: True)
-        andBoolSound True  True  _  = (Refl, Refl)
-        andBoolSound True  False eq = case eq of {}
-        andBoolSound False _     eq = case eq of {}
+One module can have logical declarations and ordinary functions that use them::
 
-    On either false branch, the type of ``eq`` reduces to ``False :~: True``.
-    No constructor has that type. The empty case evaluates its scrutinee,
-    so GHC also requires a logical witness. This requirement applies to a
-    call at ``True True`` even though that equation ignores the witness.
+    reuse :: %L foreach (m %L :: Mode) -> (m :~: Open) %L -> m :~: Open
+    reuse _ eq = eq
 
-    GHC checks both fields of the result. A separately compiled logical
-    caller can use both equalities when the provider hides the proof body.
-    For example, it can match the pair and then match each field on ``Refl``.
-    A provider that exports only an ordinary totality verdict cannot supply
-    this checked result. A logical equality argument still requires ``Refl``
-    or a variable bound by a logical arrow. To pass a named proof such as
-    ``trueReflexive``, match it on ``Refl`` and pass ``Refl`` in that branch.
+    send :: foreach (m %L :: Mode) (eq :: m :~: Open) -> Channel m -> Int -> IO ()
+    send m eq channel i = case eq of Refl -> case reuse m Refl of Refl -> ..
 
-    A signed logical declaration can also return a pointwise equality at
-    a retained logical index. For example, suppose ``plus`` recurses on
-    its first argument. With :extension:`DependentTypes`, import ``funext``
-    and ``funextAt`` from ``GHC.TerminationMode`` and write::
+A ``%P`` parameter of a logical declaration supplies no evidence. The definition
+can ignore it. A logical declaration can use another definition only if that one
+is logical too, or if its result has a certificate.
 
-        project :: %L foreach (n %L :: Nat) -> plus n Z :~: n
-        project n =
-          funext @(\n -> plus n Z) @(\n -> n)
-            (let prove :: foreach (m %L :: Nat) -> plus m Z :~: m
-                 prove Z     = Refl
-                 prove (S m) = case prove m of Refl -> Refl
-             in prove)
-            (\w -> funextAt w n)
+The result of a logical declaration remains available to importers when the
+export list hides the source body. The interface still withholds the source
+equations. A module with a logical declaration cannot use plugins, ``TRUSTED``,
+deferred type errors or Template Haskell.
 
-    Both type lambdas have the expected logical arrow kind. Here the type of
-    ``plus`` fixes that kind to ``Nat %L -> Nat``. A named endpoint can
-    declare the same kind explicitly. An ordinary client can use the
-    exported ``project`` at any checked logical ``Nat``.
+This implementation checks signed, first-order definitions over closed
+structural types. It supports nonrecursive dependencies with checked
+logical results. Programmatic declarations can use general ``forall``
+and ``foreach`` signatures. A logical declaration with a ``forall`` or with an
+indexed proof type as a parameter is not possible yet.
+
+A checked declaration can return a lifted equality over a closed
+enumeration without an equality parameter. With :extension:`DependentTypes`,
+the declaration can take one retained logical index. For example::
+
+    boolReflexive :: %L foreach (b %L :: Bool) -> b :~: b
+    boolReflexive _ = Refl
+
+    trueReflexive :: %L True :~: True
+    trueReflexive = boolReflexive True
+
+GHC checks both declarations under their own premises. The body of
+``trueReflexive`` can use the checked result of ``boolReflexive True``.
+
+A checked proof can also take retained indices over closed enumerations
+and an equality witness. For example, suppose a module exports the
+following equations with ``andBool (..)``::
+
+    andBool :: Bool -> Bool -> Bool
+    andBool True b  = b
+    andBool False _ = False
+
+In a module with :extension:`LogicalTypes`, :extension:`DependentTypes` and
+:extension:`EmptyCase`, import ``andBool (..)``, ``(:~:)(Refl)`` from
+``Data.Type.Equality``, and ``Tuple2`` from ``GHC.Tuple``. The following
+proof recovers both operands from a true conjunction::
+
+    andBoolSound :: %L foreach (a %L :: Bool) (b %L :: Bool)
+                 -> (andBool a b :~: True) %L -> Tuple2 (a :~: True) (b :~: True)
+    andBoolSound True  True  _  = (Refl, Refl)
+    andBoolSound True  False eq = case eq of {}
+    andBoolSound False _     eq = case eq of {}
+
+On either false branch, the type of ``eq`` reduces to ``False :~: True``.
+No constructor has that type. The empty case evaluates its scrutinee,
+so GHC also requires a logical witness. This requirement applies to a
+call at ``True True`` even though that equation ignores the witness.
+
+GHC checks both fields of the result. A separately compiled logical
+caller can use both equalities when the provider hides the proof body.
+For example, it can match the pair and then match each field on ``Refl``.
+A provider that exports only an ordinary totality verdict cannot supply
+this checked result. A logical equality argument still requires ``Refl``
+or a variable bound by a logical arrow. To pass a named proof such as
+``trueReflexive``, match it on ``Refl`` and pass ``Refl`` in that branch.
+
+A signed logical declaration can also return a pointwise equality at
+a retained logical index. For example, suppose ``plus`` recurses on
+its first argument. With :extension:`DependentTypes`, import ``funext``
+and ``funextAt`` from ``GHC.TerminationMode`` and write::
+
+    project :: %L foreach (n %L :: Nat) -> plus n Z :~: n
+    project n =
+      funext @(\n -> plus n Z) @(\n -> n)
+        (let prove :: foreach (m %L :: Nat) -> plus m Z :~: m
+             prove Z     = Refl
+             prove (S m) = case prove m of Refl -> Refl
+         in prove)
+        (\w -> funextAt w n)
+
+Both type lambdas have the expected logical arrow kind. Here the type of
+``plus`` fixes that kind to ``Nat %L -> Nat``. A named endpoint can
+declare the same kind explicitly. An ordinary client can use the
+exported ``project`` at any checked logical ``Nat``.
 
 .. _GHC Proposal #267: https://github.com/ghc-proposals/ghc-proposals/pull/267
 .. _GHC Proposal #378: https://github.com/ghc-proposals/ghc-proposals/blob/master/proposals/0378-dependent-type-design.rst

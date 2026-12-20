@@ -413,9 +413,9 @@ restriction applies even when the function ignores its argument.
 In a module with ``LogicalTypes`` and without ``Logical``, a fully applied
 unary call to a named, monomorphic function with no class constraints can
 evaluate its ordinary ``Bool`` argument. After zonking and expanding type
-synonyms, the result type must have a known boxed data type constructor at
-its head. This admits an observation such as ``Map.null m`` while preserving
-the container contents' laziness. An unused call stays lazy.
+synonyms, the result type must be closed and structural. This admits an
+observation such as ``Map.null m`` while preserving the container contents'
+laziness. An unused call stays lazy.
 
 This rule applies outside `Quick Look inference`_. For example, consider
 ``report :: Bool %L -> Maybe Bool`` in a module that enables ``LogicalTypes``
@@ -590,10 +590,10 @@ Target example: zero-bounds-check, zero-copy mutable arrays
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 The example below illustrates the target language combining
-``-XDependentTypes``, ``-XLinearTypes``, and ``-XLogicalTypes``. Erased
-logical value proofs (``%0 %L``) and
-linear-mode combinations (``%1`` alongside ``%L``) remain target stages beyond
-the current ``Many``-multiplicity prototype::
+``-XDependentTypes``, ``-XLinearTypes``, and ``-XLogicalTypes``. The
+prototype accepts the signatures of ``readUnchecked`` and ``writeUnchecked``
+below, with a logical proof as an ordinary retained argument. Logical
+constructor fields, calls as proofs, and erased proofs remain target stages::
 
     {-# LANGUAGE DependentTypes, LinearTypes, LogicalTypes #-}
 
@@ -603,63 +603,61 @@ the current ``Many``-multiplicity prototype::
       LtSucc :: forall (k :: Nat) (m :: Nat). Lt k m -> Lt (Succ k) (Succ m)
 
     -- Structural bounds lemma in %L.
-    weakenLt :: forall (k :: Nat) (n :: Nat). (Lt k n %L) -> Lt k (Succ n)
+    weakenLt :: forall (k :: Nat) (n :: Nat). Lt k n %L -> Lt k (Succ n)
     weakenLt LtZero     = LtZero
     weakenLt (LtSucc p) = LtSucc (weakenLt p)
 
     -- Unchecked MutableArray primop wrappers (readArray# / writeArray#),
-    -- gated on a linear (%1) handle and an erased logical (%0 %L) proof.
+    -- gated on a linear (%1) handle and a logical (%L) proof.
     readUnchecked
       :: forall (k :: Nat) (n :: Nat) a.
-         (MutArr n a %1) -> Idx k -> (Lt k n %0 %L)
-      -> (Ur a, MutArr n a)
+         Lt k n %L -> Idx k -> MutArr n a %1 -> (Ur a, MutArr n a)
 
     writeUnchecked
       :: forall (k :: Nat) (n :: Nat) a.
-         (MutArr n a %1) -> Idx k -> a -> (Lt k n %0 %L)
-      -> MutArr n a
+         Lt k n %L -> Idx k -> a -> MutArr n a %1 -> MutArr n a
 
     -- Programmatic (%P) boundary: validate an untrusted index once,
     -- then run an in-place (%1) loop with zero runtime bounds checks.
     scalePrefix
       :: forall (n :: Nat).
-         Int -> (MutArr n Double %1)
-      -> Either BoundsError (MutArr n Double)
+         Int -> MutArr n Double %1 -> Either BoundsError (MutArr n Double)
     scalePrefix hi arr = case checkBounds hi arr of
       Left err -> Left err
       Right (CheckedIdx @k idx proof arr1) ->
         -- %P code calls %L functions directly (%L <= %P).
-        -- Passing `undefined` or a diverging %P term in the %0 %L slot is
-        -- rejected statically; the valid `Lt k n` proof erases at compile time.
-        Right (go idx proof arr1)
+        -- Passing `undefined` or a diverging %P term as the %L proof is
+        -- rejected statically. The callee never evaluates the proof.
+        Right (go proof idx arr1)
       where
-        -- stepDown decrements the runtime index and derives the erased (%0 %L)
+        -- stepDown decrements the runtime index and derives the logical
         -- predecessor proof without forcing `p` at runtime.
         go :: forall (k :: Nat).
-              Idx k -> (Lt k n %0 %L) -> (MutArr n Double %1)
-           -> MutArr n Double
-        go idx p a =
-          case readUnchecked a idx p of
+              Lt k n %L -> Idx k -> MutArr n Double %1 -> MutArr n Double
+        go p idx a =
+          case readUnchecked p idx a of
             (Ur x, a1) ->
-              let a2 = writeUnchecked a1 idx (x * 2.0) p
-              in case stepDown idx p of
+              let a2 = writeUnchecked p idx (x * 2.0) a1
+              in case stepDown p idx of
                    Nothing             -> a2
-                   Just (Prev idx' p') -> go idx' p' a2
+                   Just (Prev idx' p') -> go p' idx' a2
 
-Three extensions compose here with a small trusted base and zero runtime
-overhead:
+Three extensions compose here with a small trusted base:
 
 * ``-XDependentTypes`` links the runtime index ``Idx k`` and array length
   ``MutArr n Double`` to the bounds proof ``Lt k n``.
 * ``-XLinearTypes`` (``%1``) enforces unique ownership of ``MutArr n Double``
   so ``writeUnchecked`` mutates the underlying ``MutableArray`` in place
   without copying.
-* ``-XLogicalTypes`` (``%0 %L``) erases the bounds proof at runtime and
-  rejects ``undefined`` or partial ``%P`` terms in the proof slot.
+* ``-XLogicalTypes`` (``%L``) rejects ``undefined`` or partial ``%P`` terms
+  as the proof.
 
 Because ``%L`` is a sub-mode of ``%P``, ordinary ``%P`` boundary code calls
-``%L`` proofs directly at zero runtime cost. The inner loop runs no bounds
-checks, forces no proofs, and allocates no array copies. More general
+``%L`` proofs directly. The inner loop runs no bounds checks, forces no
+proofs, and allocates no array copies. A retained proof still costs one
+argument in each call. An erased premise, ``forall (p %L :: Lt k n) ->``,
+would remove that cost. Erasure belongs to the quantifier, so the example
+needs no multiplicity for it. More general
 recursive bounds proofs (such as stride or midpoint lemmas) can be verified
 directly in Core Lint when combined with ``-XSizedTypes``.
 
