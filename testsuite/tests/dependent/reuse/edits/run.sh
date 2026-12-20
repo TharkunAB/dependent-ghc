@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # run.sh: compile a module, edit it, and compile it again with -freuse-definitions. The result must be the same as that
 # of a new build with the flag: the exit status, the messages, and the whole interface with its usages.
-# Print for each edit the result and the functions that GHC reused. Module P has a function with a position in its Core. Only
+# Print for each edit the result and the functions that GHC reused. After a type error, GHC writes no dump. The cases B and C
+# edit the module Base, and M only moves. C uses -c, and C-MOVED does not edit Base. Module P has a function with a position in its Core. Only
 # the object file shows the position.
 set -uo pipefail
 HC=$1; OPTS=$2; here=$PWD; export HC OPTS here
@@ -14,8 +15,12 @@ edited() { # DIR MODULE EDIT...: the sources with the edits
     case " $* " in *" MOVED "*) printf '\n\n\n' ;; esac
     sed -n '2,$p' "$here/edits/$mod.hs"; } > "$dir/$mod.hs"; }
 
-compile() { # DIR MODULE LOG FLAG...: compile the module in the directory
-  (cd "$1" && mod=$2 && log=$3 && shift 3 && { "$HC" $OPTS -v0 -no-link -package-env - -outputdir out --make "$@" "$mod.hs" > "$log" 2>&1; echo $? > "$log.exit"; }); }
+# With -c, a dump flag turns on -fforce-recomp, and then GHC reuses nothing.
+compile() { # DIR MODULE LOG FLAG...: compile the module in the directory, with -c if 'oneshot' is set
+  (cd "$1" && mod=$2 && log=$3 && shift 3 && {
+    ghc() { "$HC" $OPTS -v0 -no-link -package-env - -outputdir out "$@"; }
+    if [ -n "${oneshot:-}" ]; then ghc -c "$@" -fno-force-recomp Base.hs && ghc -c "$@" -fno-force-recomp "$mod.hs"; else ghc --make "$@" "$mod.hs"; fi > "$log" 2>&1
+    echo $? > "$log.exit"; }); }
 
 interface() { # DIR MODULE: the interface, and the positions in the object file
   (cd "$1" && [ ! -e "out/$2.hi" ] || { "$HC" --show-iface "out/$2.hi" 2>&1; grep -ao "$2\.hs:[0-9(][-0-9:,()]*|[a-z]* [a-z]*" "out/$2.o"; }); }
@@ -23,9 +28,12 @@ export -f edited compile interface
 
 one() { # MODULE-EDIT
   local case=$1 mod=${1%%-*} edit=${1#*-} reuse="-freuse-definitions" dump="-ddump-reused-definitions -ddump-to-file"
+  local base="" oneshot=""
+  case $mod in B|C) [ "$mod" = B ] || oneshot=yes; [ "$edit" = MOVED ] || { base=$edit; edit=MOVED; }; mod=M ;; esac
   [ "$mod" = M ] || reuse="$reuse -O1"
   edited "$case/again" "$mod"; compile "$case/again" "$mod" first $reuse $dump; cp -r "$case/again" "$case/compared"
-  for d in again compared new; do edited "$case/$d" "$mod" "$edit"; done
+  rm -f "$case/again"/out/*.dump-reused-definitions
+  for d in again compared new; do edited "$case/$d" "$mod" "$edit"; [ -z "$base" ] || edited "$case/$d" Base "$base"; done
   compile "$case/again" "$mod" log $reuse $dump
   compile "$case/compared" "$mod" log $reuse $dump -dcheck-reused-definitions
   compile "$case/new" "$mod" log $reuse
@@ -36,10 +44,12 @@ one() { # MODULE-EDIT
   cmp -s "$case/compared/log.exit" "$case/new/log.exit" || same="NO: comparison"
   # After an error, the interface is that of the last good build.
   if [ "$(cat "$case/new/log.exit")" = 0 ]; then cmp -s <(interface "$case/again" "$mod") <(interface "$case/new" "$mod") || same="NO: interface"; fi
-  printf '%s: exit %s, as a new build: %s, reused: %s\n' "$case" "$(cat "$case/again/log.exit")" "$same" \
-    "$(cat "$case"/again/out/*.dump-reused-definitions 2> /dev/null | sed -nE 's/^ *([^ :]+): reused,.*/\1/p' | tr '\n' ' ')" > "$case/result"
+  local reused="no dump" file
+  for file in "$case/again/out/$mod".*dump-reused-definitions; do
+    [ ! -e "$file" ] || reused=$(sed -nE 's/^ *([^ :]+): reused,.*/\1/p' "$file" | tr '\n' ' '); done
+  printf '%s: exit %s, as a new build: %s, reused: %s\n' "$case" "$(cat "$case/again/log.exit")" "$same" "$reused" > "$case/result"
 }
 export -f one
-cases="M-NOTHING M-EDIT M-ADDED M-MOVED M-METHOD M-SYNONYM M-LOOP M-EXPORTS P-EDIT P-MOVED"
+cases="M-NOTHING M-EDIT M-ADDED M-MOVED M-METHOD M-SYNONYM M-LOOP M-EXPORTS P-EDIT P-MOVED B-FALSE B-TRUE C-FALSE C-MOVED"
 printf '%s\n' $cases | xargs -P 4 -I{} bash -c 'one {}'
 for c in $cases; do cat "$c/result"; done
