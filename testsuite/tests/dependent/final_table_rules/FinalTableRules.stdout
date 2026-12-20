@@ -1,0 +1,2 @@
+flags '': proof accepted
+flags '-DRULE': proof refused, GHC-83865
