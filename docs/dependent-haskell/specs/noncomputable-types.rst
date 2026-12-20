@@ -648,7 +648,11 @@ erasure obligations:
 
    The truth-value interpretation identifies ``Squash Bool`` with
    ``Squash ()``, so equality of those denotations cannot justify
-   nominal FC equality with injective projection.
+   nominal FC equality with injective projection. Excluded middle has the
+   same conflict. The appendix of Cockx and Devriese (2018) proves that
+   Martin-Löf type theory with excluded middle and injective type
+   constructors is inconsistent. ``%NC`` code must obey the projection rules in
+   ``stratified-types.rst`` and ``prop-types.rst``.
    Relative consistency requires an interpretation of all typing,
    conversion, and elimination rules that preserves emptiness of
    ``FalseP`` and ``Void``. The assignments above leave that proof open.
@@ -795,6 +799,9 @@ Unresolved questions
 References
 ----------
 
+* Jesper Cockx and Dominique Devriese, *Proof-relevant unification: Dependent
+  pattern matching with only the axioms of your type theory*, Journal of
+  Functional Programming 28:e12, 2018.
 * Mario Carneiro, *The Type Theory of Lean*, Master's thesis, Carnegie Mellon
   University, 2019.
 * Lean 4, `Init.Classical <https://github.com/leanprover/lean4/blob/master/src/Init/Classical.lean>`_
