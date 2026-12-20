@@ -59,7 +59,7 @@ check guts = do
             LintConfig
                 { l_diagOpts = initDiagOpts flags
                 , l_platform = targetPlatform flags
-                , l_flags = LF True True RejectEverywhere True True True True False False False False False
+                , l_flags = LF True True RejectEverywhere True True True True False False False False False False
                 , l_vars = []
                 , l_logical_bodies = emptyVarEnv
                 }

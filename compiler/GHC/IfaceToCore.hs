@@ -1969,7 +1969,7 @@ tcIfaceRule iface_rule@IfaceRule{ifRuleName = name, ifActivation = act, ifRuleBn
                          unless (has_evidence && accepts fun rule) $
                            failIfM (retained_doc $$ text shape_error)
                          dflags <- getDynFlags
-                         case lintRule (initLintConfig dflags []) fun rule of
+                         case lintRule (trustLogicalEvidence (initLintConfig dflags [])) fun rule of
                            Nothing -> pure ()
                            Just errs -> failIfM (retained_doc $$ vcat (bagToList errs))
                        Nothing -> do
@@ -1989,7 +1989,7 @@ tcIfaceRule iface_rule@IfaceRule{ifRuleName = name, ifActivation = act, ifRuleBn
                                         (nonDetEltsUFM $ if_id_env lcl_env) ++
                                         bndrs' ++
                                         exprsFreeIdsList args')
-                      ; case lintExpr (initLintConfig dflags in_scope) rhs' of
+                      ; case lintExpr (trustLogicalEvidence (initLintConfig dflags in_scope)) rhs' of
                           Nothing   -> return ()
                           Just errs -> do
                             logger <- getLogger
@@ -3983,7 +3983,9 @@ tcUnfoldingRhs source toplvl name declared_ty expr
     when (native || (isTopLevel toplvl && gopt Opt_DoCoreLinting dflags)) $ do
         in_scope <- nonDetEltsUniqSet <$> get_in_scope
         logger   <- getLogger
-        let cfg = initLintConfig dflags in_scope
+        -- The module that wrote this unfolding has judged its evidence.
+        -- See Note [Judging logical evidence one time] in GHC.Core.Lint.
+        let cfg = trustLogicalEvidence (initLintConfig dflags in_scope)
             mb_errs
               | scoped_dict = lintScopedDictionaryExpr cfg core_expr' declared_ty
               | otherwise   = lintUnfolding is_compulsory cfg noSrcLoc core_expr'

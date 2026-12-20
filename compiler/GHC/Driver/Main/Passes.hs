@@ -59,7 +59,7 @@ import GHC.Driver.Errors
 import GHC.Driver.Messager
 import GHC.Driver.Errors.Types
 import GHC.Driver.Config.Core.Opt.Simplify ( initSimplifyExprOpts )
-import GHC.Driver.Config.Core.Lint ( endPassHscEnvIO, endPassHscEnvIOWithBodies, ensureLogicalEndPassLint, initEndPassConfig )
+import GHC.Driver.Config.Core.Lint ( endPassHscEnvIOWithBodies, ensureLogicalEndPassLint, initEndPassConfig )
 import GHC.Driver.Config.Core.Lint.Interactive ( lintInteractiveExpr, lintInteractiveExprAfterPrep )
 import GHC.Driver.Config.CoreToStg
 import GHC.Driver.Config.CoreToStg.Prep
@@ -108,12 +108,10 @@ import qualified GHC.ByteCode.Serialize as ByteCode
 import GHC.Builtin.KnownKeys (patErrorIdKey)
 
 import GHC.Core
-import GHC.Core.Dependent ( hasExistentialExpr, hasLogicalExpr, hasLogicalProgram
-                          , hasNativeDependentExpr, hasNativeDependentProgram
-                          , rejectNativeDependentExpr
-                          , hasScopedDictionaryExpr, hasScopedDictionaryProgram, supportsScopedDictionaryCore
-                          , supportsNativeGentle, supportsNativeRuleBinds, supportsLocalUserRule
-                          , supportsNativeUserUnfolding )
+import GHC.Core.Dependent (hasExistentialExpr, hasNativeDependentExpr, hasNativeDependentProgram,
+                           rejectNativeDependentExpr, hasScopedDictionaryExpr, hasScopedDictionaryProgram,
+                           supportsScopedDictionaryCore, supportsNativeGentle, supportsNativeRuleBinds,
+                           supportsLocalUserRule, supportsNativeUserUnfolding, hasLogicalExpr)
 import GHC.Core.Lint ( endScopedDictionaryPassIO, withLintLogicalBodies, withLogicalBodies )
 import GHC.Core.Lint.Interactive ( interactiveInScope )
 import GHC.Core.TyCon (TyCon, tyConName, tyConDataCons, isBoxedDataTyCon, isTypeDataTyCon)
@@ -2996,10 +2994,6 @@ hscLoadSameModuleClosedBcos hsc_env srcspan tycons binds = do
             , ml_bytecode_file_ospath = panic "hscLoadSameModuleClosedBcos:ml_bytecode_file_ospath"
             }
           core_binds = if null prepd then [] else [Rec prepd]
-      -- Verify logical Core before bytecode erasure even when -dcore-lint is off.
-      -- See Note [Always-on pre-erasure logical verification] in GHC.Driver.Config.Core.Lint.
-      when (hasLogicalProgram core_binds []) $
-        endPassHscEnvIO hsc_env alwaysQualify CorePrep core_binds []
       (stg_binds_with_deps, _, _, _) <-
         myCoreToStg logger dflags (interactiveInScope ic) True this_mod this_loc core_binds
       let (stg_binds, _) = unzip stg_binds_with_deps

@@ -605,6 +605,14 @@ test('SystemDEProgrammatic',
 test('SystemDELogicalBool', extra_files(['SystemDELogicalBoolProvider.hs']),
      multimod_compile_and_run, ['SystemDELogicalBool', '-O1 -dcore-lint -dstg-lint'])
 
+test('LogicalPackageLint',
+     [only_ways(['normal']),
+      extra_files(['LogicalPackageLint.sh'])],
+     run_command, ['bash LogicalPackageLint.sh "{compiler}" "{libdir}"'])
+test('LogicalFloatedConstants',
+     [only_ways(['normal']), extra_files(['LogicalFloatedConstants.sh'])],
+     run_command, ['bash LogicalFloatedConstants.sh "{compiler}" "{libdir}"'])
+test('LogicalFloatOut', [only_ways(['normal'])], compile_and_run, ['-O2 -dcore-lint -dstg-lint'])
 test('LogicalRetainedEnum',
      [only_ways(['normal']),
       extra_files(['LogicalRetainedEnum.sh', 'LogicalRetainedEnum.hs', 'LogicalRetainedEnumProvider.hs'])],
