@@ -5634,7 +5634,7 @@ tcInstFunWithPrefix look_arg prefix_only prefix retained_holes_ref expected_rho 
                case stage of
                  Comp | enabled && not logical -> do
                    result' <- zonkAppTypeIfNeeded result
-                   pure (maybe False (isBoxedDataTyCon . fst) (tcSplitTyConApp_maybe result'))
+                   pure (isNativeClosedIndexType result')
                  _ -> pure False
           | otherwise = pure False
 
@@ -7062,11 +7062,13 @@ call inside the case, so an unused application stays lazy. The case still
 runs when the callee uses the Bool only in types.
 
 This path covers a unary named, non-dependent call in a programmatic module
-with LogicalTypes. The zonked result must have a known data constructor type.
+with LogicalTypes. The zonked result must be a closed structural type.
 One written argument alone can leave a function result, including through a
 synonym or an unresolved type variable. Forcing the Bool before returning
-that function can change when a caller observes bottom.
-Logical modules, staged expressions and erased arguments
+that function can change when a caller observes bottom. An open result such
+as Maybe a, and a closed result that is not structural, also use the static
+check. See Note [Results of logical arrows] in GHC.Tc.Gen.HsType.
+Logical declarations, staged expressions and erased arguments
 use the static check. Runtime validation affects only the Bool, including
 when an observation such as Map.null produces it. It does not evaluate the
 contents of a data structure that the observation inspects.

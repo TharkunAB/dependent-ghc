@@ -66,11 +66,11 @@ reject computed-operand "$bool_operand_message" <<'HASKELL'
 bad :: Bool
 bad = (id Paint.acceptsBool) (Paint.isRed Paint.Red)
 HASKELL
-reject opaque-parameter-field 'A logical arrow requires closed structural argument and result types' <<'HASKELL'
+reject opaque-parameter-field 'A logical arrow requires a closed structural argument type' <<'HASKELL'
 bad :: Maybe (Bool -> Bool) %L -> Bool
 bad _ = True
 HASKELL
-reject nonuniform-recursion 'A logical arrow requires closed structural argument and result types' <<'HASKELL'
+reject nonuniform-recursion 'A logical arrow requires a closed structural argument type' <<'HASKELL'
 data Swap a b = Stop | Next (Swap b a)
 bad :: Swap Bool [Bool] %L -> Bool
 bad _ = True
@@ -94,15 +94,11 @@ ifThenElse _ _ _ = error "custom conditional"
 bad :: Bool
 bad = Paint.isRed (if True then Paint.Red else Paint.Green)
 HASKELL
-reject open-parameter-result 'A logical arrow requires closed structural argument and result types' <<'HASKELL'
-bad :: Paint.Colour %L -> Maybe a
-bad _ = Nothing
-HASKELL
 reject computed-parameterized-result 'A logical argument must be a finite constructor tree' <<'HASKELL'
 bad :: Bool
 bad = Paint.maybeFlag (Paint.partialOptional False)
 HASKELL
-reject polymorphic-result 'A logical arrow requires closed structural argument and result types' -XRankNTypes <<'HASKELL'
+reject polymorphic-result 'a result type with no quantifier or constraint' -XRankNTypes <<'HASKELL'
 bad :: Paint.Colour %L -> (forall a. a -> a)
 bad _ = id
 HASKELL
