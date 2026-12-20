@@ -1665,7 +1665,7 @@ Under :extension:`DependentTypes`, two per-binding pragmas complement
   ``{-# TOTAL g #-}`` that calls ``f`` still fails).
 
 .. ghc-flag:: -Wnon-positive-datatypes
-    :shortdesc: Warn on data and newtype declarations that are not strictly positive.
+    :shortdesc: Warn on data, newtype and class declarations that are not strictly positive.
     :type: dynamic
     :reverse: -Wno-non-positive-datatypes
     :category: warnings
@@ -1673,19 +1673,23 @@ Under :extension:`DependentTypes`, two per-binding pragmas complement
     :default: off
     :since: 10.2
 
-    Warn when a local ``data`` or ``newtype`` declaration contains a
-    non-strictly-positive recursive occurrence. The check follows mutual
-    recursion, type synonyms, container types (also from other modules),
-    and the equations of closed type families, including the equations of
-    a large elimination in a retained field. Two kinds of type can stand
+    Warn when a local ``data``, ``newtype`` or ``class`` declaration contains
+    a non-strictly-positive recursive occurrence. A class counts as a record
+    of its superclasses and methods, because a dictionary is such a record.
+    The check follows mutual recursion, type synonyms, container types (also
+    from other modules), and the equations of closed type families, including
+    the equations of a large elimination in a retained field. Two kinds of type can stand
     for the datatype itself, so the check treats them as recursive
     occurrences: an application of an open family, or of a closed type
     family without equations; and an existential type variable of a
     constructor, because a GADT index, a constraint or another field can
     make it equal to the datatype. These rules also reject some harmless
-    types, such as ``forall b. Show b => MkObj (b -> String) b``. Use
-    ``-Werror=non-positive-datatypes`` to reject non-positive datatypes as
-    compile errors.
+    types, such as ``forall b. Show b => MkObj (b -> String) b``.
+    If an open family in a method is the only problem of a class, as in
+    ``Generic`` and ``IsList``, GHC does not report the class. It checks each
+    instance instead, and an instance that does not pass is not total.
+    Use ``-Werror=non-positive-datatypes`` to reject non-positive datatypes
+    and classes as compile errors.
 
 .. ghc-flag:: -Wnon-total-bindings
     :shortdesc: Warn on top-level bindings not verified as total.
@@ -1743,9 +1747,9 @@ Under :extension:`DependentTypes`, two per-binding pragmas complement
     :default: off
     :since: 10.2
 
-    Inspect local algebraic datatypes and zonked top-level value bindings and
-    dump one classification line per binding (plus any non-positive local
-    datatypes) through GHC's standard dump output. The dump is advisory: it
+    Inspect local algebraic datatypes, classes and zonked top-level value
+    bindings and dump one classification line per binding (plus any
+    non-positive local datatypes and classes) through GHC's standard dump output. The dump is advisory: it
     never fails compilation under :ghc-flag:`-Werror`, and it does not alter
     Core conversion, optimization, or ``.hi`` interface files.
 
@@ -1760,7 +1764,8 @@ Under :extension:`DependentTypes`, two per-binding pragmas complement
       total results for total arguments, so ``apply f x = f x`` is total. The
       built-in check works on the desugared Core of the binding: its matches
       must cover every case, it must not call a function that fails (such as
-      ``error``) or use a non-positive datatype, an unsafe primitive operation,
+      ``error``) or use a non-positive datatype or a dictionary of a
+      non-positive class, an unsafe primitive operation,
       or a foreign function, and its recursion (including mutual recursion and
       recursion through local helpers) must pass the size-change termination
       test of Lee, Jones and Ben-Amram (POPL 2001). A recursive call decreases

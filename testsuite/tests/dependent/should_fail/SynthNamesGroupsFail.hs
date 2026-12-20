@@ -1,4 +1,4 @@
-{-# LANGUAGE AllowAmbiguousTypes, DependentTypes, TemplateHaskell #-}
+{-# LANGUAGE AllowAmbiguousTypes, DependentTypes, InstanceSigs, TemplateHaskell #-}
 -- The second group must not get a family of the first group. All errors are in
 -- the second group, because GHC stops after a group with errors.
 module SynthNamesGroupsFail where
@@ -13,6 +13,9 @@ first
             (a :: Nat) (b :: Nat)
   . k (f a b a) True :~: f a b a Z
 first = Refl
+
+class D a where
+  method :: Proxy a -> Proxy (case True of { True -> Int; False -> Bool })
 
 $(pure [])
 
@@ -29,3 +32,8 @@ wrongCase = caseChar (Proxy :: Proxy True)
 
 wrongLocal :: Proxy Int
 wrongLocal = localChar (Proxy :: Proxy True)
+
+-- The class says Int.
+instance D Word where
+  method :: Proxy Word -> Proxy (case True of { True -> Char; False -> Bool })
+  method _ = Proxy

@@ -39,6 +39,7 @@ module GHC.Tc.Gen.Totality.Types
   , mkCastReason
   , mkCastAssumedTrusted
   , castReason
+  , dfunContext
   , dfunHead
   , isEqualityEvidence
   , coreTyConsInto
@@ -58,7 +59,7 @@ import GHC.Core.FamInstEnv (FamInstEnvs)
 import GHC.Core.FVs (exprFreeVars, exprsFreeVars)
 import GHC.Core.Positivity
   ( FamReachCache
-  , isAlgDataTyCon
+  , isAlgOrClassTyCon
   , normaliseField
   , reachableFromTyConsWith
   , reachableTyConsWith
@@ -110,7 +111,7 @@ import GHC.Types.Totality
   )
 import GHC.Types.Unique (hasKey)
 import GHC.Types.Unique.Set (UniqSet, addOneToUniqSet, nonDetEltsUniqSet, unionUniqSets)
-import GHC.Types.Var (Var, isCoVar, isInvisibleFunArg, isNonCoVarId, isTyVar)
+import GHC.Types.Var (Var, isCoVar, isInvisibleFunArg, isNonCoVarId, isTyVar, varType)
 import GHC.Types.Var.Env (VarEnv, mkInScopeSet)
 import GHC.Types.Var.Set (elemVarSet, emptyVarSet, extendVarSet, extendVarSetList, unionVarSet)
 import GHC.Unit.Module (Module)
@@ -160,7 +161,7 @@ data TotalityReason
   | DeferredTypeError
   | MissingRecordField
   | NonPositiveType !Name
-    -- ^ A match, construction or cast at a non-positive datatype
+    -- ^ A match, construction or cast at a non-positive datatype or class
   | EscapingRecursion !Name
     -- ^ A recursive function occurs as a value inside its own recursion
   | NoDecrease ![Name]
@@ -240,7 +241,7 @@ instance Outputable TotalityReason where
     CallsBottom n         -> text "calls" <+> quotes (ppr n)
     DeferredTypeError     -> text "deferred type error"
     MissingRecordField    -> text "a record construction leaves a field undefined"
-    NonPositiveType n     -> text "uses the non-positive datatype" <+> quotes (ppr n)
+    NonPositiveType n     -> text "uses the non-positive type" <+> quotes (ppr n)
     EscapingRecursion n   -> text "recursive function" <+> quotes (ppr n) <+> text "is used as a value"
     NoDecrease ns         -> text "recursion does not decrease:"
                                <+> hsep (punctuate (text " ->") (map (quotes . ppr) ns))
@@ -285,8 +286,8 @@ pprReasonKind k culprit = case k of
   ReasonDeferredTypeError  -> text "deferred type error"
   ReasonMissingRecordField -> text "a record construction leaves a field undefined"
   ReasonNonPositiveType    -> case culprit of
-    Just n  -> text "uses the non-positive datatype" <+> quotes (ppr n)
-    Nothing -> text "uses a non-positive datatype"
+    Just n  -> text "uses the non-positive type" <+> quotes (ppr n)
+    Nothing -> text "uses a non-positive type"
   ReasonEscapingRecursion  -> text "a recursive function is used as a value"
   ReasonNoDecrease         -> text "recursion does not decrease"
   ReasonTooManyGraphs      -> text "the size-change test exceeded" <+> int maxSctGraphs <+> text "call graphs"
@@ -552,6 +553,9 @@ data ClassifyCtx = ClassifyCtx
     -- ^ Target machine word size in bits for unchecked shift range checks.
   , cc_fam_envs :: !FamInstEnvs
   , cc_non_pos  :: !(TyCon -> Bool)
+  , cc_dfun_reason :: !(Id -> Maybe TotalityReason)
+    -- ^ Why the dictionaries of a local dictionary function are not positive, if so.
+    -- See Note [Instances of classes with open families] in GHC.Tc.Gen.Totality.
   , cc_assumed_trusted_deps :: !(TyCon -> [Name])
     -- ^ Cached @TRUSTED@-assumed datatype dependencies of each 'TyCon'.
   , cc_same_scc :: !(TyCon -> TyCon -> Bool)
@@ -886,7 +890,7 @@ mkCastReason fam_cache fam_envs non_pos universe = checkCo
     isRisky tc = fromMaybe (computeRisky tc) (lookupNameEnv risky_memo (tyConName tc))
 
     computeRisky tc
-      | isAlgDataTyCon tc = non_pos tc
+      | isAlgOrClassTyCon tc = non_pos tc
       | isOpenFamilyTyCon tc = True
       | isTypeSynonymTyCon tc = case synTyConRhs_maybe tc of
           Just rhs ->
@@ -980,6 +984,15 @@ dfunHead ty = case coreFullView ty of
     | isInvisibleFunArg af                   -> dfunHead body
   DepDictTy _ body                           -> dfunHead body
   _                                          -> ty
+
+-- | The constraints of the context of a dictionary function.
+dfunContext :: Type -> [Type]
+dfunContext ty = case coreFullView ty of
+  ForAllTy _ _ body                          -> dfunContext body
+  FunTy { ft_af = af, ft_arg = arg, ft_res = body }
+    | isInvisibleFunArg af                   -> arg : dfunContext body
+  DepDictTy d body                           -> varType d : dfunContext body
+  _                                          -> []
 
 -- | Is this the type of equality evidence? Such evidence is a coercion, so
 -- it is total.

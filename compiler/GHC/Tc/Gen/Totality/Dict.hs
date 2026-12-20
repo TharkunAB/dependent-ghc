@@ -12,6 +12,7 @@ module GHC.Tc.Gen.Totality.Dict
   , extractLocalScWrapper
   , buildLocalDFunSummary
   , defaultMethodSelections
+  , dfunPositivityReason
   , extractLocalDFun
   , extractLocalDefault
   , acyclicDictEnv
@@ -30,9 +31,10 @@ import GHC.Core.Class (Class, classAllSelIds, classKey, classSCTheta, classTyCon
 import GHC.Core.FVs (exprFreeIds, exprFreeVars, exprSomeFreeVarsList)
 import GHC.Core.Make (mkWildValBinder)
 import GHC.Core.Multiplicity (pattern ManyTy)
+import GHC.Core.Positivity (DeclPositivity (..))
 import GHC.Core.Predicate (getClassPredTys_maybe, isDictTy)
 import GHC.Core.TyCo.Rep (Coercion, Type (..))
-import GHC.Core.TyCon (isNewTyCon, tyConSingleDataCon_maybe)
+import GHC.Core.TyCon (TyCon, isNewTyCon, tyConName, tyConSingleDataCon_maybe)
 import GHC.Core.Type (coreFullView)
 import GHC.Core.Utils (exprType)
 import GHC.Data.Graph.Directed (Node (..), SCC (..), flattenSCC, stronglyConnCompFromEdgedVerticesUniq)
@@ -423,7 +425,8 @@ buildLocalDFunSummary
   -> TotalityStatus
   -> LocalDFunSummary
 buildLocalDFunSummary ctx status_env dfun_summaries size_summaries ldf status
-  | Just r <- statusReason status, isDFunOwnFailure r =
+  | Just worst <- statusReason status
+  , Just r <- if isDFunOwnFailure worst then Just worst else cc_dfun_reason ctx dfun =
       let v = verdictOf status
           n = length (ldf_fields ldf)
       in LocalDFunSummary
@@ -762,6 +765,22 @@ remaining hidden from user-facing reports ('tbUser = False').
        from a package built without -fwrite-totality) is rejected as
        'UsesInstance'.
 -}
+
+-- | Why the dictionaries of a local dictionary function are not positive, if so.
+-- The class is non-positive, or it uses an open family and the dictionary type
+-- of this instance is not known completely.
+-- See Note [Instances of classes with open families] in GHC.Tc.Gen.Totality.
+dfunPositivityReason
+  :: (TyCon -> DeclPositivity) -> ([Type] -> TyCon -> [Type] -> Bool) -> Id -> Maybe TotalityReason
+dfunPositivityReason positivity reaches_opaque dfun
+  | Just (cls, tys) <- getClassPredTys_maybe (dfunHead (idType dfun))
+  , let tc = classTyCon cls
+  , case positivity tc of
+      PositiveDecl    -> False
+      NonPositiveDecl -> True
+      DeferredClass   -> reaches_opaque (dfunContext (idType dfun)) tc tys
+  = Just (NonPositiveType (tyConName tc))
+  | otherwise = Nothing
 
 -- | Extract the class, binders, field expressions, and outer coercions of a
 -- local dictionary function. Handles both data-constructor dictionaries and

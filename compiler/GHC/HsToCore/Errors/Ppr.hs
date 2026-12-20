@@ -5,6 +5,7 @@ module GHC.HsToCore.Errors.Ppr where
 
 import GHC.Core.Predicate (isEvId)
 import GHC.Core.Termination (LogicalIndexedFailure (..))
+import GHC.Core.TyCon (isClassTyCon)
 import GHC.Core.Type
 import GHC.Driver.Flags
 import GHC.Hs
@@ -299,8 +300,9 @@ instance Diagnostic DsMessage where
            2
            (hsep $ punctuate comma $
             map ppr (take maxCons cons) ++ [ ellipsis | lengthExceeds cons maxCons ])
-    DsNonPositiveDatatype name -> mkSimpleDecorated $
-      text "Datatype" <+> quotes (ppr name) <+> text "is not strictly positive."
+    DsNonPositiveDatatype tc -> mkSimpleDecorated $
+      text (if isClassTyCon tc then "Class" else "Datatype")
+        <+> quotes (ppr tc) <+> text "is not strictly positive."
     DsNonTotalBinding name reason -> mkSimpleDecorated $
       text "Binding" <+> quotes (ppr name)
         <+> text "could not be verified as total:" <+> reason <> dot

@@ -1039,6 +1039,14 @@ plugins are unaffected.
     `GHC-92844` if unverified or transitively `TERMINATING`), and
     `{-# PARTIAL f #-}` (suppresses `-Wnon-total-bindings` on `f` while
     keeping `f` uncertified in types).
+  - The strict-positivity check counts a class as a record of its
+    superclasses and methods. A negative occurrence can go through a
+    dictionary, so a class can be non-positive, and then its instances are
+    not total. If only an open family prevents the proof for a class, such
+    as `Generic`, the check runs at each instance. See
+    `Note [Class dictionaries in positivity]` and
+    `Note [Instances of classes with open families]` in
+    `GHC.Tc.Gen.Totality`.
   - Analysis runs Stage-0 structural and lexicographic measures followed
     by bounded Lee-Jones-Ben-Amram (POPL 2001) size-change termination
     closure (`GHC.Tc.Gen.SizeChange`, `GHC.Tc.Gen.Totality`).
