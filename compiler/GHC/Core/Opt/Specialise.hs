@@ -1837,6 +1837,9 @@ specCalls spec_imp env existing_rules calls_for_me fn rhs
                    = vanillaIdInfo `setArityInfo`      max 0 (fn_arity - arity_decr)
                                    `setInlinePragInfo` spec_inl_prag
                                    `setUnfoldingInfo`  spec_unf
+                                   -- The copy of an overloaded function can be a thunk.
+                                   -- See Note [Moved bindings run in their turn] in GHC.Core.Opt.SetLevels
+                                   `setMovedInfo`      movedInfo (idInfo fn)
 
                  -- Compute the IdDetails of the specialise Id
                  -- See Note [Transfer IdDetails during specialisation]

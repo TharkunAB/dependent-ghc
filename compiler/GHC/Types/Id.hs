@@ -1428,3 +1428,5 @@ transferPolyIdInfo old_id abstract_wrt new_id
                                  `setOccInfo`        new_occ_info
                                  `setDmdSigInfo`     new_strictness
                                  `setCprSigInfo`     new_cpr
+                                 -- See Note [Moved bindings run in their turn] in GHC.Core.Opt.SetLevels
+                                 `setMovedInfo`      movedInfo old_info

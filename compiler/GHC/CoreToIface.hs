@@ -650,7 +650,7 @@ not_iface_details nm details
 
 toIfaceIdInfo :: IdInfo -> IfaceIdInfo
 toIfaceIdInfo id_info
-  = catMaybes [arity_hsinfo, caf_hsinfo, strict_hsinfo, cpr_hsinfo,
+  = catMaybes [arity_hsinfo, caf_hsinfo, moved_hsinfo, strict_hsinfo, cpr_hsinfo,
                inline_hsinfo,  unfold_hsinfo]
                -- NB: strictness and arity must appear in the list before unfolding
                -- See GHC.IfaceToCore.tcUnfolding
@@ -665,6 +665,10 @@ toIfaceIdInfo id_info
     caf_hsinfo = case caf_info of
                    NoCafRefs -> Just HsNoCafRefs
                    _other    -> Nothing
+
+    ------------  Moved bindings  --------------
+    moved_hsinfo | movedInfo id_info = Just HsMoved
+                 | otherwise         = Nothing
 
     ------------  Strictness  --------------
         -- No point in explicitly exporting TopSig

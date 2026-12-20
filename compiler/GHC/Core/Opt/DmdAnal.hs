@@ -41,6 +41,7 @@ import GHC.Types.Unique.Set
 import GHC.Types.RepType
 import GHC.Types.ForeignCall ( isSafeForeignCall )
 import GHC.Types.Id
+import GHC.Types.Id.Info ( movedInfo )
 import GHC.Types.Var ( TerminationMode(LogicalMode), depFunTermMode, funTyTermMode, varTermMode )
 import GHC.Types.InlinePragma ( isOpaquePragma )
 import GHC.Types.Var.Env
@@ -318,6 +319,13 @@ setBindIdDemandInfo top_lvl id dmd = setIdDemandInfo id $ case top_lvl of
   TopLevel | not (isInterestingTopLevelFn id) -> topDmd
   _                                           -> dmd
 
+-- | A thunk that float-out moved runs only where the program uses it.
+-- See Note [Moved bindings run in their turn] in GHC.Core.Opt.SetLevels.
+inTurnDmd :: Id -> CoreExpr -> Demand -> Demand
+inTurnDmd id rhs dmd
+  | movedInfo (idInfo id), not (exprIsHNF rhs || exprOkForSpeculation rhs) = lazifyDmd dmd
+  | otherwise                                                              = dmd
+
 -- | Update the demand signature, but be careful not to change boxity info if
 -- `dmd_do_boxity` is True or if the signature is bottom.
 -- See Note [Don't change boxity without worker/wrapper]
@@ -354,7 +362,7 @@ dmdAnalBindLetUp top_lvl env id rhs anal_body = WithDmdType final_ty (R (NonRec 
     WithDmdType body_ty' id_dmd = findBndrDmd env body_ty id
     -- See Note [Finalising boxity for demand signatures]
 
-    id_dmd'            = finaliseLetBoxity env (idType id) id_dmd
+    id_dmd'            = inTurnDmd id rhs (finaliseLetBoxity env (idType id) id_dmd)
     !id'               = setBindIdDemandInfo top_lvl id id_dmd'
     (rhs_ty, rhs')     = dmdAnalStar env id_dmd' rhs
 
@@ -392,7 +400,7 @@ dmdAnalBindLetDown top_lvl env dmd bind anal_body = case bind of
         WithDmdType final_ty id_dmds    = findBndrsDmds env' dmd_ty (strictMap fst pairs1)
         -- Important to force this as build_bind might not force it.
         !pairs2                         = strictZipWith do_one pairs1 id_dmds
-        do_one (id', rhs') dmd          = ((,) $! setBindIdDemandInfo top_lvl id' dmd) $! rhs'
+        do_one (id', rhs') dmd          = ((,) $! setBindIdDemandInfo top_lvl id' (inTurnDmd id' rhs' dmd)) $! rhs'
         -- If the actual demand is better than the vanilla call
         -- demand, you might think that we might do better to re-analyse
         -- the RHS with the stronger demand.

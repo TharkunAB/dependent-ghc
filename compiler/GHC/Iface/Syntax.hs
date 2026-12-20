@@ -636,6 +636,7 @@ data IfaceInfoItem
   | HsNoCafRefs
   | HsLFInfo        IfaceLFInfo
   | HsTagSig        TagSig
+  | HsMoved         -- See Note [Moved bindings run in their turn] in GHC.Core.Opt.SetLevels
 
 -- NB: Specialisations and rules come in separately and are
 -- only later attached to the Id.  Partial reason: some are orphans.
@@ -2276,6 +2277,7 @@ instance Outputable IfaceInfoItem where
   ppr HsNoCafRefs           = text "HasNoCafRefs"
   ppr (HsLFInfo lf_info)    = text "LambdaFormInfo:" <+> ppr lf_info
   ppr (HsTagSig tag_sig)    = text "TagSig:" <+> ppr tag_sig
+  ppr HsMoved               = text "Moved"
 
 instance Outputable IfaceUnfolding where
   ppr (IfCoreUnfold src _ guide e)
@@ -3487,6 +3489,7 @@ instance Binary IfaceInfoItem where
     put_ bh (HsCprSig cpr)        = putByte bh 6 >> put_ bh cpr
     put_ bh (HsLFInfo lf_info)    = putByte bh 7 >> put_ bh lf_info
     put_ bh (HsTagSig sig)        = putByte bh 8 >> put_ bh sig
+    put_ bh HsMoved               = putByte bh 9
 
     get bh = do
         h <- getByte bh
@@ -3500,7 +3503,8 @@ instance Binary IfaceInfoItem where
             4 -> return HsNoCafRefs
             6 -> HsCprSig <$> get bh
             7 -> HsLFInfo <$> get bh
-            _ -> HsTagSig <$> get bh
+            8 -> HsTagSig <$> get bh
+            _ -> return HsMoved
 
 instance Binary IfaceUnfolding where
     put_ bh (IfCoreUnfold s c g e) = do
@@ -3993,6 +3997,7 @@ instance NFData IfaceInfoItem where
     HsCprSig cpr -> seqCprSig cpr `seq` ()
     HsLFInfo lf_info -> rnf lf_info `seq` ()
     HsTagSig sig -> seqTagSig sig `seq` ()
+    HsMoved -> ()
 
 instance NFData IfGuidance where
   rnf = \case

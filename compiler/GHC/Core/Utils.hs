@@ -29,7 +29,7 @@ module GHC.Core.Utils (
         exprIsTrivial, getIdFromTrivialExpr, getIdFromTrivialExpr_maybe,
         trivial_expr_fold,
         exprIsDupable, exprIsCheap, exprIsExpandable, exprIsCheapX, CheapAppFun,
-        exprIsHNF, varIsHNF, exprOkForSpeculation, exprOkToDiscard, exprOkForSpecEval,
+        exprIsHNF, isMovedThunk, varIsHNF, exprOkForSpeculation, exprOkToDiscard, exprOkForSpecEval,
         exprIsWorkFree, exprIsConLike,
         isCheapApp, isExpandableApp, isSaturatedConApp,
         exprIsTickedString, exprIsTickedString_maybe,
@@ -2928,6 +2928,11 @@ it doesn't have the trickiness of the let-can-float invariant to worry about.
 *                                                                      *
 ************************************************************************
 -}
+
+-- | Did float-out move the definition of this variable, and is it a thunk? A constructor counts too, because
+-- it can have a thunk in a field. See Note [Moved bindings run in their turn] in GHC.Core.Opt.SetLevels.
+isMovedThunk :: Var -> Bool
+isMovedThunk v = isId v && movedInfo (idInfo v) && idArity v == 0
 
 -- Note [exprIsHNF]             See also Note [exprIsCheap and exprIsHNF]
 -- ~~~~~~~~~~~~~~~~
