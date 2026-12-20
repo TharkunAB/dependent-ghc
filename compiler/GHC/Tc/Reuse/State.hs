@@ -5,7 +5,7 @@ module GHC.Tc.Reuse.State
   , recordLocalBodies, takeLocalBodies
   , SourceHashes(..), DefinitionSource(..), setSourceHashes, sourceHashes
   , isReusableSource, addCoreForm, coreForms
-  , StoredDefinition(..), StoredUses(..), setStoredDefinitions, storedDefinition
+  , StoredDefinition(..), StoredUses(..), setStoredDefinitions, storedDefinition, storedDefinitions
   , addTopIds, topIds
   , setNewDefinitions, newDefinitions
   , SourceUses(..), CheckedDefinition(..), addCheckedDefinition, checkedDefinitions
@@ -66,7 +66,7 @@ data ReuseState = ReuseState
     -- ^ The functions of this module whose body GHC read, for -ddump-reused-definitions.
     -- 'scs_read_bodies' has only imported functions.
   , rs_stored      :: !(IORef (NameEnv StoredDefinition))
-    -- ^ The results of the last compilation that GHC can reuse.
+    -- ^ The results of the last compilation that GHC reuses.
   , rs_new         :: !(IORef [StoredDefinition])
     -- ^ The results of this compilation that GHC can store.
   , rs_top_ids     :: !(IORef (NameEnv Id))
@@ -225,6 +225,10 @@ setNewDefinitions st = writeIORef (rs_new st)
 
 newDefinitions :: ReuseState -> IO [StoredDefinition]
 newDefinitions st = readIORef (rs_new st)
+
+-- | The definitions that GHC reuses in this compilation.
+storedDefinitions :: ReuseState -> IO (NameEnv StoredDefinition)
+storedDefinitions st = readIORef (rs_stored st)
 
 -- | Record functions of the module that GHC checked or reused.
 addTopIds :: Maybe ReuseState -> [Id] -> IO ()
