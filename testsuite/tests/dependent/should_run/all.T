@@ -1101,6 +1101,9 @@ test('GAcoDTsRun',
      multimod_compile_and_run, ['GAcoDTsRun', '-dcore-lint -dstg-lint'])
 test('GAcoDTsStrict', normal, compile_and_run, ['-dcore-lint -dstg-lint'])
 
+test('LogicalReexportedPackage',
+     [only_ways(['normal']), extra_files(['LogicalReexportedPackage.sh'])],
+     run_command, ['bash LogicalReexportedPackage.sh "{compiler}" "{libdir}"'])
 test('LogicalRetainedDefault',
      [only_ways(['normal']), extra_files(['LogicalRetainedDefault.sh'])],
      run_command, ['bash LogicalRetainedDefault.sh "{compiler}" "{libdir}"'])
