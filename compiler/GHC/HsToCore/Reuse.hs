@@ -1,3 +1,4 @@
+{-# LANGUAGE MultiWayIf #-}
 -- | The Core of a definition in the form that -freuse-definitions stores.
 module GHC.HsToCore.Reuse
   ( storedForm, reusedCore
@@ -8,7 +9,9 @@ import GHC.Prelude
 import GHC.Core
 import GHC.Core.FVs (exprFreeVarsList)
 import GHC.Core.Lint.SubstTypeLets (substTypeLetsExpr)
+import GHC.Core.Seq (seqExpr)
 import GHC.Core.Tidy (tidyExpr)
+import GHC.Core.Type (isManyTy)
 import GHC.CoreToIface (toIfaceExpr)
 import GHC.Data.FastString (bytesFS)
 import GHC.Driver.Env (hsc_logger)
@@ -19,8 +22,8 @@ import GHC.Iface.Syntax (IfaceExpr)
 import GHC.IfaceToCore (tcIfaceExpr)
 import GHC.Tc.Reuse.State
 import GHC.Tc.Types (IfGblEnv(if_rec_types))
-import GHC.Tc.Utils.Monad (getGblEnv, setEnvs, tryM, updTopEnv)
-import GHC.Types.Id (Id, idName)
+import GHC.Tc.Utils.Monad (getGblEnv, setEnvs, tryAllM, updTopEnv)
+import GHC.Types.Id (Id, idMult, idName)
 import GHC.Types.Literal (Literal(LitString))
 import GHC.Types.Name (Name, getName, isExternalName, nameSrcSpan)
 import GHC.Types.Name.Env (lookupNameEnv)
@@ -32,6 +35,7 @@ import GHC.Utils.Logger (pushLogHook)
 import GHC.Utils.Outputable (ppr)
 import GHC.Utils.Panic (pprPanic)
 
+import Control.Exception (evaluate)
 import Control.Monad.IO.Class (liftIO)
 import qualified Data.ByteString as BS
 import Data.Maybe (isNothing)
@@ -61,8 +65,9 @@ environment at that time, so a call has the table that the function has then. Th
 program also sees the evidence of the module ('nospec'). If the forms of one function
 differ, then GHC must store more than one ('rs_core_forms' counts them).
 
-GHC does not store a function whose Core mentions evidence at the top level, or whose
-Core it cannot read again. Such a function keeps its Core.
+GHC does not store a function whose Core mentions evidence at the top level, whose Core
+has a linear case or let (interface syntax drops the multiplicity), or whose Core it
+cannot read again. Such a function keeps its Core.
 -}
 
 -- | The Core of a function after GHC wrote and read it. 'Nothing' without
@@ -79,9 +84,10 @@ storedForm bndr raw_rhs = do
           let rhs  = substTypeLetsExpr raw_rhs
               expr = toIfaceExpr (tidyExpr emptyTidyEnv rhs)
               no why = liftIO (addCoreForm st name (Left why)) >> pure Nothing
-          if any (not . isExternalName . getName) (exprFreeVarsList rhs)
-            then no "its Core mentions evidence at the top level"
-            else do
+          if | any (not . isExternalName . getName) (exprFreeVarsList rhs)
+               -> no "its Core mentions evidence at the top level"
+             | hasLinearBinder rhs -> no "its Core has a linear case or let"
+             | otherwise -> do
               mb_core <- readStored st expr
               case mb_core of
                 Nothing   -> no "GHC cannot read its Core again"
@@ -91,17 +97,33 @@ storedForm bndr raw_rhs = do
   where
     name = idName bndr
 
+-- | Interface syntax has no multiplicity for the binder of a case or a let.
+hasLinearBinder :: CoreExpr -> Bool
+hasLinearBinder = anyExpr $ \case
+    Case _ bndr _ _     -> linear bndr
+    Let (NonRec bndr _) _ -> linear bndr
+    Let (Rec prs) _     -> any (linear . fst) prs
+    _                   -> False
+  where
+    linear bndr = isId bndr && not (isManyTy (idMult bndr))
+
 -- | Does the Core contain a position of the source? The desugarer writes a position as
 -- a string with the name of the source file, in the message of a failed match and in
 -- a call stack. A string of the user with this name also counts, which is harmless.
 mentionsSource :: Name -> CoreExpr -> Bool
-mentionsSource name = go
+mentionsSource name = anyExpr $ \case
+    Lit (LitString text) -> file `BS.isInfixOf` text
+    _                    -> False
   where
     file = case nameSrcSpan name of
       RealSrcSpan at _ -> bytesFS (srcSpanFile at)
       _                -> BS.empty   -- it is in each string
-    go expr = case expr of
-      Lit (LitString text)  -> file `BS.isInfixOf` text
+
+-- | Is there a part of the expression with this property?
+anyExpr :: (CoreExpr -> Bool) -> CoreExpr -> Bool
+anyExpr has = go
+  where
+    go expr = has expr || case expr of
       Lit{}                 -> False
       Var{}                 -> False
       Type{}                -> False
@@ -142,5 +164,9 @@ readStored st expr = do
         if_gbl'   = if_gbl { if_rec_types = KnotVars [this_mod] $ \mod ->
                                if mod == this_mod then Just (pure type_env') else Nothing }
         quiet     = updTopEnv (\hsc -> hsc { hsc_logger = pushLogHook (\_ _ _ _ _ -> pure ()) (hsc_logger hsc) })
-    result <- quiet (tryM (setEnvs (if_gbl', if_lcl) (tcIfaceExpr expr)))
+    -- Force the result here. An error in it must not stop the compiler later.
+    result <- quiet $ tryAllM $ setEnvs (if_gbl', if_lcl) $ do
+      core <- tcIfaceExpr expr
+      _ <- liftIO (evaluate (seqExpr core))
+      pure core
     pure (either (const Nothing) Just result)
