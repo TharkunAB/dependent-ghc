@@ -65,7 +65,7 @@ import GHC.Core.Type
   ( FunTyFlag(FTF_T_T), Kind, coreFullView, getTyVar_maybe, isLiftedTypeKind, isManyTy, isOneTy
   , liftedTypeKind, lookupTyVar, mkAppTys, mkCastTy, mkSpecForAllTys, mkTyConApp, mkTyVarTy, mkTyVarTys
   , mkVisFunTyManyU, splitForAllForAllTyBinders, splitForAllTyVars, splitFunTy_maybe, splitFunTys
-  , splitTyConApp_maybe, substTyUnchecked, substTyWith, tyCoVarsOfTypes, typeKind, zipTvSubst )
+  , splitTyConApp_maybe, substTyUnchecked, substTyWith, tyConAppTyCon_maybe, tyCoVarsOfTypes, typeKind, zipTvSubst )
 import GHC.Core.Unify (alwaysBindTv, tcMatchTys, tcUnifyTys)
 import GHC.Core.Utils (exprType, stripTicksE)
 import GHC.Data.Graph.Directed (Node(..), SCC(..), flattenSCC, stronglyConnCompFromEdgedVerticesUniq)
@@ -2643,6 +2643,9 @@ compileIndexedCore allow_ordinary bindings resolveTable mb_case_names mb_expecte
                   pure (b_fn, Nothing, b_self, b_tabs)
                 tryNamedHelper leaf_expr rc = do
                   -- See Note [Inlined helper as a result case].
+                  -- The check reads the row of the helper.
+                  lift $ recordReadBodies [ tyConName tc | Just tc <- [mb_exp_rhs >>= tyConAppTyCon_maybe]
+                                                         , isJust (closedFamilyTyConCoAxiom_maybe tc) ]
                   guard (maybe False (strictUnaryHelperCase owner rc) mb_exp_rhs)
                   case mb_mismatch of
                     Nothing -> compileLeaf leaf_expr

@@ -345,6 +345,9 @@ data Usage
             -- ^ Entities we depend on, sorted by occurrence name and fingerprinted.
             -- NB: usages are for parent names only, e.g. type constructors
             -- but not the associated data constructors.
+        usg_ordinary :: Bool,
+            -- ^ Does 'usg_entities' have the ordinary fingerprints? See
+            -- Note [Ordinary fingerprints] in GHC.Iface.Recomp.Tables.
         usg_exports :: Maybe HomeModImport,
             -- ^ What we depend on from the exports of the module;
             -- see 'HomeModImport'.
@@ -430,7 +433,7 @@ data Usage
 
 instance NFData Usage where
   rnf (UsagePackageModule mod hash safe) = rnf mod `seq` rnf hash `seq` rnf safe `seq` ()
-  rnf (UsageHomeModule mod uid hash entities exports safe) = rnf mod `seq` rnf uid `seq` rnf hash `seq` rnf entities `seq` rnf exports `seq` rnf safe `seq` ()
+  rnf (UsageHomeModule mod uid hash entities ordinary exports safe) = rnf mod `seq` rnf uid `seq` rnf hash `seq` rnf entities `seq` rnf ordinary `seq` rnf exports `seq` rnf safe `seq` ()
   rnf (UsageFile file hash label) = rnf file `seq` rnf hash `seq` rnf label `seq` ()
   rnf (UsageDirectory dir hash label) = rnf dir `seq` rnf hash `seq` rnf label `seq` ()
   rnf (UsageMergedRequirement mod hash) = rnf mod `seq` rnf hash `seq` ()
@@ -451,6 +454,7 @@ instance Binary Usage where
         put_ bh (usg_mod_hash usg)
         put_ bh (usg_exports  usg)
         put_ bh (usg_entities usg)
+        put_ bh (usg_ordinary usg)
         put_ bh (usg_safe     usg)
 
     put_ bh usg@UsageFile{} = do
@@ -495,9 +499,11 @@ instance Binary Usage where
             mod   <- get bh
             exps  <- get bh
             ents  <- get bh
+            ordinary <- get bh
             safe  <- get bh
             return UsageHomeModule { usg_mod_name = nm, usg_mod_hash = mod, usg_unit_id = uid,
-                     usg_exports = exps, usg_entities = ents, usg_safe = safe }
+                     usg_exports = exps, usg_entities = ents, usg_ordinary = ordinary,
+                     usg_safe = safe }
           2 -> do
             fp   <- get bh
             hash <- get bh

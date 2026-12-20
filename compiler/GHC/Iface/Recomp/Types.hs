@@ -130,10 +130,12 @@ pprUsage UsagePackageModule{ usg_mod = mod, usg_mod_hash = hash, usg_safe = safe
   = pprUsageImport mod hash safe
 pprUsage UsageHomeModule{ usg_unit_id = unit_id, usg_mod_name = mod_name
                               , usg_mod_hash = hash, usg_safe = safe
-                              , usg_exports = exports, usg_entities = entities }
+                              , usg_exports = exports, usg_entities = entities
+                              , usg_ordinary = ordinary }
   = pprUsageImport (mkModule unit_id mod_name) hash safe $$
     nest 2 (
         maybe empty (\v -> text "exports: " <> ppr v) exports $$
+        ppUnless ordinary (text "uses bodies") $$
         vcat [ ppr n <+> ppr v | (n,v) <- entities ]
         )
 pprUsage usage@UsageFile{}

@@ -82,6 +82,7 @@ module GHC.Tc.Gen.HsType (
         tcRetainedAmbientIndices,
         isLocalTySynLSig, tcWithLocalTySyns,
         drainForgetMTyCons,
+        checkSameSynthTyCon, synthTyConEquations,
         canUseUninterpretedTerm,
         getOrCreateUninterpretedTyCon,
         withoutLocalUninterpretedFamilies,
@@ -158,7 +159,7 @@ import GHC.Core.Coercion (coercionKind, emptyLiftingContext,
                           mkGReflRightMCo, mkNomReflCo, mkTransCo, mkTyConAppCo,
                           tyCoVarsOfCo)
 import GHC.Core.Coercion.Axiom (Branched, ClosedTyFam(CTF, CTF_Abstract, CTF_Scoped),
-                                CoAxBranch, CoAxiom(..), coAxBranchLHS, coAxBranchRHS, coAxiomBranches,
+                                CoAxBranch, CoAxiom(..), coAxBranchLHS, coAxBranchRHS, coAxBranchTyVars, coAxiomBranches,
                                 fromBranches)
 import GHC.Core.TyCon
 import GHC.Core.ConLike
@@ -220,7 +221,7 @@ import GHC.Types.Unique.FM (listToUFM_Directly)
 import GHC.Types.Unique.Set (elementOfUniqSet)
 import GHC.Types.Unique.Supply
 
-import GHC.Unit.Module (Module, isInteractiveModule, moduleName, moduleNameString)
+import GHC.Unit.Module (Module, isInteractiveModule, moduleName, moduleNameString, moduleUnit, unitString)
 import GHC.Unit.Module.ModIface (mi_hash_fn)
 
 import GHC.Utils.Encoding (zEncodeString)
@@ -244,7 +245,7 @@ import GHC.Data.Bag( unitBag, mapBagM_, lengthBag )
 import Data.Function ( on )
 import Data.List.NonEmpty ( NonEmpty(..), nonEmpty )
 import qualified Data.List.NonEmpty as NE
-import Data.List (elemIndex, intercalate, isPrefixOf, mapAccumL, nub, nubBy, sort)
+import Data.List (elemIndex, intercalate, isPrefixOf, mapAccumL, nub, nubBy, sort, sortBy)
 import Control.Monad
 import Data.Data (Data, cast, gmapQ)
 import Data.Tuple (swap)
@@ -8924,10 +8925,10 @@ arrows (for example @(EqP x) for p :: a %U -> Type in Leibniz equality),
 tcForgetMatchabilityArrows wraps the application in a module-local 1-equation
 first-order closed type family specialized to tc's prefix binders:
 
-  type family $eta$EqP$2$M (a :: Type) (x :: a) (z :: a) :: Type where
-    $eta$EqP$2$M a x z = EqP @a x z
+  type family $eta$EqP$2$M$t$main$E (a :: Type) (x :: a) (z :: a) :: Type where
+    $eta$EqP$2$M$t$main$E a x z = EqP @a x z
 
-Partially applied to [a, x], $eta$EqP$2$M has kind a %U -> Type with no
+Partially applied to [a, x], this family has kind a %U -> Type with no
 higher-order Matchable binder in the module interface, and saturating it at z
 reduces to EqP @a x z via a closed family axiom. Do not trigger when either
 matchability is an unfilled metavariable or when any arrow requires U -> M.
@@ -9106,6 +9107,59 @@ withRollbackSynthTypeState act = do
       pure res
     Nothing  -> rollback >> failM
 
+{- Note [Names of synthesized families]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+GHC makes families for case expressions, callbacks and other code in types. Their
+names are external, and an interface publishes them. So a name must be
+
+* new. If two types ask for one name, an importer sees only one family for both,
+  and 'tcInternSynthClosedFamily' gives the second type the family of the first.
+  Then a signature says something else than its source.
+* stable. The hash of an interface covers the names. A name with a unique is
+  another one in each session, and then GHC compiles every importer again.
+
+Most names contain the name of a declaration and a number: `$signature-case:f:0`.
+'allocSynthOrdinal' gives the number. 'drainForgetMTyCons' resets these numbers
+after each declaration group, so that a declaration that GHC checks again asks for
+the same names.
+
+Some names have no declaration: `$eta$expr$0$M`, `$expr-case:0`, `$motive$0`,
+`$depfun$0`, `$some$0` and `$lambda$0`. Others have the name of a local binder,
+which is not unique in the module:
+`$signature-case:go:local-0`. Another declaration group can ask for such a name
+after a reset. So 'allocModuleOrdinal' counts them for the whole module. A
+discarded attempt restores both kinds of numbers.
+
+A number depends on the order of the requests. The order is the same each time
+that GHC checks the same module, but a new declaration can give the names after it
+other numbers. So code that keeps a definition and checks only others again must
+not rely on a name with a number.
+
+The eta family of a type constructor needs no number: `$eta$T$1$M$t$unit$Mod`. The
+name has the whole spelling, the namespace, the unit and the module of the
+constructor. Two constructors can have one spelling in two modules, and a type and
+a promoted data constructor can have it in one module.
+
+GHC does not trust the names. If the module has a type with a requested name
+already, both must have the same equations ('checkSameSynthTyCon'). Otherwise GHC
+stops with a panic, because a wrong type is worse. 'tcInternSynthClosedFamily' and
+'installForgetMTyCons' do this check.
+-}
+
+-- | The next number for a name that does not contain the name of a declaration.
+-- See Note [Names of synthesized families].
+allocModuleOrdinal :: String -> TcM Int
+allocModuleOrdinal prefix = do
+  cur_mod <- tcg_mod <$> getGblEnv
+  let key = mkTcOcc prefix
+  modifySynthTypeState cur_mod
+    (\st ->
+       let n = fromMaybe 0 (lookupOccEnv (sts_module_ordinals st) key)
+       in (st { sts_module_ordinals = extendOccEnv (sts_module_ordinals st) key (n + 1) }, n))
+    0
+
+-- | The next number for a name that contains the name of a declaration.
+-- See Note [Names of synthesized families].
 allocSynthOrdinal :: OccName -> TcM Int
 allocSynthOrdinal owner_occ = do
   cur_mod <- tcg_mod <$> getGblEnv
@@ -9213,25 +9267,54 @@ mkDependentTyConBinders pre_invis pre_vis mid_invis tail_vis res_kind =
 
 -- | Intern a synthesized closed 'FamilyTyCon' with explicit 'TyConBinder's in
 -- the current module's 'SynthTypeState', reusing an existing entry when
--- 'fam_name' is already bound.
+-- 'fam_name' is already bound. The existing entry must have the same equations.
+-- See Note [Names of synthesized families].
 tcInternSynthClosedFamilyTcbs
   :: Name -> (TyCon -> Bool) -> TcM (Maybe ([TyConBinder], Kind, SynthClosedFamFlav))
   -> TcM (Maybe TyCon)
 tcInternSynthClosedFamilyTcbs fam_name valid build_spec = do
   gbl <- getGblEnv
-  case lookupTypeEnv (tcg_type_env gbl) fam_name of
-    Just (ATyCon existing) -> pure (if valid existing then Just existing else Nothing)
-    _ -> do
-      mb_existing <- lookupPendingSynthTyCon fam_name
-      case mb_existing of
-        Just existing -> pure (if valid existing then Just existing else Nothing)
-        Nothing -> do
-          mb_spec <- build_spec
-          case mb_spec of
-            Nothing -> pure Nothing
-            Just (tc_binders, res_kind, flav) -> do
-              tc <- mkSynthClosedFamilyTcbs fam_name tc_binders res_kind flav
-              Just <$> registerSynthTyCon tc
+  mb_existing <- case lookupTypeEnv (tcg_type_env gbl) fam_name of
+    Just (ATyCon existing) -> pure (Just existing)
+    _                      -> lookupPendingSynthTyCon fam_name
+  mb_spec <- build_spec
+  case (mb_existing, mb_spec) of
+    (Just existing, _) | not (valid existing) -> pure Nothing
+    (Just existing, Just (_, _, SynthClosedEqns _ rows@(_ : _))) -> do
+      checkSameSynthTyCon existing [(tvs, lhs, rhs) | (tvs, lhs, rhs, _) <- rows]
+      pure (Just existing)
+    (Just existing, _) -> pure (Just existing)
+    (Nothing, Nothing) -> pure Nothing
+    (Nothing, Just (tc_binders, res_kind, flav)) -> do
+      tc <- mkSynthClosedFamilyTcbs fam_name tc_binders res_kind flav
+      Just <$> registerSynthTyCon tc
+
+-- | The equations of a synthesized family or synonym: variables, left sides and
+-- right side.
+synthTyConEquations :: TyCon -> [([TyVar], [Type], Type)]
+synthTyConEquations tc
+  | Just (tvs, rhs) <- synTyConDefn_maybe tc = [(tvs, mkTyVarTys tvs, rhs)]
+  | Just ax <- closedFamilyTyConCoAxiom_maybe tc
+  = [(coAxBranchTyVars br, coAxBranchLHS br, coAxBranchRHS br) | br <- fromBranches (coAxiomBranches ax)]
+  | otherwise = []
+
+-- | Stop if a synthesized type has other equations than these. The names of the
+-- variables do not matter. See Note [Names of synthesized families].
+checkSameSynthTyCon :: HasDebugCallStack => TyCon -> [([TyVar], [Type], Type)] -> TcM ()
+checkSameSynthTyCon existing rows
+  | equalLength rows old_rows && and (zipWith same rows old_rows) = pure ()
+  | otherwise = pprPanic "checkSameSynthTyCon" $
+      vcat [ text "Two types have the name" <+> ppr (tyConName existing)
+           , text "first:" <+> vcat (map ppr_row old_rows)
+           , text "second:" <+> vcat (map ppr_row rows) ]
+  where
+    old_rows = synthTyConEquations existing
+    ppr_row (tvs, lhs, rhs) = ppr tvs <> dot <+> ppr lhs <+> equals <+> ppr rhs
+    same (tvs1, lhs1, rhs1) (tvs2, lhs2, rhs2) =
+      equalLength tvs1 tvs2 && equalLength lhs1 lhs2 &&
+      and (zipWith (eqTypeX env) (map tyVarKind tvs1 ++ rhs1 : lhs1) (map tyVarKind tvs2 ++ rhs2 : lhs2))
+      where
+        env = rnBndrs2 (mkRnEnv2 (mkInScopeSet (tyCoVarsOfTypes (rhs1 : rhs2 : lhs1 ++ lhs2)))) tvs1 tvs2
 
 -- | Intern a synthesized closed 'FamilyTyCon' in the current module's
 -- 'SynthTypeState', reusing an existing entry when 'fam_name' is already bound.
@@ -9281,8 +9364,8 @@ tcSynthesizeMillerMotive loc spine_vars res_kind0 rhs_ty0 = runMaybeT $ do
       cap_args  = [ res_rec (if isTyVar orig_v then mkTyVarTy orig_v else TermVarTy orig_v)
                   | (_, orig_v) <- cap_pairs ]
       cur_mod   = tcg_mod gbl
-  uniq   <- liftMaybeT getUniqueM
-  fam_nm <- liftMaybeT (newGlobalBinder cur_mod (mkTcOcc ("$motive$" ++ show uniq)) Nothing loc)
+  ord    <- liftMaybeT (allocModuleOrdinal "$motive$")
+  fam_nm <- liftMaybeT (newGlobalBinder cur_mod (mkTcOcc ("$motive$" ++ show ord)) Nothing loc)
   fam_tc <- liftMaybeT $ mkSynthClosedFamilyTcbs fam_nm tcbs res_kind'
               (SynthClosedEqns (Just (\nm -> (nm, False)))
                 [(all_tvs, mkTyVarTys all_tvs, rhs_ty', loc)])
@@ -9399,7 +9482,7 @@ drainForgetMTyCons mod_key =
                   , sts_ordinals       = emptyOccEnv
                   , sts_sig_cases      = emptyNameEnv
                   , sts_pending_checks = [] }
-             , nonDetNameEnvElts (sts_tycons st) ))
+             , sortBy (stableNameCmp `on` tyConName) (nonDetNameEnvElts (sts_tycons st)) ))
     []
 
 -- | Record a local top-level function whose @U:@ family was used in a retained
@@ -9415,7 +9498,7 @@ recordUninterpRetainedOwner owner_nm fam_tc = do
 drainUninterpRetainedOwners :: Module -> TcM [(Name, TyCon)]
 drainUninterpRetainedOwners mod_key =
   modifySynthTypeState mod_key
-    (\st -> (st { sts_uninterp_owners = emptyNameEnv }, nonDetNameEnvElts (sts_uninterp_owners st)))
+    (\st -> (st { sts_uninterp_owners = emptyNameEnv }, sortBy (stableNameCmp `on` fst) (nonDetNameEnvElts (sts_uninterp_owners st))))
     []
 
 -- | Allocate a closed 1-equation source family and top-level helper 'Id' for a
@@ -9430,8 +9513,8 @@ tcRegisterSynthesizedSourceFun loc raw_tvs cap_val_ids x_id res_kind0 body_index
       res_kind' = subst_all res_kind0
       rhs_ty'   = subst_all body_index0
       all_tvs   = p_tvs ++ val_tvs
-  uniq <- getUniqueM
-  owner_name <- newGlobalBinder cur_mod (mkVarOcc ("$depfun$" ++ show uniq)) Nothing loc
+  ord <- allocModuleOrdinal "$depfun$"
+  owner_name <- newGlobalBinder cur_mod (mkVarOcc ("$depfun$" ++ show ord)) Nothing loc
   fam_name   <- newGlobalBinder cur_mod (mkSourceTableOcc (nameOccName owner_name)) Nothing loc
   fam_tc     <- mkSynthClosedFamily fam_name p_tvs val_tvs res_kind'
                   (SynthClosedEqns Nothing [(all_tvs, mkTyVarTys all_tvs, rhs_ty', loc)])
@@ -9456,7 +9539,8 @@ tcCommitSynthesizedSourceFunBind fun_id bind fam_tc = do
 drainSynthesizedSourceFuns :: Module -> TcM [(Id, LHsBind GhcTc, TyCon)]
 drainSynthesizedSourceFuns mod_key =
   modifySynthTypeState mod_key
-    (\st -> (st { sts_source_funs = emptyNameEnv }, nonDetNameEnvElts (sts_source_funs st)))
+    (\st -> ( st { sts_source_funs = emptyNameEnv }
+             , sortBy (stableNameCmp `on` (\(fun, _, _) -> idName fun)) (nonDetNameEnvElts (sts_source_funs st)) ))
     []
 
 -- | Record a synthesized function 'Id' in 'SynthTypeState' so later family
@@ -9960,8 +10044,8 @@ tcSomeTypeInHsType mode rn_ty sigma_nm dom_hs lam_loc bndr body_hs exp_kind = do
           _     <- next_ord u_occ
           pure (Nothing, fn, fn, sn)
         _ -> do
-          uniq <- getUniqueM
-          fn   <- mk_g ("$some$" ++ show uniq)
+          ord <- allocModuleOrdinal "$some$"
+          fn  <- mk_g ("$some$" ++ show ord)
           pure (Nothing, fn, fn, fn)
 
 {- Note [Beta-reducing applied type lambdas on closed-evaluation failure]
@@ -10423,7 +10507,7 @@ tcHsTypeLambda mb_pre_syn mode src binders0 body0 exp_kind = do
             _  <- next_ord (nameOccName sn)
             pure (Just sn, fn, fn, sn)
           SynthLocalSig label -> do
-            idx <- next_ord (mkTcOcc ("$signature-lambda:" ++ label))
+            idx <- if in_kc then pure 0 else allocModuleOrdinal ("$signature-lambda:" ++ label)
             let s_str = "$signature-lambda:" ++ label ++ ":local-" ++ show idx
             sn <- mk_g s_str
             fn <- mk_g ("$lambda:" ++ s_str ++ ":0")
@@ -10452,8 +10536,8 @@ tcHsTypeLambda mb_pre_syn mode src binders0 body0 exp_kind = do
             fn    <- newGlobalBinder cur_mod u_occ Nothing loc
             pure (Nothing, fn, fn, fn)
           SynthExprT2T -> do
-            uniq <- getUniqueM
-            fn   <- mk_g ("$lambda$" ++ show uniq)
+            ord <- allocModuleOrdinal "$lambda$"
+            fn  <- mk_g ("$lambda$" ++ show ord)
             pure (Nothing, fn, fn, fn)
 
     prepare_lambda_captures site mid_invis z_skols dom_kinds res_kind extra_tys = do
@@ -11031,13 +11115,13 @@ tcHsTypeCase mode src scrut_hs rows exp_kind = do
           fn <- mk_g ("$case:" ++ s_str ++ ":0")
           pure (Just sn, sn, fn, True)
         SynthLocalSig label -> do
-          idx <- next_ord (mkTcOcc ("$signature-case:" ++ label))
+          idx <- if in_kc then pure 0 else allocModuleOrdinal ("$signature-case:" ++ label)
           let s_str = "$signature-case:" ++ label ++ ":local-" ++ show idx
           sn <- mk_g s_str
           fn <- mk_g ("$case:" ++ s_str ++ ":0")
           pure (Just sn, sn, fn, True)
         SynthExprT2T -> do
-          idx <- next_ord (mkTcOcc "$expr-case")
+          idx <- if in_kc then pure 0 else allocModuleOrdinal "$expr-case"
           let s_str = "$expr-case:" ++ show idx
           sn <- mk_g s_str
           fn <- mk_g ("$case:" ++ s_str ++ ":0")
@@ -11563,12 +11647,18 @@ tcForgetMatchabilityArrows origin res_ty0 act_kind0 exp_kind0 = do
             -> Nothing
       | otherwise = Nothing
 
+-- | The eta family of a type constructor. Read its name from the right: a module,
+-- a unit, the namespace, the pattern and the number contain no dollar sign, so two
+-- constructors never give one name. See Note [Names of synthesized families].
 getOrCreateEtaForgetTyCon :: TyCon -> Int -> [Bool] -> TcM (Maybe TyCon)
-getOrCreateEtaForgetTyCon tc n_prefix flags = do
+getOrCreateEtaForgetTyCon tc n_prefix flags
+ | Just tc_mod <- nameModule_maybe (tyConName tc) = do
   cur_mod <- tcg_mod <$> getGblEnv
   let pat_str = map (\b -> if b then 'M' else 'U') flags
-      tc_str  = occNameString (nameOccName (tyConName tc)) ++ "_" ++ show (getUnique tc)
-      occ     = mkTcOcc ("$eta$" ++ tc_str ++ "$" ++ show n_prefix ++ "$" ++ pat_str)
+      tc_occ  = nameOccName (tyConName tc)
+      space   = if isDataOcc tc_occ then "d" else "t"
+      occ     = mkTcOcc (intercalate "$" [ "$eta", occNameString tc_occ, show n_prefix, pat_str, space
+                                         , unitString (moduleUnit tc_mod), moduleNameString (moduleName tc_mod) ])
   fam_name <- newGlobalBinder cur_mod occ Nothing noSrcSpan
   tcInternSynthClosedFamily fam_name (const True) $ runMaybeT $ do
     let init_subst = Subst.mkEmptySubst (mkInScopeSet (tyCoVarsOfType (tyConKind tc)))
@@ -11585,6 +11675,7 @@ getOrCreateEtaForgetTyCon tc n_prefix flags = do
     pure (p_tvs, z_tvs, final_res_kind,
           SynthClosedEqns (Just (\nm -> (nm, False)))
             [(all_tvs, lhs_pats, rhs_ty, noSrcSpan)])
+ | otherwise = pure Nothing   -- the caller makes a numbered family
   where
     peel_prefix 0 subst k = pure (Just ([], Subst.substTy subst k))
     peel_prefix n subst k = case splitPiTy_maybe k of
@@ -11625,7 +11716,7 @@ getOrCreateEtaForgetGeneral origin res_ty act_k exp_kind0 flags
   , not (hasNativeDependentExpr (Core.Type res_ty))
   = do
       cur_mod <- tcg_mod <$> getGblEnv
-      ord <- allocSynthOrdinal (mkTcOcc "$eta$expr")
+      ord <- allocModuleOrdinal "$eta$expr"
       let pat_str = map (\b -> if b then 'M' else 'U') flags
           occ     = mkTcOcc ("$eta$expr$" ++ show ord ++ "$" ++ pat_str)
       fam_name <- newGlobalBinder cur_mod occ Nothing noSrcSpan

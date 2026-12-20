@@ -1558,3 +1558,6 @@ test('NativePatSynPrivatePragmaFailO2',
 test('TotalityPolyFieldSubtermFail',
      [grep_errmsg(r'(Binding .(?:badWrapId|badWrapIdLet|badSame|badRebuild|badCoind). has a TOTAL pragma, but could not be verified as total)', [1])],
      compile_fail, ['-XGHC2024 -O0 -fmax-errors=20'])
+test('SynthNamesGroupsFail',
+     [req_th, only_ways(['normal']), extra_files(['../should_compile/SynthNamesGroupsLib.hs'])],
+     multimod_compile_fail, ['SynthNamesGroupsFail', '-v0 -dynamic'])

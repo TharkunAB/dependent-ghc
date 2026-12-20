@@ -13,6 +13,7 @@ module GHC.Iface.Ext.Fields
    -- * Known field names
    , sourceRuleHeadsField
    , typeEvalBodiesField
+   , structuralTablesField
    , installedProofDepsField
    , installedProofUnitsField
    , definitionStampsField
@@ -127,6 +128,11 @@ installedProofUnitsField = "ghc.installed-proof-units.v1"
 -- See Note [Definition stamps] in GHC.Iface.DefinitionStamp.
 definitionStampsField :: FieldName
 definitionStampsField = "ghc.definition-stamps.v1"
+
+-- | The functions whose tables have the form that the certifier of their callers
+-- asks for. See Note [Ordinary fingerprints] in GHC.Iface.Recomp.Tables.
+structuralTablesField :: FieldName
+structuralTablesField = "ghc.structural-tables.v1"
 
 -- | Extensible interface field storing delta/run-length encoded large unary
 -- Char closed type-family axioms.
