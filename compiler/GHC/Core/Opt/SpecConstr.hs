@@ -37,7 +37,7 @@ import GHC.Core.Coercion hiding( substCo )
 import GHC.Core.Rules
 import GHC.Core.Predicate ( scopedSort, typeDeterminesValue, getEqPredTys_maybe )
 import GHC.Core.Type     hiding ( substTy )
-import GHC.Core.TyCo.Rep (Type(DepFunTy, DepDictTy, ForAllTy, FunTy), ft_arg, ft_res)
+import GHC.Core.TyCo.Rep (Type(DepFunTy, DepDictTy, ForAllTy, FunTy), ft_af, ft_arg, ft_res)
 import GHC.Core.TyCo.Compare ( eqType )
 import GHC.Core.TyCon   (TyCon, tyConName )
 import GHC.Core.Multiplicity
@@ -51,6 +51,7 @@ import GHC.Types.Error (DiagnosticReason(..))
 import GHC.Types.Literal ( litIsLifted )
 import GHC.Types.Id
 import GHC.Types.Id.Info ( IdDetails(..) )
+import GHC.Types.Var     ( TerminationMode(..), depFunTermMode, funTyTermMode, setVarTermMode, varTermMode )
 import GHC.Types.Var.Env
 import GHC.Types.Var.Set
 import GHC.Types.Name
@@ -948,6 +949,8 @@ data SpecConstrOpts = SpecConstrOpts
 data ScEnv = SCE { sc_opts      :: !SpecConstrOpts,
                    sc_force     :: Bool,        -- Force specialisation?
                                                 -- See Note [Forcing specialisation]
+                   sc_logical   :: Bool,        -- Inside a logical argument of a call?
+                                                -- See Note [SpecConstr and logical arguments]
 
                    sc_subst     :: Subst,       -- Current substitution
                                                 -- Maps InIds to OutExprs
@@ -1007,6 +1010,7 @@ initScEnv guts
        ; this_mod  <- getModule
        ; return (SCE { sc_opts        = initScOpts dflags this_mod,
                        sc_force       = False,
+                       sc_logical     = False,
                        sc_subst       = init_subst,
                        sc_how_bound   = emptyVarEnv,
                        sc_vals        = emptyVarEnv,
@@ -2875,23 +2879,35 @@ argsToPats env in_scope val_env = go
                Type {} -> do { pat <- argToPat env in_scope val_env arg_ty arg occ NotMarkedStrict
                              ; return (pat, strs) }
                _ | is_dep_dict, _ : strs' <- strs
-                       -> do { pat <- wildCardPat arg_ty NotMarkedStrict
+                       -> do { pat <- wildCardPat arg_env0 arg_ty NotMarkedStrict
                              ; return (pat, strs') }
                  | str : strs' <- strs
                        -> do { let arg_env
                                      | is_dep_fun
                                      , ScrutOcc _ <- occ
                                      , isSmallClosedConIndex maxDepClosedIndexDepth arg
-                                     = scForce env True
-                                     | otherwise = env
+                                     = scForce arg_env0 True
+                                     | otherwise = arg_env0
                              ; pat <- argToPat arg_env in_scope val_env arg_ty arg occ str
-                             ; return (pat, strs') }
+                               -- See Note [SpecConstr and logical arguments]
+                             ; pat' <- if is_logical && not (logicalPatOK in_scope (sndOf3 pat))
+                                       then wildCardPat arg_env0 arg_ty str
+                                       else return pat
+                             ; return (pat', strs') }
                  | otherwise
                        -> pprPanic "argsToPats: more value arguments than strictness marks"
                                    (ppr fun_ty $$ ppr (arg : args))
            ; pats <- go (applyTypeToArgs fun_ty [sndOf3 pat]) args occs strs'
            ; return (pat : pats) }
       where
+        is_logical  = case coreFullView fun_ty of
+                        FunTy { ft_af = af } -> funTyTermMode af == LogicalMode
+                        DepFunTy vis _ _     -> depFunTermMode vis == LogicalMode
+                        _                    -> False
+        -- Keep the flag in the fields of a constructor. The type of the
+        -- constructor has only programmatic arrows.
+        arg_env0 | is_logical = env { sc_logical = True }
+                 | otherwise  = env
         is_dep_fun  = case coreFullView fun_ty of
                         DepFunTy {} -> True
                         _           -> False
@@ -2901,6 +2917,58 @@ argsToPats env in_scope val_env = go
         arg_ty | DepFunTy _ binder _ <- coreFullView fun_ty = varType binder
                | DepDictTy binder _  <- coreFullView fun_ty = varType binder
                | otherwise = let (_, bndr, _) = splitPiTy fun_ty in piTyBinderType bndr
+
+-- | Check that each fresh variable in the pattern of a logical argument can be
+-- a logical binder. A variable that is the whole pattern has the domain of the
+-- logical arrow, so it is always valid.
+-- See Note [SpecConstr and logical arguments].
+logicalPatOK :: InScopeSet -> CoreArg -> Bool
+logicalPatOK _        (Var {}) = True
+logicalPatOK in_scope pat      = all ok (exprsFreeVarsList [pat])
+  where
+    ok v = v `elemInScopeSet` in_scope
+           || not (isId v) || varTermMode v /= LogicalMode
+           || isNativeClosedIndexType (idType v)
+
+{- Note [SpecConstr and logical arguments]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+A logical arrow requires a finite value for its argument. Core Lint gets the
+evidence from the expression, or from the binder of a logical lambda. Consider
+
+  go :: Nat %L -> [Bool] -> Bool
+  go n (x : y : zs) = go n (y : zs)
+
+SpecConstr specialises go for the second argument. The first argument is a
+variable, so the call pattern is
+
+  go n (y : zs)      ==>  forall sc y zs. go sc (y : zs) = $sgo sc y zs
+
+The body of $sgo still contains calls of go and of other functions with a
+logical argument. A later pass reads the mode of sc. Worker/wrapper replaces a
+logical proof that nothing uses by a coercion, so that the operations behind
+the proof stay there. See Note [Proofs without a size] in
+GHC.Builtin.WiredIn.Ids. If sc were an ordinary variable, worker/wrapper would
+drop it, and nothing would hold these operations back.
+
+So give the logical mode to each variable that replaces a logical argument or a
+part of one. sc_logical records that argToPat is inside such an argument. Then
+mkLamTypes gives $sgo a logical arrow. The evidence is valid at each call of
+$sgo: the rule matches go e (...) with e for sc. If the pattern is a constructor,
+such as go (Succ sc), then a finite value Succ e has a finite field e.
+
+We could also refuse to specialise on a logical argument. That would be simpler,
+but a recursive function could then keep an argument that it takes apart again
+in each iteration.
+
+A logical binder needs a closed structural type. The type of a field can be
+something else:
+
+* A primitive machine integer, as in I# sc. Such a variable needs no evidence,
+  so it stays programmatic. See Note [Finite constructor arguments] in
+  GHC.Core.Termination.
+* Another type that is valid only as a field, such as Int or a newtype. Then
+  logicalPatOK fails, and we abstract over the whole argument instead.
+-}
 
 -- | Maximum constructor depth for closed static 'DepFunTy' index unrolling
 -- (for example @S (S (S Z))@ has depth 4).
@@ -2984,9 +3052,9 @@ argToPat1 env in_scope val_env pat_ty (Let _ arg) arg_occ arg_str
 
    -- When an earlier retained dependent argument was abstracted to a wildcard or
    -- partial constructor pattern, pat_ty no longer matches exprType arg.
-argToPat1 _env _in_scope _val_env pat_ty arg _arg_occ arg_str
+argToPat1 env _in_scope _val_env pat_ty arg _arg_occ arg_str
   | not (pat_ty `eqType` exprType arg)
-  = wildCardPat pat_ty arg_str
+  = wildCardPat env pat_ty arg_str
 
    -- Coercion arguments: see Note [SpecConstr and GADT coercion arguments]
 argToPat1 _env in_scope _val_env pat_ty arg@(Coercion co) _arg_occ _arg_str
@@ -3030,7 +3098,7 @@ argToPat1 env in_scope val_env pat_ty (Cast arg co) arg_occ arg_str
   | not (ignoreType env ty2)
   = do  { (interesting, arg', strict_args) <- argToPat env in_scope val_env ty1 arg arg_occ arg_str
         ; if not interesting then
-                wildCardPat pat_ty arg_str
+                wildCardPat env pat_ty arg_str
           else
                 return (interesting, Cast arg' co, strict_args) }
   where
@@ -3147,13 +3215,17 @@ argToPat in_scope val_env arg arg_occ
 
   -- The default case: make a wild-card
   -- We use this for coercions too
-argToPat1 _env _in_scope _val_env pat_ty _arg _arg_occ arg_str
-  = wildCardPat pat_ty arg_str
+argToPat1 env _in_scope _val_env pat_ty _arg _arg_occ arg_str
+  = wildCardPat env pat_ty arg_str
 
 -- | wildCardPats are always boring
-wildCardPat :: Type -> StrictnessMark -> UniqSM (Bool, CoreArg, [Id])
-wildCardPat ty str
-  = do { id <- mkSysLocalOrCoVarM (fsLit "sc") ManyTy ty
+wildCardPat :: ScEnv -> Type -> StrictnessMark -> UniqSM (Bool, CoreArg, [Id])
+wildCardPat env ty str
+  = do { id0 <- mkSysLocalOrCoVarM (fsLit "sc") ManyTy ty
+         -- See Note [SpecConstr and logical arguments]
+       ; let id | sc_logical env, not (isCoVar id0), not (isUnliftedType ty)
+                = setVarTermMode LogicalMode id0
+                | otherwise = id0
        -- ; pprTraceM "wildCardPat" (ppr id' <+> ppr (idUnfolding id'))
        ; return (False, varToCoreExpr id, if isMarkedStrict str then [id] else []) }
 

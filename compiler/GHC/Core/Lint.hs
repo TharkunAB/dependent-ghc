@@ -3329,6 +3329,8 @@ lintCoreRule fun fun_ty rule@(Rule { ru_name = name, ru_bndrs = bndrs
   = noMultiplicityChecks $ -- Skip linearity checking for rules
                            -- See Note [Linting linearity]
     lintBinders LambdaBind bndrs $
+    -- See Note [Logical variables in rules]
+    flip (foldr withLogicalLambda) (filter (`elemVarSet` logicalPatternVars fun_ty args) bndrs) $
     do { (lhs_ty, _) <- allowDeadOccs $  -- See Note [Dead occurrences]
                         lintCoreArgs (fun_ty, zeroUE) args
        ; (rhs_ty, _) <- case idJoinPointHood fun of
@@ -3361,6 +3363,84 @@ lintCoreRule fun fun_ty rule@(Rule { ru_name = name, ru_bndrs = bndrs
                     && bndr `elemDVarSet` rhs_fvs
                     && isNothing (isReflCoVar_maybe bndr)
 
+
+-- | The variables of a rule's left-hand side that stand for a logical operand,
+-- or for a part of one. The arguments are the type of the function and its
+-- argument patterns. See Note [Logical variables in rules].
+logicalPatternVars :: Type -> [CoreExpr] -> VarSet
+logicalPatternVars = spine
+  where
+    spine _ [] = emptyVarSet
+    spine ty (arg : args) =
+      here `unionVarSet` maybe emptyVarSet (`spine` args) (applyTypeToArgs_maybe ty [arg])
+      where
+        here = case coreFullView ty of
+          FunTy { ft_af = af }
+            | funTyTermMode af == LogicalMode -> operand arg
+          DepFunTy vis _ _
+            | depFunTermMode vis == LogicalMode -> operand arg
+          ForAllTy _ (Bndr _ vis) _
+            | forAllTermMode vis == LogicalMode, Type ix <- arg -> index ix
+          _ -> expr arg
+
+    -- A pattern in a position that demands no evidence. It can contain a call
+    -- that does.
+    expr e = case collectArgs e of
+      (Cast body _, [])  -> expr body
+      (Tick _ body, [])  -> expr body
+      (Lam b body, [])   -> expr body `delVarSet` b
+      (_, [])            -> emptyVarSet
+      (fun, args)        -> spine (exprType fun) args
+
+    -- A pattern for a logical operand. Each field of a constructor is a part of
+    -- the operand.
+    operand e = case collectArgs e of
+      (Var v, [])        -> unitVarSet v
+      (Cast body _, [])  -> operand body
+      (Tick _ body, [])  -> operand body
+      (Var con, args)
+        | isDataConWorkId con || isDataConWrapId con
+        -> unionVarSets (map operand (filter isValArg args))
+      _                  -> expr e
+
+    index ty = case coreFullView ty of
+      TyVarTy v       -> unitVarSet v
+      TermVarTy v     -> unitVarSet v
+      TyConApp tc tys | isPromotedDataCon tc -> unionVarSets (map index tys)
+      _               -> emptyVarSet
+
+{- Note [Logical variables in rules]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+SpecConstr generates a rule such as
+
+  f :: Nat %L -> [Bool] -> Bool
+  forall (sc %L :: Nat) (y :: Bool) (ys :: [Bool]).
+    f sc (y : ys) = $sf sc y ys          -- $sf :: Nat %L -> Bool -> [Bool] -> Bool
+
+Both sides use sc as a logical operand, so Lint needs evidence for sc. The mode
+of the rule variable alone is not sufficient evidence. Consider
+
+  h :: Nat -> Bool
+  g :: Nat %L -> Bool
+  forall (sc %L :: Nat). h sc = g sc
+
+This rule matches each call of h, also a call with a programmatic argument, and
+moves that argument to a logical position. We cannot leave this to a Lint of
+the rewritten call, because GHC judges evidence only before the optimizer. See
+Note [Judging logical evidence one time].
+
+A rule matches only a call that exists. If the call has a logical operand, Lint
+has already accepted it there. So a logical variable gets its premise only if it
+occurs on the left-hand side
+
+* as an operand of a logical arrow or of a logical binder, or
+* as a field of a constructor in such an operand. If a finite value is
+  Succ e, then e is finite.
+
+The call with the logical operand can be nested, as in forall sc. k (f sc).
+logicalPatternVars collects these variables. In the rule for h it finds none,
+so Lint rejects g sc.
+-}
 
 {- Note [Linting rules]
 ~~~~~~~~~~~~~~~~~~~~~~~

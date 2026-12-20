@@ -662,6 +662,12 @@ test('LogicalEnumerationArguments',
                    'LogicalEnumerationProvider.hs'])],
      run_command, ['bash LogicalEnumerationArguments.sh "{compiler}" "{libdir}"'])
 
+test('LogicalSpecConstr',
+     [only_ways(['normal']),
+      extra_files(['LogicalSpecConstr.sh', 'LogicalSpecConstr.hs',
+                   'LogicalSpecConstrClient.hs', 'LogicalSpecConstrCurried.hs',
+                   'LogicalSpecConstrData.hs'])],
+     run_command, ['bash LogicalSpecConstr.sh "{compiler}" "{libdir}"'])
 test('LogicalTypeLambdaCase',
      [only_ways(['normal']), extra_files(['LogicalTypeLambdaCase.sh'])],
      run_command, ['bash LogicalTypeLambdaCase.sh "{compiler}" "{libdir}"'])

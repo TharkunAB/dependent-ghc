@@ -15,6 +15,8 @@ test('LogicalIndexedProof', [req_host_target_ghc, only_ways(['normal']),
 test('LogicalArrowRoundTrip', [req_host_target_ghc, only_ways(['normal'])], compile_and_run, ['-package ghc'])
 test('LogicalCseLetOperandCore', [req_host_target_ghc, only_ways(['normal']),
                                   extra_run_opts(f'"{config.libdir}"')], compile_and_run, ['-package ghc'])
+test('LogicalRuleVariables', [req_host_target_ghc, only_ways(['normal']),
+                              extra_run_opts(f'"{config.libdir}"')], compile_and_run, ['-package ghc'])
 test('LogicalMatchedEquality', [req_host_target_ghc, only_ways(['normal']),
                                 extra_files(['LogicalMatchedEqualityData.hs']),
                                 extra_run_opts(f'"{config.libdir}"')], compile_and_run, ['-package ghc'])
