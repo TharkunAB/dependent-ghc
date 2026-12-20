@@ -397,7 +397,7 @@ deSugar hsc_env
             then certifyProgram hsc_env (certifiedResults has_rule ds_rules_for_imps trusted_tcs emptyNameSet) checked_program
             else pure emptyNameSet
         ; when (gopt Opt_ReuseDefinitions dflags) $ do
-            dumpDefinitionReuse logger name_ppr_ctx tcg_env
+            dumpDefinitionReuse logger name_ppr_ctx tcg_env skip_pmc_inc
             collectDefinitions hsc_env tcg_env raw_msgs skip_pmc_inc
 
         ; let mod_guts = ModGuts {
