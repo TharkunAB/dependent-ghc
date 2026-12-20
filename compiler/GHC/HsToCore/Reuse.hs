@@ -11,6 +11,7 @@ import GHC.Core.FVs (exprFreeVarsList, exprSomeFreeVarsList)
 import GHC.Core.Lint.SubstTypeLets (substTypeLetsExpr)
 import GHC.Core.Seq (seqExpr)
 import GHC.Core.Tidy (tidyExpr)
+import GHC.Core.TyCo.FVs (tyCoVarsOfCo, tyCoVarsOfType)
 import GHC.Core.Type (isManyTy)
 import GHC.CoreToIface (toIfaceExpr)
 import GHC.Data.FastString (bytesFS)
@@ -18,7 +19,7 @@ import GHC.Driver.Env (hsc_logger)
 import GHC.HsToCore.Monad
 import GHC.HsToCore.Types (ds_if_env, ds_mod, ds_reuse, ds_type_env)
 import GHC.Iface.Recomp.Binary (computeFingerprint, putNameLiterally)
-import GHC.Iface.Syntax (IfaceExpr)
+import GHC.Iface.Syntax (IfaceExpr, freeNamesIfExpr)
 import GHC.IfaceToCore (tcIfaceExpr)
 import GHC.Tc.Reuse.State
 import GHC.Tc.Types (IfGblEnv(if_rec_types))
@@ -26,11 +27,15 @@ import GHC.Tc.Utils.Monad (getGblEnv, setEnvs, tryAllM, updTopEnv)
 import GHC.Types.Id (Id, idDetails, idMult, idName)
 import GHC.Types.Id.Info (IdDetails(..))
 import GHC.Types.Literal (Literal(LitString))
-import GHC.Types.Name (Name, getName, isExternalName, nameSrcSpan)
+import GHC.Types.Name (Name, getName, isExternalName, nameIsLocalOrFrom, nameSrcSpan)
 import GHC.Types.Name.Env (lookupNameEnv)
-import GHC.Types.TypeEnv (extendTypeEnvWithIds, lookupTypeEnv)
+import GHC.Types.Name.Set (nameSetElemsStable)
+import GHC.Types.TypeEnv (TypeEnv, extendTypeEnvWithIds, lookupTypeEnv)
+import GHC.Types.Unique.Set (nonDetEltsUniqSet)
+import GHC.Types.Var (varType)
 import GHC.Types.SrcLoc (SrcSpan(RealSrcSpan), srcSpanFile)
 import GHC.Types.Var.Env (emptyTidyEnv)
+import GHC.Types.Var.Set (emptyVarSet, unionVarSet, unionVarSets)
 import GHC.Driver.Env.KnotVars (KnotVars(..))
 import GHC.Utils.Logger (pushLogHook)
 import GHC.Utils.Outputable (ppr, showSDocUnsafe, text, (<+>))
@@ -71,11 +76,14 @@ GHC does not store a function whose Core mentions evidence at the top level, or 
 linear case or let: interface syntax drops the multiplicity. Such a function keeps its
 Core, and so does each function that GHC cannot store for another reason.
 
-An occurrence of a function can have a table that the type environment does not have
-yet: the type checker makes the table `U:f` when a type first needs it, and puts it into
-the environment at the end of a round. The reader would take f without the table. Then
-`f x` is not an index any more, and Core that uses it in a type is ill-typed.
-'lostTables' finds this, and GHC does not store the function.
+In an early round, the type environment is not complete. An instance, a table or a
+synthesized family that the Core mentions can be absent. An occurrence of a function can
+also have a table while the function in the environment has none: the type checker makes
+the table `U:f` when a type first needs it, and puts it into the environment at the end of
+a round. The reader would take f without the table. Then `f x` is not an index any more,
+and Core that uses it in a type is ill-typed ('lostTables'). GHC does not store these
+functions, and neither one with a type that mentions a value of the module without a
+table ('valuesInTypes').
 -}
 
 -- | The Core of a function after GHC wrote and read it. 'Nothing' without
@@ -96,7 +104,13 @@ storedForm bndr raw_rhs = do
           if | any (not . isExternalName . getName) (exprFreeVarsList rhs)
                -> no "its Core mentions evidence at the top level"
              | hasLinearBinder rhs -> no "its Core has a linear case or let"
+             | v : _ <- valuesInTypes rhs
+               -> no ("a type in its Core mentions a value without a table: " ++ showSDocUnsafe (ppr v))
              | otherwise -> do
+              type_env <- storedTypeEnv st
+              let absent = [ n | n <- nameSetElemsStable (freeNamesIfExpr expr), nameIsLocalOrFrom (ds_mod env) n
+                               , isNothing (lookupTypeEnv type_env n) ]
+              case absent of { n : _ -> no ("an early round needs its Core and does not have " ++ showSDocUnsafe (ppr n)); [] -> do
               result <- readStored st expr
               case result of
                 Left why   -> no ("ERROR: GHC cannot read its Core again: " ++ why)
@@ -106,9 +120,32 @@ storedForm bndr raw_rhs = do
                   | otherwise -> do
                   liftIO (addCoreForm st name
                             (Right (CoreForm (computeFingerprint putNameLiterally expr) expr (mentionsSource name rhs))))
-                  pure (Just core)
+                  pure (Just core) }
   where
     name = idName bndr
+
+-- | The values of the module that a type in the expression mentions as a variable.
+-- Interface syntax has only local variables there.
+valuesInTypes :: CoreExpr -> [Name]
+valuesInTypes expr = [ idName v | v <- nonDetEltsUniqSet (go expr), isId v, isExternalName (idName v) ]
+  where
+    type_vars = tyCoVarsOfType
+    bndr_vars b = type_vars (varType b)
+    go e = case e of
+      Type ty               -> type_vars ty
+      Coercion co           -> tyCoVarsOfCo co
+      App f a               -> go f `unionVarSet` go a
+      Lam b body            -> bndr_vars b `unionVarSet` go body
+      Let (NonRec b r) body -> bndr_vars b `unionVarSet` go r `unionVarSet` go body
+      Let (Rec prs) body    -> unionVarSets (go body : [ bndr_vars b `unionVarSet` go r | (b, r) <- prs ])
+      Case s b ty alts      -> unionVarSets (go s : bndr_vars b : type_vars ty :
+                                             [ unionVarSets (go r : map bndr_vars bs) | Alt _ bs r <- alts ])
+      Cast body co          -> go body `unionVarSet` tyCoVarsOfCo co
+      Tick _ body           -> go body
+      Pack schema w body    -> type_vars schema `unionVarSet` type_vars w `unionVarSet` go body
+      Unpack w b scrut body -> bndr_vars w `unionVarSet` bndr_vars b `unionVarSet` go scrut `unionVarSet` go body
+      Var{}                 -> emptyVarSet
+      Lit{}                 -> emptyVarSet
 
 -- | The functions that have a table in the first expression and none in the second one.
 -- See Note [Core in the form that GHC stores].
@@ -180,16 +217,13 @@ reusedCore name = do
 -- | Read stored Core in the current environment, or say why that fails.
 readStored :: ReuseState -> IfaceExpr -> DsM (Either String CoreExpr)
 readStored st expr = do
-    env     <- getGblEnv
-    checked <- liftIO (topIds st)
-    printed <- liftIO (newIORef "")
+    env      <- getGblEnv
+    type_env <- storedTypeEnv st
+    printed  <- liftIO (newIORef "")
     let (if_gbl, if_lcl) = ds_if_env env
         this_mod  = ds_mod env
-        type_env  = ds_type_env env
-        -- In an early round, the environment does not have all functions yet.
-        type_env' = extendTypeEnvWithIds type_env [ v | v <- checked, isNothing (lookupTypeEnv type_env (idName v)) ]
         if_gbl'   = if_gbl { if_rec_types = KnotVars [this_mod] $ \mod ->
-                               if mod == this_mod then Just (pure type_env') else Nothing }
+                               if mod == this_mod then Just (pure type_env) else Nothing }
         -- The reader prints why it fails. Keep the text for -ddump-reused-definitions.
         keep _ _ _ message = writeIORef printed (showSDocUnsafe message)
         quiet = updTopEnv (\hsc -> hsc { hsc_logger = pushLogHook (const keep) (hsc_logger hsc) })
@@ -202,3 +236,11 @@ readStored st expr = do
     pure $ case result of
       Right core -> Right core
       Left err   -> Left (unwords (words (if null reason then show err else reason)))
+
+-- | The environment for the reader. In an early round, the type environment does not
+-- have all functions yet, so add the ones that GHC has checked or reused.
+storedTypeEnv :: ReuseState -> DsM TypeEnv
+storedTypeEnv st = do
+    type_env <- ds_type_env <$> getGblEnv
+    checked  <- liftIO (topIds st)
+    pure (extendTypeEnvWithIds type_env [ v | v <- checked, isNothing (lookupTypeEnv type_env (idName v)) ])
