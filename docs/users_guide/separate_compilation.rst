@@ -735,11 +735,18 @@ The recompilation checker
     :ghc-flag:`-g` or :ghc-flag:`-fwrite-ide-info`, with deferred type errors, or
     if a ``{-# SOURCE #-}`` import is below the module.
 
-    With the flag, GHC solves the constraints of each function alone, and it names
-    local variables in another way. So an interface can differ from one without
-    the flag in two ways: the names of local variables, and the coercions in an
-    unfolding, which can be another proof of the same equality. The types and the
-    equations that a type can use are the same.
+    With the flag, GHC solves the constraints of each function alone, and it uses
+    the form of each function that it can store. Two builds with the flag give the
+    same interface, with or without reuse. But it can differ from an interface
+    without the flag:
+
+    - in the names of local variables,
+    - in the coercions of an unfolding, which can be another proof of the same
+      equality,
+    - in the helper functions that the optimiser makes,
+    - GHC can find the equations of a few more functions, so a type can evaluate
+      them. Without the flag, it cannot. The known case is a function with an
+      as-pattern on a constructor that has a field with a ``forall`` type.
 
     The flag does not change whether GHC must compile a module again. You can
     turn it on and off between two builds.

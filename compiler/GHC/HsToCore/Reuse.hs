@@ -66,6 +66,16 @@ prevent this, the desugarer gives the stored form also to a function that GHC ha
 checked: 'storedForm' writes and reads the Core of each function that GHC can
 reuse. Then both builds work with the same Core.
 
+A module with the flag can still differ from the same module without it. The optimiser
+can make other helper functions, and GHC can find the table of more functions. The
+known case is an as-pattern on a constructor that has a field with a `forall` type:
+
+    f h@(MkAlg r t) = g h (r @x)
+
+Only the stored form gives f a table. The same function with `case h of MkAlg r t ->`
+has one in both forms. The equations of the extra table are right. TODO: find out why
+GHC gets no table from the Core that the desugarer writes.
+
 The readers of Core ask at different times: for an early table, for the final tables,
 and for the program. The reader of the interface syntax takes a global name from the
 environment at that time, so a call has the table that the function has then. The
