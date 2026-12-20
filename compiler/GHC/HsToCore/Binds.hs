@@ -132,7 +132,7 @@ dsTopLHsBinds binds
   where
     -- See Note [Core in the form that GHC stores] in GHC.HsToCore.Reuse.
     in_stored_form pair@(bndr, rhs) = do
-      mb_rhs <- storedForm (idName bndr) rhs
+      mb_rhs <- storedForm bndr rhs
       case mb_rhs of
         Nothing   -> pure pair
         Just rhs' -> do dflags <- getDynFlags

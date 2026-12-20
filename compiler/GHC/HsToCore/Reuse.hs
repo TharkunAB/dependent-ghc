@@ -7,6 +7,7 @@ import GHC.Prelude
 
 import GHC.Core
 import GHC.Core.FVs (exprFreeVarsList)
+import GHC.Core.Lint.SubstTypeLets (substTypeLets)
 import GHC.Core.Tidy (tidyExpr)
 import GHC.CoreToIface (toIfaceExpr)
 import GHC.Data.FastString (bytesFS)
@@ -19,7 +20,7 @@ import GHC.IfaceToCore (tcIfaceExpr)
 import GHC.Tc.Reuse.State
 import GHC.Tc.Types (IfGblEnv(if_rec_types))
 import GHC.Tc.Utils.Monad (getGblEnv, setEnvs, tryM, updTopEnv)
-import GHC.Types.Id (idName)
+import GHC.Types.Id (Id, idName)
 import GHC.Types.Literal (Literal(LitString))
 import GHC.Types.Name (Name, getName, isExternalName, nameSrcSpan)
 import GHC.Types.Name.Env (lookupNameEnv)
@@ -45,6 +46,10 @@ Core and reads it again, it gets equivalent Core, but not the same Core:
 * The reader computes the type of a case binder and of a case again, and it looks up
   the global names in the current environment.
 
+* Interface syntax has no `let` for a type. The desugarer writes such a `let` for a
+  match on a constructor with type variables, and the body has the right type only
+  after the substitution. So 'substTypeLets' comes first.
+
 So a module with a reused function could get another interface than a new build. To
 prevent this, the desugarer gives the stored form also to a function that GHC has just
 checked: 'storedForm' writes and reads the Core of each function that GHC can
@@ -63,15 +68,18 @@ Core it cannot read again. Such a function keeps its Core.
 -- | The Core of a function after GHC wrote and read it. 'Nothing' without
 -- -freuse-definitions, or if GHC cannot store it.
 -- See Note [Core in the form that GHC stores].
-storedForm :: Name -> CoreExpr -> DsM (Maybe CoreExpr)
-storedForm name rhs = do
+storedForm :: Id -> CoreExpr -> DsM (Maybe CoreExpr)
+storedForm bndr raw_rhs = do
     reuse <- ds_reuse <$> getGblEnv
     case reuse of
       Nothing -> pure Nothing
       Just st -> do
         wanted <- liftIO (isReusableSource st name)
         if not wanted then pure Nothing else do
-          let expr = toIfaceExpr (tidyExpr emptyTidyEnv rhs)
+          let rhs = case substTypeLets [NonRec bndr raw_rhs] of
+                [NonRec _ substituted] -> substituted
+                _                      -> raw_rhs
+              expr = toIfaceExpr (tidyExpr emptyTidyEnv rhs)
               no why = liftIO (addCoreForm st name (Left why)) >> pure Nothing
           if any (not . isExternalName . getName) (exprFreeVarsList rhs)
             then no "its Core mentions evidence at the top level"
@@ -82,6 +90,8 @@ storedForm name rhs = do
                 Just core -> do
                   liftIO (addCoreForm st name (Right (CoreForm (computeFingerprint putNameLiterally expr) expr (mentionsSource name rhs))))
                   pure (Just core)
+  where
+    name = idName bndr
 
 -- | Does the Core contain a position of the source? The desugarer writes a position as
 -- a string with the name of the source file, in the message of a failed match and in
