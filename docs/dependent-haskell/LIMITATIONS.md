@@ -785,8 +785,20 @@ decisions. Entry E3 there (syntactic unification) also has status Partial.
     `map`, is not checked against a closed call that the provider computed.
   - A package that is rebuilt in place, with the same unit id and ABI hash
     but a changed function body, can leave stale tables in its importers.
+  - A module that nobody compiles again can keep a false proof. Let `Prover`
+    prove `pick b :~: b` for each `b`, with `pick` from the module `Base`.
+    Then only the body of `pick` changes. GHC refuses the old proof in three
+    orders: `--make`, `ghc -c Prover.hs` again, and a replaced installed
+    package (GHC-94237). GHC accepts it in a fourth order: compile `Base`
+    again with `ghc -c`, do not compile `Prover` again, and compile a client.
+    This happens at -O0, and at -O2 with `-fomit-interface-pragmas`.
+    `GHC.Iface.DefinitionStamp` can record what a proof depends on, but
+    ordinary proofs do not use it yet. If `pick` has no equations, a stamp
+    covers only its declaration and not its compiled code. A stamp with the
+    hash of the object file can close that case.
 - **Where:** `GHC.Tc.Gen.ClosedEval` and `GHC.Tc.Gen.ImportedTable`.
-- **Workaround:** rebuild the importers after an in-place rebuild.
+- **Workaround:** rebuild the importers after an in-place rebuild. Use
+  `--make`, or compile each importer again after a manual `ghc -c`.
 - **Status:** Open.
 
 ## L16. Retained arguments
