@@ -32,7 +32,10 @@ import GHC.Platform
 import GHC.Float
 
 import GHC.Builtin.WiredIn.Ids ( unboxedUnitExpr )
+import GHC.Core.Coercion ( mkCoVarCo, mkUnivCo )
+import GHC.Core.Coercion.Axiom ( Role(..) )
 import GHC.Core.TyCo.FVs ( tyCoVarsOfCoDSet, tyCoVarsOfTypeDSet )
+import GHC.Core.TyCo.Rep ( UnivCoProvenance(..) )
 import GHC.Types.Var ( CoVar, isCoVar )
 import GHC.Types.Var.Set ( dVarSetElems, mkDVarSet )
 import GHC.Types.Id
@@ -2208,6 +2211,8 @@ builtinRules
                   coerceSizePrimIdKey 5 coerceSizeRule
     , mkBasicRule (fsLit "requires#")
                   requiresIdKey 5 requiresRule
+    , mkBasicRule (fsLit "proofToken#")
+                  proofTokenIdKey 2 proofTokenRule
     , mkBasicRule (fsLit "forceDelay#")
                   forcePrimIdKey 6 forceDelayRule
     ]
@@ -2223,6 +2228,15 @@ requiresRule = do
   ISE _ id_unf <- getInScopeEnv
   guard (evidenceConditions id_unf proof == Just [])
   return x
+
+-- | The mention of a proof is a coercion that depends on the conditions of the proof. See Note
+-- [Proofs without a size] in GHC.Builtin.WiredIn.Ids.
+proofTokenRule :: RuleM CoreExpr
+proofTokenRule = do
+  [Type ty, proof] <- getArgs
+  ISE _ id_unf <- getInScopeEnv
+  Just deps <- pure (evidenceConditions id_unf proof)
+  return (Coercion (mkUnivCo (PluginProv "erase-total-proof") (map mkCoVarCo deps) Nominal provedTy ty))
 
 -- | The coercion variables that a proof uses. Nothing if the proof uses a local value. Then GHC
 -- does not know its conditions.

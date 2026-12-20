@@ -24,8 +24,9 @@ import GHC.Core.Utils
 import GHC.Core.TyCon
 import GHC.Core.Type
 import GHC.Core.TyCo.Rep ( Type(DepDictTy, DepFunTy, ForAllTy, FunTy), ft_res )
-import GHC.Core.FVs      ( rulesRhsFreeIds, bndrRuleAndUnfoldingVars, idRuleVars )
-import GHC.Core.Coercion ( Coercion, isCoVar )
+import GHC.Core.FVs      ( rulesRhsFreeIds, bndrRuleAndUnfoldingVars, exprSomeFreeVarsList, idRuleVars )
+import GHC.Core.Termination ( isLogicalProofType )
+import GHC.Core.Coercion ( Coercion, isCoVar, mkCoVarCo )
 import GHC.Core.TyCo.FVs     ( coVarsOfCos )
 import GHC.Core.TyCo.Compare ( eqType )
 import GHC.Core.Multiplicity ( scaledThing )
@@ -42,7 +43,7 @@ import GHC.Types.RepType
 import GHC.Types.ForeignCall ( isSafeForeignCall )
 import GHC.Types.Id
 import GHC.Types.Id.Info ( movedInfo )
-import GHC.Types.Var ( TerminationMode(LogicalMode), depFunTermMode, funTyTermMode, varTermMode )
+import GHC.Types.Var ( TerminationMode(LogicalMode), depFunTermMode, funTyTermMode )
 import GHC.Types.InlinePragma ( isOpaquePragma )
 import GHC.Types.Var.Env
 import GHC.Types.Var.Set
@@ -364,7 +365,10 @@ dmdAnalBindLetUp top_lvl env id rhs anal_body = WithDmdType final_ty (R (NonRec 
 
     id_dmd'            = inTurnDmd id rhs (finaliseLetBoxity env (idType id) id_dmd)
     !id'               = setBindIdDemandInfo top_lvl id id_dmd'
-    (rhs_ty, rhs')     = dmdAnalStar env id_dmd' rhs
+    (rhs_ty0, rhs')    = dmdAnalStar env id_dmd' rhs
+    -- See Note [Unused proofs in demand analysis]
+    rhs_ty | isAbsDmd id_dmd', isLogicalProofType (idType id) = rhs_ty0 `plusDmdEnv` proofConditionsEnv rhs
+           | otherwise                                        = rhs_ty0
 
     -- See Note [Absence analysis for stable unfoldings and RULES]
     rule_fvs           = bndrRuleAndUnfoldingVars id
@@ -500,13 +504,12 @@ dmdAnal' env dmd (App fun arg)
         call_dmd          = mkCalledOnceDmd dmd
         WithDmdType fun_ty fun' = dmdAnal env call_dmd fun
         (arg_dmd, res_ty) = splitDmdTy fun_ty
-        arg_dmd'
-          | isAbsDmd arg_dmd
-          , hasLogicalArgMode (exprType fun)
-          = topDmd
-          | otherwise
-          = arg_dmd
-        (arg_ty, arg')    = dmdAnalStar env arg_dmd' arg
+        -- See Note [Unused proofs in demand analysis].
+        is_proof = isAbsDmd arg_dmd && isLogicalProofType (exprType arg)
+                   && (hasLogicalArgMode (exprType fun) || takesProof fun)
+        (arg_ty0, arg')   = dmdAnalStar env arg_dmd arg
+        arg_ty | is_proof  = arg_ty0 `plusDmdEnv` proofConditionsEnv arg
+               | otherwise = arg_ty0
     in
 --    pprTrace "dmdAnal:app" (vcat
 --         [ text "dmd =" <+> ppr dmd
@@ -2527,14 +2530,17 @@ annotateLamIdBndr env dmd_ty id
   where
     new_id  = setIdDemandInfo id dmd
     main_ty = addDemand dmd dmd_ty'
-    WithDmdType dmd_ty' raw_dmd = findBndrDmd env dmd_ty id
-    -- See Note [Logical arguments in demand analysis and unboxing].
-    dmd | varTermMode id == LogicalMode
-        = case raw_dmd of
-            card :* _
-              | isStrict card -> card :* topSubDmd
-              | otherwise     -> topDmd
-        | otherwise = raw_dmd
+    WithDmdType dmd_ty' dmd = findBndrDmd env dmd_ty id
+
+-- | Is this function one of those that mention a proof and never evaluate it?
+takesProof :: CoreExpr -> Bool
+takesProof (App fun (Type _)) = takesProof fun
+takesProof (Var f)            = f `hasKey` requiresIdKey || f `hasKey` proofTokenIdKey
+takesProof _                  = False
+
+-- | The coercion variables of a proof, as used variables.
+proofConditionsEnv :: CoreExpr -> DmdEnv
+proofConditionsEnv = coercionsDmdEnv . map mkCoVarCo . exprSomeFreeVarsList isCoVar
 
 hasLogicalArgMode :: Type -> Bool
 hasLogicalArgMode ty = case coreView ty of
@@ -2544,23 +2550,30 @@ hasLogicalArgMode ty = case coreView ty of
     DepFunTy vis _ _ -> depFunTermMode vis == LogicalMode
     _                -> False
 
-{- Note [Logical arguments in demand analysis and unboxing]
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-A logical argument must remain a finite logical value across every Core pass.
-Demand analysis must not mark a logical parameter as absent or unboxable:
+{- Note [Unused proofs in demand analysis]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+A function that only mentions a proof does not use it at run time. requires# is such a function,
+and each function that only passes a proof to it:
 
-* Marking an unused logical parameter as absent lets the split pass pass
-  @absentError@ to the original logical lambda, and lets callers replace a
-  let-bound logical argument with @absentError@.
-* Unboxing a logical product parameter passes programmatic or absent field
-  binders back to the original logical lambda.
+  readAt p i a = .. indexArray# (requires# p a) i ..
 
-For a 'LogicalMode' lambda binder, clamp an absent demand to 'topDmd' (lazy
-and boxed) and drop product subdemands while preserving strictness. At an
-application whose demand is absent, also clamp to 'topDmd' when the function
-type expects a 'LogicalMode' argument (for example, an arity-0 bottoming
-function). In "GHC.Core.Opt.WorkWrap.Utils", 'mkWWstr_one' leaves every
-'LogicalMode' argument untouched.
+So p is absent in readAt, and a caller allocates nothing for it. Worker/wrapper passes a coercion
+in its place, see Note [Proofs without a size] in GHC.Builtin.WiredIn.Ids.
+
+But an absent argument normally has no effect on its free variables. Consider
+
+  f (cv :: b ~# True) i a = .. requires# (Refl |> ..cv..) a ..
+
+If cv were absent too, worker/wrapper would drop it. The worker would then mention nothing of the
+proof, and GHC could move the read in front of it. So an absent proof still uses its coercion
+variables. The same holds for a local definition of a proof, let p = Refl |> ..cv.. in .. .
+
+The ordinary variables of an absent proof stay absent. A proof has only proofs as fields, so each of
+them is a proof again.
+
+A logical number needs no such rule. It supplies no equality, so it is an ordinary argument here: GHC
+can drop it or unbox it. No later pass asks if the new argument is finite, see Note [Judging logical
+evidence one time] in GHC.Core.Lint.
 -}
 
 {- Note [NOINLINE and strictness]

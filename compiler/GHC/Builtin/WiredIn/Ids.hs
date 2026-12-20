@@ -27,7 +27,7 @@ module GHC.Builtin.WiredIn.Ids (
         coerceName, leftSectionName, rightSectionName,
         pcRepPolyId,
         boxId, unboxId,
-        requiresId,
+        requiresId, proofTokenId, proofOfId,
 
         unboxedUnitExpr,
         mkRepPolyIdConcreteTyVars,
@@ -148,7 +148,12 @@ wiredInIds :: [Id]
 wiredInIds
   =  magicIds
   ++ ghcPrimIds
+  ++ proofIds
   ++ errorIds           -- Defined in GHC.Core.Make
+
+-- | Functions that only the compiler uses. See Note [Proofs without a size].
+proofIds :: [Id]
+proofIds = [proofTokenId, proofOfId]
 
 magicIds :: [Id]    -- See Note [magicIds]
 magicIds = [lazyId, oneShotId, noinlineId, noinlineConstraintId, nospecId]
@@ -201,7 +206,26 @@ proxyName         = mkWiredInIdName gHC_PRIM  (fsLit "proxy#")         proxyHash
 leftSectionName   = mkWiredInIdName gHC_PRIM  (fsLit "leftSection")    leftSectionKey     leftSectionId
 rightSectionName  = mkWiredInIdName gHC_PRIM  (fsLit "rightSection")   rightSectionKey    rightSectionId
 
-requiresName :: Name
+proofTokenId, proofOfId :: Id    -- See Note [Proofs without a size]
+proofTokenId = pcMiscPrelId proofTokenName ty info
+  where
+    -- proofToken# :: forall p. p -> (Proved ~# p)
+    ty   = mkSpecForAllTy unmatchableDataConTy alphaTyVar $
+           mkFunTy visArgConstraintLike unmatchableDataConTy ManyTy alphaTy (provedEq alphaTy)
+    info = totalWiredInInfo `setArityInfo` 1 `setDmdSigInfo` mkClosedDmdSig [absDmd] topDiv
+
+proofOfId = pcMiscPrelId proofOfName ty info
+  where
+    -- proofOf# :: forall p. (Proved ~# p) -> p
+    ty   = mkSpecForAllTy unmatchableDataConTy alphaTyVar $ mkInvisFunTy (provedEq alphaTy) alphaTy
+    info = totalWiredInInfo `setArityInfo` 1
+
+provedEq :: Type -> Type
+provedEq proof = mkTyConApp eqPrimTyCon [liftedTypeKind, provedTy, proof]
+
+requiresName, proofTokenName, proofOfName :: Name
+proofTokenName    = mkWiredInIdName gHC_PRIM  (fsLit "proofToken#")    proofTokenIdKey    proofTokenId
+proofOfName       = mkWiredInIdName gHC_PRIM  (fsLit "proofOf#")       proofOfIdKey       proofOfId
 requiresName      = mkWiredInIdName gHC_PRIM  (fsLit "requires#")      requiresIdKey      requiresId
 
 -- Names listed in magicIds; see Note [magicIds]

@@ -2080,6 +2080,16 @@ cpeApp top_env expr
         = let (terminal, args') = collect_args arg
           in cpe_app env terminal (args' ++ args)
 
+    -- A coercion has no code, and nothing evaluates a proof from proofOf#.
+    -- See Note [Proofs without a size] in GHC.Builtin.WiredIn.Ids
+    cpe_app env (Var f) [AIApp (Type ty), AIApp _]
+        | f `hasKey` proofTokenIdKey
+        = pure (emptyFloats, Coercion (mkUnivCo (PluginProv "erase-total-proof") [] Nominal provedTy ty'))
+        | f `hasKey` proofOfIdKey
+        = pure (emptyFloats, Cast (Var (dataConWorkId unitDataCon))
+                                  (mkUnivCo (PluginProv "erase-total-proof") [] Representational unitTy ty'))
+        where ty' = cpSubstTy env ty
+
     -- runRW# magic
     cpe_app env (Var f) (AIApp _runtimeRep@Type{} : AIApp _type@Type{} : AIApp arg : rest)
         | f `hasKey` runRWKey

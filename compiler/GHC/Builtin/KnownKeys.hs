@@ -627,6 +627,10 @@ coercibleTyConKey = mkPreludeTyConUnique 183
 proxyPrimTyConKey :: KnownKey
 proxyPrimTyConKey = mkPreludeTyConUnique 184
 
+-- | See Note [Proofs without a size] in GHC.Builtin.WiredIn.Ids
+provedPrimTyConKey :: KnownKey
+provedPrimTyConKey = mkPreludeTyConUnique 186
+
 specTyConKey :: KnownKey
 specTyConKey = mkPreludeTyConUnique 185
 
@@ -949,6 +953,11 @@ nospecIdKey                   = mkPreludeMiscIdUnique 109
 -- | See Note [requires# magic] in GHC.Builtin.WiredIn.Ids
 requiresIdKey :: KnownKey
 requiresIdKey                 = mkPreludeMiscIdUnique 137
+
+-- | See Note [Proofs without a size] in GHC.Builtin.WiredIn.Ids
+proofTokenIdKey, proofOfIdKey :: KnownKey
+proofTokenIdKey               = mkPreludeMiscIdUnique 138
+proofOfIdKey                  = mkPreludeMiscIdUnique 139
 
 inlineIdKey, noinlineIdKey, noinlineConstraintIdKey :: KnownKey
 inlineIdKey                   = mkPreludeMiscIdUnique 120

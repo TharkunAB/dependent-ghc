@@ -16,6 +16,7 @@ module GHC.Core.Termination
   , logicalResultFnSig_maybe
   , certifyLogicalResultBinds
   , certifiedResults
+  , isLogicalProofType
   , checkLogicalDefinitionBinds
   , checkLogicalDefinitionBindsWithBreakpoints
   , logicalCertificateFacts
@@ -1224,6 +1225,10 @@ logicalProofEqualityKind_maybe ty
   , logicalProofEnumeration kind
   = Just kind
   | otherwise = Nothing
+
+-- | A type that a logical proof can have: an equality, a pair of equalities or an indexed premise.
+isLogicalProofType :: Type -> Bool
+isLogicalProofType ty = isLogicalIndexedPremise ty || isLogicalProofResultType ty
 
 -- | A nominal equality or two nominal equalities in a boxed pair.
 isLogicalProofResultType :: Type -> Bool
