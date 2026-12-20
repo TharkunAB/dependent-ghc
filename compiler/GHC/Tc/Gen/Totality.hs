@@ -1917,6 +1917,21 @@ packages. The dictionary function is not total if the search finds one of these:
   * An abstract declaration of an hs-boot file. It can hide a dictionary; see
     Note [Abstract types in positivity].
 
+The search uses the actual types in two places, because the families are always
+stuck at the variables of a declaration:
+
+  * A superclass. The dictionary contains the dictionary of the superclass, so the
+    search takes the superclasses and methods of that class at its arguments. This
+    is only for a superclass in the head of the search. A class in a field of a
+    datatype can be the other half of a cycle, as in Box, and stays opaque.
+
+  * A type-level lambda. It is a family of its own, with the variables of its scope
+    as arguments: @\e -> e :~: Unit w@ becomes @Lam w e = e :~: Unit w@, and a type
+    mentions @Lam Nat@. The search reduces @Lam Nat e@ at a fresh variable e, and
+    goes on with the result. A use of the lambda gives an instance of this result.
+
+A coercion in a type holds no value, so the families in a coercion do not count.
+
 An application of a data family stands for the TyCon of its instance. The
 verdict of the dictionary function records the result, so only the module of the
 instance computes it. A later family instance cannot change it, because no

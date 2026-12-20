@@ -467,6 +467,7 @@ test('TotalityBootAbstractFail',
 test('TotalityLargeProjectionDiagFail', normal, compile_fail, ['-O0 -fmax-errors=20'])
 test('TotalityLargeProjectionFail', normal, compile_fail, ['-O0 -fmax-errors=20'])
 test('TotalityLargeProjectionOpenFail', normal, compile_fail, ['-O0 -fmax-errors=20'])
+test('TotalityLawfulInstancesFail', normal, compile_fail, ['-O0 -fmax-errors=20'])
 test('TotalityOpenFamilyClassFail', normal, compile_fail, ['-fmax-errors=20'])
 test('TotalityOpenFamilyModFail',
      [extra_files(['TotalityOpenFamilyModFailClass.hs', 'TotalityOpenFamilyModFailA.hs',

@@ -1038,10 +1038,12 @@ decisions. Entry E3 there (syntactic unification) also has status Partial.
   reduces there. `Generic`, `Generic1` and `IsList` are such classes. An
   instance is not total if the type of its dictionary reaches an application
   of an open family that is still stuck, or an abstract `.hs-boot` datatype.
-  The search goes through the constructors of datatypes and classes. So an
-  instance of one of these classes is also not total when its type contains
-  the dictionary of another such class, or when its context has such a class
-  (`TotalityOpenFamilyClass`, `TotalityOpenFamilyClassFail`,
+  The search goes through the constructors of datatypes and classes. It takes
+  a superclass and a type-level lambda at their actual arguments. An instance
+  of one of these classes is also not total when a datatype in its type
+  contains the dictionary of another such class, or when its context has such
+  a class (`TotalityOpenFamilyClass`, `TotalityOpenFamilyClassFail`,
+  `TotalityLawfulInstances`, `TotalityLawfulInstancesFail`,
   `TotalityOpenFamilyModFail`, `TotalityOpenFamilyBootFail`).
 
   A declaration keeps the verdict of its own module. If `F ()` is stuck where
