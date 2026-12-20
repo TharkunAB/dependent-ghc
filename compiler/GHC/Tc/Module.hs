@@ -87,7 +87,7 @@ import GHC.Tc.Gen.SourceClosure
   ( checkLocalIndexedLookupExports, earlyClosureCandidateType, earlyIndexedLookups
   , pruneUnusedIndexedLookups, retainedOnlyIndexedType, sourceEarlyClosureTables )
 import {-# SOURCE #-} GHC.Tc.Gen.ClosedEval (checkClosedCallLocalRules)
-import GHC.Tc.Gen.SourceTable (hasExprHole, hasPendingTypedSplice, sourceTableTyCons, sourceCaseTables, uninterpEquationTables, sourceMapperType, sourceMapperTable, sourceCharacterTables, sourceRetainedWitnessTables, sourceLocalBooleanCases, checkLocalRetainedWitnessExports, isMonomorphicRetainedWitness,
+import GHC.Tc.Gen.SourceTable (bindingCore, shareBindingCore, hasExprHole, hasPendingTypedSplice, sourceTableTyCons, sourceCaseTables, uninterpEquationTables, sourceMapperType, sourceMapperTable, sourceCharacterTables, sourceRetainedWitnessTables, sourceLocalBooleanCases, checkLocalRetainedWitnessExports, isMonomorphicRetainedWitness,
                                isStructuralSourceTable, isNominalStructuralSource, isSimpleNominalTable, isLargeElimTable, pruneDeadNonRecLets, rebuildSourceFamilyWith,
                                isSourceFilterGuard, sourceTableCallees, sourceTableCompanions, isMaybeResultCompanion, isWitnessCompanion, maybeResultSourceSccs, sourceTableFamilyUse,
                                sourceRuleOwners, sourceRuleOwnersAt, unverifiedLocalRuleOwners, visibleSourceMethodRules, unloadedSourceRuleHeads,
@@ -746,9 +746,11 @@ tcRnSrcDecls explicit_mod_hdr export_ies decls
                 | v <- typeEnvIds (tcg_type_env tcg_env')
                 , Just tbl <- [sourceTableId_maybe v]
                 , tyConName tbl `elemNameSet` local_used_tables ]
+          -- See Note [Desugaring for the final tables] in GHC.Tc.Gen.SourceTable.
+          core_of <- shareBindingCore
           (tables, final_maybe_sccs, lost_maybe_owners) <-
             if tables_enabled || write_equations
-              then sourceTableTyCons False True binds
+              then sourceTableTyCons core_of False True binds
               else pure ([], emptyNameSet, emptyNameSet)
           -- Earlier equations can already occur in local proofs. Reject the
           -- module before the ordinary fallback can keep part of the group.
@@ -780,7 +782,7 @@ tcRnSrcDecls explicit_mod_hdr export_ies decls
                 else emptyNameSet
           -- See Note [Exporting function bodies] in GHC.Tc.Gen.SourceTable.
           (cases0, fields) <- if tables_enabled || write_equations
-                              then sourceCaseTables nominal_owners binds
+                              then sourceCaseTables core_of nominal_owners binds
                               else pure ([], [])
           -- Keep the existing ordinary certificates when both checkers
           -- accept the same owner. Enumeration cases retain executable origin,
@@ -1067,7 +1069,7 @@ installSourceTables tables = do
 -- | Check only the bindings in the declaration group that is now in scope.
 sourceTablesFor :: Bool -> NameSet -> TcGblEnv -> TcM ([(Id, TyCon)], NameSet)
 sourceTablesFor structural names env = do
-    (tables, maybe_members, _) <- sourceTableTyCons structural False (filter requested (tcg_binds env))
+    (tables, maybe_members, _) <- sourceTableTyCons bindingCore structural False (filter requested (tcg_binds env))
     pure (tables, maybe_members)
   where
     requested bind = any ((`elemNameSet` names) . idName)
@@ -5058,7 +5060,7 @@ tcTopSrcDeclGroupWithMethods deferred_val_names previous_deriving group@(HsGroup
                     [ goptM Opt_DeferTypeErrors
                     , goptM Opt_DeferTypedHoles
                     , goptM Opt_DeferOutOfScopeVariables ] ;
-                  (meth_tables0, _, _) <- sourceTableTyCons True False zonked_staged ;
+                  (meth_tables0, _, _) <- sourceTableTyCons bindingCore True False zonked_staged ;
                   g3 <- installSourceTables meth_tables0 ;
                   (inst_defs, extra_meth_binds, extra_meth_tables, extra_dfuns) <-
                     if not defer_on && not (null staged_binds)
