@@ -40,8 +40,8 @@ import Data.Foldable (find, for_)
 import Data.IORef (readIORef, writeIORef)
 import Data.List (sort)
 import qualified Data.Map.Strict as Map
-import Data.Either (lefts)
-import Data.Maybe (isNothing, listToMaybe, mapMaybe)
+import Data.Either (lefts, rights)
+import Data.Maybe (isNothing, mapMaybe)
 import qualified Data.Set as Set
 import Data.Traversable (for)
 import GHC.Exts (isTrue#, reallyUnsafePtrEquality#)
@@ -179,7 +179,7 @@ dumpDefinitionReuse logger name_ppr_ctx env = do
 
 -- | Why GHC cannot store the result of a function, from its source, its check, and the
 -- forms of its Core.
-whyNotStored :: DefinitionSource -> Maybe CheckedDefinition -> Maybe [Either String a] -> Maybe String
+whyNotStored :: DefinitionSource -> Maybe CheckedDefinition -> Maybe [Either String CoreForm] -> Maybe String
 whyNotStored def mb_checked forms
   | isNothing (ds_hash def) = Just "its source has no hash"
   | otherwise = case mb_checked of
@@ -190,7 +190,10 @@ whyNotStored def mb_checked forms
              | not (null (so_rule_modules (cd_uses c))) -> Just "its check used rules of other modules"
              | otherwise -> case forms of
                  Nothing     -> Just "GHC did not desugar it"
-                 Just shapes -> listToMaybe (lefts shapes)
+                 Just shapes
+                   | why : _ <- lefts shapes -> Just why
+                   | any cf_has_position (rights shapes), isNothing (ds_layout def) -> Just "its layout has no hash"
+                   | otherwise -> Nothing
 
 -- | Run the check of a definition with its own state. Return what it used, with a mark
 -- if it changed something that GHC cannot store, and if it gave no message.
