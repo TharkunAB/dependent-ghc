@@ -1214,8 +1214,9 @@ decisions. Entry E3 there (syntactic unification) also has status Partial.
   `:.:` are unverified, because their `Rep1` applies `f` to `Rec1 g`, which no
   field does, and the instances are polymorphic in the kind of the last
   argument. A named product pattern in a type-level `let`, as in
-  `let (Grid a b) = g in ...`, uses such a family for every kind, so a cast that
-  evaluates it is unverified too.
+  `let (Grid a b) = g in ...`, is unverified if the kind `Grid` holds types.
+  A possible relief: at a data kind, only a type with a promoted constructor at
+  its head can be split, and a step out of a promoted constructor is harmless.
 - **Where:** `GHC.Tc.Gen.Totality`.
 - **Status:** Open (design items C1 and C10, remaining partial/IO/Show
   bindings in C9, unchecked primops in C12, and the rule for type-equality

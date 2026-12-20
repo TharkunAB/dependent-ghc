@@ -2071,6 +2071,8 @@ table for the module ('EquationTable'). The table has two parts:
     search visits only applications in the end types, in their arguments and in right
     sides, so every family that it visits has a path in the table. Neither of them
     looks at the kind of a type variable.
+    An equation that is harmless only at the kinds of some uses counts as
+    non-positive here. The search decides again at the kinds of the use.
 
   * For each equation of the families that can: what does a search from its right
     side find? This does not depend on the cast, because the search takes the right
@@ -2200,6 +2202,19 @@ ignores the field types of a datatype in the patterns. Two conditions are necess
 
 A closed family does not use this exception in the positivity check, because the
 positivity of the datatype can depend on the family.
+
+The kinds of a use can make an equation harmless. A product pattern in a type-level
+let uses this family of GHC.Internal.TupleProjection:
+
+  type family ProductUnapply (witness :: a -> p) (product :: p) :: (a -> p, a) where
+    ProductUnapply witness (f x) = '(f, x)
+
+With p = Type and a = Type -> Type, it takes t out of D t. But in the pattern of
+let (Grid a b) = g, the kind p is Grid, and both parts hold no types. So the check
+of a cast replaces the kind variables of the equation by the kinds of the use. A
+kind variable of the use stays unknown. This is the rule for a coercion, which also
+looks at the actual kinds. The positivity check does not see a use, so there the
+family is opaque for every kind.
 
 The rule does not reject @Compose f g ~ Compose h k@ gives @f ~ h@, because both
 sides have the order of the part. It rejects @Compose f g a ~ Compose h k a@ gives
