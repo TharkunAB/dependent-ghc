@@ -232,6 +232,11 @@ exitifyRec in_scope pairs
       | captures_join_points
       = return e
 
+      -- The exit join point would be strict in a thunk that must not run before a match in e.
+      -- See Note [Moved bindings run in their turn] in GHC.Core.Opt.SetLevels.
+      | any isMovedThunk captured_fvs
+      = return e
+
       -- We have something to float out!
       | otherwise
       = do { -- Assemble the RHS of the exit join point.
@@ -273,6 +278,8 @@ exitifyRec in_scope pairs
         -- cf. GHC.Core.Opt.SetLevels.abstractVars
         zap v | isId v = setIdInfo v vanillaIdInfo
               | otherwise = v
+
+        captured_fvs = filter (`elemVarSet` fvs) captured
 
         -- We cannot abstract over join points
         captures_join_points = any isJoinId abs_vars

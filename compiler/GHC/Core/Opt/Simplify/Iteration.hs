@@ -405,9 +405,10 @@ simplLazyBind keep_index top_lvl is_rec (bndr,unf_se) (bndr1,env) (rhs,rhs_se)
                         ; return (poly_floats, body3) }
 
         ; let env1 = env `setInScopeFromF` rhs_floats
+              rhs_floats' = movedWith bndr1 rhs_floats
         ; rhs' <- rebuildLam env1 tvs' body3 rhs_cont
         ; (bind_float, env2) <- completeBind keep_index (BC_Let top_lvl is_rec) (bndr,unf_se) (bndr1,rhs',env1)
-        ; return (rhs_floats `addFloats` bind_float, env2) }
+        ; return (rhs_floats' `addFloats` bind_float, env2) }
   where
     -- Do not type-abstract floated bindings whose binders appear in Core
     -- annotations, retained dependent operands, or retained user unfoldings:
@@ -422,6 +423,14 @@ simplLazyBind keep_index top_lvl is_rec (bndr,unf_se) (bndr1,env) (rhs,rhs_se)
       in any (\b -> isRetainedUserUnfolding (realIdUnfolding b)
                     || b `elemVarSet` index_uses)
              float_bndrs
+
+-- | A binding that leaves the right-hand side of a moved binding has moved too.
+-- See Note [Moved bindings run in their turn] in GHC.Core.Opt.SetLevels.
+movedWith :: Id -> SimplFloats -> SimplFloats
+movedWith bndr floats
+  | movedInfo (idInfo bndr) = floats { sfLetFloats = mapLetFloats (sfLetFloats floats) moved }
+  | otherwise               = floats
+  where moved (b, rhs) = (if isId b then b `setIdInfo` setMovedInfo (idInfo b) True else b, rhs)
 
 --------------------------
 simplJoinBind :: RecFlag
@@ -693,7 +702,7 @@ tryCastWorkerWrapper env bind_cxt old_bndr bndr (Cast rhs co)
 
         ; work_unf <- mk_worker_unfolding top_lvl work_id work_rhs
         ; let  work_id_w_unf = work_id `setIdUnfolding` work_unf
-               floats   = rhs_floats `addLetFloats`
+               floats   = movedWith bndr rhs_floats `addLetFloats`
                           unitLetFloat (NonRec work_id_w_unf work_rhs)
 
                triv_rhs = Cast (Var work_id_w_unf) co
@@ -728,6 +737,7 @@ tryCastWorkerWrapper env bind_cxt old_bndr bndr (Cast rhs co)
                               `setDemandInfo`     demandInfo info
                               `setInlinePragInfo` inlinePragInfo info
                               `setArityInfo`      work_arity
+                              `setMovedInfo`      movedInfo info
            -- We do /not/ want to transfer OccInfo, Rules
            -- Note [Preserve strictness in cast w/w]
            -- and (CWW2) of Note [Cast worker/wrapper]
@@ -1929,7 +1939,7 @@ completeBindX env keep_index from_what bndr rhs body cont
         -- Simplify the body
         ; (body_floats, body') <- simplNonRecBody env4 from_what body cont
 
-        ; let all_floats = rhs_floats `addFloats` bind_float `addFloats` body_floats
+        ; let all_floats = movedWith bndr2 rhs_floats `addFloats` bind_float `addFloats` body_floats
         ; return ( all_floats, body' ) }
 
 

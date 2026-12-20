@@ -3802,6 +3802,7 @@ tcIdInfo ignore_prags toplvl name ty info = do
 
     tcPrag :: IdInfo -> IfaceInfoItem -> IfL IdInfo
     tcPrag info HsNoCafRefs        = return (info `setCafInfo`   NoCafRefs)
+    tcPrag info HsMoved            = return (info `setMovedInfo` True)
     tcPrag info (HsArity arity)    = return (info `setArityInfo` arity)
     tcPrag info (HsDmdSig str)     = return (info `setDmdSigInfo` str)
     tcPrag info (HsCprSig cpr)     = return (info `setCprSigInfo` cpr)

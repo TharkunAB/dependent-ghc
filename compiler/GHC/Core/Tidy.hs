@@ -367,6 +367,7 @@ tidyLetBndr rec_tidy_env env@(tidy_env, var_env) id
                     `setArityInfo`      arityInfo old_info
                     `setDmdSigInfo`     zapDmdEnvSig (dmdSigInfo old_info)
                     `setDemandInfo`     demandInfo old_info
+                    `setMovedInfo`      movedInfo old_info
                     `setInlinePragInfo` inlinePragInfo old_info
                     `setUnfoldingInfo`  new_unf
 

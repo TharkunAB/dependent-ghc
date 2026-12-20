@@ -29,6 +29,7 @@ module GHC.Types.Id.Info (
         totalityInfo, setTotalityInfo,
         LogicalResultStatus(..), logicalResultStatus, setLogicalResultStatus,
         logicalResultInfo, setLogicalResultInfo, hasDeclaredLogicalResult,
+        movedInfo, setMovedInfo,
         inferredRetainedIdInfo, setInferredRetainedIdInfo,
         invisibleRetainedIdInfo, setInvisibleRetainedIdInfo,
 
@@ -122,6 +123,7 @@ import Data.List as List( partition )
 
 -- infixl so you can say (id `set` a `set` b)
 infixl  1 `setRuleInfo`,
+          `setMovedInfo`,
           `setArityInfo`,
           `setInlinePragInfo`,
           `setUnfoldingInfo`,
@@ -583,7 +585,8 @@ data IdInfo
 -- - Bit   0   (1):  OneShotInfo
 -- - Bit   1   (1):  CafInfo
 -- - Bit   2   (1):  InferredSpec flag on invisible retained DepFunTy binders
--- - Bits  3-31(29): Call Arity info
+-- - Bits  3-30(28): Call Arity info
+-- - Bit  31   (1):  movedInfo
 -- - Bit  32   (1):  logicalResultInfo (certified logical return value)
 -- - Bits 33-61(29): Arity info
 -- - Bit  62   (1): the logical result holds under the declared premises
@@ -613,7 +616,7 @@ bitfieldGetInvisibleRetained (BitField bits) = testBit bits 63
 
 bitfieldGetCallArityInfo :: BitField -> ArityInfo
 bitfieldGetCallArityInfo (BitField bits) =
-    fromIntegral ((bits `shiftR` 3) .&. ((1 `shiftL` 29) - 1))
+    fromIntegral ((bits `shiftR` 3) .&. ((1 `shiftL` 28) - 1))
 
 bitfieldGetArityInfo :: BitField -> ArityInfo
 bitfieldGetArityInfo (BitField bits) =
@@ -645,9 +648,9 @@ bitfieldSetInvisibleRetained flag (BitField bits) =
 
 bitfieldSetCallArityInfo :: ArityInfo -> BitField -> BitField
 bitfieldSetCallArityInfo info (BitField bits) =
-    assert (info < 2^(29 :: Int) - 1) $
+    assert (info < 2^(28 :: Int) - 1) $
     let call_arity_mask :: Word64
-        call_arity_mask = ((1 `shiftL` 29) - 1) `shiftL` 3
+        call_arity_mask = ((1 `shiftL` 28) - 1) `shiftL` 3
     in BitField ((bits .&. complement call_arity_mask) .|. (fromIntegral info `shiftL` 3))
 
 bitfieldSetArityInfo :: ArityInfo -> BitField -> BitField
@@ -677,6 +680,16 @@ cafInfo = bitfieldGetCafInfo . bitfield
 -- arguments
 callArityInfo :: IdInfo -> ArityInfo
 callArityInfo = bitfieldGetCallArityInfo . bitfield
+
+-- | Did float-out move this local binding to another place?
+-- See Note [Moved bindings run in their turn] in GHC.Core.Opt.SetLevels.
+movedInfo :: IdInfo -> Bool
+movedInfo info = case bitfield info of BitField bits -> testBit bits 31
+
+setMovedInfo :: IdInfo -> Bool -> IdInfo
+setMovedInfo info flag = info { bitfield = case bitfield info of
+  BitField bits | flag      -> BitField (setBit bits 31)
+                | otherwise -> BitField (clearBit bits 31) }
 
 tagSigInfo :: IdInfo -> Maybe TagSig
 tagSigInfo = tagSig

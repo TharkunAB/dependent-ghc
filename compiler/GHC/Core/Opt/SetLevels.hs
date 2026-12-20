@@ -724,7 +724,7 @@ lvlMFE env strict_ctxt ann_expr
                               is_bot_lam NotJoinPoint ann_expr
                   -- Treat the expr just like a right-hand side
        ; var <- newLvlVar expr1 NotJoinPoint
-       ; let var2 = annotateBotStr var float_n_lams mb_bot_str
+       ; let var2 = markMoved dest_lvl $ annotateBotStr var float_n_lams mb_bot_str
        ; return (Let (NonRec (TB var2 (FloatMe dest_lvl)) expr1)
                      (mkVarApps (Var var2) abs_vars)) }
 
@@ -813,7 +813,7 @@ lvlMFE env strict_ctxt ann_expr
                              Case expr1 (stayPut l1r ubx_bndr) box_ty
                                  [Alt DEFAULT [] (mkConApp box_dc [Var ubx_bndr `mk_cast` canon_co])]
 
-           ; var <- newLvlVar float_rhs NotJoinPoint
+           ; var <- markMoved dest_lvl <$> newLvlVar float_rhs NotJoinPoint
            ; let l1u      = incMinorLvlFrom env
                  use_expr = Case (mkVarApps (Var var) abs_vars)
                                  (stayPut l1u bx_bndr) expr_ty
@@ -1220,6 +1220,13 @@ artificial benchmarks (e.g. integer, queens), but there is no perfect
 answer.
 -}
 
+-- | Record that a local binding is not at its place in the source any more.
+-- See Note [Moved bindings run in their turn].
+markMoved :: Level -> Id -> Id
+markMoved dest_lvl var
+  | isTopLvl dest_lvl = var    -- GHC never evaluates a top-level binding early
+  | otherwise         = var `setIdInfo` setMovedInfo (idInfo var) True
+
 annotateBotStr :: Id -> Arity -> Maybe (Arity, DmdSig, CprSig) -> Id
 -- See Note [Bottoming floats] for why we want to add
 -- bottoming information right now
@@ -1387,7 +1394,7 @@ lvlBind env (AnnNonRec bndr rhs)
          rhs' <- lvlFloatRhs [] dest_lvl env NonRecursive
                              is_bot_lam NotJoinPoint rhs
        ; (env', [bndr']) <- cloneLetVars NonRecursive env dest_lvl [bndr]
-       ; let bndr2 = annotateBotStr bndr' 0 mb_bot_str
+       ; let bndr2 = markMoved dest_lvl $ annotateBotStr bndr' 0 mb_bot_str
        ; return (NonRec (TB bndr2 (FloatMe dest_lvl)) rhs', env') }
 
   | otherwise
@@ -1395,7 +1402,7 @@ lvlBind env (AnnNonRec bndr rhs)
          rhs' <- lvlFloatRhs abs_vars dest_lvl env NonRecursive
                              is_bot_lam NotJoinPoint rhs
        ; (env', [bndr']) <- newPolyBndrs dest_lvl env abs_vars [bndr]
-       ; let bndr2 = annotateBotStr bndr' n_extra mb_bot_str
+       ; let bndr2 = markMoved dest_lvl $ annotateBotStr bndr' n_extra mb_bot_str
        ; return (NonRec (TB bndr2 (FloatMe dest_lvl)) rhs', env') }
 
   where
@@ -1436,7 +1443,7 @@ lvlBind env (AnnRec pairs)
   | null abs_vars
   = do { (new_env, new_bndrs) <- cloneLetVars Recursive env dest_lvl bndrs
        ; new_rhss <- mapM (do_rhs new_env) pairs
-       ; return ( Rec ([TB b (FloatMe dest_lvl) | b <- new_bndrs] `zip` new_rhss)
+       ; return ( Rec ([TB (markMoved dest_lvl b) (FloatMe dest_lvl) | b <- new_bndrs] `zip` new_rhss)
                 , new_env) }
 
 -- ToDo: when enabling the floatLambda stuff,
@@ -1474,7 +1481,7 @@ lvlBind env (AnnRec pairs)
   | otherwise  -- Non-null abs_vars
   = do { (new_env, new_bndrs) <- newPolyBndrs dest_lvl env abs_vars bndrs
        ; new_rhss <- mapM (do_rhs new_env) pairs
-       ; return ( Rec ([TB b (FloatMe dest_lvl) | b <- new_bndrs] `zip` new_rhss)
+       ; return ( Rec ([TB (markMoved dest_lvl b) (FloatMe dest_lvl) | b <- new_bndrs] `zip` new_rhss)
                 , new_env) }
 
   where
@@ -1725,6 +1732,7 @@ destLevel env fvs fvs_ty is_function is_bot
 
     as_far_as_poss = maxFvLevel' idsOnly env fvs_ty
                      -- See Note [Floating and kind casts]
+                     `maxLvl` maxFvLevel idsOnly env (filterDVarSet (not . isAbstractable env) fvs)
 
 -- | Keep the lexical binding if type abstraction would change a runtime index.
 -- See Note [Floating index binders].
@@ -2005,6 +2013,12 @@ maxIn include_tyvars env@(LE { le_subst = subst, le_env = id_env }) in_var lvl
   | otherwise      -- Ignore free tyvars
   = lvl
 
+-- | Can float-out make a parameter from this free variable? A jump needs a join point and not a parameter, and
+-- a moved thunk must not be an argument. See Note [Moved bindings run in their turn].
+isAbstractable :: LevelEnv -> InVar -> Bool
+isAbstractable env v = not (any bad (maybe [v] fst (lookupVarEnv (le_env env) v)))
+  where bad out = isMovedThunk out || isJoinId out
+
 maxOut :: LevelEnv -> OutVar -> Level -> Level
 maxOut (LE { le_lvl_env = lvl_env }) out_var lvl
   = case lookupVarEnv lvl_env out_var of
@@ -2168,6 +2182,77 @@ add_id id_env (v, v1)
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 If we are floating a join point, it won't be one anymore, so we zap
 the join point information.
+
+Note [Moved bindings run in their turn]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+An unsafe operation can be safe only where the source has it. Consider a read in a loop, behind a match
+that can fail. Only a library knows that the match makes the read safe:
+
+  go m acc = case same m of Refl co -> .. combine acc (indexArray# a i) ..
+
+The read does not mention co, so float-out moves it out of the loop:
+
+  let r = indexArray# a i in
+  letrec go m acc = case same m of Refl co -> .. combine acc r ..
+
+This is harmless, because r is a thunk. But go is strict in r: if same m fails, then go fails too. With a
+strict demand on r, the simplifier would turn the let into a case. Then the read would run before same m,
+and the program would read outside of the array and not report the error of same m.
+
+GHC can evaluate a let-bound thunk at its place in the source. A match that makes its operation safe is
+around this place too. The same holds for the argument of a strict function, which the caller evaluates.
+Only float-out moves the creation of a thunk out of a case alternative or out of a function. The other
+passes move a thunk inwards, copy it, or put a piece of code into a join point that runs in its turn.
+
+The argument of a strict function needs more care, if GHC makes a new parameter from a variable that occurs
+free in the function. Suppose that r is a thunk that moved out of step:
+
+  let step m = case same m of Refl co -> .. r ..  in .. step 1 ..
+
+With r as a parameter, step is strict in r, and the caller evaluates r in front of same m. The source has
+no read at the call. Two passes make a parameter from a free variable, and they do not do it with a moved
+thunk (isMovedThunk):
+
+* Float-out, if it takes a function out of the scope of the variable: a function that always fails, see Note
+  [Bottoming floats], or each function with -ffloat-lam-args. See as_far_as_poss in destLevel.
+* Exitification, if the loop binds the variable. See go_exit in GHC.Core.Opt.Exitify.
+
+The other passes are safe. Worker/wrapper and SpecConstr only take the arguments apart that a call has. A
+join point of the simplifier gets the fields of a match, and their thunks were made after each match that is
+around them. The static argument transformation makes a free variable from a parameter. Lambda lifting in STG
+comes last, and it passes the thunk as it is.
+
+So float-out marks each local binding that it moves (movedInfo), and the demand analysis keeps the demand
+on a moved thunk lazy, see inTurnDmd in GHC.Core.Opt.DmdAnal. A top-level binding needs no mark, because
+GHC never evaluates it early. A thunk that is a value, or that is ok for speculation, cannot fail, so it
+can stay strict. This needs no knowledge about the operation, and it covers a call of an unknown function.
+
+The mark must stay on the binding:
+
+* The simplifier can take a binding out of the right-hand side of a moved binding:
+
+    let r = let s = e in K s in b    ==>    let s = e in let r = K s in b
+
+  Then s has moved too, see movedWith in GHC.Core.Opt.Simplify.Iteration. The worker of a cast gets the
+  mark of its wrapper.
+
+* The simplifier can take a moved binding out of a type lambda:
+
+    let r = /\b. let s = e in K s in ..    ==>    let s' = /\b. e in let r = /\b. K (s' b) in ..
+
+  s' is a new variable, also if e does not mention b. It gets the mark of s, see transferPolyIdInfo in
+  GHC.Types.Id.
+
+* A moved binding can be an overloaded function. The specialiser puts a copy for one dictionary next to
+  it, and this copy can be a thunk:
+
+    let f = \(d :: Num a) -> rhs    ==>    let f_s = rhs[dNumInt]
+
+  So the copy gets the mark. No other pass makes a thunk from a function: worker/wrapper and SpecConstr
+  add a void argument, see needsVoidWorkerArg in GHC.Core.Opt.WorkWrap.Utils.
+
+* An unfolding in an interface can have a moved binding, and another module analyses it again. So the mark
+  is an item of the interface, HsMoved.
 
 Note [Floatifying demand info when floating]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
