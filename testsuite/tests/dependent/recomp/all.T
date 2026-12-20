@@ -135,3 +135,9 @@ test('DepStableNames',
      [req_host_target_ghc, only_ways(['normal']),
       extra_files(['stable_names/Names.hs', 'stable_names/Client.hs', 'stable_names/run.sh'])],
      makefile_test, ['DepStableNames'])
+
+# See recomp_rule_modules/run.sh.
+test('DepRecompRuleModules',
+     [req_host_target_ghc, only_ways(['normal']),
+      extra_files(['recomp_rule_modules/run.sh'])],
+     makefile_test, ['DepRecompRuleModules'])

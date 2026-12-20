@@ -698,6 +698,10 @@ data SourceCheckState = SourceCheckState
     -- keyed by @(sizeNameEnv local_open_defs, length tcg_rules)@ and the call
     -- CoreExpr, storing @(result_ty, proof_deps, reached_names, local_bco_names, eval_units)@.
     -- See Note [ClosedEval ground-call memoization] in GHC.Tc.Gen.ClosedEval.
+  , scs_asked_rules :: !Bool
+    -- ^ Did a check ask which rules count? Then the result depends on the
+    -- modules of 'dep_rule_mods', also if the check failed.
+    -- See Note [Rules that count for a module] in GHC.Iface.RuleScope.
   , scs_visible_rules :: !(Maybe (Int, RuleEnv))
     -- ^ Cached result of 'visibleSourceMethodRules', keyed by the number of
     -- loaded external interfaces in 'eps_PIT'.
@@ -730,6 +734,7 @@ emptySourceCheckState = SourceCheckState
   , scs_closed_eval_units = S.empty
   , scs_rule_uses      = emptySourceRuleUses
   , scs_home_rule_deps = M.empty
+  , scs_asked_rules    = False
   , scs_optional_uses  = []
   , scs_closed_reach   = []
   , scs_logical_rule_uses = []

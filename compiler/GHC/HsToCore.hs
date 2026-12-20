@@ -339,6 +339,13 @@ deSugar hsc_env
 
         ; safe_mode <- finalSafeMode dflags tcg_env
 
+        -- Before the usages, because this check asks for rules.
+        -- See Note [Rules that count for a module] in GHC.Iface.RuleScope.
+        ; (checked_binds, logical_msgs) <-
+            if xopt LangExt.Logical dflags
+              then checkLogicalModuleBinds hsc_env tcg_env ds_binds
+              else pure (ds_binds, emptyMessages)
+
         ; usages <- mkRecompUsageInfo hsc_env tcg_env
         ; proof_units <- mkInstalledProofUnits hsc_env tcg_env
 
@@ -352,11 +359,6 @@ deSugar hsc_env
         ; has_dep_imports <- readIORef (tcg_has_dep_imports tcg_env)
 
         ; docs <- extractDocs dflags tcg_env
-
-        ; (checked_binds, logical_msgs) <-
-            if xopt LangExt.Logical dflags
-              then checkLogicalModuleBinds hsc_env tcg_env ds_binds
-              else pure (ds_binds, emptyMessages)
 
         ; when ((scoped_totality || xopt LangExt.Logical dflags)
                 && logHasDumpFlag logger Opt_D_dump_totality) $
