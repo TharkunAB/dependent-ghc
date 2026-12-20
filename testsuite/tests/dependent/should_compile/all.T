@@ -1375,3 +1375,6 @@ test('MatchabilityTypeSynonyms',
      [extra_files(['MatchabilityTypeSynonymsExplicit.hs', 'MatchabilityTypeSynonymsSized.hs'])],
      multimod_compile,
      ['MatchabilityTypeSynonyms', '-v0 -package ghc-experimental -package ghc-prim -Wunticked-promoted-constructors -Werror'])
+test('SynthNamesGroups',
+     [req_th, only_ways(['normal']), extra_files(['SynthNamesGroupsLib.hs'])],
+     multimod_compile, ['SynthNamesGroups', '-v0 -dynamic'])
