@@ -125,6 +125,7 @@ import GHC.Iface.Binary (getWithUserData)
 import GHC.Iface.Env (lookupOrig)
 import GHC.Iface.Ext.Fields (readFieldWith, typeEvalBodiesField)
 import GHC.Iface.Load (findAndReadIface, loadInterfaceForName)
+import GHC.Iface.RuleScope (countedRules, countsForModule, loadRuleScope)
 import GHC.Iface.Syntax
   ( IfaceBindingX(IfaceNonRec), IfaceDecl(IfaceId, ifIdInfo, ifName), IfaceInfoItem(HsUnfold)
   , IfaceMaybeRhs(IfRhs), IfaceTopBndrInfo(IfGblTopBndr), IfaceTypeEvalBodies(iteb_bodies)
@@ -1179,6 +1180,7 @@ sourceTableFamilyUseAt table first
 visibleSourceMethodRules :: TcGblEnv -> TcM RuleEnv
 visibleSourceMethodRules env = do
     hsc <- getTopEnv
+    scope <- loadRuleScope env
     eps <- getEps
     let mod = tcg_mod env
         loaded = sizeModuleEnv (eps_PIT eps)
@@ -1197,7 +1199,7 @@ visibleSourceMethodRules env = do
         home_rules <- liftIO $ if isInteractiveModule mod
           then foldM from_import emptyRuleBase (moduleSetElts visible)
           else hugRulesBelow hsc (homeUnitId (hsc_home_unit hsc)) (GWIB (moduleName mod) (hscSourceToIsBoot (tcg_src env)))
-        let result = emptyRuleEnv { re_home_rules = home_rules, re_eps_rules = eps_rule_base eps, re_visible_orphs = visible }
+        let result = emptyRuleEnv { re_home_rules = home_rules, re_eps_rules = countedRules scope (eps_rule_base eps), re_visible_orphs = visible }
         unless (isInteractiveModule mod) $
           updTcRef (tcg_source_check env) (\s -> s { scs_visible_rules = Just (loaded, result) })
         pure result
@@ -1223,13 +1225,14 @@ readCachedTypeEvalBodies iface = do
 unloadedSourceRuleHeads :: TcGblEnv -> TcM NameSet
 unloadedSourceRuleHeads env = do
     hsc <- getTopEnv
+    scope <- loadRuleScope env
     loaded <- sizeModuleEnv . eps_PIT <$> getEps
     cached <- scs_unloaded_heads <$> readTcRef (tcg_source_check env)
     case cached of
       -- Valid by the invariant in Note [Caching unloaded rule heads]
       Just (n, heads) | n == loaded, not (isInteractiveModule (tcg_mod env)) -> pure heads
       _ -> do
-        heads <- liftIO $ visibleUnloadedSourceRuleHeads hsc False (tcg_mod env) (tcg_src env)
+        heads <- liftIO $ visibleUnloadedSourceRuleHeads hsc (countsForModule scope) False (tcg_mod env) (tcg_src env)
                                                          (tcVisibleOrphanMods env)
         updTcRef (tcg_source_check env) (\s -> s { scs_unloaded_heads = Just (loaded, heads) })
         pure heads
@@ -1242,7 +1245,8 @@ recording of each source table use calls it, and the solver records uses
 again each time it rewrites a source family application. On a test module
 with many proof matches, the repeated decoding took 22% of the compile time.
 
-The result depends only on the set of interfaces. The cache in
+The result depends only on the set of interfaces and on the module, see
+Note [Rules that count for a module] in GHC.Iface.RuleScope. The cache in
 'scs_unloaded_heads' relies on this invariant:
 
 * While one module is type checked, the home interfaces below it do not

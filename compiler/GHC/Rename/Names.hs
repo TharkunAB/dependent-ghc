@@ -624,6 +624,7 @@ calculateAvails home_unit other_home_units iface mod_safe' want_boot imported_by
           imp_mods       = Map.singleton (mi_module iface) [imported_by],
           imp_orphs      = orphans,
           imp_finsts     = importedFamInstModules iface,
+          imp_rule_mods  = dep_rule_mods deps,
           imp_sig_mods   = sig_mods,
           imp_direct_dep_mods = direct_mods,
           imp_dep_direct_pkgs = dependent_pkgs,

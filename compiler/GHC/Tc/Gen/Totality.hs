@@ -44,6 +44,7 @@ import GHC.Hs (ForeignDecl (ForeignImport, fd_name), locA)
 import GHC.HsToCore.Errors.Types (DsMessage (..), TrustedSubject (..))
 import GHC.Iface.Env (lookupNameCache)
 import GHC.Iface.Load (findAndReadIface, importDecl)
+import GHC.Iface.RuleScope (countedRules, loadRuleScopeIO)
 import GHC.Iface.Syntax (IfaceDecl (IfaceId, ifIdTotality, ifName))
 import GHC.Platform (platformWordSizeInBits)
 import GHC.Tc.Gen.SourceTable (sourceRuleOwners)
@@ -418,10 +419,11 @@ checkModuleTotality hsc_env tcg_env mb_shared = do
               Just bc -> pure bc
               Nothing -> desugarBinding pmc_hsc_env tcg_env tb
         cores <- mapM get_core tops
+        rule_scope <- loadRuleScopeIO hsc_env tcg_env
         eps_now <- hscEPS hsc_env
         let rule_env = emptyRuleEnv
               { re_home_rules    = home_rules
-              , re_eps_rules     = eps_rule_base eps_now
+              , re_eps_rules     = countedRules rule_scope (eps_rule_base eps_now)
               , re_visible_orphs = tcVisibleOrphanMods tcg_env
               }
             ev_entries =
