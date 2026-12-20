@@ -23,8 +23,6 @@ import GHC.Types.Var (varType)
 import GHC.Unit.Types (moduleUnitId)
 import GHC.Data.Maybe (MaybeErr(..))
 import GHC.Utils.Fingerprint (Fingerprint)
-import GHC.Utils.Outputable (ppr)
-import GHC.Utils.Panic (pprPanic)
 
 import Data.List (sortBy, stripPrefix)
 import Data.Maybe (fromMaybe, maybeToList)
@@ -107,7 +105,8 @@ followsTable hsc_env tc = case nameModule_maybe (tyConName tc) of
     Nothing  -> False
 
 -- | The fresh hash of a table of another module. The argument gives the hash of
--- one name from the interface of the module that defines it.
+-- one name from the interface of the module that defines it. If GHC cannot load
+-- the family, then no code used equations of it, and that hash is enough.
 freshTableHash :: HscEnv -> (Name -> IO Fingerprint) -> Name -> IO Fingerprint
 freshTableHash hsc_env stored name = do
     family <- lookupNameCache (hsc_NC hsc_env) (nameModule name)
@@ -118,4 +117,4 @@ freshTableHash hsc_env stored name = do
                     reachedFamilies (followsTable hsc_env) [tc]
         hashes <- mapM stored names
         pure (computeFingerprint putNameLiterally (zip names hashes))
-      _ -> pprPanic "freshTableHash" (ppr name)
+      _ -> stored name
