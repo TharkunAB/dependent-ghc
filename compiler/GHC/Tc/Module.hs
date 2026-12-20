@@ -65,7 +65,7 @@ import GHC.Tc.Zonk.Type
 import GHC.Tc.Gen.Expr
 import GHC.Tc.Utils.Monad
 import GHC.Tc.Gen.Export
-import GHC.Tc.Reuse.Group (dumpDefinitionReuse, recordSource)
+import GHC.Tc.Reuse.Group (recordSource)
 import GHC.Tc.Reuse.State (setFamInstModules)
 import GHC.Tc.Types.Evidence
 import GHC.Tc.Types.Constraint
@@ -429,7 +429,6 @@ tcRnModuleTcRnM hsc_env mod_sum
                         $ do { tcg_env <- runTypecheckerPlugin mod_sum tcg_env
                              ; -- Dump output and return
                                tcDump tcg_env
-                             ; whenM (goptM Opt_ReuseDefinitions) dumpDefinitionReuse
                              ; return tcg_env
                              }
                       }

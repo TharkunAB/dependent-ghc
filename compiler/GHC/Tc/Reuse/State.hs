@@ -4,6 +4,7 @@ module GHC.Tc.Reuse.State
   , addGroupEvidence, takeGroupEvidence
   , recordLocalBodies, takeLocalBodies
   , SourceHashes(..), DefinitionSource(..), setSourceHashes, sourceHashes
+  , isReusableSource, addCoreForm, coreForms
   , SourceUses(..), CheckedDefinition(..), addCheckedDefinition, checkedDefinitions
   , setFamInstModules, countedFamInsts
   ) where
@@ -18,6 +19,7 @@ import qualified GHC.LanguageExtensions as LangExt
 import GHC.Platform.Ways (Way(WayProf), hasWay)
 import GHC.Tc.Types.Evidence (EvBind)
 import GHC.Types.Name (Name, OccName, nameModule_maybe)
+import GHC.Types.Name.Env (NameEnv, emptyNameEnv, extendNameEnv, lookupNameEnv)
 import GHC.Types.Name.Reader (GlobalRdrElt)
 import GHC.Types.Name.Set (NameSet, emptyNameSet, extendNameSetList)
 import GHC.Types.SourceFile (HscSource(..))
@@ -26,6 +28,7 @@ import GHC.Unit.Types (isInteractiveModule)
 import GHC.Utils.Fingerprint (Fingerprint)
 
 import Data.IORef
+import Data.Maybe (fromMaybe, isJust)
 import qualified Data.Set as Set
 
 {- Note [Family instances that count for a reused definition]
@@ -56,6 +59,9 @@ data ReuseState = ReuseState
   , rs_local_bodies :: !(IORef NameSet)
     -- ^ The functions of this module whose body GHC read, for -ddump-reused-definitions.
     -- 'scs_read_bodies' has only imported functions.
+  , rs_core_forms  :: !(IORef (NameEnv [Either String Fingerprint]))
+    -- ^ The different stored forms of the Core of each function, or why it has none.
+    -- See Note [Core in the form that GHC stores] in GHC.HsToCore.Reuse.
   , rs_checked     :: !(IORef [CheckedDefinition])
     -- ^ The definitions that GHC checked alone, the last one first.
   }
@@ -65,7 +71,7 @@ data ReuseState = ReuseState
 newReuseState :: DynFlags -> Bool -> HscSource -> Module -> IO (Maybe ReuseState)
 newReuseState dflags has_plugins hsc_src this_mod
   | not (gopt Opt_ReuseDefinitions dflags) = pure Nothing
-  | allowed   = Just <$> (ReuseState <$> newIORef emptyModuleSet <*> newIORef (-1, emptyFamInstEnv) <*> newIORef emptyBag <*> newIORef Nothing <*> newIORef emptyNameSet <*> newIORef [])
+  | allowed   = Just <$> (ReuseState <$> newIORef emptyModuleSet <*> newIORef (-1, emptyFamInstEnv) <*> newIORef emptyBag <*> newIORef Nothing <*> newIORef emptyNameSet <*> newIORef emptyNameEnv <*> newIORef [])
   | otherwise = pure Nothing
   where
     allowed = hsc_src == HsSrcFile
@@ -178,6 +184,22 @@ addCheckedDefinition st def = modifyIORef' (rs_checked st) (def :)
 -- | The definitions that GHC checked alone, in the order of the checks.
 checkedDefinitions :: ReuseState -> IO [CheckedDefinition]
 checkedDefinitions st = reverse <$> readIORef (rs_checked st)
+
+-- | Can the source of this definition be the same as in an earlier compilation?
+isReusableSource :: ReuseState -> Name -> IO Bool
+isReusableSource st name = maybe False usable <$> sourceHashes st
+  where
+    usable hashes = isJust (sh_rest hashes)
+                    && any (\def -> ds_name def == name && isJust (ds_hash def)) (sh_definitions hashes)
+
+-- | Record a stored form of the Core of a function, or why it has none.
+addCoreForm :: ReuseState -> Name -> Either String Fingerprint -> IO ()
+addCoreForm st name form = modifyIORef' (rs_core_forms st) $ \env ->
+    let old = fromMaybe [] (lookupNameEnv env name)
+    in if form `elem` old then env else extendNameEnv env name (form : old)
+
+coreForms :: ReuseState -> IO (NameEnv [Either String Fingerprint])
+coreForms st = readIORef (rs_core_forms st)
 
 -- | Record that GHC read the body of some functions of this module.
 recordLocalBodies :: Maybe ReuseState -> [Name] -> IO ()

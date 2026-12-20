@@ -32,14 +32,15 @@ import GHC.Types.TypeEnv (typeEnvElts)
 import GHC.Types.Var.Env (emptyVarEnv)
 import GHC.Unit.Module.Env (installedModuleEnvElts)
 import GHC.Utils.Fingerprint (Fingerprint, fingerprintFingerprints, fingerprintString)
-import GHC.Utils.Logger (DumpFormat(FormatText))
+import GHC.Utils.Logger (DumpFormat(FormatText), Logger, putDumpFileMaybe')
 import GHC.Utils.Outputable
 
 import Control.Monad (when)
 import Data.Foldable (find, for_)
 import Data.List (sort)
 import qualified Data.Map.Strict as Map
-import Data.Maybe (isNothing)
+import Data.Either (lefts)
+import Data.Maybe (isNothing, listToMaybe)
 import qualified Data.Set as Set
 import GHC.Exts (isTrue#, reallyUnsafePtrEquality#)
 
@@ -116,11 +117,11 @@ visibleState st name = do
 -- Note [When GHC can reuse a definition] in GHC.Tc.Reuse.State. Print a use that is
 -- not: it is an error in GHC. The last line tells how much GHC can reuse after an
 -- edit of one function, as a mean over all functions.
-dumpDefinitionReuse :: TcM ()
-dumpDefinitionReuse = do
-    env <- getGblEnv
-    source  <- liftIO (maybe (pure Nothing) sourceHashes (tcg_reuse env))
-    checked <- liftIO (maybe (pure []) checkedDefinitions (tcg_reuse env))
+dumpDefinitionReuse :: Logger -> NamePprCtx -> TcGblEnv -> IO ()
+dumpDefinitionReuse logger name_ppr_ctx env = do
+    source  <- maybe (pure Nothing) sourceHashes (tcg_reuse env)
+    checked <- maybe (pure []) checkedDefinitions (tcg_reuse env)
+    forms   <- maybe (pure emptyNameEnv) coreForms (tcg_reuse env)
     let found = mkNameEnv [ (cd_name def, def) | def <- checked ]
         result def = lookupNameEnv found (ds_name def)
         report defs = vcat (map line defs ++ concatMap escapes defs ++ [summary])
@@ -141,6 +142,9 @@ dumpDefinitionReuse = do
           Just why -> text "not stored:" <+> text why
           Nothing  -> text "can be stored, reaches"
                       <+> speakNOf (Set.size (ds_reaches def) - 1) (text "other function")
+                      <> case lookupNameEnv forms (ds_name def) of
+                           Just (_ : _ : _) -> text ", has several forms of Core"
+                           _                -> empty
         reason def mb_checked
           | isNothing (ds_hash def) = Just "its source has no hash"
           | otherwise = case mb_checked of
@@ -148,8 +152,10 @@ dumpDefinitionReuse = do
               Just c | not (cd_solved c)            -> Just "a constraint is open after its check"
                      | not (cd_silent c)            -> Just "it gave a message"
                      | so_unclassified (cd_uses c)  -> Just "its check changed other state of the module"
-                     | otherwise                    -> Nothing
-    dumpOptTcRn Opt_D_dump_reused_definitions "Reuse of definitions" FormatText $ case source of
+                     | otherwise -> case lookupNameEnv forms (ds_name def) of
+                         Nothing     -> Just "GHC did not desugar it"
+                         Just shapes -> listToMaybe (lefts shapes)
+    putDumpFileMaybe' logger name_ppr_ctx Opt_D_dump_reused_definitions "Reuse of definitions" FormatText $ case source of
       Just hashes | Nothing <- sh_rest hashes -> text "No reuse: a declaration has no hash"
                   | otherwise                 -> report (sh_definitions hashes)
       Nothing -> text "No reuse in this module"

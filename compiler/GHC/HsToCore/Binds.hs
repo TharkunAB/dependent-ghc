@@ -36,6 +36,7 @@ import {-# SOURCE #-}   GHC.HsToCore.Match ( matchWrapper )
 import GHC.HsToCore.Pmc.Utils( tracePm )
 
 import GHC.HsToCore.Monad
+import GHC.HsToCore.Reuse ( storedForm )
 import GHC.HsToCore.Types ( ds_type_env )
 import GHC.HsToCore.Errors.Types
 import GHC.HsToCore.GuardedRHSs
@@ -126,9 +127,17 @@ dsTopLHsBinds binds
 
        ; env <- getGblEnv
        ; let prs' = mapFst (restoreSourceTableId (ds_type_env env)) prs
-       ; return (toOL prs') }
+       ; toOL <$> mapM in_stored_form prs' }
 
   where
+    -- See Note [Core in the form that GHC stores] in GHC.HsToCore.Reuse.
+    in_stored_form pair@(bndr, rhs) = do
+      mb_rhs <- storedForm (idName bndr) rhs
+      case mb_rhs of
+        Nothing   -> pure pair
+        Just rhs' -> do dflags <- getDynFlags
+                        makeCorePair dflags False (idName bndr) (bndr `setIdUnfolding` noUnfolding) False rhs'
+
     unlifted_binds = filter (isUnliftedHsBind . unLoc) binds
     bang_binds     = filter (isBangedHsBind   . unLoc) binds
 
