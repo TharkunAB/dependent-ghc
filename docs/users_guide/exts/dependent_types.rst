@@ -1989,27 +1989,19 @@ provides a fallback when GHC's built-in totality checker classifies an SCC as
 ``unknown`` (see :ref:`totality-checking-plugins`). Only active ``latePlugin`` hooks,
 profiling, and JavaScript code generation reject native dependent Core.
 
-Three external companion packages provide standard data structures, testing, and
-proof search on top of :extension:`DependentTypes`:
+With these hooks, a plugin can add its own checks and proofs. For example, it
+can test an equality on small inputs and report a counterexample, prove
+equations with equality saturation, send refinements to an SMT solver, or
+search for a proof that fills a typed hole.
+
+An external companion package provides standard data structures on top of
+:extension:`DependentTypes`:
 
 - ``dependent-base`` (`TharkunAB/dependent-base <https://github.com/TharkunAB/dependent-base>`_):
   standard library modeled on ``linear-base``, reusing ``base`` runtime types
   without wrapper allocation and providing ``Prelude.Dependent``,
   ``Data.{Nat,Fin,Vec,List,Sigma,Exists,Type.Equality}.Dependent``,
   ``Data.Decision``, and ``Data.{Nat,List,Vec}.Dependent.Properties``.
-- ``dependent-plugins`` (`TharkunAB/dependent-plugins <https://github.com/TharkunAB/dependent-plugins>`_):
-  companion plugin suite providing ``dependent-obs-eq``
-  (``-fplugin=Dependent.Plugin.ObsEq``, bounded QuickCheck
-  observational-equivalence testing and counterexample shrinking on
-  uninterpreted open term calls), ``dependent-eqsat`` (equality saturation and
-  proof-term synthesis), ``dependent-liquid-haskell-plugin`` (Liquid Haskell
-  SMT verification), ``dependent-ott`` (observational type theory via
-  ``typeEvalPlugin``), and ``dependent-xtt`` (cubical path/coercion rules via
-  ``typeEvalPlugin``).
-- ``dependent-proof-search`` (`TharkunAB/dependent-proof-search <https://github.com/TharkunAB/dependent-proof-search>`_):
-  ``HoleFitPlugin`` (``-fplugin=Dependent.Plugin.ProofSearch``) providing
-  bounded backward-chaining proof synthesis and congruence/transitivity subgoal
-  refinement hole fits.
 
 Implied extensions, reserved keywords, and diagnostics
 ------------------------------------------------------
