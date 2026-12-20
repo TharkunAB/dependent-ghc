@@ -4,7 +4,7 @@ module GHC.Tc.Reuse.State
   , addGroupEvidence, takeGroupEvidence
   , recordLocalBodies, takeLocalBodies
   , SourceHashes(..), DefinitionSource(..), setSourceHashes, sourceHashes
-  , isReusableSource, addCoreForm, coreForms
+  , isReusableSource, CoreForm(..), addCoreForm, coreForms
   , StoredDefinition(..), StoredUses(..), setStoredDefinitions, storedDefinition, setReused, reusedDefinitions
   , addTopIds, topIds
   , setNewDefinitions, newDefinitions
@@ -76,7 +76,7 @@ data ReuseState = ReuseState
   , rs_top_ids     :: !(IORef (NameEnv Id))
     -- ^ The functions of the module that GHC checked or reused. In an early round, the
     -- type environment does not have them yet.
-  , rs_core_forms  :: !(IORef (NameEnv [Either String (Fingerprint, IfaceExpr)]))
+  , rs_core_forms  :: !(IORef (NameEnv [Either String CoreForm]))
     -- ^ The different stored forms of the Core of each function, or why it has none.
     -- See Note [Core in the form that GHC stores] in GHC.HsToCore.Reuse.
   , rs_checked     :: !(IORef [CheckedDefinition])
@@ -142,6 +142,10 @@ then it has no hash. The table `T:f` or `U:f` stands for the function `f`.
    Note [Ordering local source tables] in GHC.Rename.Module. So a function that uses f
    can change which tables and methods the check of f sees, and f does not reach it.
 
+5. If the Core of the function contains a position of the source, for example in the
+   message of a failed match: the layout of the function ('ds_layout'). The other
+   hashes have no positions, so GHC can reuse a function that moved.
+
 By 3, two functions that call each other are always checked together. This matters for
 the totality check: if one of them changes, the verdict of the other one can change.
 
@@ -164,6 +168,8 @@ data DefinitionSource = DefinitionSource
   , ds_hash    :: !(Maybe Fingerprint)
     -- ^ The function and all that it reaches. 'Nothing' if one of them has no hash.
   , ds_reaches :: !(Set.Set OccName)   -- ^ The functions that it reaches, also itself.
+  , ds_layout  :: Maybe Fingerprint
+    -- ^ The function with all its positions. Lazy: few functions need it.
   }
 
 setSourceHashes :: ReuseState -> SourceHashes -> IO ()
@@ -203,11 +209,19 @@ addCheckedDefinition st def = modifyIORef' (rs_checked st) (def :)
 checkedDefinitions :: ReuseState -> IO [CheckedDefinition]
 checkedDefinitions st = reverse <$> readIORef (rs_checked st)
 
+-- | The Core of a function as interface syntax, with its hash.
+data CoreForm = CoreForm
+  { cf_hash         :: !Fingerprint
+  , cf_core         :: !IfaceExpr
+  , cf_has_position :: !Bool   -- ^ It contains a position of the source.
+  }
+
 -- | The result of the check of a function, as the file M.defs has it.
 data StoredDefinition = StoredDefinition
   { st_name    :: !Name
   , st_source  :: !Fingerprint   -- ^ 'ds_hash'
   , st_visible :: !Fingerprint   -- ^ 'cd_visible'
+  , st_layout  :: !(Maybe Fingerprint)   -- ^ 'ds_layout', if the Core contains a position
   , st_core    :: !IfaceExpr
   , st_facts   :: !SourceFacts
   , st_uses    :: !StoredUses
@@ -254,12 +268,12 @@ isReusableSource st name = maybe False usable <$> sourceHashes st
                     && any (\def -> ds_name def == name && isJust (ds_hash def)) (sh_definitions hashes)
 
 -- | Record a stored form of the Core of a function, or why it has none.
-addCoreForm :: ReuseState -> Name -> Either String (Fingerprint, IfaceExpr) -> IO ()
+addCoreForm :: ReuseState -> Name -> Either String CoreForm -> IO ()
 addCoreForm st name form = modifyIORef' (rs_core_forms st) $ \env ->
     let old = fromMaybe [] (lookupNameEnv env name)
-    in if fmap fst form `elem` map (fmap fst) old then env else extendNameEnv env name (form : old)
+    in if fmap cf_hash form `elem` map (fmap cf_hash) old then env else extendNameEnv env name (form : old)
 
-coreForms :: ReuseState -> IO (NameEnv [Either String (Fingerprint, IfaceExpr)])
+coreForms :: ReuseState -> IO (NameEnv [Either String CoreForm])
 coreForms st = readIORef (rs_core_forms st)
 
 -- | Record that GHC read the body of some functions of this module.

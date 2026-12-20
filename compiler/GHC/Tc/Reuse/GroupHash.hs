@@ -38,6 +38,7 @@ import Data.List (sortBy)
 import qualified Data.Map.Strict as Map
 import Data.Maybe (fromMaybe)
 import qualified Data.Set as Set
+import System.IO.Unsafe (unsafeInterleaveIO)
 
 {- Note [The hash of a definition]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -60,8 +61,9 @@ The walk must not leave out a part that it does not know. So there is no hash if
 type is not in 'ignored' and has no representation in "Data.Data". Then GHC checks
 the definition again. A new type in the syntax can only cost a reuse.
 
-The hash has no positions. If the result of a check contains one, for example the
-text of a failed match, GHC must add the spans.
+The hash has no positions, so GHC can reuse a function that moved. But the Core of a
+function can contain one, for example in the message of a failed match. For such a
+function, GHC also compares 'ds_layout', a hash with all positions.
 -}
 
 -- | A definition whose result GHC can store: a function with a complete signature
@@ -119,8 +121,9 @@ withoutGroups groups group = case hs_valds group of
 -- See Note [When GHC can reuse a definition] in GHC.Tc.Reuse.State.
 hashSource :: Module -> Set.Set OccName -> Bool -> Maybe [LIE GhcPs] -> [LImportDecl GhcRn] -> HsGroup GhcRn -> IO SourceHashes
 hashSource this_mod bound has_header exports imports group = do
-    (rest, rest_mentions) <- hashSyntax this_mod bound (\part -> part imports >> part (withoutGroups groups group))
+    (rest, rest_mentions) <- hashSyntax False this_mod bound (\part -> part imports >> part (withoutGroups groups group))
     own <- mapM hash_group groups
+    layouts <- mapM (unsafeInterleaveIO . layout) groups
     let header = fingerprintString (show has_header ++ maybe "" (showSDocUnsafe . ppr) exports)
         table  = Map.fromList [ (nameOccName (sg_name g), result) | (g, result) <- zip groups own ]
         -- All functions that one of these functions mentions, directly or not.
@@ -130,10 +133,11 @@ hashSource this_mod bound has_header exports imports group = do
           | Just (_, mentions) <- Map.lookup occ table = reach (Set.insert occ seen) (Set.toList mentions ++ todo)
           | otherwise = reach seen todo
         from_rest = reach Set.empty (Set.toList rest_mentions)
-        definition g = DefinitionSource
+        definition (g, with_positions) = DefinitionSource
             { ds_name = sg_name g
             , ds_hash = fingerprintFingerprints . concat <$> mapM reached_hash (Set.toAscList reached)
-            , ds_reaches = reached }
+            , ds_reaches = reached
+            , ds_layout = with_positions }
           where reached = reach from_rest [nameOccName (sg_name g)]
         -- The order of the set does not depend on uniques.
         reached_hash occ = do
@@ -141,11 +145,13 @@ hashSource this_mod bound has_header exports imports group = do
             (\h -> [fingerprintString (occNameString occ), h]) <$> hash
     pure SourceHashes
       { sh_rest = (\h -> fingerprintFingerprints [header, h]) <$> rest
-      , sh_definitions = map definition groups }
+      , sh_definitions = map definition (zip groups layouts) }
   where
     groups = sourceGroups group
-    hash_group g =
-      hashSyntax this_mod bound (\part -> part (sg_name g) >> part (sg_bind g) >> part (sg_sigs g))
+    hash_group = hash_with False
+    layout g   = fst <$> hash_with True g
+    hash_with positions g =
+      hashSyntax positions this_mod bound (\part -> part (sg_name g) >> part (sg_bind g) >> part (sg_sigs g))
 
 -- | The definitions that a signature or pragma names.
 sigOwners :: LSig GhcRn -> [Name]
@@ -166,21 +172,23 @@ sigOwners (L _ sig) = case sig of
 -- | Hash some parts of the syntax. Also return the names of the module that the parts
 -- mention; a table stands for its function. Return no hash if the walk finds a part
 -- that it does not know, or a name of the module that is not in the given set:
--- 'hashSource' could not follow it. See Note [The hash of a definition].
-hashSyntax :: Module -> Set.Set OccName -> ((forall a. Data a => a -> IO ()) -> IO ())
+-- 'hashSource' could not follow it. The first argument tells if the positions count.
+-- See Note [The hash of a definition].
+hashSyntax :: Bool -> Module -> Set.Set OccName -> ((forall a. Data a => a -> IO ()) -> IO ())
            -> IO (Maybe Fingerprint, Set.Set OccName)
-hashSyntax this_mod bound parts = do
+hashSyntax positions this_mod bound parts = do
     locals   <- newIORef (0, emptyNameEnv)
     known    <- newIORef True
     mentions <- newIORef Set.empty
-    hash     <- fingerprintWriter putNameLiterally (\bh -> parts (walk (Walk this_mod bh locals known mentions)))
+    hash     <- fingerprintWriter putNameLiterally (\bh -> parts (walk (Walk positions this_mod bh locals known mentions)))
     complete <- readIORef known
     mentioned <- readIORef mentions
     pure (if complete && mentioned `Set.isSubsetOf` bound then Just hash else Nothing, mentioned)
 
 -- | The state of a walk.
 data Walk = Walk
-  { w_module   :: !Module
+  { w_positions :: !Bool                       -- ^ Do the positions count?
+  , w_module   :: !Module
   , w_handle   :: !WriteBinHandle
   , w_locals   :: !(IORef (Int, NameEnv Int))  -- ^ The numbers of the local names.
   , w_known    :: !(IORef Bool)                -- ^ False after a part that the walk does not know.
@@ -198,6 +206,7 @@ walk w x
     | Just mod <- cast x       = put_ bh (mod :: Module)
     | Just mod_name <- cast x  = put_ bh (mod_name :: ModuleName)
     | typeRepTyCon (typeOf x) `Set.member` ignored = pure ()
+    | not (w_positions w), typeRepTyCon (typeOf x) `Set.member` positional = pure ()
     | otherwise = case dataTypeRep (dataTypeOf x) of
         AlgRep _ -> do put_ bh (constrIndex (toConstr x))
                        sequence_ (gmapQ (walk w) x)
@@ -221,18 +230,24 @@ walk w x
 sourceFunctionOcc :: OccName -> OccName
 sourceFunctionOcc occ = fromMaybe occ (sourceTableTermOcc occ <|> uninterpretedTermOcc occ)
 
+-- | The types with positions, for a walk without positions.
+-- See Note [The hash of a definition].
+positional :: Set.Set TyCon
+positional = Set.fromList
+    [ con (Proxy :: Proxy SrcSpan), con (Proxy :: Proxy RealSrcSpan)
+    , con (Proxy :: Proxy EpAnn), con (Proxy :: Proxy EpaLocation'), con (Proxy :: Proxy EpAnnComments)
+    , con (Proxy :: Proxy EpToken), con (Proxy :: Proxy EpUniToken), con (Proxy :: Proxy EpLayout)
+    , con (Proxy :: Proxy NoEpAnns), con (Proxy :: Proxy DeltaPos), con (Proxy :: Proxy NameAnn)
+    , con (Proxy :: Proxy TrailingAnn), con (Proxy :: Proxy AnnList), con (Proxy :: Proxy AnnParen) ]
+
 -- | The types that do not change the meaning of a definition.
 -- See Note [The hash of a definition].
 ignored :: Set.Set TyCon
 ignored = Set.fromList
-    [ con (Proxy :: Proxy SrcSpan), con (Proxy :: Proxy RealSrcSpan), con (Proxy :: Proxy SourceText)
-    , con (Proxy :: Proxy EpAnn), con (Proxy :: Proxy EpaLocation'), con (Proxy :: Proxy EpAnnComments)
-    , con (Proxy :: Proxy EpToken), con (Proxy :: Proxy EpUniToken), con (Proxy :: Proxy EpLayout)
-    , con (Proxy :: Proxy NoEpAnns), con (Proxy :: Proxy DeltaPos), con (Proxy :: Proxy NameAnn)
-    , con (Proxy :: Proxy TrailingAnn), con (Proxy :: Proxy AnnList), con (Proxy :: Proxy AnnParen)
+    [ con (Proxy :: Proxy SourceText)
     , con (Proxy :: Proxy UniqSet), con (Proxy :: Proxy UniqDSet), con (Proxy :: Proxy (UniqFM Name))
     , con (Proxy :: Proxy RdrName)  -- what the user wrote for a resolved name
     , con (Proxy :: Proxy HsAppTypeSource) ]  -- the type argument as the user wrote it
-  where
-    con :: Typeable t => Proxy t -> TyCon
-    con = typeRepTyCon . typeRep
+
+con :: Typeable t => Proxy t -> TyCon
+con = typeRepTyCon . typeRep
