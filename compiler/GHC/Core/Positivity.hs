@@ -428,11 +428,14 @@ declPositivity pos_env fam_cache fam_envs eq_clean scc_names tc
 -- and classes share one SCC graph so cross-module @hs-boot@ cycles are detected. Any
 -- TyCon discovered later (for example through synonym or family expansion)
 -- computes its SCC on demand. The table is lazy, so each TyCon in the
--- universe is analysed at most once.
--- See Note [Positivity through type families and indices] in GHC.Tc.Gen.Totality.
-tyConPositivity :: PosFamEnv -> FamReachCache -> FamInstEnvs -> Module -> NameSet -> NameSet
+-- universe is analysed at most once. An imported TyCon is checked with the
+-- family instances of its own module (@home_envs@).
+-- See Note [Positivity through type families and indices] and
+-- Note [The verdict of the declaring module] in GHC.Tc.Gen.Totality.
+tyConPositivity :: PosFamEnv -> FamReachCache -> FamInstEnvs -> (TyCon -> FamInstEnvs)
+                -> Module -> NameSet -> NameSet
                 -> NameEnv ([TyCon], NameSet) -> [TyCon] -> TyCon -> DeclPositivity
-tyConPositivity pos_env fam_cache fam_envs this_mod local_trusted_tcs local_non_pos scc_env universe = \tc ->
+tyConPositivity pos_env fam_cache fam_envs home_envs this_mod local_trusted_tcs local_non_pos scc_env universe = \tc ->
   fromMaybe (compute tc) (lookupNameEnv memo (tyConName tc))
   where
     is_assumed_trusted tc =
@@ -441,7 +444,7 @@ tyConPositivity pos_env fam_cache fam_envs this_mod local_trusted_tcs local_non_
     -- Lazily cache per-TyCon eq-spec cleanliness across all members of each SCC.
     eq_specs_memo = mkNameEnv
       [ ( tyConName m
-        , not (any (mentionsTyConsWith pos_env fam_cache fam_envs scc_names)
+        , not (any (mentionsTyConsWith pos_env fam_cache (home_envs m) scc_names)
                    (concatMap dataConEqSpecPreds (tyConDataCons m)))
         )
       | (scc_members, scc_names) <- nonDetNameEnvElts scc_env
@@ -454,7 +457,7 @@ tyConPositivity pos_env fam_cache fam_envs this_mod local_trusted_tcs local_non_
       | isLocal tc, not (isClassTyCon tc) = PositiveDecl
       | otherwise =
           let (scc_names, eq_clean) = sccOf tc
-          in declPositivity pos_env fam_cache fam_envs eq_clean scc_names tc
+          in declPositivity pos_env fam_cache (home_envs tc) eq_clean scc_names tc
 
     isLocal tc = nameModule_maybe (tyConName tc) == Just this_mod
     sccOf tc = case lookupNameEnv scc_env (tyConName tc) of
@@ -462,7 +465,7 @@ tyConPositivity pos_env fam_cache fam_envs this_mod local_trusted_tcs local_non_
       Nothing ->
         let (ms, nms) = fromMaybe ([tc], unitNameSet (tyConName tc))
                           (lookupNameEnv (computeDatatypeSccs fam_cache fam_envs [tc]) (tyConName tc))
-        in (nms, mkEqSpecsClean pos_env fam_cache fam_envs ms nms)
+        in (nms, mkEqSpecsClean pos_env fam_cache (home_envs tc) ms nms)
 
 -- | Lazily compute, for each member of a datatype SCC, whether its GADT
 -- equality specs avoid reaching any member of the SCC or any opaque family.
@@ -689,11 +692,13 @@ reachableTyConsWith fam_cache fam_envs ty0 =
 -- | Does the dictionary type @tc tys@ of a class, or the context @theta@ of its
 -- instance, reach something that the check cannot see completely: an application
 -- of an opaque family, or an abstract declaration? The search goes through the
--- constructors of the datatypes and classes of all packages.
+-- constructors of the datatypes and classes of all packages, and sees the fields
+-- of each declaration as its own module does.
 -- See Note [Instances of classes with open families] in GHC.Tc.Gen.Totality.
-dictReachesOpaque :: PosFamEnv -> FamReachCache -> FamInstEnvs -> [Type] -> TyCon -> [Type] -> Bool
-dictReachesOpaque pos_env fam_cache fam_envs theta class_tc tys =
-  go emptyNameSet (concatMap tycons (theta ++ map inst (conTypes class_tc)))
+dictReachesOpaque :: PosFamEnv -> FamReachCache -> FamInstEnvs -> (TyCon -> FamInstEnvs)
+                  -> [Type] -> TyCon -> [Type] -> Bool
+dictReachesOpaque pos_env fam_cache fam_envs home_envs theta class_tc tys =
+  go emptyNameSet (concatMap (tycons fam_envs) (theta ++ map inst (conTypes class_tc)))
   where
     inst = substTyWithUnchecked (tyConTyVars class_tc) tys
 
@@ -701,7 +706,8 @@ dictReachesOpaque pos_env fam_cache fam_envs theta class_tc tys =
     go seen (tc : tcs)
       | tyConName tc `elemNameSet` seen = go seen tcs
       | isAbstractTyCon tc || isOpaqueFamilyWith pos_env tc = True
-      | otherwise = go (extendNameSet seen (tyConName tc)) (concatMap tycons (conTypes tc) ++ tcs)
+      | otherwise =
+          go (extendNameSet seen (tyConName tc)) (concatMap (tycons (home_envs tc)) (conTypes tc) ++ tcs)
 
     conTypes tc =
       [ substTyWithUnchecked univ_tvs (mkTyVarTys (tyConTyVars tc)) ty
@@ -713,10 +719,10 @@ dictReachesOpaque pos_env fam_cache fam_envs theta class_tc tys =
     -- At the representational role, an application of a data family becomes the
     -- TyCon of its instance. Expand the synonyms that an equation brings in
     -- first: in @type D1 = M1 D@, the arguments of @D1@ have the nominal role.
-    tycons ty =
-      let ty' = expandTypeSynonyms (normaliseField fam_envs ty)
-      in reachableFromTyConsWith fam_cache fam_envs $ nonDetEltsUniqSet $ tyConsOfType $
-           reductionReducedType (normaliseTypeWithFuel 64 fam_envs Representational ty')
+    tycons envs ty =
+      let ty' = expandTypeSynonyms (normaliseField envs ty)
+      in reachableFromTyConsWith fam_cache envs $ nonDetEltsUniqSet $ tyConsOfType $
+           reductionReducedType (normaliseTypeWithFuel 64 envs Representational ty')
 
 -- | Cached variant of 'reachableFromTyConsSet' returning a 'UniqSet'.
 reachableFromTyConsSetWith :: FamReachCache -> [TyCon] -> UniqSet TyCon

@@ -17,7 +17,7 @@ import GHC.Prelude
 
 import GHC.Core (Alt (..), Bind (..), CoreExpr, CoreProgram, CoreRule (..), Expr (..), bindersOfBinds, maybeUnfoldingTemplate, notOrphan)
 import GHC.Core.Coercion.Axiom (ClosedTyFam (..))
-import GHC.Core.FamInstEnv (FamInstEnvs)
+import GHC.Core.FamInstEnv (FamInstEnvs, filterFamInstEnvs)
 import GHC.Core.FVs (exprSomeFreeVarsList)
 import GHC.Core.Utils (exprIsTrivial, exprType)
 import GHC.Core.Type (isNativeClosedIndexType)
@@ -38,7 +38,7 @@ import GHC.Driver.DynFlags
   , ghcMode, gopt, initPromotionTickContext, isOneShot, targetPlatform, wopt )
 import GHC.Driver.Env
   ( HscEnv (..), hscEPS, hscUpdateFlags, hsc_HUG, hsc_all_home_unit_ids
-  , hsc_home_unit, hsc_unit_env, hsc_units, hugRulesBelow, lookupType )
+  , hsc_home_unit, hsc_unit_env, hsc_units, hugRuleInterfacesBelow, hugRulesBelow, lookupType )
 import GHC.Driver.Plugins (mapPlugins, totalityCheckPlugin)
 import GHC.Hs (ForeignDecl (ForeignImport, fd_name), locA)
 import GHC.HsToCore.Errors.Types (DsMessage (..), TrustedSubject (..))
@@ -73,7 +73,7 @@ import GHC.Types.Id
 import GHC.Types.Id.Info (IdDetails (..), setTotalityInfo, totalityInfo)
 import GHC.Types.InlinePragma (isNeverActive)
 import GHC.Types.Name
-  ( Name, getOccName, isDefaultMethodOcc, isDerivedOccName, isExternalName
+  ( Name, getName, getOccName, isDefaultMethodOcc, isDerivedOccName, isExternalName
   , isWiredInName, nameModule_maybe, nameSrcSpan, nameUnique, sourceTableTermOcc
   , uninterpretedTermOcc, wiredInNameTyThing_maybe )
 import GHC.Types.Name.Cache (NameCache (..), lookupOrigNameCache)
@@ -101,15 +101,17 @@ import GHC.Types.Unique.Set (emptyUniqSet, nonDetEltsUniqSet)
 import GHC.Types.Var (TerminationMode (..), Var, isCoVar, isId, varTermMode)
 import GHC.Types.Var.Env (VarEnv, emptyVarEnv, extendVarEnv, extendVarEnvList, lookupVarEnv)
 import GHC.Types.Var.Set (VarSet, elemVarSet, emptyVarSet, extendVarSet, extendVarSetList, mkVarSet, unitVarSet)
-import GHC.Unit.External (ExternalPackageState (..))
+import GHC.Unit.External (ExternalPackageState (..), PackageIfaceTable)
 import GHC.Unit.Home (homeUnitId)
 import qualified GHC.Unit.Home.Graph as HUG
 import GHC.Unit.Home.ModInfo (hm_details, hm_iface)
 import GHC.Unit.Module (Module, getModuleInstantiation, isHoleModule, isInteractiveModule, mkModule, moduleName, moduleUnit, moduleUnitId, toUnitId)
-import GHC.Unit.Module.Deps (ImportAvails (..))
-import GHC.Unit.Module.Env (ModuleEnv, ModuleSet, elemModuleSet, emptyModuleEnv, extendModuleEnv, lookupInstalledModuleEnv, lookupModuleEnv)
+import GHC.Unit.Module.Deps (ImportAvails (..), dep_finsts)
+import GHC.Unit.Module.Env
+  ( ModuleEnv, ModuleSet, elemModuleSet, emptyModuleEnv, extendModuleEnv, extendModuleEnvList
+  , lookupInstalledModuleEnv, lookupModuleEnv, mapModuleEnv, mkModuleSet )
 import GHC.Unit.Module.ModDetails (md_types)
-import GHC.Unit.Module.ModIface (ModIface, mi_decls, mi_hsc_src)
+import GHC.Unit.Module.ModIface (ModIface, mi_decls, mi_deps, mi_hsc_src, mi_module)
 import GHC.Unit.State (UnitState)
 import GHC.Unit.Types (GenWithIsBoot (..), IsBootInterface (..))
 import GHC.Utils.Error (mkMsgEnvelope)
@@ -404,8 +406,10 @@ checkModuleTotality hsc_env tcg_env mb_shared = do
   (all_results, verdicts, funext_failures) <-
     if ordinaryTotalityRequested hsc_env || want_total_pragmas || not (null funext_proofs)
       then do
-        home_rules <- hugRulesBelow hsc_env (homeUnitId (hsc_home_unit hsc_env))
-                        (GWIB (moduleName (tcg_mod tcg_env)) NotBoot)
+        let home_uid = homeUnitId (hsc_home_unit hsc_env)
+            this_key = GWIB (moduleName (tcg_mod tcg_env)) NotBoot
+        home_rules <- hugRulesBelow hsc_env home_uid this_key
+        home_ifaces <- hugRuleInterfacesBelow hsc_env home_uid this_key
         let tops           = sortBy compareTopBinding (collectTopBindings this_mod (tcg_binds tcg_env))
             pmc_hsc_env    = hscUpdateFlags enablePmcFlags hsc_env
             pmc_dflags     = hsc_dflags pmc_hsc_env
@@ -452,7 +456,8 @@ checkModuleTotality hsc_env tcg_env mb_shared = do
         pos_env <- mkPosFamEnv hsc_env tcg_env fam_envs is_source_imp (tcg_tcs tcg_env ++ raw_universe)
         let fam_cache    = mkFamReachCache pos_env fam_envs raw_universe
             scc_env      = computeDatatypeSccs fam_cache fam_envs raw_universe
-            positivity_fn = tyConPositivity pos_env fam_cache fam_envs this_mod
+            home_envs    = declaringFamEnvs this_mod fam_envs home_ifaces (eps_PIT eps_now)
+            positivity_fn = tyConPositivity pos_env fam_cache fam_envs home_envs this_mod
                               trusted_tcs (mkNameSet (map tyConName local_non_pos)) scc_env raw_universe
             non_pos_fn tc = positivity_fn tc == NonPositiveDecl
             dfun_reasons  = mkNameEnv
@@ -460,7 +465,7 @@ checkModuleTotality hsc_env tcg_env mb_shared = do
               | (_, bc) <- raw_entries
               , (b, _) <- bc_pairs bc
               , isDFunId b
-              , Just r <- [dfunPositivityReason positivity_fn (dictReachesOpaque pos_env fam_cache fam_envs) b]
+              , Just r <- [dfunPositivityReason positivity_fn (dictReachesOpaque pos_env fam_cache fam_envs home_envs) b]
               ]
             assumed_trusted_fn = assumedTrustedDepsFn fam_cache fam_envs trusted_tcs raw_universe
             same_scc_fn  = sameInductiveScc fam_cache fam_envs non_pos_fn scc_env
@@ -1912,9 +1917,12 @@ verdict of the dictionary function records the result, so only the module of the
 instance computes it. A later family instance cannot change it, because no
 application is stuck.
 
-Why this is enough. The premise is that the check of declarations is sound:
-every datatype and class that it accepts is really strictly positive. The
-instance check adds nothing for a declaration that this check accepts wrongly.
+Why this is enough. The premise is that every datatype and class in use is
+strictly positive in the module that declares it, and stays so in all others;
+see Note [The verdict of the declaring module]. The instance check adds nothing
+for a declaration that the check of declarations accepts wrongly. The search
+sees the fields of an imported declaration as the declaring module does, because
+a field that only a later equation completes does not meet this premise.
 
 A dictionary type that passes the check is like a datatype whose parameters are
 the type variables of the instance. It refers only to declarations that are
@@ -1926,6 +1934,56 @@ the argument, the application is stuck in that declaration. Then the datatype is
 non-positive, or the class is deferred and the search finds it.
 This argument is on paper. It is not mechanized.
 -}
+
+{- Note [The verdict of the declaring module]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+A field can use an open family that is stuck in the module of its declaration:
+
+  module C where { type family F a; data D = D (F ()) }
+  module N where { type instance F () = W; mkD :: W -> D; mkD = D }
+
+D is non-positive in C. In N, the equation is visible, so a new check of D in N
+could accept it. That is unsound. The datatype W can lead back to D in a module
+that does not see the equation:
+
+  module C where { class K a where k :: a -> D
+                 ; data Box = Box (forall a. K a => a -> Void); data W = W Box }
+
+The functions that use Box are total in C, and the functions that use D would be
+total in N. No module uses a datatype that it knows to be non-positive, but a
+proof of Void in a third module calls all of these functions and loops.
+
+So an imported declaration keeps the verdict of its own module. The check runs
+again, because the interface does not record the verdict, but it uses only the
+family instances that the declaring module could see ('declaringFamEnvs'). These
+are the instances of that module and of the modules in the 'dep_finsts' of its
+interface. An equation from another module does not count, and the application
+stays opaque. A module without an interface, such as a GHCi prompt, has an
+unknown list, so every application of an open family in it is opaque.
+
+The check of a local declaration sees all instances, so it finds a cycle that
+the local module closes. The SCC graph also uses all instances. A later equation
+can only add members to the SCC of an imported declaration.
+
+With this rule, every constructor that a total function uses has fields that are
+complete in the declaring module. Imports are not cyclic, so a cycle through
+declarations only is inside one module, or it uses an hs-boot file.
+-}
+
+-- | The family instances that the module of a declaration could see.
+-- See Note [The verdict of the declaring module].
+declaringFamEnvs :: Module -> FamInstEnvs -> [ModIface] -> PackageIfaceTable -> TyCon -> FamInstEnvs
+declaringFamEnvs this_mod fam_envs home_ifaces pit = \tc ->
+  case nameModule_maybe (tyConName tc) of
+    Just m | m /= this_mod -> fromMaybe (visibleFrom [m]) (lookupModuleEnv views m)
+    _                      -> fam_envs
+  where
+    -- The views are lazy. Only a field that reaches an open family forces one.
+    views = mapModuleEnv (\iface -> visibleFrom (mi_module iface : dep_finsts (mi_deps iface))) $
+              extendModuleEnvList pit [ (mi_module iface, iface) | iface <- home_ifaces ]
+    visibleFrom mods =
+      let mod_set = mkModuleSet mods
+      in filterFamInstEnvs (maybe False (`elemModuleSet` mod_set) . nameModule_maybe . getName) fam_envs
 
 {- Note [Equationless closed and uninterpreted families in positivity]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~

@@ -11,6 +11,7 @@ module GHC.Core.FamInstEnv (
         FamInstEnvs, FamInstEnv, emptyFamInstEnv, emptyFamInstEnvs,
         unionFamInstEnv, extendFamInstEnv, extendFamInstEnvList,
         famInstEnvElts, famInstEnvSize, familyInstances, familyNameInstances,
+        filterFamInstEnvs,
 
         -- * CoAxioms
         mkCoAxBranch, mkBranchedCoAxiom, mkUnbranchedCoAxiom, mkSingleCoAxiom,
@@ -463,6 +464,14 @@ familyNameInstances (pkg_fie, home_fie) fam_nm
 -- | Makes no particular effort to detect conflicts.
 unionFamInstEnv :: FamInstEnv -> FamInstEnv -> FamInstEnv
 unionFamInstEnv (FamIE sa a) (FamIE sb b) = FamIE (sa + sb) (a `unionRM` b)
+
+-- | Keep the instances that satisfy a predicate. The program can have many instances,
+-- so this tests those of a family only when a lookup asks for the family. The size of
+-- the result is an upper bound.
+filterFamInstEnvs :: (FamInst -> Bool) -> FamInstEnvs -> FamInstEnvs
+filterFamInstEnvs keep (pkg_fie, home_fie) = (go pkg_fie, go home_fie)
+  where
+    go (FamIE size rm) = FamIE size (lazyFilterRM keep rm)
 
 extendFamInstEnvList :: FamInstEnv -> [FamInst] -> FamInstEnv
 extendFamInstEnvList inst_env fis = foldl' extendFamInstEnv inst_env fis

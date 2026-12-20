@@ -1678,7 +1678,8 @@ Under :extension:`DependentTypes`, two per-binding pragmas complement
     of its superclasses and methods, because a dictionary is such a record.
     The check follows mutual recursion, type synonyms, container types (also
     from other modules), and the equations of closed type families, including
-    the equations of a large elimination in a retained field. Two kinds of type can stand
+    the equations of a large elimination in a retained field. It uses the type
+    family instances that the module of the declaration can see. Two kinds of type can stand
     for the datatype itself, so the check treats them as recursive
     occurrences: an application of an open family, or of a closed type
     family without equations; and an existential type variable of a
