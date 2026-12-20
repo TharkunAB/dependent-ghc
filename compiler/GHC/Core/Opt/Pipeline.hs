@@ -35,10 +35,10 @@ import GHC.Platform.Ways  ( hasWay, Way(WayProf) )
 import GHC.Builtin.WiredIn.Types
   (boolTy, charTy, naturalTy, pairTyCon)
 import GHC.Core
-import GHC.Core.Coercion (mkUnivCo)
+import GHC.Core.Coercion (mkCoVarCo, mkUnivCo)
 import GHC.Core.DataCon
   (DataCon, dataConExTyCoVars, dataConInstArgTys_maybe, dataConRepArgBinders, dataConTyCon, dataConUnivTyVars)
-import GHC.Core.FVs (exprFreeVars)
+import GHC.Core.FVs (exprFreeVars, exprsFreeVarsDSet)
 import GHC.Core.Predicate (getEqPredTys_maybe)
 import GHC.Core.Subst (Subst, extendCvSubst, mkEmptySubst, substExpr, substTy)
 import GHC.Core.TyCo.FVs (tyCoVarsOfCos, tyCoVarsOfTypes)
@@ -50,7 +50,7 @@ import GHC.CoreToStg (erasedTotalProofCon_maybe, isSaturatedZeroPayloadProofExpr
 import GHC.Types.Basic (LeftOrRight(..))
 import GHC.Types.Name.Occurrence (OccName, mkVarOcc, occNameString)
 import GHC.Types.RepType (typePrimRep_maybe)
-import GHC.Types.Var (Var, isCoVar, varType)
+import GHC.Types.Var (CoVar, Var, isCoVar, varType)
 import GHC.Core.Dependent
 import GHC.Core.Lint ( EndPassConfig(..), endDetectedScopesPassIO, endPassDumpFlag, withLintLogicalBodies, withLogicalBodies )
 import GHC.Core.Map.Expr ( eqCoreExpr )
@@ -96,9 +96,10 @@ import GHC.Types.Id (Id, idDetails, idInfo, idName, idType, isDeadBinder)
 import GHC.Types.Id.Info
 import GHC.Types.Tickish ( CoreTickish, tickishIsCode )
 import GHC.Types.Totality ( TotalityInfo (..), TotalityVerdict (..) )
-import GHC.Types.Var.Env ( VarEnv, lookupVarEnv, mkInScopeSet, mkRnEnv2, mkVarEnv, emptyInScopeSet )
+import GHC.Types.Var.Env ( VarEnv, delVarEnv, delVarEnvList, elemVarEnv, emptyInScopeSet, emptyVarEnv, extendVarEnv
+                         , lookupVarEnv, mkInScopeSet, mkRnEnv2, mkVarEnv )
 import GHC.Types.Var.Set
-  ( VarSet, delVarSet, delVarSetList, elemVarSet, emptyVarSet, extendVarSet, extendVarSetList, mkVarSet, unionVarSet )
+  ( dVarSetElems, VarSet, delVarSet, delVarSetList, elemVarSet, emptyVarSet, extendVarSetList, mkVarSet, unionVarSet )
 import GHC.Types.InlinePragma ( CompilerPhase(..) )
 import GHC.Types.Demand ( zapDmdEnvSig )
 import GHC.Types.Name.Env ( mkNameEnv, lookupNameEnv )
@@ -989,10 +990,34 @@ withoutAnnots pass guts = do
 ************************************************************************
 -}
 
+{- Note [Conditions of an erased proof]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+This pass replaces a call of a total proof function by its result, with a UnivCo in the place of
+each equality. The call can use an equality that holds only behind a match:
+
+  turn :: a :~: b -> b :~: a                                      -- TOTAL
+  f q i arr = case q of Refl (co :: b ~# True) ->
+                case turn (Refl |> ..co..) of Refl (co' :: True ~# b) -> ..co'..
+
+The equality co' is true only because co is. So the UnivCo for co' has co in its uco_deps. See
+Note [The importance of tracking UnivCo dependencies] in GHC.Core.TyCo.Rep. Without it, GHC could
+move a use of co' in front of the match on q, also a use in requires#. See Note [requires# magic]
+in GHC.Builtin.WiredIn.Ids.
+
+The conditions of a call are the coercion variables in its arguments. An argument can be a local
+name for a proof, as in let p = Refl |> ..co.. in turn p. Then the conditions of p count too.
+
+A call without conditions gives a UnivCo without dependencies. Nothing holds back its uses.
+
+GHC has judged the evidence of each logical argument before this pass, see Note [Judging logical
+evidence one time] in GHC.Core.Lint. So this pass erases proofs that are logical evidence as well.
+-}
+
 -- | Erase non-self calls to proven-total zero-payload proof functions in Core.
 -- Returns 'Nothing' when no expression changes, avoiding extra AST allocation
 -- and no-op pass dumps or lint passes on ordinary modules.
--- See Note [Erasing proven-total zero-payload proofs] in GHC.CoreToStg.
+-- See Note [Erasing proven-total zero-payload proofs] in GHC.CoreToStg and
+-- Note [Conditions of an erased proof].
 eraseTotalProofsProgram :: CoreProgram -> Maybe CoreProgram
 eraseTotalProofsProgram binds = mapMaybeList eraseTopBind binds
   where
@@ -1034,15 +1059,15 @@ eraseTotalProofsProgram binds = mapMaybeList eraseTopBind binds
     eraseTopBind :: CoreBind -> Maybe CoreBind
     eraseTopBind (NonRec b rhs)
       | isProtectedTopBinder b = Nothing
-      | otherwise              = NonRec b <$> eraseExpr emptyVarSet emptyVarSet rhs
+      | otherwise              = NonRec b <$> eraseExpr emptyVarSet emptyVarEnv rhs
     eraseTopBind (Rec prs) =
       let rec_bndrs = mkVarSet (map fst prs)
           erasePair (b, rhs)
             | isProtectedTopBinder b = Nothing
-            | otherwise              = (b,) <$> eraseExpr rec_bndrs emptyVarSet rhs
+            | otherwise              = (b,) <$> eraseExpr rec_bndrs emptyVarEnv rhs
       in Rec <$> mapMaybeList erasePair prs
 
-    eraseExpr :: VarSet -> VarSet -> CoreExpr -> Maybe CoreExpr
+    eraseExpr :: VarSet -> VarEnv [CoVar] -> CoreExpr -> Maybe CoreExpr
     eraseExpr skip known_proofs expr = case expr of
       Var f -> tryEraseApp skip known_proofs [] f []
       Lit {} -> Nothing
@@ -1061,14 +1086,14 @@ eraseTotalProofsProgram binds = mapMaybeList eraseTopBind binds
                     (Nothing, Nothing) -> Nothing
                     (mfun,    _)       -> Just (mkApps (fromMaybe fun mfun) args')
       Lam b body ->
-        Lam b <$> eraseExpr (delVarSet skip b) (delVarSet known_proofs b) body
+        Lam b <$> eraseExpr (delVarSet skip b) (delVarEnv known_proofs b) body
       Let (NonRec b rhs) body ->
         let mb_rhs' = eraseExpr skip known_proofs rhs
             rhs'    = fromMaybe rhs mb_rhs'
             skip'   = delVarSet skip b
             known_proofs'
-              | isSaturatedZeroPayloadProofExpr rhs' = extendVarSet known_proofs b
-              | otherwise                            = delVarSet known_proofs b
+              | isSaturatedZeroPayloadProofExpr rhs' = extendVarEnv known_proofs b (conditions known_proofs [rhs'])
+              | otherwise                            = delVarEnv known_proofs b
             mb_body' = eraseExpr skip' known_proofs' body
         in case (mb_rhs', mb_body') of
              (Nothing, Nothing) -> Nothing
@@ -1076,7 +1101,7 @@ eraseTotalProofsProgram binds = mapMaybeList eraseTopBind binds
       Let (Rec prs) body ->
         let bndrs     = map fst prs
             skip_rhs  = extendVarSetList skip bndrs
-            known_rhs = delVarSetList known_proofs bndrs
+            known_rhs = delVarEnvList known_proofs bndrs
             mb_prs'   = mapMaybeList (\(b, rhs) -> (b,) <$> eraseExpr skip_rhs known_rhs rhs) prs
             mb_body'  = eraseExpr (delVarSetList skip bndrs) known_rhs body
         in case (mb_prs', mb_body') of
@@ -1084,7 +1109,7 @@ eraseTotalProofsProgram binds = mapMaybeList eraseTopBind binds
              _                  -> Just (Let (Rec (fromMaybe prs mb_prs')) (fromMaybe body mb_body'))
       Case scrut b ty alts ->
         let skip_alts  = delVarSet skip b
-            known_alts = delVarSet known_proofs b
+            known_alts = delVarEnv known_proofs b
             mb_alts'   = mapMaybeList (eraseAlt skip_alts known_alts) alts
             alts'      = fromMaybe alts mb_alts'
         in case tryEraseCase skip known_proofs scrut b alts' of
@@ -1097,15 +1122,15 @@ eraseTotalProofsProgram binds = mapMaybeList eraseTopBind binds
       Pack ex_ty wit_ty e -> Pack ex_ty wit_ty <$> eraseExpr skip known_proofs e
       Unpack tv v scrut body ->
         case ( eraseExpr skip known_proofs scrut
-             , eraseExpr (delVarSetList skip [tv, v]) (delVarSetList known_proofs [tv, v]) body ) of
+             , eraseExpr (delVarSetList skip [tv, v]) (delVarEnvList known_proofs [tv, v]) body ) of
           (Nothing, Nothing) -> Nothing
           (mscrut,  mbody)   -> Just (Unpack tv v (fromMaybe scrut mscrut) (fromMaybe body mbody))
 
-    eraseAlt :: VarSet -> VarSet -> CoreAlt -> Maybe CoreAlt
+    eraseAlt :: VarSet -> VarEnv [CoVar] -> CoreAlt -> Maybe CoreAlt
     eraseAlt skip known_proofs (Alt con bndrs rhs) =
-      Alt con bndrs <$> eraseExpr (delVarSetList skip bndrs) (delVarSetList known_proofs bndrs) rhs
+      Alt con bndrs <$> eraseExpr (delVarSetList skip bndrs) (delVarEnvList known_proofs bndrs) rhs
 
-    tryEraseCase :: VarSet -> VarSet -> CoreExpr -> Id -> [CoreAlt] -> Maybe CoreExpr
+    tryEraseCase :: VarSet -> VarEnv [CoVar] -> CoreExpr -> Id -> [CoreAlt] -> Maybe CoreExpr
     tryEraseCase skip known_proofs scrut b [Alt con bndrs rhs']
       | isDeadBinder b
       , Just (ticks, Var f, args) <- peelAppNonCode scrut
@@ -1113,47 +1138,53 @@ eraseTotalProofsProgram binds = mapMaybeList eraseTopBind binds
       , let f' = resolveCallee f
       , TotalityFun (VerdictTotal _) <- totalityInfo (idInfo f')
       , let args' = map (\a -> fromMaybe a (eraseExpr skip known_proofs a)) args
-      , Just dc <- erasedTotalProofCon_maybe known_proofs f' args' (idType b)
+      , Just dc <- erasedTotalProofCon_maybe (`elemVarEnv` known_proofs) f' args' (idType b)
       = case con of
           DEFAULT
             | null bndrs -> Just (foldr Tick rhs' ticks)
           DataAlt alt_dc
             | alt_dc == dc
             , all isCoVar bndrs
-            , Just subst <- mkErasedCoVarSubst rhs' bndrs
+            , Just subst <- mkErasedCoVarSubst (conditions known_proofs args') rhs' bndrs
             -> Just (foldr Tick (substExpr subst rhs') ticks)
           _ -> Nothing
     tryEraseCase _ _ _ _ _ = Nothing
 
-    tryEraseApp :: VarSet -> VarSet -> [CoreTickish] -> Id -> [CoreArg] -> Maybe CoreExpr
+    tryEraseApp :: VarSet -> VarEnv [CoVar] -> [CoreTickish] -> Id -> [CoreArg] -> Maybe CoreExpr
     tryEraseApp skip known_proofs ticks f args'
       | not (f `elemVarSet` skip)
       , let f' = resolveCallee f
       , TotalityFun (VerdictTotal _) <- totalityInfo (idInfo f')
       , let res_ty = exprType (mkApps (Var f') args')
-      , Just dc <- erasedTotalProofCon_maybe known_proofs f' args' res_ty
-      , Just con_app <- mkErasedProofConApp dc res_ty
+      , Just dc <- erasedTotalProofCon_maybe (`elemVarEnv` known_proofs) f' args' res_ty
+      , Just con_app <- mkErasedProofConApp (conditions known_proofs args') dc res_ty
       = Just (foldr Tick con_app ticks)
       | otherwise
       = Nothing
 
-    mkErasedProofConApp :: DataCon -> Type -> Maybe CoreExpr
-    mkErasedProofConApp dc res_ty
+    -- See Note [Conditions of an erased proof].
+    conditions :: VarEnv [CoVar] -> [CoreExpr] -> [CoVar]
+    conditions known_proofs args = concatMap of_var (dVarSetElems (exprsFreeVarsDSet args))
+      where of_var v | isCoVar v = [v]
+                     | otherwise = fromMaybe [] (lookupVarEnv known_proofs v)
+
+    mkErasedProofConApp :: [CoVar] -> DataCon -> Type -> Maybe CoreExpr
+    mkErasedProofConApp deps dc res_ty
       | Just (tc, tc_args) <- splitTyConApp_maybe (coreFullView res_ty)
       , tc == dataConTyCon dc
       , null (dataConExTyCoVars dc)
       , dataConUnivTyVars dc `equalLength` tc_args
       , all isNothing (dataConRepArgBinders dc)
       , Just rep_tys <- dataConInstArgTys_maybe dc tc_args
-      , Just cos <- traverse (mkSafeEraseUnivCo . scaledThing) rep_tys
+      , Just cos <- traverse (mkSafeEraseUnivCo deps . scaledThing) rep_tys
       , let con_app = mkConApp dc (map Type tc_args ++ map Coercion cos)
       , exprType con_app `eqType` res_ty
       = Just con_app
       | otherwise
       = Nothing
 
-    mkErasedCoVarSubst :: CoreExpr -> [CoreBndr] -> Maybe Subst
-    mkErasedCoVarSubst rhs bndrs = do
+    mkErasedCoVarSubst :: [CoVar] -> CoreExpr -> [CoreBndr] -> Maybe Subst
+    mkErasedCoVarSubst deps rhs bndrs = do
       let base_fvs = tyCoVarsOfTypes (map varType bndrs)
           base_in_scope = mkInScopeSet (delVarSetList (exprFreeVars rhs `unionVarSet` base_fvs) bndrs)
       pairs <- go (mkEmptySubst base_in_scope) bndrs
@@ -1164,12 +1195,12 @@ eraseTotalProofsProgram binds = mapMaybeList eraseTopBind binds
       where
         go _ [] = Just []
         go s (cv:cvs) = do
-          co   <- mkSafeEraseUnivCo (substTy s (varType cv))
+          co   <- mkSafeEraseUnivCo deps (substTy s (varType cv))
           rest <- go (extendCvSubst s cv co) cvs
           pure ((cv, co) : rest)
 
-    mkSafeEraseUnivCo :: Type -> Maybe Coercion
-    mkSafeEraseUnivCo pred_ty
+    mkSafeEraseUnivCo :: [CoVar] -> Type -> Maybe Coercion
+    mkSafeEraseUnivCo deps pred_ty
       | Just (role, lhs, rhs) <- getEqPredTys_maybe pred_ty
       , let tk1 = typeKind lhs
             tk2 = typeKind rhs
@@ -1180,7 +1211,7 @@ eraseTotalProofsProgram binds = mapMaybeList eraseTopBind binds
             && case (typePrimRep_maybe lhs, typePrimRep_maybe rhs) of
                  (Just r1, Just r2) -> r1 == r2
                  _                  -> False)
-      = Just (mkUnivCo (PluginProv "erase-total-proof") [] role lhs rhs)
+      = Just (mkUnivCo (PluginProv "erase-total-proof") (map mkCoVarCo deps) role lhs rhs)
       | otherwise
       = Nothing
 
