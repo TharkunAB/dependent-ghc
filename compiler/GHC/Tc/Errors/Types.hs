@@ -5667,7 +5667,7 @@ data ErasedLogicalProblem
 
 -- | The reason a mode on a declaration signature is invalid.
 data DeclarationModeProblem
-  = DeclarationModeRequiresLogical
+  = DeclarationModeRequiresLogicalTypes
   | DeclarationModeNotTopLevel
   | DuplicateDeclarationMode
   | ConflictingDeclarationMode

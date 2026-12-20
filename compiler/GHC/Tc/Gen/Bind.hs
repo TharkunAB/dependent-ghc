@@ -843,19 +843,12 @@ tcPolyCheck _prag_fn sig bind
   = pprPanic "tcPolyCheck" (ppr sig $$ ppr bind)
 
 -- | Use the original name before tcPolyCheck creates the local binding.
+-- A logical declaration can contain a call of funextAt.
 withFunExtHost :: Name -> TcM a -> TcM a
 withFunExtHost name thing_inside
-  | not (isExternalName name) = thing_inside
-  | otherwise = do
-      logical <- xoptM LangExt.Logical
-      if logical
-        then do
-          env <- getGblEnv
-          programmatic <- readTcRef (tcg_programmatic env)
-          let host | name `elemNameSet` programmatic = Nothing
-                   | otherwise = Just name
-          updLclCtxt (\ctxt -> ctxt { tcl_funext_host = host }) thing_inside
-        else thing_inside
+  | isExternalName name = inDeclaration name $ \host ->
+      updLclCtxt (\ctxt -> ctxt { tcl_funext_host = host }) thing_inside
+  | otherwise = thing_inside
 
 funBindTicks :: SrcSpan -> TcId -> Module -> [LSig GhcRn]
              -> TcM [CoreTickish]

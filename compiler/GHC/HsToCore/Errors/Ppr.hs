@@ -166,7 +166,7 @@ instance Diagnostic DsMessage where
           hang (text "A lazy (~) pattern cannot bind variables of unlifted type." $$
                 text "Unlifted variables:")
              2 (vcat (map (\id -> ppr id <+> dcolon <+> ppr (idType id)) unlifted_bndrs))
-    DsLogicalDefinition name failure -> mkSimpleDecorated $
+    DsLogicalDefinition name failure unmarked -> mkSimpleDecorated $
       (text "Cannot check the logical definition of" <+> quotes (ppr name) <> dot) $$
       case failure of
         Nothing -> empty
@@ -180,6 +180,11 @@ instance Diagnostic DsMessage where
           text "The size-change analysis could not prove termination within its call-graph limit."
         Just LogicalIndexedRule ->
           text "An active rewrite rule can replace this indexed logical definition."
+      $$ case unmarked of
+        [] -> empty
+        callee : _ ->
+          text "It uses" <+> quotes (ppr callee) <> text ", which GHC has not checked."
+          $$ text "Write %L in its signature, so that GHC checks it too:" <+> ppr callee <+> text ":: %L .."
     DsLogicalHpcOperand -> mkSimpleDecorated $
       text "Coverage instrumentation (-fhpc) is not supported on a logical argument."
     DsNotYetHandledByTH reason

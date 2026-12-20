@@ -487,7 +487,7 @@ omitted constructors of the scrutinee's datatype. Use only its actual type.
 An abstract representation or a retained constructor telescope does not
 provide the flat constructor information used here.
 
-Enable this test for a single group in the last column under Logical. A
+Enable this test for a single group in the last column with LogicalTypes. A
 separate group can contain a written fallback. The separate retained row
 path keeps its existing failure handling. Keep the scrutinee case and the
 fallibility of each mentioned alternative, including its guards.

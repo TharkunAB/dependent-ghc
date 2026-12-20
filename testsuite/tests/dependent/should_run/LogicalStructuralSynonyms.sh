@@ -86,17 +86,20 @@ HASKELL
 mkdir negatives
 cd negatives
 "$ghc" "${flags[@]}" -O0 -hidir . -odir . -c ../source/Support.hs
+# A synonym has no mode, so it can name any type. The error comes at its use in a logical declaration.
+# A value of type Phantom Arrow has no function, so it is a logical value.
 for variant in quantified retained arrow phantom family parameter programmatic; do
-    diagnostic=GHC-87422
+    use=Bad code=GHC-89317
     case "$variant" in
         quantified) declaration='type Bad = Quantified' ;;
         retained) declaration='type Bad = Retained' ;;
         arrow) declaration='type Bad = Arrow' ;;
-        phantom) declaration='type Bad = Phantom Arrow' ;;
+        phantom) declaration='type Bad = Phantom Arrow' code= ;;
         family) declaration='type Bad = Family Bool' ;;
-        parameter) declaration='type Bad a = [a]' ;;
+        parameter) declaration='type Bad a = a %P -> a' use='Bad Bool' ;;
         programmatic)
-            diagnostic=GHC-89317
+            # The arrow is correct, and GHC refuses the definition.
+            code=GHC-77138
             declaration=$'data Ordinary = Ordinary\n{-# PROGRAMMATIC Ordinary #-}\ntype Bad = Wrap Ordinary'
             ;;
     esac
@@ -108,9 +111,13 @@ import Support
 
 $declaration
 HASKELL
+    "$ghc" "${flags[@]}" -O0 -fno-code -c Bad.hs > "$variant.log" 2>&1 || { cat "$variant.log" >&2; exit 1; }
+    printf 'bad :: (%s) -> Bool\nbad x = True\n' "$use" >> Bad.hs
     status=0
     "$ghc" "${flags[@]}" -O0 -fno-code -c Bad.hs > "$variant.log" 2>&1 || status=$?
-    if [[ $status != 1 ]] || ! grep -Fq "[$diagnostic]" "$variant.log"; then
+    if [[ -z $code ]]; then
+        [[ $status == 0 ]] || { cat "$variant.log" >&2; exit 1; }
+    elif [[ $status != 1 ]] || ! grep -Fq "[$code]" "$variant.log" || grep -Fq 'Core Lint errors' "$variant.log"; then
         cat "$variant.log" >&2
         exit 1
     fi

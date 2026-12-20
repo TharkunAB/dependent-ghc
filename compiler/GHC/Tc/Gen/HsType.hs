@@ -4642,12 +4642,12 @@ tcLogicalArrow mode arg res mult ma = do
     (,,,) <$> zonkTcType arg <*> zonkTcType res <*> zonkTcType mult <*> zonkTcType ma
   tcCheckLogicalDomainType (TcRnLogicalArrowRestriction . LogicalArrowSoundness) arg'
   tcCheckLogicalResultType (TcRnLogicalArrowRestriction . LogicalArrowSoundness) res'
-  logical_module <- xoptM LangExt.Logical
+  logical <- inLogicalDeclaration
   -- See Note [Logical equality premises] in GHC.Core.Termination.
-  let proof_arrow = logical_module && not (isEmptyNameEnv (mode_indices mode))
+  let proof_arrow = not (isEmptyNameEnv (mode_indices mode))
                  && isLogicalProofArrow arg' res' mult' ma'
       structural_result = isNativeClosedIndexType res'
-          || (logical_module && isJust (logicalConstructorFnSig_maybe res'))
+          || (logical && isJust (logicalConstructorFnSig_maybe res'))
       structural_arrow = isNativeClosedIndexType arg' && structural_result
                       && mult' `tcEqType` manyDataConTy && ma' `tcEqType` unmatchableDataConTy
   unless (structural_arrow || proof_arrow) $

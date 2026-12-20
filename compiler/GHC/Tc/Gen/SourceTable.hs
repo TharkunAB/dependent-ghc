@@ -873,7 +873,7 @@ withholdSourceBodies withheld type_env
           _                         -> logicalResultInfo (idInfo v) ]
   where
     clear_logical_result v
-      -- A Logical module checks definitions before optimisation. The
+      -- GHC checks a logical declaration before optimisation. The
       -- certificate states finiteness and does not expose a source equation.
       | hasDeclaredLogicalResult (idInfo v) = v
       | logicalResultInfo (idInfo v) = setIdInfo v (setLogicalResultInfo (idInfo v) False)

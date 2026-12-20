@@ -1595,8 +1595,8 @@ renameSigsWith rename_sig ctxt sigs
 checkDeclarationMode :: HsSigCtxt -> LSig GhcRn -> RnM ()
 checkDeclarationMode ctxt (L _ (TypeSig (_, mode:rest) _ names _))
   = setSrcSpanA (getLoc mode) $ do
-      unlessXOptM LangExt.Logical $
-        failWithTc (TcRnInvalidDeclarationMode DeclarationModeRequiresLogical)
+      unlessXOptM LangExt.LogicalTypes $
+        failWithTc (TcRnInvalidDeclarationMode DeclarationModeRequiresLogicalTypes)
       case ctxt of
         TopSigCtxt{} -> pure ()
         _ -> failWithTc (TcRnInvalidDeclarationMode DeclarationModeNotTopLevel)
@@ -1614,6 +1614,8 @@ checkDeclarationMode ctxt (L _ (TypeSig (_, mode:rest) _ names _))
               programmatic <- readTcRef (tcg_programmatic env)
               when (any ((`elemNameSet` programmatic) . unLoc) names) $
                 failWithTc (TcRnInvalidDeclarationMode ConflictingDeclarationMode)
+              updTcRef (tcg_logical env) $
+                unionNameSet (mkNameSet (map unLoc names))
         _ -> failWithTc (TcRnInvalidDeclarationMode UnknownDeclarationMode)
 checkDeclarationMode _ _ = pure ()
 
@@ -1808,7 +1810,7 @@ renameSig ctxt sig@(ProgrammaticSig (_, st) target)
   = do  { env <- getGblEnv
         ; let rdr = unLoc target
               is_tycon = isTcClsNameSpace (rdrNameSpace rdr)
-              required_ext = if is_tycon then LangExt.LogicalData else LangExt.Logical
+              required_ext = if is_tycon then LangExt.LogicalData else LangExt.LogicalTypes
               target_ctxt = case ctxt of
                 TopSigCtxt names ->
                   TopSigCtxt $ mkNameSet

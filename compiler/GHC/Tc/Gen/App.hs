@@ -5629,7 +5629,7 @@ tcInstFunWithPrefix look_arg prefix_only prefix retained_holes_ref expected_rho 
           , all paren acc, all paren rest_args
           , domain `tcEqType` boolTy
           = do enabled <- xoptM LangExt.LogicalTypes
-               logical <- xoptM LangExt.Logical
+               logical <- inLogicalDeclaration
                stage <- getThLevel
                case stage of
                  Comp | enabled && not logical -> do

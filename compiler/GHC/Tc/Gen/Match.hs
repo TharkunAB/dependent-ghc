@@ -300,7 +300,7 @@ prepareCodataProducerArgs pat_tys group@MG
   | Just args <- traverse ordinary_arg (filter isVisibleExpPatType pat_tys)
   , Just vars <- traverse forwarding_var pats
   , length args == length pats
-  = do { logical <- xoptM LangExt.Logical
+  = do { logical <- inLogicalDeclaration
        ; if logical then pure (restoreCodataSourceOrigin group) else do
            { zipWithM_ check_many pats args
            ; pure (group { mg_alts = L loc [L mloc (match { m_pats = L ploc vars })] }) } }

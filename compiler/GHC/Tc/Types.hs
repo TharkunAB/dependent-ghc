@@ -891,7 +891,12 @@ data TcGblEnv
           -- See Note [The TOTAL and PARTIAL pragmas] in GHC.Tc.Gen.Totality.
 
         tcg_programmatic :: !(TcRef NameSet),
-          -- ^ The values and datatypes of this module with a PROGRAMMATIC pragma.
+          -- ^ The values and datatypes of this module with a PROGRAMMATIC pragma, and the values
+          -- with the mode %P in their signature.
+
+        tcg_logical :: !(TcRef NameSet),
+          -- ^ The values of this module with the mode %L in their signature.
+          -- See Note [The mode of a declaration] in GHC.Tc.Utils.Monad.
 
         tcg_funext_proofs :: !(TcRef [(Name, (Name, SrcSpan))]),
           -- ^ The source declaration, proof Id and span of each funext call.
