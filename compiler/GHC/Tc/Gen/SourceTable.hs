@@ -136,7 +136,7 @@ import GHC.Tc.Errors.Types (RetainedQuantificationError(..), TcRnMessage(..))
 import GHC.Tc.Gen.SizeChange (SctGraph, SizeArg (..), SizePat (..), basicSct, callGraph, checkSctGraphs)
 import GHC.Tc.Instance.Family (tcGetFamInstEnvs, tcLookupDataFamInst_maybe)
 import GHC.Tc.TyCl.Build (newImplicitBinder)
-import GHC.Tc.Types (SourceCheckState(..), SourceRuleUses(..), TcGblEnv(..), tcVisibleOrphanMods)
+import GHC.Tc.Types (SourceCheckState(..), SourceRuleUses(..), TcGblEnv(..), bootExports, tcVisibleOrphanMods)
 import GHC.Tc.Types.BasicTypes (IdBindingInfo(NotLetBound), TcBinder(TcIdBndr, TcIdBndr_ExpType), TcTyThing(ATcId, ATcTyCon, tct_id, tct_info))
 import GHC.Tc.Types.Constraint (ExpectedSourceDFun(..))
 import GHC.Tc.Types.ErrCtxt (FunAppCtxtFunArg(..), HsCtxt(..))
@@ -10340,6 +10340,32 @@ publicTableTypes env table =
   in all (\tc -> builtin tc || publicCaseType env imported tc) (tablePromotedParents True tables) &&
      all (\tc -> builtin tc || not_boot (tyConName tc)) (sourceEquationDatatypes tables)
 
+{- Note [Equations of functions in a boot file]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+A module can use a function of a boot file in a type:
+
+  module B where { f :: [Bool] -> Bool }     -- B.hs-boot
+  module A   import {-# SOURCE #-} B
+             data Box = Box (Pick (f '[]))   -- stores Pick (B.U:f '[])
+  module B   import A
+             f [] = False
+             f (_ : xs) = g xs               -- g of A has no table
+  module Z   import A
+             use (Box x) = x `seq` ()
+
+The hash of Box covers only what the boot file says about f. If the real B gave
+equations to U:f, Z could reduce the type of x, and the code of Z would depend
+on the body of f. But no usage of Z names f, so after a change of f GHC would
+keep Z. A module that accepts a proof in this way would keep a false proof.
+
+So a function that the boot file of its own module exports gets no equations on
+U:f, and the call in the type stays stuck. A function with a table T:f behaves
+in the same way: A cannot see the table, so it wrote U:f.
+
+This is a limit of the recompilation check, not a rule of the language. See
+entry L14 in docs/dependent-haskell/LIMITATIONS.md.
+-}
+
 -- | Build checked equations on the opaque @M.U:f@ family for top-level
 -- functions that lack a @T:f@ table because one or more equations call an
 -- uncertified helper. See entry L2 in
@@ -10359,6 +10385,7 @@ uninterpEquationTables final_exports getUninterp raw_binds = do
         let binds       = unpackSourceBinds raw_binds
             prepare     = safeSimpleOptExpr (initSimpleOpts dflags)
             local_rules = sourceRuleOwners (tcg_rules env)
+            boot        = bootExports (tcg_self_boot env)  -- See Note [Equations of functions in a boot file]
             asserted o  = idName o `elemNameSet` terminating
             already_has o = case lookupTypeEnv (tcg_type_env env) (idName o) of
               Just (AnId v)
@@ -10374,7 +10401,8 @@ uninterpEquationTables final_exports getUninterp raw_binds = do
               Just (fun, _, evs)
                 | already_has fun
                 || not (isDefaultInlinePragma (idInlinePragma fun))
-                || idName fun `elemNameSet` local_rules -> pure Nothing
+                || idName fun `elemNameSet` local_rules
+                || idName fun `elemNameSet` boot -> pure Nothing
                 | otherwise -> do
                     ty <- liftZonkM (zonkTcType (varType fun))
                     if any isMetaTyVar (tyCoVarsOfTypeList ty)
