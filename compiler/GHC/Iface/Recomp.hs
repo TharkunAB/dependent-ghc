@@ -1099,6 +1099,9 @@ The hash includes:
   (2) exported named defaults (these are very similar to orphan instances)
   (3) non-orphan type family instances, including those of dependencies
   (4) the Safe Haskell safety of the module
+  (5) the modules with user rules for functions of other modules, including
+      those of dependencies. They decide which rules count for an importer.
+      See Note [Rules that count for a module] in GHC.Iface.RuleScope.
 
 Why do we need to do this? For (3), suppose we have:
 
@@ -1399,7 +1402,7 @@ addAbiHashes hsc_env info
         ()
           = iface_public
       -- And these fields of deps should be in IfacePublic, but in good time.
-      Dependencies _ _ _ sig_mods trusted_pkgs boot_mods orph_mods fis_mods  = deps
+      Dependencies _ _ _ sig_mods trusted_pkgs boot_mods orph_mods fis_mods rule_mods = deps
       decl_warn_fn = mkIfaceDeclWarnCache (fromIfaceWarnings warns)
       export_warn_fn = mkIfaceExportWarnCache (fromIfaceWarnings $ warns)
       fix_fn = mkIfaceFixCache fixities
@@ -1698,6 +1701,7 @@ addAbiHashes hsc_env info
                       ( sig_mods, boot_mods
                       , trusted_pkgs -- Trusted packages are like orphans
                       , fis_mods     -- See Note [Orphan-like hash]
+                      , rule_mods    -- See Note [Orphan-like hash]
                       )
 
   -- The export list hash doesn't depend on the fingerprints of

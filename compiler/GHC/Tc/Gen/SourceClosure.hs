@@ -72,6 +72,7 @@ import GHC.Data.Graph.Directed (Node(..), SCC(..), flattenSCC, stronglyConnCompF
 import GHC.Driver.Config (initSimpleOpts)
 import GHC.Driver.DynFlags (GeneralFlag(Opt_EnableRewriteRules, Opt_Hpc), HasDynFlags(getDynFlags))
 import GHC.Driver.Env (visibleSourceRuleHeads)
+import GHC.Iface.RuleScope (countsForModule, loadRuleScope)
 import GHC.Driver.Plugins (hasActiveCorePlugins)
 import GHC.Hs.Utils (CollectFlag(CollNoDictBinders), collectHsBindBinders)
 import GHC.Iface.Env (lookupOrig)
@@ -4659,7 +4660,8 @@ pruneUnusedIndexedLookups env = do
 visibleClosureRuleHeads :: TcGblEnv -> TcM NameSet
 visibleClosureRuleHeads env = do
     hsc <- getTopEnv
-    liftIO $ visibleSourceRuleHeads hsc (tcg_mod env) (tcg_src env) (tcVisibleOrphanMods env)
+    scope <- loadRuleScope env
+    liftIO $ visibleSourceRuleHeads hsc (countsForModule scope) (tcg_mod env) (tcg_src env) (tcVisibleOrphanMods env)
 
 rewriteEarlyClosureApps :: TyConSet -> Type -> Type
 rewriteEarlyClosureApps early_set = go

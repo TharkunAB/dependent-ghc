@@ -648,6 +648,7 @@ Library
         GHC.Iface.Recomp.Tables
         GHC.Iface.Recomp.Types
         GHC.Iface.Rename
+        GHC.Iface.RuleScope
         GHC.Iface.Syntax
         GHC.Iface.Flags
         GHC.Iface.Tidy

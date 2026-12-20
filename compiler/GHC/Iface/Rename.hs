@@ -133,7 +133,8 @@ rnModExports hsc_env insts iface
 rnDependencies :: Rename Dependencies
 rnDependencies deps0 = do
     deps1  <- dep_orphs_update deps0 (rnDepModules dep_orphs)
-    dep_finsts_update deps1 (rnDepModules dep_finsts)
+    deps2  <- dep_finsts_update deps1 (rnDepModules dep_finsts)
+    dep_rule_mods_update deps2 (rnDepModules dep_rule_mods)
 
 rnDepModules :: (Dependencies -> [Module]) -> [Module] -> ShIfM [Module]
 rnDepModules sel mods = do

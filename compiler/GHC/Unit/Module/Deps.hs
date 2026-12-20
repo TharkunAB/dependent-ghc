@@ -12,10 +12,12 @@ module GHC.Unit.Module.Deps
                   , dep_orphs
                   , dep_plugin_pkgs
                   , dep_finsts
+                  , dep_rule_mods
                   , dep_boot_mods
                   , Dependencies)
    , dep_orphs_update
    , dep_finsts_update
+   , dep_rule_mods_update
    , mkDependencies
    , noDependencies
    , pprDeps
@@ -121,6 +123,11 @@ data Dependencies = Deps
       -- does NOT include us, unlike 'imp_finsts'. See Note
       -- [The type family instance consistency story].
 
+   , dep_rule_mods_ :: [Module]
+      -- ^ The modules with an active user rule for a function of another
+      -- module: this module and the transitive closure below it (whether home
+      -- or external), without the boot libraries.
+      -- See Note [Rules that count for a module] in GHC.Iface.RuleScope.
    }
    deriving( Eq )
         -- Equality used only for old/new comparison in GHC.Iface.Recomp.addFingerprints
@@ -134,8 +141,9 @@ pattern Dependencies :: Set (IfaceImportLevel, UnitId, ModuleNameWithIsBoot)
              -> Set (UnitId, ModuleNameWithIsBoot)
              -> [Module]
              -> [Module]
+             -> [Module]
              -> Dependencies
-pattern Dependencies {dep_direct_mods, dep_direct_pkgs, dep_plugin_pkgs, dep_sig_mods, dep_trusted_pkgs, dep_boot_mods, dep_orphs, dep_finsts}
+pattern Dependencies {dep_direct_mods, dep_direct_pkgs, dep_plugin_pkgs, dep_sig_mods, dep_trusted_pkgs, dep_boot_mods, dep_orphs, dep_finsts, dep_rule_mods}
           <- Deps {dep_direct_mods_ = dep_direct_mods
                  , dep_direct_pkgs_ = dep_direct_pkgs
                  , dep_plugin_pkgs_ = dep_plugin_pkgs
@@ -143,11 +151,12 @@ pattern Dependencies {dep_direct_mods, dep_direct_pkgs, dep_plugin_pkgs, dep_sig
                  , dep_trusted_pkgs_ = dep_trusted_pkgs
                  , dep_boot_mods_ = dep_boot_mods
                  , dep_orphs_ = dep_orphs
-                 , dep_finsts_ = dep_finsts}
+                 , dep_finsts_ = dep_finsts
+                 , dep_rule_mods_ = dep_rule_mods}
 {-# COMPLETE Dependencies #-}
 
 instance NFData Dependencies where
-  rnf (Deps dmods dpkgs ppkgs hsigms tps bmods orphs finsts)
+  rnf (Deps dmods dpkgs ppkgs hsigms tps bmods orphs finsts rule_mods)
     = rnf dmods
         `seq` rnf dpkgs
         `seq` rnf ppkgs
@@ -156,6 +165,7 @@ instance NFData Dependencies where
         `seq` rnf bmods
         `seq` rnf orphs
         `seq` rnf finsts
+        `seq` rnf rule_mods
         `seq` ()
 
 newtype IfaceImportLevel = IfaceImportLevel ImportLevel
@@ -182,8 +192,9 @@ mkDependencies
   -> Module         -- ^ The module being compiled
   -> ImportAvails
   -> [Module]       -- ^ Plugin modules
+  -> [Module]       -- ^ For 'dep_rule_mods', from 'GHC.Iface.RuleScope.ruleModulesForInterface'
   -> Dependencies
-mkDependencies home_unit mod imports plugin_mods =
+mkDependencies home_unit mod imports plugin_mods rule_mods =
   let (home_plugins, external_plugins) = partition (isHomeUnit home_unit . moduleUnit) plugin_mods
       plugin_units = Set.fromList (map (toUnitId . moduleUnit) external_plugins)
       all_direct_mods = foldr (\(s, mn) m -> extendInstalledModuleEnv m mn (s, (GWIB (moduleName mn) NotBoot)))
@@ -231,6 +242,7 @@ mkDependencies home_unit mod imports plugin_mods =
           , dep_boot_mods_    = source_mods
           , dep_orphs_        = sortBy stableModuleCmp dep_orphs
           , dep_finsts_       = sortBy stableModuleCmp (imp_finsts imports)
+          , dep_rule_mods_    = sortBy stableModuleCmp rule_mods
             -- sort to get into canonical order
             -- NB. remember to use lexicographic ordering
           }
@@ -247,6 +259,12 @@ dep_finsts_update deps f = do
   r <- f (dep_finsts deps)
   pure (deps { dep_finsts_ = sortBy stableModuleCmp r })
 
+-- | Update the modules with rules for other modules (used by Backpack)
+dep_rule_mods_update :: Monad m => Dependencies -> ([Module] -> m [Module]) -> m Dependencies
+dep_rule_mods_update deps f = do
+  r <- f (dep_rule_mods deps)
+  pure (deps { dep_rule_mods_ = sortBy stableModuleCmp r })
+
 instance Binary Dependencies where
     put_ bh deps = do put_ bh (dep_direct_mods deps)
                       put_ bh (dep_direct_pkgs deps)
@@ -256,6 +274,7 @@ instance Binary Dependencies where
                       put_ bh (dep_boot_mods deps)
                       put_ bh (dep_orphs deps)
                       put_ bh (dep_finsts deps)
+                      put_ bh (dep_rule_mods deps)
 
     get bh = do dms <- get bh
                 dps <- get bh
@@ -265,6 +284,7 @@ instance Binary Dependencies where
                 sms <- get bh
                 os <- get bh
                 fis <- get bh
+                rule_mods <- get bh
                 return (Deps { dep_direct_mods_ = dms
                              , dep_direct_pkgs_ = dps
                              , dep_plugin_pkgs_ = plugin_pkgs
@@ -272,7 +292,8 @@ instance Binary Dependencies where
                              , dep_boot_mods_ = sms
                              , dep_trusted_pkgs_ = tps
                              , dep_orphs_ = os,
-                               dep_finsts_ = fis })
+                               dep_finsts_ = fis
+                             , dep_rule_mods_ = rule_mods })
 
 noDependencies :: Dependencies
 noDependencies = Deps
@@ -284,6 +305,7 @@ noDependencies = Deps
   , dep_trusted_pkgs_ = Set.empty
   , dep_orphs_        = []
   , dep_finsts_       = []
+  , dep_rule_mods_    = []
   }
 
 -- | Pretty-print unit dependencies
@@ -295,6 +317,7 @@ pprDeps unit_state (Deps { dep_direct_mods_ = dmods
                          , dep_direct_pkgs_ = pkgs
                          , dep_trusted_pkgs_ = tps
                          , dep_finsts_ = finsts
+                         , dep_rule_mods_ = rule_mods
                          })
   = pprWithUnitState unit_state $
     vcat [text "direct module dependencies:"  <+> ppr_set ppr_mod dmods,
@@ -305,7 +328,10 @@ pprDeps unit_state (Deps { dep_direct_mods_ = dmods
             then empty
             else text "trusted package dependencies:" <+> ppr_set ppr tps,
           text "orphans:" <+> fsep (map ppr orphs),
-          text "family instance modules:" <+> fsep (map ppr finsts)
+          text "family instance modules:" <+> fsep (map ppr finsts),
+          if null rule_mods
+            then empty
+            else text "modules with rules for other modules:" <+> fsep (map ppr rule_mods)
         ]
   where
     ppr_mod (_, uid, (GWIB mod IsBoot))  = ppr uid <> colon <> ppr mod <+> text "[boot]"
@@ -775,6 +801,10 @@ data ImportAvails
         imp_orphs :: [Module],
           -- ^ Orphan modules below us in the import tree (and maybe including
           -- us for imported modules)
+
+        imp_rule_mods :: [Module],
+          -- ^ The modules below us with a user rule for a function of another
+          -- module. See Note [Rules that count for a module] in GHC.Iface.RuleScope.
 
         imp_finsts :: [Module]
           -- ^ Family instance modules below us in the import tree (and maybe

@@ -1328,6 +1328,7 @@ emptyImportAvails = ImportAvails { imp_mods          = M.empty,
                                    imp_trust_own_pkg = False,
                                    imp_boot_mods   = emptyInstalledModuleEnv,
                                    imp_orphs         = [],
+                                   imp_rule_mods     = [],
                                    imp_finsts        = [] }
 
 -- | Union two ImportAvails
@@ -1343,14 +1344,14 @@ plusImportAvails
                   imp_boot_mods = srs1,
                   imp_sig_mods = sig_mods1,
                   imp_trust_pkgs = tpkgs1, imp_trust_own_pkg = tself1,
-                  imp_orphs = orphs1, imp_finsts = finsts1 })
+                  imp_orphs = orphs1, imp_rule_mods = rules1, imp_finsts = finsts1 })
   (ImportAvails { imp_mods = mods2,
                   imp_direct_dep_mods = ddmods2,
                   imp_dep_direct_pkgs = ddpkgs2,
                   imp_boot_mods = srcs2,
                   imp_sig_mods = sig_mods2,
                   imp_trust_pkgs = tpkgs2, imp_trust_own_pkg = tself2,
-                  imp_orphs = orphs2, imp_finsts = finsts2 })
+                  imp_orphs = orphs2, imp_rule_mods = rules2, imp_finsts = finsts2 })
   = ImportAvails { imp_mods          = M.unionWith (++) mods1 mods2,
                    imp_direct_dep_mods = ddmods1 `plusDirectModDeps` ddmods2,
                    imp_dep_direct_pkgs      = ddpkgs1 `S.union` ddpkgs2,
@@ -1359,6 +1360,7 @@ plusImportAvails
                    imp_boot_mods   = srs1 `plusModDeps` srcs2,
                    imp_sig_mods      = unionListsOrd sig_mods1 sig_mods2,
                    imp_orphs         = unionListsOrd orphs1 orphs2,
+                   imp_rule_mods     = unionListsOrd rules1 rules2,
                    imp_finsts        = unionListsOrd finsts1 finsts2 }
 
 

@@ -46,6 +46,7 @@ import GHC.Tc.Utils.Monad
   , getGblEnv, setEnvs
   )
 import GHC.Tc.Module ( runTcInteractive )
+import GHC.Tc.Gen.SourceTable (sourceRuleOwners)
 import GHC.Tc.Gen.Totality
   ( SharedDesugar (..)
   , checkModuleTotality
@@ -89,6 +90,7 @@ import GHC.Data.FastString (mkFastStringShortText)
 import GHC.HsToCore.Types (DsGblEnv(..))
 
 import GHC.Iface.Load (KnownEntitySource(..), lookupKnownKeyName)
+import GHC.Iface.RuleScope (countedRules, countsForModule, loadRuleScopeIO, ruleModulesForInterface)
 import GHC.Iface.Make (mkInstalledProofUnits, mkRecompUsageInfo)
 
 import GHC.Runtime.Interpreter (interpreterProfiled)
@@ -333,6 +335,7 @@ deSugar hsc_env
                                     (tcg_mod tcg_env)
                                     (tcg_imports tcg_env)
                                     (map mi_module pluginModules)
+                                    (ruleModulesForInterface hsc_env tcg_env (sourceRuleOwners (tcg_rules tcg_env)))
 
         ; safe_mode <- finalSafeMode dflags tcg_env
 
@@ -417,14 +420,15 @@ checkLogicalModuleBinds hsc env binds = do
   proof_hosts <- mkNameEnv . map (\(host, (proof, _)) -> (proof, host))
                     <$> readIORef (tcg_funext_proofs env)
   trusted_tcs <- readIORef (tcg_trusted_tcs env)
+  scope <- loadRuleScopeIO hsc env
   eps <- hscEPS hsc
   let mod = tcg_mod env
       src = tcg_src env
       orphans = tcVisibleOrphanMods env
   home <- hugRulesBelow hsc (homeUnitId (hsc_home_unit hsc))
                         (GWIB (moduleName mod) (hscSourceToIsBoot src))
-  unloaded <- visibleSourceRuleHeads hsc mod src orphans
-  let visible = emptyRuleEnv { re_home_rules = home, re_eps_rules = eps_rule_base eps
+  unloaded <- visibleSourceRuleHeads hsc (countsForModule scope) mod src orphans
+  let visible = emptyRuleEnv { re_home_rules = home, re_eps_rules = countedRules scope (eps_rule_base eps)
                              , re_visible_orphs = orphans }
       blocks_rule BuiltinRule{} = False
       blocks_rule r = not (isAutoRule r) && not (isNeverActive (ruleActivation r))
