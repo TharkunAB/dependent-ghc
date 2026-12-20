@@ -49,6 +49,7 @@ import GHC.Iface.RuleScope (countedRules, loadRuleScopeIO)
 import GHC.Iface.Syntax (IfaceDecl (IfaceId, ifIdTotality, ifName))
 import GHC.Platform (platformWordSizeInBits)
 import GHC.Tc.Gen.SourceTable (sourceRuleOwners)
+import GHC.Tc.Reuse.State (countedFamInsts)
 import GHC.Tc.Gen.Totality.Dict
   ( acyclicDictEnv, buildLocalDFunSummary, computeModuleDictFootprints
   , defaultMethodSelections, dfunPositivityReason, extractLocalDFun, extractLocalDefault
@@ -379,9 +380,11 @@ checkModuleTotality hsc_env tcg_env mb_shared = do
   trusted <- readIORef (tcg_trusted tcg_env)
   explicit_trusted_tcs <- readIORef (tcg_trusted_tcs tcg_env)
   funext_proofs <- map snd . reverse <$> readIORef (tcg_funext_proofs tcg_env)
+  -- See Note [Family instances that count for a reused definition] in GHC.Tc.Reuse.State.
+  pkg_fam_insts <- countedFamInsts (tcg_reuse tcg_env) (eps_fam_inst_env eps)
   let want_total_pragmas = not (isEmptyNameSet required_total)
   let units         = hsc_units hsc_env
-      fam_envs      = (eps_fam_inst_env eps, tcg_fam_inst_env tcg_env)
+      fam_envs      = (pkg_fam_insts, tcg_fam_inst_env tcg_env)
       is_source_imp = sourceImported tcg_env
   local_pos_env <- mkPosFamEnv hsc_env tcg_env fam_envs is_source_imp (tcg_tcs tcg_env)
   let raw_local_non_pos = findNonPositiveDatatypes local_pos_env fam_envs this_mod explicit_trusted_tcs (tcg_tcs tcg_env)

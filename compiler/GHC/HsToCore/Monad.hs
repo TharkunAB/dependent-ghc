@@ -75,6 +75,7 @@ import GHC.HsToCore.Errors.Types
 import GHC.HsToCore.Pmc.Solver.Types (initNablas)
 
 import GHC.Core.FamInstEnv
+import GHC.Tc.Reuse.State (countedFamInsts)
 import GHC.Core
 import GHC.Core.Coercion ( MCoercionR, MCoercion(..), coercionRKind, mkTransMCo )
 import GHC.Core.Make  ( mkCoreLets, unitExpr )
@@ -131,6 +132,7 @@ import qualified GHC.Data.Strict as Strict
 import GHC.Data.Maybe
 import GHC.Data.OrdList
 
+import Data.Bifunctor (first)
 import Data.IORef
 
 import GHC.IO.Unsafe (unsafeInterleaveIO)
@@ -432,7 +434,8 @@ mkDsEnvsFromTcGbl hsc_env msg_var tcg_env
        -- See Note [Stop TcM plugins after desugaring] in GHC.Driver.Main.
        ; let tcm_plugin_env = tcMPluginsRunActions $ runningTcMPlugins tcm_plugins
              has_dep = xopt LangExt.DependentTypes (hsc_dflags hsc_env) || has_dep_imports
-       ; return $ mkDsEnvs unit_env this_mod rdr_env type_env fam_inst_env
+       ; return $ first (\gbl -> gbl { ds_reuse = tcg_reuse tcg_env }) $
+                  mkDsEnvs unit_env this_mod rdr_env type_env fam_inst_env
                            tcm_plugin_env ptc msg_var cc_st_var statics_var
                            next_wrapper_num_var
                            (tcg_known_key_maps tcg_env) -- Re-use known-entity maps loaded by typechecker
@@ -530,6 +533,7 @@ initTcDsForSolver thing_inside
        ; let DsGblEnv { ds_mod            = mod
                       , ds_type_env       = type_env
                       , ds_fam_inst_env   = fam_inst_env
+                      , ds_reuse          = reuse_state
                       , ds_gbl_rdr_env    = rdr_env
                       , ds_tcm_plugins    = tcm_plugins
                       , ds_solver_gbl_env = solver_gbl_ref
@@ -554,6 +558,7 @@ initTcDsForSolver thing_inside
              modifyIORef' (tcg_source_check tc_gbl0) (\s -> s { scs_discarded = True })
              let tc_gbl1 = tc_gbl0
                    { tcg_fam_inst_env   = fam_inst_env
+                   , tcg_reuse          = reuse_state
                    , tcg_rdr_env        = rdr_env
                    , tcg_type_env       = type_env
                    , tcg_plugins        = tcm_plugins_ref
@@ -603,6 +608,7 @@ mkDsEnvs unit_env mod rdr_env type_env fam_inst_env tcm_plugins ptc msg_var
 
         gbl_env = DsGblEnv { ds_mod          = mod
                            , ds_fam_inst_env = fam_inst_env
+                           , ds_reuse        = Nothing  -- 'mkDsEnvsFromTcGbl' sets it
                            , ds_type_env     = type_env
                            , ds_gbl_rdr_env  = rdr_env
                            , ds_tcm_plugins = tcm_plugins
@@ -938,7 +944,9 @@ dsGetFamInstEnvs :: DsM FamInstEnvs
 -- and the home-pkg inst env (includes module being compiled)
 dsGetFamInstEnvs
   = do { eps <- getEps; env <- getGblEnv
-       ; return (eps_fam_inst_env eps, ds_fam_inst_env env) }
+         -- See Note [Family instances that count for a reused definition] in GHC.Tc.Reuse.State.
+       ; pkg_env <- liftIO $ countedFamInsts (ds_reuse env) (eps_fam_inst_env eps)
+       ; return (pkg_env, ds_fam_inst_env env) }
 
 dsGetMetaEnv :: DsM (NameEnv DsMetaVal)
 dsGetMetaEnv = do { env <- getLclEnv; return (dsl_meta env) }
