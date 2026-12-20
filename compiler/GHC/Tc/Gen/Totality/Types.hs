@@ -911,15 +911,17 @@ mkCastReason fam_cache fam_envs non_pos universe = checkCo
                  raw = nonDetEltsUniqSet (tyConsOfType ty')
              in if not (any isRisky raw)
                   then Nothing
-                  else listToMaybe [ NonPositiveType (tyConName tc)
-                                   | tc <- reachableTyConsWith fam_cache fam_envs ty', non_pos tc ]
+                  else firstNonPositive (reachableTyConsWith fam_cache fam_envs ty')
 
     badInCo co =
       let raw = nonDetEltsUniqSet (tyConsOfType (CoercionTy co))
       in if not (any isRisky raw)
            then Nothing
-           else listToMaybe [ NonPositiveType (tyConName tc)
-                            | tc <- reachableFromTyConsWith fam_cache fam_envs raw, non_pos tc ]
+           else firstNonPositive (reachableFromTyConsWith fam_cache fam_envs raw)
+
+    -- An interface stores the reason, so the choice must not depend on uniques.
+    firstNonPositive tcs =
+      listToMaybe (map NonPositiveType (nubSortNames [tyConName tc | tc <- tcs, non_pos tc]))
 
     checkCo (Refl ty)          = badInType ty
     checkCo (GRefl _ ty MRefl) = badInType ty
