@@ -725,7 +725,11 @@ The recompilation checker
       mention, because its check can use an instance without naming it.
 
     So after a change of a type or an instance, GHC checks the whole module again.
-    After a change of a function, it checks the functions again that use it. GHC
+    After a change of a function, it checks the functions again that use it. If an
+    instance or a type uses the function, this is the whole module. The flag helps
+    only in the module that you edit: if a type or a proof in another module uses
+    the equations of a function of this module, then GHC checks that other module
+    completely after each edit, also after an edit of a comment. GHC
     also checks a function again if its last check gave a warning, or if its type
     needed compiled code. :ghc-flag:`-ddump-reused-definitions` says what GHC reuses.
 
