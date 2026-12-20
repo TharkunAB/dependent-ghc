@@ -156,6 +156,11 @@ the totality check: if one of them changes, the verdict of the other one can cha
 
 After a change of a local type, GHC checks the whole module again. After a change of a
 function, it checks the functions again that reach it. This is more than necessary.
+
+In a module above the edited one, GHC often reuses nothing. A proof records the full
+interface hash of each home module that its check asked ('UsageHomeModuleInterface').
+This hash covers the hash of the source, so condition 1 fails after each edit there. See
+Note [Installed proof dependencies] in GHC.Iface.Make.
 -}
 
 -- | The hashes of the renamed source of a module.
