@@ -24,6 +24,7 @@ import GHC.Tc.Utils.Monad
 import GHC.Types.Error (getMessages)
 import GHC.Types.Id (idDetails, idName)
 import GHC.Types.Name.Env (elemNameEnv, emptyNameEnv, extendNameEnv, lookupNameEnv, mkNameEnv, nonDetNameEnvElts)
+import GHC.Unit.Module (Module)
 import GHC.Types.Name (Name, getName, isExternalName, nameIsLocalOrFrom, nameOccName)
 import GHC.Types.Name.Reader (globalRdrEnvElts, gre_lcl, greOccName, lookupGRE_Name)
 import GHC.Types.Name.Set (emptyNameSet, extendNameSetList, nameSetElemsStable, unionNameSet)
@@ -168,7 +169,7 @@ dumpDefinitionReuse logger name_ppr_ctx env = do
                            _                -> empty
         reason def mb_checked
           | ds_name def `elemNameEnv` reused_now = Nothing
-          | otherwise = whyNotStored def mb_checked (lookupNameEnv forms (ds_name def))
+          | otherwise = whyNotStored (tcg_semantic_mod env) def mb_checked (lookupNameEnv forms (ds_name def))
     putDumpFileMaybe' logger name_ppr_ctx Opt_D_dump_reused_definitions "Reuse of definitions" FormatText $ case source of
       Just hashes | Nothing <- sh_rest hashes -> text "No reuse: a declaration has no hash"
                   | otherwise                 -> report (sh_definitions hashes)
@@ -182,15 +183,12 @@ dumpDefinitionReuse logger name_ppr_ctx env = do
 
 -- | Why GHC cannot store the result of a function, from its source, its check, and the
 -- forms of its Core.
-whyNotStored :: DefinitionSource -> Maybe CheckedDefinition -> Maybe [Either String CoreForm] -> Maybe String
-whyNotStored def mb_checked forms
+whyNotStored :: Module -> DefinitionSource -> Maybe CheckedDefinition -> Maybe [Either String CoreForm] -> Maybe String
+whyNotStored this_mod def mb_checked forms
   | isNothing (ds_hash def) = Just "its source has no hash"
   | otherwise = case mb_checked of
       Nothing -> Just "GHC does not check it alone"
-      Just c | not (cd_solved c)                      -> Just "a constraint is open after its check"
-             | not (cd_silent c)                      -> Just "it gave a message"
-             | what : _ <- so_unclassified (cd_uses c) -> Just ("its check changed " ++ what)
-             | not (null (so_rule_modules (cd_uses c))) -> Just "its check used rules of other modules"
+      Just c | Just why <- whyCheckNotStored this_mod c -> Just why
              | otherwise -> case forms of
                  Nothing     -> Just "GHC did not desugar it"
                  Just shapes

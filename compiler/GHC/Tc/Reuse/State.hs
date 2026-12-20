@@ -4,12 +4,12 @@ module GHC.Tc.Reuse.State
   , addGroupEvidence, takeGroupEvidence
   , recordLocalBodies, takeLocalBodies
   , SourceHashes(..), DefinitionSource(..), setSourceHashes, sourceHashes
-  , isReusableSource, CoreForm(..), addCoreForm, coreForms
+  , isReusableSource, isStorableCheck, CoreForm(..), addCoreForm, coreForms
   , StoredDefinition(..), StoredUses(..), setStoredDefinitions, storedDefinition, setReused, reusedDefinitions
   , addTopIds, topIds
   , setNewDefinitions, newDefinitions
   , rs_thing_hashes
-  , SourceUses(..), CheckedDefinition(..), addCheckedDefinition, checkedDefinitions
+  , SourceUses(..), CheckedDefinition(..), addCheckedDefinition, checkedDefinitions, whyCheckNotStored
   , setFamInstModules, countedFamInsts
   ) where
 
@@ -26,10 +26,10 @@ import qualified GHC.LanguageExtensions as LangExt
 import GHC.Platform.Ways (Way(WayProf), hasWay)
 import GHC.Tc.Types.Evidence (EvBind)
 import GHC.Types.Id (Id, idName)
-import GHC.Types.Name (Name, OccName, nameModule_maybe)
+import GHC.Types.Name (Name, OccName, isExternalName, nameIsLocalOrFrom, nameModule_maybe, nameOccName, occNameString)
 import GHC.Types.Name.Env (NameEnv, emptyNameEnv, extendNameEnv, extendNameEnvList, lookupNameEnv, mkNameEnv, nonDetNameEnvElts)
 import GHC.Types.Name.Reader (GlobalRdrElt)
-import GHC.Types.Name.Set (NameSet, emptyNameSet, extendNameSetList)
+import GHC.Types.Name.Set (NameSet, emptyNameSet, extendNameSetList, nameSetElemsStable)
 import GHC.Types.SourceFile (HscSource(..))
 import GHC.Types.TyThing (TyThing)
 import GHC.Unit.Module (Module, ModuleSet, elemModuleSet, emptyModuleSet, mkModuleSet)
@@ -37,7 +37,7 @@ import GHC.Unit.Types (isInteractiveModule)
 import GHC.Utils.Fingerprint (Fingerprint)
 
 import Data.IORef
-import Data.Maybe (fromMaybe, isJust)
+import Data.Maybe (fromMaybe, isJust, isNothing)
 import qualified Data.Set as Set
 
 {- Note [Family instances that count for a reused definition]
@@ -209,6 +209,25 @@ data CheckedDefinition = CheckedDefinition
 addCheckedDefinition :: ReuseState -> CheckedDefinition -> IO ()
 addCheckedDefinition st def = modifyIORef' (rs_checked st) (def :)
 
+-- | Why GHC cannot store the result of this check.
+--
+-- The check can evaluate a method of an instance of this module. The rule of
+-- Note [When GHC can reuse a definition] covers that. But no test stores such a proof
+-- yet, so GHC does not store it.
+whyCheckNotStored :: Module -> CheckedDefinition -> Maybe String
+whyCheckNotStored this_mod c
+  | not (cd_solved c)                        = Just "a constraint is open after its check"
+  | not (cd_silent c)                        = Just "it gave a message"
+  | what : _ <- so_unclassified uses         = Just ("its check changed " ++ what)
+  | not (null (so_rule_modules uses))        = Just "its check used rules of other modules"
+  | any generated used                       = Just "its check evaluated an instance of this module"
+  | otherwise                                = Nothing
+  where
+    uses = cd_uses c
+    used = concatMap nameSetElemsStable [so_tables uses, so_evaluated uses, so_bodies uses, so_local_bodies uses]
+    -- The names of dictionaries, methods and default methods start with a dollar sign.
+    generated name = isExternalName name && nameIsLocalOrFrom this_mod name && take 1 (occNameString (nameOccName name)) == "$"
+
 -- | The definitions that GHC checked alone, in the order of the checks.
 checkedDefinitions :: ReuseState -> IO [CheckedDefinition]
 checkedDefinitions st = reverse <$> readIORef (rs_checked st)
@@ -265,11 +284,21 @@ topIds :: ReuseState -> IO [Id]
 topIds st = nonDetNameEnvElts <$> readIORef (rs_top_ids st)   -- the order does not matter: it becomes an environment
 
 -- | Can the source of this definition be the same as in an earlier compilation?
+--
+-- See also 'isStorableCheck'.
 isReusableSource :: ReuseState -> Name -> IO Bool
 isReusableSource st name = maybe False usable <$> sourceHashes st
   where
     usable hashes = isJust (sh_rest hashes)
                     && any (\def -> ds_name def == name && isJust (ds_hash def)) (sh_definitions hashes)
+
+-- | Can GHC store the result of the check of this definition, as far as it knows before
+-- it looks at the Core?
+isStorableCheck :: ReuseState -> Module -> Name -> IO Bool
+isStorableCheck st this_mod name = do
+    source  <- isReusableSource st name
+    checked <- readIORef (rs_checked st)
+    pure (source && any (\c -> cd_name c == name && isNothing (whyCheckNotStored this_mod c)) checked)
 
 -- | Record a stored form of the Core of a function, or why it has none.
 addCoreForm :: ReuseState -> Name -> Either String CoreForm -> IO ()

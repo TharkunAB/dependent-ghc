@@ -62,7 +62,7 @@ collectDefinitions hsc_env env messages gave_up = for_ (tcg_reuse env) $ \st -> 
                                 (completeMatchNames (tcg_complete_match_env env ++ eps_complete_matches eps))
         store def
           | Just old <- lookupNameEnv reused (ds_name def), not compare_only = Just old
-          | Nothing <- whyNotStored def checked_def shapes
+          | Nothing <- whyNotStored (tcg_semantic_mod env) def checked_def shapes
           , Just c <- checked_def, Just hash <- ds_hash def, Just visible <- cd_visible c
           , Just [form] <- rights <$> shapes
           , let core = cf_core form
