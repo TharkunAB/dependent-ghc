@@ -24,6 +24,8 @@ module GHC.Core.Termination
   , isLogicalProofArrow
   , isLogicalProofArgument
   , isLogicalProofArgumentForLint
+  , isLogicalEqualityCon
+  , isLogicalEqualityAlias
   , logicalProofSignature
   , LogicalLevel(..)
   , logicalLevel0
@@ -67,7 +69,7 @@ import Control.Applicative ((<|>))
 
 import GHC.Builtin.Modules (gHC_INTERNAL_DATA_TYPE_EQUALITY)
 import GHC.Builtin.KnownKeys (cONSTRAINTTyConKey, extSizeTyConKey, sizeMaxTyConKey,
-                              sizeTyConKey, tYPETyConKey)
+                              sizeTyConKey, tYPETyConKey, unsafeReflDataConKey)
 import GHC.Builtin.WiredIn.Size (isSizeKind)
 import GHC.Builtin.WiredIn.Prim (intPrimTy, wordPrimTy)
 import GHC.Builtin.WiredIn.Types (manyDataConTy, tupleTyCon, unboxedUnitDataCon, unboxedUnitTy, unmatchableDataConTy)
@@ -117,19 +119,17 @@ import GHC.Core.Positivity
   )
 import GHC.Core.Reduction (reductionReducedType)
 import GHC.Core.TyCo.Compare (eqType, eqTypes)
-import GHC.Core.TyCo.FVs (tyCoVarsOfType, tyCoVarsOfTypes)
+import GHC.Core.TyCo.FVs (coVarsOfCo, tyCoVarsOfType, tyCoVarsOfTypes)
 import GHC.Core.TyCo.Rep (Coercion(AppCo, AxiomCo, CoVarCo, FunCo, GRefl, Refl, SelCo, SubCo, SymCo, TransCo,
                                    TyConAppCo, UnivCo, fco_afl,
                                    fco_afr, fco_arg, fco_ma, fco_mult, fco_res, uco_lty, uco_rty),
                           CoSel(SelTyCon), Kind, Mult, MCoercion(..), Type(..), UnivCoDeps(NoUnivCoDeps),
                           UnivCoProvenance(SubMultProv), scaledThing)
-import GHC.Core.TyCon (TyCon, closedTypeFamily_maybe, isBoxedDataTyCon,
-                       isAbstractTyCon, isAssumedTrustedTyCon,
-                       isCoinductiveTyCon, isDataFamilyTyCon, isEnumerationTyCon, isFamilyTyCon, isLogicalResultTyCon,
-                       isNamedTyConBinder, isNewTyCon, isPrimTyCon,
-                       isPromotedDataCon, isPromotedDataCon_maybe, isTcTyCon,
-                       isTypeFamilyTyCon, isTypeSynonymTyCon, newTyConRhs, tyConArity,
-                       tyConBinders, tyConDataCons, tyConName, tyConResKind, tyConTyVars)
+import GHC.Core.TyCon (TyCon, closedTypeFamily_maybe, isBoxedDataTyCon, isAbstractTyCon, isAssumedTrustedTyCon,
+                       isClassTyCon, isCoinductiveTyCon, isDataFamilyTyCon, isEnumerationTyCon, isFamilyTyCon,
+                       isLogicalResultTyCon, isNamedTyConBinder, isNewTyCon, isPrimTyCon, isPromotedDataCon,
+                       isPromotedDataCon_maybe, isTcTyCon, isTypeFamilyTyCon, isTypeSynonymTyCon, newTyConRhs,
+                       tyConArity, tyConBinders, tyConDataCons, tyConName, tyConResKind, tyConTyVars)
 import GHC.Core.Type (coreFullView, coreView,
                       isManyTy, isNativeClosedIndexType, isOneTy, mkAppTys,
                       mkVisFunTyManyU, nativeLiftedNewtypeField_maybe, nativeMachineFieldRep_maybe,
@@ -166,7 +166,7 @@ import GHC.Types.Var (CoVar, Var, VarBndr(..), DepFunTyFlag(VisibleDepFun),
                       isTyVar, tyVarKind, varTermMode, varType)
 import GHC.Types.Var.Env (VarEnv, delVarEnv, delVarEnvList, emptyVarEnv, extendInScopeSet, extendVarEnv,
                           extendVarEnvList, lookupVarEnv, mkInScopeSet, mkVarEnv, uniqAway)
-import GHC.Types.Var.Set (VarSet, elemVarSet, emptyVarSet, isEmptyVarSet,
+import GHC.Types.Var.Set (VarSet, allVarSet, elemVarSet, emptyVarSet, isEmptyVarSet,
                           extendVarSet, extendVarSetList,
                           mkVarSet, unionVarSet, unitVarSet)
 import GHC.Utils.Misc (equalLength, splitAtList)
@@ -1544,6 +1544,80 @@ logicalProofValueWith indexed through_breakpoints certified values0 expr0 = prov
 
     knownGiven values covars v =
       v `elemVarSet` covars || fromMaybe False (lookupVarEnv values v)
+
+-- | Can an equality field of this constructor be evidence for a logical proof?
+-- See Note [Matched equalities as logical evidence].
+isLogicalEqualityCon :: DataCon -> Bool
+isLogicalEqualityCon con =
+  isBoxedDataTyCon tc && not (isClassTyCon tc) && not (con `hasKey` unsafeReflDataConKey)
+  where tc = dataConTyCon con
+
+-- | Is this coercion variable a valid name for a coercion that uses only recorded
+-- evidence? See Note [Matched equalities as logical evidence].
+isLogicalEqualityAlias :: (CoVar -> Bool) -> CoVar -> Coercion -> Bool
+isLogicalEqualityAlias recorded v co =
+  coercionRole co == Nominal
+  && coercionType co `eqType` varType v
+  && allVarSet recorded (coVarsOfCo co)
+  && proofCoercion recorded co
+  && all plain [lhs, rhs]
+  where
+    Pair lhs rhs = coercionKind co
+
+    -- A type can contain a coercion in a cast. Such an endpoint has no use here.
+    plain ty = case coreFullView ty of
+      TyConApp _ args -> all plain args
+      AppTy fun arg   -> plain fun && plain arg
+      TyVarTy{}       -> True
+      TermVarTy{}     -> True
+      LitTy{}         -> True
+      _               -> False
+
+{- Note [Matched equalities as logical evidence]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+A proof can use an equality that a pattern match brings into scope:
+
+  data IsTrue (b :: Bool) where IsTrue :: IsTrue True
+
+  f :: foreach (a %L :: Bool) (q :: IsTrue a) -> a :~: True
+  f a q = case q of IsTrue -> useP a Refl
+
+In Core the constructor stores the equality, and the alternative binds it:
+
+  case q of IsTrue (co :: a ~# True) -> useP a (Refl @a |> .. co ..)
+
+The branch runs only after the case has evaluated q to IsTrue. GHC can build that
+constructor only from a coercion of type a ~# True. So co is true in the branch, also
+if q is a programmatic value. Core Lint records co while it checks the branch, and only
+there. A fact about the same name outside ends at the binder.
+
+A match also trusts a proof that GHC erases later. With -ferase-total-proofs, GHC replaces a
+call that the totality checker proved total by a ready constructor. Nothing then evaluates the
+proof, and nothing holds an operation behind the match. So if a TOTAL verdict is false, the
+false equality also reaches an operation with a logical premise, as it reaches an ordinary cast.
+
+isLogicalEqualityCon selects the constructors:
+
+* The field must be an unlifted equality (~#) that the constructor stores itself. For
+  P :: (a ~ True) => P a, Core stores a dictionary of type (a ~ True). A match on P does
+  not evaluate this dictionary, so its equality is no evidence. The equality comes from
+  a superclass selection or from a match on the dictionary.
+* A class dictionary does not count, for example Eq# of the class (~). GHC assumes that
+  a dictionary is never bottom, so it can drop the evaluation of one. See Note
+  [NON-BOTTOM-DICTS invariant] in GHC.Core.
+* UnsafeRefl does not count. unsafeEqualityProof makes it from nothing. The type checker
+  records its equation as unsafe, see tcWithUnsafeEquations in GHC.Tc.Utils.Monad.
+
+The type checker combines the equalities in scope and can name the result:
+
+  case p of Refl (co1 :: b ~# a) -> case q of Refl (co2 :: True ~# b) ->
+    let co3 :: True ~# a = co2 ; co1 in useP a (Refl @a |> .. co3 ..)
+
+Lint runs on this program, before the simple optimizer replaces co3 by its definition. So Lint
+records co3 too. isLogicalEqualityAlias requires that the coercion is nominal, that each of its
+free coercion variables is recorded, and that proofCoercion accepts it. proofCoercion refuses
+each UnivCo, and so an equality from a plugin or from erased proofs.
+-}
 
 -- | Select ticks that the current finite-value check can look through.
 skipLogicalTick :: Bool -> CoreTickish -> Bool

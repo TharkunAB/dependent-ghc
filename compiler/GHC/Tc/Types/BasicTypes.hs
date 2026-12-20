@@ -101,11 +101,12 @@ instance HasOccName TcBinder where
 -- See Note [Lexical Givens] in GHC.Tc.Utils.Monad.
 data LexicalGivens = LexicalGivens
   { lexicalEvidence :: [EvVar]
+  , unsafeEquations :: [EvVar] -- ^ The part of the evidence that a match on UnsafeRefl gives
   , partialSigPredicates :: TcThetaType }
 
 -- | The initial context for a module or static form.
 emptyLexicalGivens :: LexicalGivens
-emptyLexicalGivens = LexicalGivens [] []
+emptyLexicalGivens = LexicalGivens [] [] []
 
 type TcSigFun  = Name -> Maybe TcSigInfo
 

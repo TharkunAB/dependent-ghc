@@ -45,7 +45,8 @@ import GHC.Tc.Gen.Sig ( isCompleteHsSig )
 import GHC.Tc.Errors.Types
 import GHC.Tc.Errors.Ppr
 import GHC.Tc.Utils.Monad
-import GHC.Tc.Solver ( simplifyTopWanteds, solveEqualities, tcNormaliseWithGivens, tcRewriteFamilyAxioms )
+import GHC.Tc.Solver ( simplifyTopWanteds, solveEqualities, tcCheckGivens, tcCheckWanteds, tcNormaliseWithGivens, tcRewriteFamilyAxioms )
+import GHC.Tc.Solver.InertSet ( emptyInertSet )
 import GHC.Tc.Solver.Monad ( bumpReductionDepthTcM, matchFamTcM, runTcS, runTcSEqualities )
 import GHC.Tc.Solver.Rewrite ( rewrite, rewriteType )
 import GHC.Tc.Solver.Solve ( solveSimpleGivens )
@@ -139,7 +140,7 @@ import GHC.Types.Literal.Floating ( LitFloatingType(..), doubleToLitFloating, fl
 import GHC.Types.Var.Env  ( emptyTidyEnv, mkInScopeSet )
 
 import GHC.Data.Maybe
-import GHC.Data.Bag ( bagToList, filterBagM, unitBag, unionBags )
+import GHC.Data.Bag ( bagToList, filterBagM, listToBag, unitBag, unionBags )
 import GHC.Data.FastString
 import Language.Haskell.Syntax.Text ( unpackHText )
 
@@ -153,7 +154,7 @@ import Control.Applicative ( (<|>) )
 import Control.Monad
 import Data.Data ( Data, cast, gmapQ )
 import Data.Function
-import Data.List ( find, sortBy, sortOn )
+import Data.List ( find, inits, sortBy, sortOn )
 import qualified Data.List.NonEmpty as NE
 import Data.Functor.Identity (Identity(..))
 import qualified Data.Map.Strict as Map
@@ -5600,7 +5601,7 @@ tcInstFunWithPrefix look_arg prefix_only prefix retained_holes_ref expected_rho 
                  can_force <- forceBoolOperand domain res_ty
                  if isJust (logicalProofEqualityKind_maybe domain)
                    then do
-                     checkLogicalEqualityOperand arg
+                     checkLogicalEqualityOperand domain arg
                      pure (arg, False)
                    else do
                      finite <- logicalSourceArgument True can_force domain (fromMaybe arg tree)
@@ -6763,23 +6764,89 @@ logicalListConstructorTree arg@(L loc _)
 
 -- | A literal Refl or a lexical logical proof at the expected equality.
 -- Ordinary argument checking still checks the complete instantiated type.
--- See Note [Logical equality premises] in GHC.Core.Termination.
-checkLogicalEqualityOperand :: LHsExpr GhcRn -> TcM ()
-checkLogicalEqualityOperand arg = setSrcSpanA (getLoc arg) $ do
+-- See Note [Logical equality premises] in GHC.Core.Termination and
+-- Note [Evidence for a logical equality argument].
+checkLogicalEqualityOperand :: TcType -> LHsExpr GhcRn -> TcM ()
+checkLogicalEqualityOperand domain arg = setSrcSpanA (getLoc arg) $ do
   deferred <- anyDeferHoleFlags
   when deferred $ failWithTc (TcRnLogicalArrowRestriction LogicalArrowDeferredErrors)
   case unLoc (stripParensLHsExpr arg) of
     HsVar _ (L _ (WithUserRdr _ name))
       | nameModule_maybe name == Just gHC_INTERNAL_DATA_TYPE_EQUALITY
-      , nameOccName name == mkDataOcc "Refl" -> pure ()
+      , nameOccName name == mkDataOcc "Refl"
+      -> forM_ (endpoints domain) $ \(lhs, rhs) -> checkMatchedEvidence [(lhs, rhs)]
       | otherwise -> do
           entry <- tcLookupLcl_maybe name
           case entry of
-            Just ATcId { tct_id = v } | varTermMode v == LogicalMode -> pure ()
+            Just ATcId { tct_id = v }
+              | varTermMode v == LogicalMode
+              -> forM_ ((,) <$> endpoints (idType v) <*> endpoints domain) $
+                   \((lhs, rhs), (lhs', rhs')) -> checkMatchedEvidence [(lhs, lhs'), (rhs, rhs')]
             _ -> reject
     _ -> reject
   where
     reject = failWithTc (TcRnLogicalArrowRestriction LogicalArrowEqualityOperand)
+
+    endpoints ty
+      | Just (_, [_, lhs, rhs]) <- tcSplitTyConApp_maybe ty = Just (lhs, rhs)
+      | otherwise = Nothing
+
+-- | Reject a proof that depends on an equality from a dictionary. The proof needs these pairs of
+-- types to be equal. Leave an equality that does not hold to the ordinary type checker.
+-- See Note [Evidence for a logical equality argument].
+checkMatchedEvidence :: [(TcType, TcType)] -> TcM ()
+checkMatchedEvidence pairs = do
+  givens <- reverse <$> (liftZonkM . mapM zonkId =<< getLexicalGivens)
+  from_match <- getMatchedEquations
+  zonked <- liftZonkM (mapM (\(l, r) -> (,) <$> zonkTcType l <*> zonkTcType r) pairs)
+  let wanted = [mkNomEqPred l r | (l, r) <- zonked, not (l `tcEqType` r)]
+      holds evs = tcCheckGivens (emptyInertSet topTcLevel) (listToBag evs) >>= \case
+        Just inerts -> tcCheckWanteds inerts wanted
+        Nothing     -> pure False
+      -- The solver uses the outermost evidence that it finds.
+      first_scope []           = pure Nothing
+      first_scope (evs : rest) = do
+        ok <- holds evs
+        if ok then pure (Just evs) else first_scope rest
+  unless (all from_match givens || null wanted
+          || any (anyFreeVarsOfType (\v -> isTcTyVar v && isMetaTyVar v)) wanted) $ do
+    scope <- first_scope (inits givens)
+    forM_ scope $ \evs -> do
+      matched <- holds (filter from_match evs)
+      unless matched $
+        failWithTc (TcRnLogicalArrowRestriction LogicalArrowConstraintEquality)
+
+{- Note [Evidence for a logical equality argument]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+Consider a checked function and two callers:
+
+  useP :: foreach (a %L :: Bool) -> (a :~: True) %L -> a :~: True
+
+  good :: foreach (a %L :: Bool) (q :: a :~: True) -> a :~: True
+  good a q = case q of Refl -> useP a Refl
+
+  bad :: foreach (a %L :: Bool) -> (a ~ True) => a :~: True
+  bad a = useP a Refl
+
+In both callers Refl has type a :~: True only with a ~ True from the context. In
+good, the case evaluates q before the branch runs, and Core Lint records the
+coercion that the alternative binds. See Note [Matched equalities as logical evidence]
+in GHC.Core.Termination. In bad the equality comes from the
+dictionary $d of the constraint. GHC assumes that a dictionary is never bottom.
+So it can drop the evaluation of $d, and an untrue equality from
+-fdefer-type-errors would go unnoticed. See Note [NON-BOTTOM-DICTS invariant] in
+GHC.Core. Core Lint does not accept such a coercion as evidence.
+
+So reject bad here. Otherwise the type checker would accept it and Lint would
+fail later with an internal error. A primitive equality Given (a CoVar) comes
+from a pattern match. Any other Given is a dictionary. Find the first scope, from
+the outside, in which the proof holds. This is the evidence that the solver uses.
+Then remove the dictionaries from that scope. If the proof no longer holds, it
+depends on one of them.
+
+If all Givens are coercions, there is nothing to check. If the proof does not
+hold at all, the ordinary type checker reports the mismatch.
+-}
 
 -- | Check a source operand at a closed logical domain.
 -- See Note [Ordinary source logical arrows].

@@ -1101,6 +1101,12 @@ test('MaybeResultContinuation',
                    'MaybeResultContinuationClient.hs', 'MaybeResultContinuationWithheld.hs'])],
      run_command, ['bash MaybeResultContinuation.sh "{compiler}" "{libdir}"'])
 
+test('LogicalGivenEquality',
+     [only_ways(['normal']),
+      extra_files(['LogicalGivenEquality.sh', 'LogicalGivenEquality.hs',
+                   'LogicalGivenEqualityMatches.hs',
+                   'LogicalGivenEqualityProvider.hs'])],
+     run_command, ['bash LogicalGivenEquality.sh "{compiler}" "{libdir}"'])
 test('LogicalEqualityResults',
      [only_ways(['normal']), extra_files(['LogicalEqualityResults.sh'])],
      run_command, ['bash LogicalEqualityResults.sh "{compiler}" "{libdir}"'])
@@ -1313,3 +1319,6 @@ for level in ['O1', 'O2']:
          multimod_compile_and_run,
          ['RetainedConstantOperand', '-v0 -' + level + ' -dcore-lint -dstg-lint'])
 
+test('LogicalEvidenceOnce',
+     [only_ways(['normal']), extra_files(['LogicalEvidenceOnce.sh'])],
+     run_command, ['bash LogicalEvidenceOnce.sh "{compiler}" "{libdir}"'])

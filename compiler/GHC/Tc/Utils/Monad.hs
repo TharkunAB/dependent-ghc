@@ -20,7 +20,7 @@ module GHC.Tc.Utils.Monad(
   getTopEnv, updTopEnv, updTopEnvIO, getGblEnv, updGblEnv,
   setGblEnv, getLclEnv, updLclEnv, updLclCtxt, setLclEnv, restoreLclEnv,
   logicalDeclarations, inDeclaration, inLogicalDeclaration,
-  tcExtendLexicalGivens, getLexicalGivens,
+  tcExtendLexicalGivens, tcWithUnsafeEquations, getLexicalGivens, getMatchedEquations,
   getNativeGivens, tcWithSourceLetView,
   tcExtendDotLetRhss,
   withMotiveScrutinee, getMotiveScrutinees,
@@ -258,7 +258,7 @@ import GHC.Types.Id
 import GHC.Types.Id.Info (totalityInfo)
 import GHC.Types.TyThing (TyThing(AnId))
 import GHC.Types.TypeEnv
-import GHC.Types.Var ( EvVar, isNonCoVarId, varType )
+import GHC.Types.Var ( EvVar, isCoVar, isNonCoVarId, varType )
 import GHC.Types.Var.Env
 import GHC.Types.Var.Set
 import GHC.Types.SrcLoc
@@ -735,6 +735,10 @@ tcExtendLexicalGivens [] thing_inside = thing_inside
 tcExtendLexicalGivens givens thing_inside =
   updLexicalGivens (\scope -> scope { lexicalEvidence = givens ++ lexicalEvidence scope }) thing_inside
 
+-- | Record that some Givens in scope come from UnsafeRefl, which makes an equation from nothing.
+tcWithUnsafeEquations :: [EvVar] -> TcM a -> TcM a
+tcWithUnsafeEquations givens = updLexicalGivens $ \scope -> scope { unsafeEquations = givens ++ unsafeEquations scope }
+
 -- | Scope the premises written in a partial signature over its right-hand side.
 -- See Note [Lexical Givens].
 tcWithPartialSigContext :: TcIdSigInst -> TcM a -> TcM a
@@ -786,6 +790,13 @@ getPartialSigPredicates = partialSigPredicates . tcl_lexical_givens . tcl_lcl_ct
 -- | Get the evidence parameters of the enclosing implications.
 getLexicalGivens :: TcM [EvVar]
 getLexicalGivens = lexicalEvidence . tcl_lexical_givens . tcl_lcl_ctxt <$> getLclEnv
+
+-- | Select the Givens that a logical proof can use: the equations of the enclosing matches, without
+-- those of UnsafeRefl. See Note [Matched equalities as logical evidence] in GHC.Core.Termination.
+getMatchedEquations :: TcM (EvVar -> Bool)
+getMatchedEquations = do
+  scope <- tcl_lexical_givens . tcl_lcl_ctxt <$> getLclEnv
+  pure $ \ev -> isCoVar ev && ev `notElem` unsafeEquations scope
 
 -- | Get the lexical evidence parameters with native-dependent predicates.
 getNativeGivens :: TcM [EvVar]

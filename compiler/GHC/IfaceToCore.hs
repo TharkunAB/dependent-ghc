@@ -53,9 +53,9 @@ import GHC.Tc.Utils.TcType
 import GHC.Tc.Utils.Env
 
 import GHC.Core.Type
-import GHC.Core.Termination (isFiniteLogicalArgumentIn, isFiniteLogicalIndex,
-                             isLogicalProofArgument, isLogicalProofArrow,
-                             isLogicalProofResultType, logicalProofEqualityKind_maybe)
+import GHC.Core.Termination (isFiniteLogicalArgumentIn, isFiniteLogicalIndex, isLogicalProofArgument,
+                            isLogicalProofArrow, isLogicalEqualityCon, isLogicalProofResultType,
+                            logicalProofEqualityKind_maybe)
 import GHC.Core.Coercion
 import GHC.Core.Coercion.Axiom
 import GHC.Core.FVs
@@ -3594,7 +3594,7 @@ tcIfaceAlt scrut scrut_index case_bndr (tycon, inst_tys) (DataAlt con, names, rh
        ; let (late_tvs, ids) = partition isTyVar arg_ids
              decode_rhs
                | dataConTyCon con == tycon
-               , Just{} <- logicalProofEqualityKind_maybe (idType case_bndr)
+               , isLogicalEqualityCon con
                = foldr withIfaceLogicalGiven (decode_fields ids) (ex_tvs ++ ids)
                | otherwise = decode_fields ids
        ; rhs' <- extendIfaceEnvs (ex_tvs ++ late_tvs) $ extendIfaceIdEnv ids decode_rhs
@@ -4222,10 +4222,11 @@ withIfaceLogicalValue v finite inside
       { if_logical_values = extendVarEnv (if_logical_values lcl) v finite }) inside
   | otherwise = inside
 
--- | Record a coercion introduced by the constructor in its branch only.
+-- | Record a nominal coercion that a constructor introduces, in its branch only.
+-- See Note [Matched equalities as logical evidence] in GHC.Core.Termination.
 withIfaceLogicalGiven :: Var -> IfL a -> IfL a
 withIfaceLogicalGiven v inside
-  | isCoVar v = updLclEnv (\lcl -> lcl
+  | isCoVar v, coVarRole v == Nominal = updLclEnv (\lcl -> lcl
       { if_logical_values = extendVarEnv (if_logical_values lcl) v True }) inside
   | otherwise = inside
 
