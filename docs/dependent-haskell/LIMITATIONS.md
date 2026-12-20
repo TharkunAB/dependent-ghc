@@ -1049,6 +1049,16 @@ decisions. Entry E3 there (syntactic unification) also has status Partial.
   defines `F ()`, because a cycle can go through a third module
   (`TotalityLaterInstance`, `TotalityLaterInstanceFail`). To avoid this, define
   the instance in the module of the declaration or below it.
+
+  An equation is a declaration too. It is non-positive if its right side has a
+  stuck application of an open family outside a strictly positive position, as
+  in `type instance F () = G () -> Void`. A cast that can use such an equation
+  is unverified. Other equations of the same family do not matter. But an
+  application that does not reduce, such as `F a`, can use each equation that
+  matches, because a local equality can determine `a`.
+  `type instance Elem (Maybe a) = Elem a` is accepted
+  (`TotalityFamilyEquations`, `TotalityGenericStuckField`,
+  `TotalityFamilyCycleFail`).
 - **C2. An existential of a kind that can hold types, in an index-only
   position (resolved).** Promoted data constructors in strictly positive
   index positions (such as `PairView` and `Sorted`) are traversed

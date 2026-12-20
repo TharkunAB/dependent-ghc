@@ -22,6 +22,7 @@ module GHC.Core.Positivity
   , DeclPositivity (..)
   , findNonPositiveDatatypes
   , tyConPositivity
+  , nonPositiveEquation
   , dictReachesOpaque
   , isStrictlyPositiveDatatype
   , normaliseField
@@ -46,14 +47,19 @@ import GHC.Prelude
 
 import GHC.Builtin.KnownKeys (cONSTRAINTTyConKey, tYPETyConKey)
 import GHC.Builtin.WiredIn.Size (isDelayedTyCon)
-import GHC.Core.Coercion.Axiom (ClosedTyFam (..), CoAxBranch, coAxBranchRHS, coAxiomBranches, fromBranches)
+import GHC.Core.Coercion.Axiom
+  ( ClosedTyFam (..), CoAxBranch, coAxBranchLHS, coAxBranchRHS, coAxBranchTyVars, coAxiomBranches
+  , coAxiomName, coAxiomSingleBranch, fromBranches )
 import GHC.Core.Size (expandDelayedBody)
 import GHC.Core.DataCon
   ( DataCon, dataConEqSpecPreds, dataConFullSig, dataConImplBangs
   , dataConOrigArgTys, dataConRepArgBinders, eqSpecPair, isBanged )
-import GHC.Core.FamInstEnv (FamInstEnvs, normaliseTypeWithFuel)
+import GHC.Core.FamInstEnv
+  ( FamInstEnvs, famInstAxiom, familyInstances, familyInstancesFor, normaliseTypeWithFuel
+  , reduceTyFamApp_maybe )
 import GHC.Core.Multiplicity (Scaled (..), scaledThing)
 import GHC.Core.Reduction (reductionReducedType)
+import GHC.Core.RoughMap (RoughMatchTc, instanceCantMatch, roughMatchTcs)
 import GHC.Core.TyCo.Compare (eqType, eqTypes)
 import GHC.Core.TyCo.FVs (tyCoVarsOfType, tyCoVarsOfTypes, tyConsOfType, tyConsOfTypes)
 import GHC.Core.TyCo.Rep (Kind, Type (..))
@@ -76,6 +82,7 @@ import GHC.Core.TyCon
   , isFamilyTyCon
   , isOpenFamilyTyCon
   , isPromotedDataCon
+  , isTypeFamilyTyCon
   , isTypeSynonymTyCon
   , tyConArity
   , tyConDataCons
@@ -99,6 +106,7 @@ import GHC.Core.Type
   , tyConAppTyCon_maybe
   , typeKind
   )
+import GHC.Core.Unify (UnifyResultM (..), alwaysBindFam, alwaysBindTv, tcUnifyTysFG)
 import GHC.Data.Graph.Directed
   ( Node (..)
   , SCC (..)
@@ -146,8 +154,10 @@ import GHC.Types.Var.Set
   , unitVarSet
   )
 import GHC.Unit.Module (Module, moduleUnit)
-import GHC.Utils.Misc (equalLength)
+import GHC.Utils.Misc (equalLength, lengthAtLeast)
 
+import Data.Bifunctor (first, second)
+import qualified Data.IntMap as IntMap
 import Data.List (isPrefixOf, sortBy)
 import Data.Maybe (fromMaybe, isJust, isNothing)
 
@@ -160,6 +170,9 @@ data PosFamEnv = PosFamEnv
   , pfe_open_ok       :: !Bool
     -- ^ An application of an open family is not an occurrence. Only
     -- 'declPositivity' sets it, to find the classes that it defers.
+  , pfe_stuck_ok      :: !Bool
+    -- ^ A stuck family application can stand in a strictly positive position.
+    -- Only 'nonPositiveEquation' sets it, for the right side of an equation.
   }
 
 -- | Conservative default 'PosFamEnv' (no local 'TyCon' refresh, no safe
@@ -170,6 +183,7 @@ defaultPosFamEnv = PosFamEnv
   , pfe_is_source_imp = const False
   , pfe_safe_empty    = emptyNameSet
   , pfe_open_ok       = False
+  , pfe_stuck_ok      = False
   }
 
 -- | Conservative pure 'PosFamEnv' for logical strict positivity checks.
@@ -1582,14 +1596,12 @@ strictlyPositiveInSet pos_env fam_cache fam_envs scc_eq_specs_clean safe_kinds
                    if no_occ rec_tcs pos_tvs fun
                      then all (safeAppArg rec_tcs pos_tvs risky_tvs) args
                      else all (no_risk rec_tcs pos_tvs risky_tvs) args
-                 TyConApp tc _ | isFamilyTyCon tc ->
-                   let ty1 = normaliseField fam_envs app
-                   in not (ty1 `eqType` app) && go same_rec rec_tcs pos_tvs risky_tvs eq_rhss ty1
+                 TyConApp tc fam_args | isFamilyTyCon tc ->
+                   go_family same_rec rec_tcs pos_tvs risky_tvs eq_rhss app (fam_args ++ args)
                  _ -> False
-          TyConApp tc _
+          TyConApp tc args
             | isFamilyTyCon tc
-            -> let ty1 = normaliseField fam_envs ty0
-               in not (ty1 `eqType` ty0) && go same_rec rec_tcs pos_tvs risky_tvs eq_rhss ty1
+            -> go_family same_rec rec_tcs pos_tvs risky_tvs eq_rhss ty0 args
           TyConApp tc args
             | isPromotedDataCon tc
             -> all (go same_rec rec_tcs pos_tvs risky_tvs eq_rhss) args
@@ -1659,6 +1671,203 @@ strictlyPositiveInSet pos_env fam_cache fam_envs scc_eq_specs_clean safe_kinds
                       in (isEmptyVarSet active_pos && isEmptyVarSet active_risky) ||
                          all check_dc (tyConDataCons tc)
           _ -> False
+
+    -- An application of a type family. A stuck one is accepted only in an
+    -- equation, and only if nothing risky is in its arguments.
+    go_family same_rec rec_tcs pos_tvs risky_tvs eq_rhss ty0 args
+      | ty1 `eqType` ty0 = pfe_stuck_ok pos_env && all (no_risk rec_tcs pos_tvs risky_tvs) args
+      | otherwise        = go same_rec rec_tcs pos_tvs risky_tvs eq_rhss ty1
+      where
+        ty1 = normaliseField fam_envs ty0
+
+-- | An equation of a type family, for 'nonPositiveEquation'.
+data FamEquation = FamEquation
+  { fe_id         :: !Int             -- ^ The number of the equation in its table
+  , fe_branch     :: !CoAxBranch
+  , fe_rough      :: [RoughMatchTc]   -- ^ The heads of the patterns
+  , fe_bad        :: Bool             -- ^ Is the equation non-positive? Lazy.
+  }
+
+-- | The equations of the type families that some types can reach.
+-- See Note [The table of family equations] in GHC.Tc.Gen.Totality.
+data EquationTable = EquationTable
+  { et_families :: NameEnv ([FamEquation], Bool)
+    -- ^ The equations of each family. Can a search from the family find a
+    -- non-positive equation? Lazy.
+  , et_reach    :: IntMap.IntMap [Name]
+    -- ^ For the equations of these families: what a search from the right side finds.
+    -- Lazy.
+  }
+
+-- | Can a step with a type family in one of these types use a non-positive
+-- equation? The result names these families, in no fixed order. An equation is
+-- non-positive if its right side has an application of an opaque family that is not
+-- in a strictly positive position, seen with the family instances of its own module
+-- (@home_envs@).
+-- See Note [Non-positive equations of type families] in GHC.Tc.Gen.Totality.
+nonPositiveEquation :: PosFamEnv -> FamReachCache -> FamInstEnvs -> (Name -> FamInstEnvs) -> [TyCon]
+                    -> [Type] -> [Name]
+nonPositiveEquation pos_env fam_cache fam_envs home_envs universe =
+  search . concatMap famApps
+  where
+    search apps =
+      let (names, stuck) = select table_of maxReductions apps
+      in names ++ concat [ IntMap.findWithDefault [] (fe_id eqn) (et_reach table) | (table, eqn) <- stuck ]
+
+    -- The table of the module, or a new one for a family that the module does not mention.
+    table_of tc
+      | tyConName tc `elemNameEnv` et_families module_table = module_table
+      | otherwise                                           = mk_table [tc]
+    module_table = mk_table (filter isTypeFamilyTyCon universe)
+
+    maxReductions = 64 :: Int
+
+    -- The families of these applications with a non-positive equation that the
+    -- application can use, and the equations whose right sides are still to search.
+    select _ _ [] = ([], [])
+    select tables fuel ((tc, mb_args) : apps)
+      -- An open family can have an equation for each instance in the program. If the
+      -- application reduces, look only at the equations that match, and not at the table.
+      | isOpenFamilyTyCon tc
+      , Just args <- args'
+      , Just redn <- reduct
+      = if any fe_bad (usable (map instance_equation (familyInstancesFor fam_envs tc args)))
+          then found else continue_with redn
+      | not risky        = select tables fuel apps
+      | any fe_bad in_use = found
+      | Just redn <- reduct = continue_with redn
+      -- A local equality can select each of the equations.
+      | otherwise = second ([ (table, eqn) | eqn <- in_use ] ++) (select tables fuel apps)
+      where
+        args'  = map (normaliseField fam_envs) <$> mb_args
+        reduct = case args' of
+          Just args | fuel > 0 -> reduceTyFamApp_maybe fam_envs Nominal tc args
+          _                    -> Nothing
+        table         = tables tc
+        (eqns, risky) = fromMaybe ([], True) (lookupNameEnv (et_families table) (tyConName tc))
+        in_use        = usable eqns
+        found         = first (tyConName tc :) (select tables fuel apps)
+        continue_with redn = select tables (fuel - 1) (famApps (reductionReducedType redn) ++ apps)
+        usable these = case args' of
+          Nothing   -> these
+          Just args ->
+            [ eqn | let rough = roughMatchTcs args, eqn <- these, not (instanceCantMatch (fe_rough eqn) rough)
+                  , canMatch args (fe_branch eqn) ]
+
+    -- Not apart from the arguments. Rename the variables of the equation first.
+    canMatch args br =
+      let in_scope   = mkInScopeSet (tyCoVarsOfTypes args)
+          (subst, _) = substVarBndrs (mkEmptySubst in_scope) (coAxBranchTyVars br)
+      in case tcUnifyTysFG alwaysBindFam alwaysBindTv (map (substTy subst) (coAxBranchLHS br)) args of
+           SurelyApart -> False
+           _           -> True
+
+    mk_table tcs = table
+      where
+        table = EquationTable
+          { et_families = foldl' add_family emptyNameEnv family_sccs
+          , et_reach    = foldl' add_reach IntMap.empty equation_sccs }
+
+        explored = explore 0 emptyNameSet tcs
+
+        explore _ _ [] = []
+        explore n seen (tc : rest)
+          | tyConName tc `elemNameSet` seen = explore n seen rest
+          | otherwise =
+              (tc, eqns, next) : explore (n + length eqns) (extendNameSet seen (tyConName tc)) (next ++ rest)
+          where
+            eqns = zipWith (\eqn i -> eqn { fe_id = i }) (equations tc) [n ..]
+            next = filter isTypeFamilyTyCon $ nonDetEltsUniqSet $ tyConsOfTypes
+                     [ expandTypeSynonyms (coAxBranchRHS (fe_branch eqn)) | eqn <- eqns ]
+
+        -- Both lists of components have each component after those that it uses.
+        family_sccs = stronglyConnCompFromEdgedVerticesUniq
+          [ DigraphNode family (tyConName tc) (map tyConName next) | family@(tc, _, next) <- explored ]
+
+        add_family env scc =
+          let members = flattenSCC scc
+              risky   = or [ any can_be_bad eqns || any (maybe False snd . lookupNameEnv env . tyConName) next
+                           | (_, eqns, next) <- members ]
+          in extendNameEnvList env [ (tyConName tc, (eqns, risky)) | (tc, eqns, _) <- members ]
+
+        can_be_bad eqn = fe_bad eqn
+
+        equation_sccs = stronglyConnCompFromEdgedVerticesUniq
+          [ DigraphNode (eqn, names, map fe_id next) (fe_id eqn) (map fe_id next)
+          | (tc, eqns, _) <- explored, maybe False snd (lookupNameEnv (et_families table) (tyConName tc)), eqn <- eqns
+          , let (names, used) = select (const table) maxReductions (famApps (coAxBranchRHS (fe_branch eqn)))
+                next          = map snd used ]
+
+        add_reach env scc =
+          let members = flattenSCC scc
+              names   = nubSortNames $ concat
+                [ found ++ concatMap (\n -> IntMap.findWithDefault [] n env) next | (_, found, next) <- members ]
+          in foldl' (\e (eqn, _, _) -> IntMap.insert (fe_id eqn) names e) env members
+
+    -- The equations of a family. The table gives them their numbers.
+    equations tc0 =
+      map instance_equation (familyInstances fam_envs tc) ++
+      map (equation (tyConName tc)) (closedFamilyBranches tc)
+      where
+        tc = pfe_resolve pos_env tc0
+
+    instance_equation inst = let ax = famInstAxiom inst in equation (coAxiomName ax) (coAxiomSingleBranch ax)
+
+    equation home br = FamEquation
+      { fe_id         = 0
+      , fe_branch     = br
+      , fe_rough      = roughMatchTcs (coAxBranchLHS br)
+      , fe_bad        = bad home br
+      }
+
+    -- Is an opaque family reachable from this family?
+    opaque_below tc =
+      isFamilyTyCon tc && fromMaybe (compute_opaque tc) (lookupNameEnv opaque_memo (tyConName tc))
+    opaque_memo = mkNameEnv
+      [ (tyConName tc, compute_opaque tc)
+      | tc <- nonDetEltsUniqSet (reachableFromTyConsSetWith fam_cache (filter isFamilyTyCon universe))
+      , isFamilyTyCon tc ]
+    compute_opaque tc = any (isOpaqueFamilyWith pos_env) $ nonDetEltsUniqSet $
+      reachableFromTyConsSetWith fam_cache [tc]
+
+    -- Cheap test first: most equations mention no opaque family.
+    bad home br = reaches_opaque raw_rhs && reaches_opaque rhs && not positive_rhs
+      where
+        raw_rhs = expandTypeSynonyms (coAxBranchRHS br)
+        reaches_opaque ty = any opaque_below (nonDetEltsUniqSet (tyConsOfType ty))
+        -- A data family with a visible instance is a datatype, also if the
+        -- application is not saturated, as URec Char is in Rep.
+        rhs = reductionReducedType (normaliseTypeWithFuel 64 (home_envs home) Representational raw_rhs)
+        positive_rhs =
+          strictlyPositiveInSet pos_env { pfe_stuck_ok = True } fam_cache (home_envs home) emptyNameEnv
+            emptyNameSet emptyNameSet emptyVarSet emptyVarSet [] rhs
+
+-- | The applications of type families in a type, with the arguments up to the
+-- arity. A family in a coercion has no known arguments.
+famApps :: Type -> [(TyCon, Maybe [Type])]
+famApps = go . expandTypeSynonyms
+  where
+    go ty = case coreFullView ty of
+      TyConApp tc args
+        | isTypeFamilyTyCon tc
+        , args `lengthAtLeast` tyConArity tc -> (tc, Just (take (tyConArity tc) args)) : concatMap go args
+        | isTypeFamilyTyCon tc               -> (tc, Nothing) : concatMap go args
+        | otherwise                          -> concatMap go args
+      AppTy f a            -> go f ++ go a
+      FunTy _ _ w a b      -> go w ++ go a ++ go b
+      ForAllTy _ bndr body -> go (binderType bndr) ++ go body
+      DepFunTy _ b body    -> go (varType b) ++ go (idMult b) ++ go body
+      ExistsTy _ tv body   -> go (varType tv) ++ go body
+      DepDictTy b body     -> go (varType b) ++ go body
+      CastTy t co          -> go t ++ unknown (CoercionTy co)
+      CoercionTy {}        -> unknown ty
+      TermAppTy f arg      -> go (varType f) ++ go arg
+      TermVarTy v          -> go (varType v)
+      ClassAppTy _ insts dict operand kind -> concatMap go (dict : operand : kind : insts)
+      TyVarTy {}           -> []
+      LitTy {}             -> []
+
+    unknown ty = [ (tc, Nothing) | tc <- nonDetEltsUniqSet (tyConsOfType ty), isTypeFamilyTyCon tc ]
 
 {- Note [Index-only negative arguments in positivity]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~

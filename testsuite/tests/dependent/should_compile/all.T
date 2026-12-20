@@ -1368,6 +1368,16 @@ test('TotalityClassPositivity', normal, compile, ['-O0 -dcore-lint -Werror=non-t
 test('TotalityLaterInstance',
      [extra_files(['TotalityLaterInstanceDecls.hs'])],
      multimod_compile, ['TotalityLaterInstance', '-v0 -O0 -dcore-lint -fwrite-interface -fwrite-totality -Werror=non-total'])
+test('TotalityFamilyEquations', normal, compile, ['-O0 -dcore-lint -Werror=non-total'])
+test('TotalityGenericStuckField',
+     [extra_files(['TotalityGenericStuckFieldProv.hs'])],
+     multimod_compile, ['TotalityGenericStuckField', '-v0 -O0 -dcore-lint -fwrite-interface -fwrite-totality'])
+test('TotalityManyCasts',
+     [only_ways(['normal']),
+      collect_compiler_stats('bytes allocated', 5),
+      pre_cmd('./genTotalityManyCasts'),
+      extra_files(['genTotalityManyCasts'])],
+     multimod_compile, ['TotalityManyCasts', '-v0 -O0 -fno-code -fwrite-totality -fwrite-interface'])
 test('TotalityOpenFamilyClass', normal, compile, ['-O0 -dcore-lint -Werror=non-total'])
 test('TotalityPolyFieldSubterm',
      normal,

@@ -10,7 +10,7 @@ module GHC.Core.FamInstEnv (
 
         FamInstEnvs, FamInstEnv, emptyFamInstEnv, emptyFamInstEnvs,
         unionFamInstEnv, extendFamInstEnv, extendFamInstEnvList,
-        famInstEnvElts, famInstEnvSize, familyInstances, familyNameInstances,
+        famInstEnvElts, famInstEnvSize, familyInstances, familyInstancesFor, familyNameInstances,
         filterFamInstEnvs,
 
         -- * CoAxioms
@@ -464,6 +464,13 @@ familyNameInstances (pkg_fie, home_fie) fam_nm
 -- | Makes no particular effort to detect conflicts.
 unionFamInstEnv :: FamInstEnv -> FamInstEnv -> FamInstEnv
 unionFamInstEnv (FamIE sa a) (FamIE sb b) = FamIE (sa + sb) (a `unionRM` b)
+
+-- | The instances of a family that can match or unify with these arguments. The
+-- heads of the arguments exclude the others.
+familyInstancesFor :: FamInstEnvs -> TyCon -> [Type] -> [FamInst]
+familyInstancesFor (pkg_fie, home_fie) tc args = get home_fie ++ get pkg_fie
+  where
+    get (FamIE _ rm) = snd (lookupRM' (RML_KnownTc (tyConName tc) : roughMatchTcsLookup args) rm)
 
 -- | Keep the instances that satisfy a predicate. The program can have many instances,
 -- so this tests those of a family only when a lookup asks for the family. The size of

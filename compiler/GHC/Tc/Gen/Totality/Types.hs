@@ -68,7 +68,7 @@ import GHC.Core.Predicate (Pred (..), classifyPredType, isDictTy, isEqualityClas
 import GHC.Core.Subst (extendSubstList, mkEmptySubst, substCo, substExprSC)
 import GHC.Core.TyCo.Compare (eqType)
 import GHC.Core.TyCo.FVs (tyConsOfType, tyConsOfTypes)
-import GHC.Core.TyCo.Rep (Coercion (GRefl, Refl), MCoercion (MRefl), Type (..))
+import GHC.Core.TyCo.Rep (Coercion (..), MCoercion (..), Type (..), UnivCoDeps (..))
 import GHC.Core.TyCon
   ( TyCon
   , isCoinductiveTyCon
@@ -113,7 +113,7 @@ import GHC.Types.Unique (hasKey)
 import GHC.Types.Unique.Set (UniqSet, addOneToUniqSet, nonDetEltsUniqSet, unionUniqSets)
 import GHC.Types.Var (Var, isCoVar, isInvisibleFunArg, isNonCoVarId, isTyVar, varType)
 import GHC.Types.Var.Env (VarEnv, mkInScopeSet)
-import GHC.Types.Var.Set (elemVarSet, emptyVarSet, extendVarSet, extendVarSetList, unionVarSet)
+import GHC.Types.Var.Set (dVarSetElems, elemVarSet, emptyVarSet, extendVarSet, extendVarSetList, unionVarSet)
 import GHC.Unit.Module (Module)
 import GHC.Utils.Outputable
 
@@ -878,13 +878,69 @@ family is reachable:
      back to the exact normalised 'reachableTyCons' check.
 -}
 
+-- | The types where a step with an equation of a type family can be: the end
+-- types of each axiom and 'UnivCo' in the coercion, and the types of the coercion
+-- variables that a 'UnivCo' depends on. If one of these variables is an equality of
+-- the two end types, the 'UnivCo' has no such step.
+-- See Note [Non-positive equations of type families] in GHC.Tc.Gen.Totality.
+familyStepTypes :: Coercion -> [Type]
+familyStepTypes co = here ++ concatMap familyStepTypes (coercionParts co)
+  where
+    here = case co of
+      AxiomCo {} -> ends
+      UnivCo { uco_deps = deps }
+        | any is_this_equality given -> []
+        | otherwise                  -> ends ++ map varType given
+        where
+          given = case deps of
+            NoUnivCoDeps                 -> []
+            UnivCoDeps { ucd_cvs = cvs } -> dVarSetElems cvs
+      _ -> []
+    Pair left right = coercionKind co
+    ends            = [left, right]
+
+    is_this_equality cv =
+      let Pair l r = coercionKind (CoVarCo cv)
+      in (l `eqType` left && r `eqType` right) || (l `eqType` right && r `eqType` left)
+
+-- | The coercions directly inside a coercion.
+coercionParts :: Coercion -> [Coercion]
+coercionParts co = case co of
+  Refl {}                 -> []
+  GRefl _ _ mco           -> in_mco mco
+  TyConAppCo _ _ cos      -> cos
+  AppCo f a               -> [f, a]
+  TermAppCo _ a           -> [a]
+  ForAllCo { fco_ma = ma, fco_kind = kind_co, fco_body = body } -> ma : in_mco kind_co ++ [body]
+  DepFunCo _ _ _ dom body -> in_mco dom ++ [body]
+  FunCo { fco_ma = ma, fco_mult = w, fco_arg = a, fco_res = r } -> [ma, w, a, r]
+  CoVarCo {}              -> []
+  HoleCo {}               -> []
+  AxiomCo _ cos           -> cos
+  UnivCo {}               -> []
+  SymCo c                 -> [c]
+  TransCo c d             -> [c, d]
+  SelCo _ c               -> [c]
+  LRCo _ c                -> [c]
+  InstCo c d              -> [c, d]
+  KindCo c                -> [c]
+  SubCo c                 -> [c]
+  where
+    in_mco MRefl   = []
+    in_mco (MCo c) = [c]
+
 -- | Build a memoised check that reports the first non-positive 'TyCon'
 -- reachable from a coercion (its left and right endpoint kinds after family
 -- normalisation, plus every intermediate axiom and 'TyCon' inside the
--- coercion itself).
+-- coercion itself), or the first family whose non-positive equation a step can use;
+-- see Note [Non-positive equations of type families] in GHC.Tc.Gen.Totality.
 -- See Note [Memoised non-positive coercion reachability].
-mkCastReason :: FamReachCache -> FamInstEnvs -> (TyCon -> Bool) -> [TyCon] -> Coercion -> Maybe TotalityReason
-mkCastReason fam_cache fam_envs non_pos universe = checkCo
+mkCastReason :: FamReachCache -> FamInstEnvs -> (TyCon -> Bool) -> ([Type] -> [Name]) -> [TyCon]
+             -> Coercion -> Maybe TotalityReason
+mkCastReason fam_cache fam_envs non_pos bad_equation universe = \co ->
+  case nubSortNames (bad_equation (familyStepTypes co)) of
+    fam : _ -> Just (NonPositiveType fam)
+    []      -> checkCo co
   where
     risky_memo = mkNameEnv [ (tyConName tc, computeRisky tc) | tc <- universe ]
     isRisky tc = fromMaybe (computeRisky tc) (lookupNameEnv risky_memo (tyConName tc))
