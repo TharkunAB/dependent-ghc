@@ -491,6 +491,7 @@ data ReasonKind
   | ReasonUnsupported
   | ReasonSourceImport
   | ReasonPluginRefuted
+  | ReasonLargeProjection
   deriving (Eq, Enum, Bounded)
 
 instance Outputable TotalityInfo where
@@ -578,6 +579,7 @@ instance Outputable ReasonKind where
     ReasonDeferredTypeError  -> "deferred-type-error"
     ReasonMissingRecordField -> "missing-record-field"
     ReasonNonPositiveType    -> "non-positive-type"
+    ReasonLargeProjection    -> "large-projection"
     ReasonEscapingRecursion  -> "escaping-recursion"
     ReasonNoDecrease         -> "no-decrease"
     ReasonTooManyGraphs      -> "too-many-graphs"

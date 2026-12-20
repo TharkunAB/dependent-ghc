@@ -26,11 +26,12 @@ import GHC.Prelude
 import GHC.Builtin.KnownKeys (patErrorIdKey)
 import GHC.Builtin.WiredIn.Types
   ( consDataConName, listTyConName, nilDataConName, tupleDataCon, tupleTyCon )
-import GHC.Core (CoreExpr, flattenBinds)
+import GHC.Core (Alt (..), Bind (..), CoreExpr, Expr (..), bindersOf, flattenBinds)
 import GHC.Core.Dependent (hasExistentialExpr, hasNativeDependentExpr)
 import GHC.Core.FVs (exprSomeFreeVarsList)
 import GHC.Core.Positivity (compareSpanAndName)
 import GHC.Core.SimpleOpt (SimpleOpts (so_eta_red), simpleOptExpr)
+import GHC.Core.TyCo.FVs (coVarsOfCo, coVarsOfType)
 import GHC.Core.TyCo.Rep (Coercion, Type)
 import GHC.Core.TyCon (tyConName, tyConSingleDataCon_maybe)
 import GHC.Core.DataCon (dataConName, dataConTyCon)
@@ -49,7 +50,7 @@ import GHC.HsToCore.Monad (initDs)
 import GHC.HsToCore.Pmc.Ppr (pprUncovered)
 import GHC.HsToCore.Pmc.Utils (exhaustive)
 import GHC.HsToCore.Types (DsGblEnv (..))
-import GHC.Tc.Gen.Totality.Types (BindingCore (..), TopBinding (..), TotalityReason (..))
+import GHC.Tc.Gen.Totality.Types (BindingCore (..), TopBinding (..), TotalityReason (..), largeProjection)
 import GHC.Tc.Types (TcGblEnv (..))
 import GHC.Tc.Types.Evidence (HsWrapper, TcEvBinds)
 import GHC.Tc.Utils.Monad (updGblEnv)
@@ -64,7 +65,9 @@ import GHC.Types.Name.Set (NameSet, elemNameSet, emptyNameSet, mkNameSet)
 import GHC.Types.SrcLoc (GenLocated (..), SrcSpan, isGeneratedSrcSpan, leftmost_smallest, unLoc)
 import GHC.Types.Unique (hasKey)
 import GHC.Types.Unique.DSet (uniqDSetToList)
-import GHC.Types.Var (Var, isId)
+import GHC.Types.Var (Var, isId, isLocalVar, varType)
+import GHC.Types.Var.Set
+  ( VarSet, delVarSetList, elemVarSet, emptyVarSet, unionVarSet, unitVarSet )
 import GHC.Unit.Module (Module)
 import GHC.Utils.Outputable (text)
 
@@ -243,6 +246,7 @@ prepareSharedDesugar dflags pmc_dflags opts top_set has_local_complete complete_
                   { bc_coverage = Nothing
                   , bc_checked  = not (bs_has_pat_error scan) && bs_all_checked scan
                   , bc_pairs    = [(b, totalitySimpleOpt opts rhs)]
+                  , bc_large_step = usesLargeProjection rhs
                   }
           _ -> Nothing
   where
@@ -572,13 +576,52 @@ totalitySimpleOpt opts e
   | hasExistentialExpr e || hasNativeDependentExpr e = e
   | otherwise                                        = simpleOptExpr (opts { so_eta_red = False }) e
 
+-- | Does the expression use a coercion that takes something large out of an
+-- equality? The simple optimiser can move such a coercion into a 'UnivCo', which
+-- keeps only the variables, so this looks at the Core before the optimiser. GHC also
+-- binds steps that nothing uses. They do not count.
+-- See Note [Taking something large out of a type] in GHC.Tc.Gen.Totality.
+usesLargeProjection :: CoreExpr -> Bool
+usesLargeProjection = fst . go
+  where
+    -- Is there such a coercion, and which local variables are used?
+    go :: CoreExpr -> (Bool, VarSet)
+    go expr = case expr of
+      Var v | isLocalVar v -> (False, unitVarSet v)
+            | otherwise    -> none
+      Lit _                -> none
+      Type ty              -> (False, coVarsOfType ty)
+      Coercion co          -> in_co co
+      App f a              -> go f `both` go a
+      Lam b body           -> bind [b] (go body)
+      Let bnd body
+        | not (any (`elemVarSet` snd res) bndrs) -> res
+        | NonRec _ rhs <- bnd -> go rhs `both` bind bndrs res
+        | Rec prs <- bnd      -> bind bndrs (foldr (both . go . snd) res prs)
+        where
+          res   = go body
+          bndrs = bindersOf bnd
+      Case scrut b ty alts ->
+        (False, coVarsOfType ty) `both` go scrut
+          `both` bind [b] (foldr (\(Alt _ bs rhs) -> both (bind bs (go rhs))) none alts)
+      Cast e co            -> in_co co `both` go e
+      Tick _ e             -> go e
+      Pack t1 t2 e         -> (False, coVarsOfType t1 `unionVarSet` coVarsOfType t2) `both` go e
+      Unpack tv x p body   -> go p `both` bind [tv, x] (go body)
+
+    none                   = (False, emptyVarSet)
+    in_co co               = (largeProjection co, coVarsOfCo co)
+    both (l1, u1) (l2, u2) = (l1 || l2, u1 `unionVarSet` u2)
+    bind bs (large, used)  =
+      (large, foldr (unionVarSet . coVarsOfType . varType) (delVarSetList used bs) bs)
+
 -- | Desugar one binding privately: run the coverage check without COMPLETE
 -- pragmas and keep the Core. See Note [Advisory totality report] in GHC.Tc.Gen.Totality and
 -- Note [Coverage checking of generated dependent matches].
 desugarBinding :: HscEnv -> TcGblEnv -> TopBinding -> IO BindingCore
 desugarBinding pmc_hsc_env tcg_env tb = case tbOuterBind tb of
   Nothing ->
-    pure BindingCore { bc_coverage = Just UnsupportedBinding, bc_checked = False, bc_pairs = [] }
+    pure BindingCore { bc_coverage = Just UnsupportedBinding, bc_checked = False, bc_pairs = [], bc_large_step = False }
   Just raw_outer -> do
     let outer = enableDepMatchPmc raw_outer
     (msgs, mb_res) <- initDs pmc_hsc_env tcg_env $
@@ -597,18 +640,19 @@ desugarBinding pmc_hsc_env tcg_env tb = case tbOuterBind tb of
           { bc_coverage = coverage
           , bc_checked  = isNothing coverage && not (bs_has_pat_error scan) && bs_all_checked scan
           , bc_pairs    = [ (b, totalitySimpleOpt opts e) | (b, e) <- fromOL core ]
+          , bc_large_step = any (usesLargeProjection . snd) (fromOL core)
           }
-      _ -> BindingCore { bc_coverage = Just UnsupportedBinding, bc_checked = False, bc_pairs = [] }
+      _ -> BindingCore { bc_coverage = Just UnsupportedBinding, bc_checked = False, bc_pairs = [], bc_large_step = False }
 
 -- | Desugar the module's top-level evidence bindings privately.
 -- See Note [Totality of class instances and methods] in GHC.Tc.Gen.Totality.Dict.
-desugarEvBinds :: HscEnv -> TcGblEnv -> IO [(Id, CoreExpr)]
+desugarEvBinds :: HscEnv -> TcGblEnv -> IO [((Id, CoreExpr), Bool)]
 desugarEvBinds pmc_hsc_env tcg_env = do
   (_, mb_res) <- initDs pmc_hsc_env tcg_env $
     dsEvBinds (tcg_ev_binds tcg_env) pure
   let opts = initSimpleOpts (hsc_dflags pmc_hsc_env)
   pure $ case mb_res of
-    Just binds -> [ (b, totalitySimpleOpt opts e) | (b, e) <- flattenBinds binds ]
+    Just binds -> [ ((b, totalitySimpleOpt opts e), usesLargeProjection e) | (b, e) <- flattenBinds binds ]
     Nothing    -> []
 
 -- | The coverage reason of a pattern-match checker message.

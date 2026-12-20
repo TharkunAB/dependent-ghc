@@ -23,7 +23,7 @@ import GHC.Core.Utils (exprIsTrivial, exprType)
 import GHC.Core.Type (isNativeClosedIndexType)
 import GHC.Core.Positivity
   ( DeclPositivity (..), PosFamEnv (..), assumedTrustedDepsFn, collectAllFams, compareSpanAndName
-  , computeDatatypeSccs, dictReachesOpaque, findNonPositiveDatatypes, isAlgOrClassTyCon, mkFamReachCache
+  , computeDatatypeSccs, dictReachesOpaque, findNonPositiveDatatypes, isAlgOrClassTyCon, isProjectingFamily, mkFamReachCache
   , nonPositiveEquation
   , tyConPositivity )
 import GHC.Core.Predicate (isDictTy)
@@ -417,8 +417,8 @@ checkModuleTotality hsc_env tcg_env mb_shared = do
             opts           = initSimpleOpts pmc_dflags
             complete_names     = completeMatchNames (tcg_complete_match_env tcg_env ++ eps_complete_matches eps)
             has_local_complete = not (null (tcg_complete_match_env tcg_env))
-        ev_pairs <- desugarEvBinds pmc_hsc_env tcg_env
-        let base_top_set   = mkNameSet (map tbName tops ++ map (idName . fst) ev_pairs)
+        ev_binds <- desugarEvBinds pmc_hsc_env tcg_env
+        let base_top_set   = mkNameSet (map tbName tops ++ map (idName . fst . fst) ev_binds)
             shared_ctx     = prepareSharedDesugar dflags pmc_dflags opts base_top_set has_local_complete complete_names <$> mb_shared
             get_core tb    = case shared_ctx >>= (\f -> f tb) of
               Just bc -> pure bc
@@ -443,9 +443,10 @@ checkModuleTotality hsc_env tcg_env mb_shared = do
                     { bc_coverage = Nothing
                     , bc_checked  = True
                     , bc_pairs    = [(b, rhs)]
+                    , bc_large_step = large
                     }
                 )
-              | (b, rhs) <- ev_pairs
+              | ((b, rhs), large) <- ev_binds
               ]
             raw_entries  = zip tops cores ++ ev_entries
             rule_heads   = untrustedRuleHeads hsc_env tcg_env
@@ -471,14 +472,14 @@ checkModuleTotality hsc_env tcg_env mb_shared = do
             assumed_trusted_fn = assumedTrustedDepsFn fam_cache fam_envs trusted_tcs raw_universe
             same_scc_fn  = sameInductiveScc pos_env fam_cache fam_envs non_pos_fn scc_env
             cast_reason   = mkCastReason fam_cache fam_envs non_pos_fn
-                              (nonPositiveEquation pos_env fam_cache fam_envs home_envs raw_universe) raw_universe
+                              (nonPositiveEquation pos_env fam_cache fam_envs home_envs non_pos_fn raw_universe) raw_universe
             cast_assumed_trusted = mkCastAssumedTrusted fam_cache fam_envs assumed_trusted_fn raw_universe
             is_bad_co     = isJust . cast_reason
             raw_dfuns   = mkNameEnv
               [ (idName b, ldf)
               | (_, bc) <- raw_entries
               , (b, rhs) <- bc_pairs bc
-              , not (is_rule_head b)
+              , not (is_rule_head b), not (bc_large_step bc)
               , Just ldf <- [extractLocalDFun is_bad_co b rhs]
               ]
             local_dms   = mkNameEnv
@@ -487,17 +488,18 @@ checkModuleTotality hsc_env tcg_env mb_shared = do
               , isNothing (bc_coverage bc)
               , bc_checked bc
               , (b, rhs) <- bc_pairs bc
-              , not (is_rule_head b)
+              , not (is_rule_head b), not (bc_large_step bc)
               , Just ldm <- [extractLocalDefault is_bad_co b rhs]
               ]
             ev_env      = acyclicDictEnv
-              (ev_pairs ++ [ (b, rhs)
-                           | (tb, bc) <- zip tops cores
-                           , not (tbUser tb)
-                           , (b, rhs) <- bc_pairs bc
-                           , not (isDFunId b)
-                           , isDictTy (idType b)
-                           ])
+              ([ pair | (pair, False) <- ev_binds ] ++
+               [ (b, rhs)
+               | (tb, bc) <- zip tops cores
+               , not (tbUser tb), not (bc_large_step bc)
+               , (b, rhs) <- bc_pairs bc
+               , not (isDFunId b)
+               , isDictTy (idType b)
+               ])
             resolve_bc bc = bc
               { bc_pairs =
                   [ (b, resolveLocalDictOps is_bad_co is_rule_head ev_env raw_dfuns local_dms rhs)
@@ -509,7 +511,7 @@ checkModuleTotality hsc_env tcg_env mb_shared = do
               [ (idName b, ldf)
               | (_, bc) <- entries
               , (b, rhs) <- bc_pairs bc
-              , not (is_rule_head b)
+              , not (is_rule_head b), not (bc_large_step bc)
               , Just ldf <- [extractLocalDFun is_bad_co b rhs]
               ]
             top_set  = mkNameSet (map (tbName . fst) entries)
@@ -523,7 +525,7 @@ checkModuleTotality hsc_env tcg_env mb_shared = do
               , bc_checked bc
               , (b, rhs) <- bc_pairs bc
               , not (isDFunId b)
-              , not (is_rule_head b)
+              , not (is_rule_head b), not (bc_large_step bc)
               , Just lsw <- [extractLocalScWrapper is_bad_co b rhs]
               ]
         resolved_boot_infos <-
@@ -2100,6 +2102,95 @@ the SCC graph loses the edge from T to K, and the check of K accepts
 @data K = MkK (T -> Int)@.
 -}
 
+{- Note [Taking something large out of a type]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+A program can loop without recursion when it gets a type constructor back from a
+type. Here neither datatype is recursive:
+
+  data R a = forall (t :: Type -> Type). MkR (a :~: t ()) (t a)
+  data N a = MkN (R a -> Void)
+
+  notR :: R (N ()) -> Void
+  notR r = case r of MkR Refl (MkN n) -> n r
+
+  bad :: Void
+  bad = notR (MkR Refl (MkN notR))
+
+The match on Refl gives @N () ~ t ()@, and GHC concludes @N ~ t@. So the field of
+type @t a@ holds a function that accepts @r@. This is Russell's paradox: @R a@ says
+that the predicate inside @a@ holds of @a@. It needs an injective map from type
+constructors to types, and a way to invert it. No model with arbitrary predicates
+has such a map (Sieczkowski, Stepanenko, Sterling and Birkedal, POPL 2024).
+
+The positivity of R and N does not show it. So the checker rejects the step that
+takes something large out of something small, and compares the order of kinds
+('isLargerKind'):
+
+  * @Type@ and @Constraint@ have order 0. The order of a function kind is one above
+    the order of its argument, or the order of its result if that is higher.
+  * A kind that holds no types, such as @Nat@, is below all others.
+  * Data that holds only types of kind @Type@, such as @[Type]@, has order 0.
+  * The order of a kind variable is unknown, and so is the order of data that
+    stores a type constructor or hides something. It is not at most anything, also
+    not at most itself. But @k -> Type@ has at least order 0, whatever k is.
+  * A part is not larger if it has the same kind as the whole, and this kind ends
+    in Type. Alt f ~ Alt g at @k -> Type@ gives f ~ g. This is harmless, because
+    the model can store f x in the type Alt f x, separately for each x.
+
+A step out of a promoted data constructor is always allowed, because data does not
+store something larger than its own kind.
+
+There are two ways to take such a step:
+
+  * A coercion. 'SelCo' and 'LRCo' take an equality of type applications apart, and
+    so does the axiom that replaces 'LRCo' at a matchable head. A binding with such
+    a coercion is not total ('largeProjection'). Its callers follow through their
+    verdicts. GHC binds the step to a coercion variable, and the simple optimiser can
+    move it into a 'UnivCo', which keeps only the variables. So the check runs on the
+    Core before the optimiser ('usesLargeProjection') and again in the walk. It also
+    looks at the evidence bindings at the top level, where GHC puts the evidence of
+    a quantified constraint. 'outer' and 'inner' of Data.Type.Equality take this step.
+
+  * An equation of a closed family, as in @Arg (t x) b = t b@. Core shows the use of
+    the equation only as a 'UnivCo' with the two end types. So the rule is in the
+    positivity check: such a family is opaque ('isProjectingFamily'). A datatype or
+    class that uses it to the left of an arrow is then non-positive, also behind
+    another family. A program can also use the equation only in casts: with
+    @Un (D g) = g@, it goes from @t x@ to @Un (D t) x@, rewrites under Un with
+    @D t ~ D N@, and gets @N x@. So such an equation, of an open or closed family,
+    also counts as non-positive for a cast; see
+    Note [Non-positive equations of type families]. An equation that does not use
+    the large part on its right side, such as @Unwrap (f a) = a@, is harmless. So is a
+    part that another pattern gives without such a step, because then the equation
+    only compares the two. An open family is opaque in any case.
+
+The derived equation @Rep (Alt f a) = ... K1 (f a)@ uses f, which is larger than
+@Alt f a@. But @f a@ is a field type of Alt, so the equation gives nothing that a
+match on Alt does not give: from Alt t a ~ Alt s a and a value of type t a, the
+constructor, a cast and a match give a value of type s a. So 'isProjectingEquation'
+ignores the field types of a datatype in the patterns. Two conditions are necessary:
+
+  * The subterm is exactly a field type. It is not sufficient that the right side is
+    a type of order 0 and that all its variables come from one pattern:
+
+      data Fix (f :: Type -> Type)
+      type instance Diag (Fix f) = f (Fix f)
+
+    With this equation, Fix encodes t as a type, and Diag applies t to its own code.
+
+  * The datatype is positive, as its own module sees it. With a constructor
+    @MkFix (f (Fix f))@ the match itself makes the paradox, and Fix is non-positive. A
+    cast that mentions Fix is not total then. But the end types of a cast do not always
+    mention Fix, because a local equality can hide it. So the condition is explicit.
+
+A closed family does not use this exception in the positivity check, because the
+positivity of the datatype can depend on the family.
+
+The rule does not reject @Compose f g ~ Compose h k@ gives @f ~ h@, because both
+sides have the order of the part. It rejects @Compose f g a ~ Compose h k a@ gives
+@f ~ h@: the type has order 0. That the rule is sufficient is an argument on paper.
+-}
+
 {- Note [Equationless closed and uninterpreted families in positivity]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 A closed type family with no equations ('CTF Nothing') arises in four ways:
@@ -2157,6 +2248,7 @@ mkPosFamEnv hsc_env tcg_env fam_envs is_source_imp seeds = do
     { pfe_resolve       = resolve
     , pfe_is_source_imp = is_source_imp
     , pfe_safe_empty    = safe_names
+    , pfe_projecting    = mkNameEnv [ (tyConName tc, isProjectingFamily tc) | tc <- map resolve fams ]
     , pfe_open_ok       = False
     , pfe_stuck_ok      = False
     }

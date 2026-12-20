@@ -464,6 +464,9 @@ test('TotalityFamilyCycleFail',
 test('TotalityBootAbstractFail',
      [extra_files(['TotalityBootAbstractFail.hs-boot', 'TotalityBootAbstractFailT.hs'])],
      multimod_compile_fail, ['TotalityBootAbstractFail', '-v0 -fwrite-interface -fwrite-totality'])
+test('TotalityLargeProjectionDiagFail', normal, compile_fail, ['-O0 -fmax-errors=20'])
+test('TotalityLargeProjectionFail', normal, compile_fail, ['-O0 -fmax-errors=20'])
+test('TotalityLargeProjectionOpenFail', normal, compile_fail, ['-O0 -fmax-errors=20'])
 test('TotalityOpenFamilyClassFail', normal, compile_fail, ['-fmax-errors=20'])
 test('TotalityOpenFamilyModFail',
      [extra_files(['TotalityOpenFamilyModFailClass.hs', 'TotalityOpenFamilyModFailA.hs',
