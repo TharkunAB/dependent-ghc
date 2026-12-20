@@ -1285,3 +1285,12 @@ test('NativeWorkWrapStrictFieldRun',
      [only_ways(['normal'])],
      compile_and_run,
      ['-O2 -fno-erase-total-proofs -fno-zap-coercions -dcore-lint -dstg-lint -dcmm-lint'])
+# The operand of a retained application is a constant of the module.
+for level in ['O1', 'O2']:
+    test('RetainedConstantOperand' + level,
+         [only_ways(['normal']),
+          extra_files(['RetainedConstantOperand.hs', 'RetainedConstantOperandLib.hs']),
+          use_specs({'stdout': 'RetainedConstantOperand.stdout'})],
+         multimod_compile_and_run,
+         ['RetainedConstantOperand', '-v0 -' + level + ' -dcore-lint -dstg-lint'])
+

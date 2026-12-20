@@ -41,7 +41,7 @@ import GHC.Stg.Make
 import GHC.Stg.Utils (allowTopLevelConApp)
 
 import GHC.Types.RepType
-import GHC.Types.Var ( VarBndr (..), isCoVar, isInvisibleFunArg, isTyCoVar )
+import GHC.Types.Var (VarBndr (..), isCoVar, isInvisibleFunArg, isTyCoVar, isTyVar)
 import GHC.Types.Id
 import GHC.Types.Id.Info
 import GHC.Types.Totality ( TotalityInfo (..), TotalityVerdict (..) )

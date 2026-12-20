@@ -1984,13 +1984,8 @@ simplArg env mb_arg_info fun_ty (ContEx arg_se arg mco)
         | isJust (nativeComputedIndex subst_arg)
           || isJust (nativeClassSelectorIndex subst_arg)
           || (hasNamedOpaqueValue subst_arg && not (isVacuousRetainedBinder binder body))
-          -- When pre-inlining is disabled, inlining a constructor wrapper on a
-          -- non-trivial nested argument creates a local let inside the retained
-          -- operand. Keep structural index trees intact in that mode.
-          -- See Note [Occurrence analysis of retained DataCon wrappers] in
-          -- GHC.Core.Unfold.Make.
-          || (not (sePreInline env)
-              && isJust (exprToNativeIndex subst_arg)
+          -- See Note [Keep index trees in retained arguments].
+          || (isJust (exprToNativeIndex subst_arg)
               && not (isVacuousRetainedBinder binder body))
         -> Just subst_arg
       _ -> Nothing
@@ -2012,6 +2007,30 @@ retainedArgBinder ty = case coreFullView ty of
   DepFunTy _ b _ -> Just b
   DepDictTy b _ -> Just b
   _ -> Nothing
+
+{- Note [Keep index trees in retained arguments]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+An index tree is a variable, or a constructor applied to index trees. Consider
+
+  checkP :: foreach (k :: N) (n :: N) -> Maybe (P k n)
+  accepts k d = case checkP k d of wild { Just _ -> True; Nothing -> False }
+  zero = Z
+  test = accepts one zero
+
+GHC inlines accepts. The substitution replaces d by zero in the operand and in the type of
+wild, which is Maybe (P one zero). If GHC then inlines zero in the operand, the scrutinee
+has the type Maybe (P one 'Z). The binder keeps its old type, so Core Lint rejects the
+program. A later pass can also reduce only the type, for example if the unfolding of zero
+becomes active in the last phase.
+
+So if the rest of the function type mentions the binder, keep the substituted index tree.
+Nothing in it needs work at run time. A global constant is such a tree too, see
+hasNamedOpaqueValue. But a constant of this module is a local Id until Tidy.
+
+This also keeps a constructor wrapper in the tree. Without pre-inlining, inlining a wrapper
+on a nested argument would create a local let inside the operand. See
+Note [Occurrence analysis of retained DataCon wrappers] in GHC.Core.Unfold.Make.
+-}
 
 {- Note [Keep checked source calls in retained arguments]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~

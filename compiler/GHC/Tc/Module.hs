@@ -123,8 +123,8 @@ import GHC.Rename.Utils ( mkNameClashErr, mkRnSyntaxExpr )
 import GHC.Iface.Decl    ( coAxiomToIfaceDecl )
 import GHC.Iface.Env     ( externaliseName )
 import GHC.Iface.Load
-
 import GHC.Builtin.WiredIn.Prim (isArrowTyCon)
+
 import GHC.Builtin.WiredIn.Types ( mkListTy, anyTypeOfKind, manyDataConTy, matchableDataConTy, unmatchableDataConTy )
 import GHC.Builtin.Modules( mAIN_NAME, gHC_PRIM, gHC_INTERNAL_DATA_TYPE_EQUALITY
                            , gHC_INTERNAL_SIZE, rOOT_MAIN, isWiredInOnlyModule )

@@ -99,6 +99,7 @@ import GHC.Tc.Types.ErrCtxt( UserTypeCtxt(..), ReportRedundantConstraints(..)
 import GHC.Tc.Zonk.TcType
 import GHC.Tc.Utils.TcMType qualified as TcM
 
+
 import GHC.Tc.Solver.InertSet
 
 import GHC.Core.ConLike (ConLike(..))
