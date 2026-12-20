@@ -744,7 +744,7 @@ The recompilation checker
     same interface, with or without reuse. But it can differ from an interface
     without the flag:
 
-    - in the names of local variables,
+    - in the names of local variables, and of type variables that nothing uses,
     - in the coercions of an unfolding, which can be another proof of the same
       equality,
     - in the helper functions that the optimiser makes,
