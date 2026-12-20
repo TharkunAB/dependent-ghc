@@ -11,6 +11,7 @@ module GHC.Iface.Binary (
         -- * Public API for interface file serialisation
         writeBinIface,
         readBinIface,
+        readBinIfaceWith,
         readBinIfaceHeader,
         CompressionIFace(..),
         getSymtabName,
@@ -54,14 +55,15 @@ import GHC.Unit.Module.ModIface
 import GHC.Platform.Profile
 import GHC.Platform
 import GHC.Settings.Constants
-import GHC.Iface.Ext.Fields ( readFieldWith, writeFieldWith, deleteField, charTablesField, installedProofDepsField, installedProofUnitsField )
+import GHC.Iface.Ext.Fields ( readFieldWith, writeFieldWith, deleteField, charTablesField, installedProofDepsField, installedProofUnitsField
+                            , ReadDefinitions(..), getIfaceFields, getExtensibleFields, reusableDefinitionsField )
 import GHC.Utils.Fingerprint (Fingerprint)
 import GHC.Iface.Syntax ( IfaceAxBranch(..), IfaceCharTable(..), IfaceCharTableKind(..)
                         , IfaceDecl(..) )
 import GHC.Iface.Type ( IfaceAppArgs(..), IfaceForAllTyFlag(..), IfaceTyLit(..), IfaceType(..),
                         getIfaceType, putIfaceType, ifaceTypeSharedByte )
 import GHC.Types.Var ( ForAllTyFlag(Required) )
-import GHC.Utils.Misc ( lengthAtLeast )
+import GHC.Utils.Misc ( lengthAtLeast, withAtomicRename )
 
 import GHC.Data.FastMutInt
 import GHC.Data.Maybe( orElse )
@@ -70,6 +72,7 @@ import Control.Monad
 import Data.Array
 import Data.Array.IO
 import Data.Array.Unsafe
+import qualified Data.ByteString as BS
 import Data.Char
 import Data.IORef
 import Data.Map.Strict (Map)
@@ -197,21 +200,56 @@ readBinIface
   -> TraceBinIFace
   -> FilePath
   -> IO ModIface
-readBinIface profile name_cache checkHiWay traceBinIface hi_path = do
-    bh <- readBinIfaceHeader profile name_cache checkHiWay traceBinIface hi_path
-    getIfaceWithExtFields name_cache bh
+readBinIface = readBinIfaceWith ReadDefinitions
 
+-- | Read an interface. Importers can omit the local definition cache.
+readBinIfaceWith
+  :: ReadDefinitions -> Profile -> NameCache -> CheckHiWay -> TraceBinIFace
+  -> FilePath -> IO ModIface
+readBinIfaceWith mode profile name_cache checkHiWay traceBinIface hi_path = do
+    bh <- readBinIfaceHeader profile name_cache checkHiWay traceBinIface hi_path
+    getIfaceFieldsAndBody mode name_cache bh
+
+{- Note [Reading stored definitions]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+The interface reader reads the file once. It must not reopen the file to
+fetch a cache that could now belong to another compilation.
+
+Read the field directory first. Each ordinary field has its own buffer.
+On import, skip the local definition cache entirely. If the file contains
+one, copy only the main interface before we decode any lazy declarations.
+This releases the original buffer, including the cache. Discard the saved
+serialisation too. Its directory still refers to the omitted field.
+
+For inspection or for the previous compilation of this module, keep a
+bounded view of the cache in the existing buffer. Only the reuse check
+decodes the field. See Note [Stored definitions] in GHC.Tc.Reuse.File.
+-}
 
 getIfaceWithExtFields :: NameCache -> ReadBinHandle -> IO ModIface
-getIfaceWithExtFields name_cache bh = do
+getIfaceWithExtFields = getIfaceFieldsAndBody ReadDefinitions
+
+-- | See Note [Reading stored definitions].
+getIfaceFieldsAndBody :: ReadDefinitions -> NameCache -> ReadBinHandle -> IO ModIface
+getIfaceFieldsAndBody mode name_cache bh = do
   -- Start offset for the byte array that contains the serialised 'ModIface'.
   start <- tellBinReader bh
   extFields_p_rel <- getRelBin bh
 
-  mod_iface <- getWithUserData name_cache bh
-
+  body <- tellBinReader bh
   seekBinReaderRel bh extFields_p_rel
-  extFields <- get bh
+  (extFields, skipped) <- getIfaceFields mode bh
+  (reader, saved) <- if skipped
+    then do
+      seekBinReaderRel bh extFields_p_rel
+      prefix <- copyBinPrefix bh
+      pure (prefix, Strict.Nothing)
+    else do
+      bytes <- freezeBinHandle bh start
+      reader <- thawBinHandle bytes
+      pure (reader, Strict.Just bytes)
+  seekBinReader reader body
+  mod_iface <- getWithUserData name_cache reader
   stored_chars <- readFieldWith charTablesField (getWithUserData name_cache) extFields
   let char_restored_iface = case stored_chars of
         Nothing -> mod_iface
@@ -238,10 +276,9 @@ getIfaceWithExtFields name_cache bh = do
   -- Store the 'ModIface' byte array, so that we can avoid serialisation if
   -- the 'ModIface' isn't modified.
   -- See Note [Sharing of ModIface]
-  modIfaceBinData <- freezeBinHandle bh start
   pure $ located_iface
     & set_mi_ext_fields extFields
-    & set_mi_hi_bytes (FullIfaceBinHandle $ Strict.Just modIfaceBinData)
+    & set_mi_hi_bytes (FullIfaceBinHandle saved)
 
 -- | This performs a get action after reading the dictionary and symbol
 -- table. It is necessary to run this before trying to deserialise any
@@ -303,7 +340,9 @@ writeBinIface profile traceBinIface compressionLevel hi_path mod_iface = do
     put_ bh (show hiVersion)
     put_ bh (profileBuildTag profile)
     putIfaceWithExtFields traceBinIface compressionLevel bh mod_iface
-    writeBinMem bh hi_path
+    if Map.member reusableDefinitionsField (getExtensibleFields (mi_ext_fields mod_iface))
+      then withAtomicRename hi_path (\tmp -> withBinBuffer bh (BS.writeFile tmp))
+      else writeBinMem bh hi_path
 
 -- | Puts the 'ModIface' to the 'WriteBinHandle'.
 --

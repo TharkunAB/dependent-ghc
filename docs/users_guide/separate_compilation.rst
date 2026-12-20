@@ -710,8 +710,16 @@ The recompilation checker
     :since: 10.2
 
     This flag is experimental. When GHC compiles a module again after an edit, it
-    checks only the functions that the edit can affect. GHC stores the results of
-    the last compilation in a file ``M.defs`` next to ``M.hi``.
+    checks only the functions that the edit can affect. GHC stores results in
+    the optional ``ghc.reusable-definitions.v1`` field of ``M.hi``. With
+    :ghc-flag:`-dynamic-too`, only the primary interface gets the field.
+
+    The field can contain Core for private functions. Use a clean build
+    without this flag for distribution. Importers read the interface file
+    once and discard the cache without decoding it. When recompiling the
+    module itself, GHC reads each stored result only if its keys match.
+    If the field is missing or fails its checksum, GHC checks the module
+    again. The cache does not contribute to interface fingerprints.
 
     GHC can reuse the result of a top-level function with a complete type
     signature and without a ``SPECIALISE`` pragma. It does so only if all of this
@@ -734,7 +742,7 @@ The recompilation checker
     needed compiled code. :ghc-flag:`-ddump-reused-definitions` says what GHC reuses.
 
     GHC does not reuse results in a module with its own ``RULES``, with
-    :ghc-flag:`-fforce-recomp`, in GHCi, with
+    :ghc-flag:`-fforce-recomp` or ``-fno-write-if-self-recomp``, in GHCi, with
     Template Haskell or quasi-quotes, plugins, program coverage, profiling,
     :ghc-flag:`-g` or :ghc-flag:`-fwrite-ide-info`, with deferred type errors, or
     if a ``{-# SOURCE #-}`` import is below the module.

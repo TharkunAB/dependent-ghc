@@ -92,7 +92,7 @@ data ReuseState = ReuseState
 -- second argument tells if there are plugins: GHC does not know what they read.
 newReuseState :: DynFlags -> Bool -> HscSource -> Module -> IO (Maybe ReuseState)
 newReuseState dflags has_plugins hsc_src this_mod
-  | not (gopt Opt_ReuseDefinitions dflags) = pure Nothing
+  | not (gopt Opt_ReuseDefinitions dflags && gopt Opt_WriteSelfRecompInfo dflags) = pure Nothing
   | allowed   = Just <$> (ReuseState <$> newIORef emptyModuleSet <*> newIORef (-1, emptyFamInstEnv) <*> newIORef emptyBag <*> newIORef Nothing <*> newIORef emptyNameSet <*> newIORef emptyNameEnv <*> newIORef emptyNameEnv <*> newIORef [] <*> newIORef emptyNameEnv <*> newIORef emptyNameEnv <*> newIORef emptyNameEnv <*> newIORef [])
   | otherwise = pure Nothing
   where
@@ -252,15 +252,16 @@ data CoreForm = CoreForm
   , cf_has_position :: !Bool   -- ^ It contains a position of the source.
   }
 
--- | The result of the check of a function, as the file M.defs has it.
+-- | The result of the check of a function. Keep the payload lazy until
+-- all four keys match. See Note [Stored definitions] in GHC.Tc.Reuse.File.
 data StoredDefinition = StoredDefinition
   { st_name    :: !Name
   , st_source  :: !Fingerprint   -- ^ 'ds_hash'
   , st_visible :: !Fingerprint   -- ^ 'cd_visible'
   , st_layout  :: !(Maybe Fingerprint)   -- ^ 'ds_layout', if the Core contains a position
-  , st_core    :: !IfaceExpr
-  , st_facts   :: !SourceFacts
-  , st_uses    :: !StoredUses
+  , st_core    :: IfaceExpr
+  , st_facts   :: SourceFacts
+  , st_uses    :: StoredUses
   }
 
 -- | What the check of a function adds to the state of its module, see 'SourceUses'.

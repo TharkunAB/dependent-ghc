@@ -27,7 +27,7 @@ module GHC.Utils.Binary
     {-type-}  ReadBinHandle, WriteBinHandle,
     SymbolTable, Dictionary,
 
-   BinData(..), dataHandle, handleData,
+   BinData(..), dataHandle, handleData, getBinDataView,
    unsafeUnpackBinBuffer,
 
    openBinMem,
@@ -41,7 +41,7 @@ module GHC.Utils.Binary
    castBin,
    withBinBuffer, withBinBufferFrom,
    freezeWriteHandle,
-   shrinkBinBuffer,
+   shrinkBinBuffer, copyBinPrefix,
    thawReadHandle,
 
    foldGet, foldGet',
@@ -223,6 +223,17 @@ instance Binary BinData where
       unsafeWithForeignPtr dat $ \dest ->
         copyBytes dest orig sz
     return (BinData sz dat)
+
+-- | Read a bounded slice without copying its contents. The slice keeps the
+-- entire input buffer alive. Use it only when their lifetimes coincide.
+getBinDataView :: ReadBinHandle -> IO BinData
+getBinDataView bh@(ReadBinMem _ ix_r size arr) = do
+    len <- get bh
+    off <- readFastMutInt ix_r
+    when (off < 0 || off > size || len < 0 || len > size - off) $
+      ioError (mkIOError eofErrorType "getBinDataView" Nothing Nothing)
+    writeFastMutInt ix_r (off + len)
+    pure $! BinData len (arr `plusForeignPtr` off)
 
 dataHandle :: BinData -> IO ReadBinHandle
 dataHandle (BinData size bin) = do
@@ -492,6 +503,17 @@ freezeWriteHandle wbm = do
 shrinkBinBuffer :: WriteBinHandle -> IO ReadBinHandle
 shrinkBinBuffer bh = withBinBuffer bh $ \bs -> do
   unsafeUnpackBinBuffer (copy bs)
+
+-- | Copy the bytes before the current position. Return a reader at zero
+-- that does not retain the rest of the input.
+copyBinPrefix :: ReadBinHandle -> IO ReadBinHandle
+copyBinPrefix (ReadBinMem user_data ix_r size arr) = do
+  end <- readFastMutInt ix_r
+  when (end < 0 || end > size) $
+    ioError (mkIOError eofErrorType "copyBinPrefix" Nothing Nothing)
+  let !bytes = copy (BS.fromForeignPtr arr 0 end)
+  bh <- unsafeUnpackBinBuffer bytes
+  pure bh { rbm_userData = user_data }
 
 thawReadHandle :: ReadBinHandle -> IO WriteBinHandle
 thawReadHandle rbm = do

@@ -29,7 +29,8 @@ import GHC.Driver.Plugins
 
 import GHC.Iface.Syntax
 import GHC.Iface.Binary (getWithUserData, sourceTableLocations, installedProofDeps, installedProofUnits)
-import GHC.Iface.Ext.Fields (readFieldWith, sourceRuleHeadsField, structuralTablesField, typeEvalBodiesField)
+import GHC.Iface.Ext.Fields (readFieldWith, sourceRuleHeadsField, structuralTablesField, typeEvalBodiesField,
+                             ReadDefinitions(ReadDefinitions), getExtensibleFields, reusableDefinitionsField)
 import GHC.Iface.DefinitionStamp
 import GHC.Iface.Recomp.Binary
 import GHC.Iface.Recomp.Types
@@ -386,19 +387,20 @@ check_old_iface hsc_env mod_summary maybe_iface
 -- from the check of the source. 'checkVersions' looks at the source first and stops
 -- there, so give it the hash of the old source. A reuse of definitions needs this, see
 -- Note [When GHC can reuse a definition] in GHC.Tc.Reuse.State.
-oldIfaceWithoutSource :: HscEnv -> ModSummary -> IO (Maybe ModIface)
+oldIfaceWithoutSource :: HscEnv -> ModSummary -> IO (Maybe (ModIface, BinData))
 oldIfaceWithoutSource hsc_env mod_summary
   | gopt Opt_ForceRecomp (hsc_dflags hsc_env) = pure Nothing
   | otherwise = do
-      old <- readIface (hsc_hooks hsc_env) (hsc_logger hsc_env) (hsc_dflags hsc_env) (hsc_NC hsc_env)
+      old <- readIfaceWith ReadDefinitions (hsc_hooks hsc_env) (hsc_logger hsc_env) (hsc_dflags hsc_env) (hsc_NC hsc_env)
                        (ms_mod mod_summary) (msHiFilePath mod_summary)
       case old of
-        Succeeded iface | Just self_recomp <- mi_self_recomp_info iface -> do
+        Succeeded iface | Just self_recomp <- mi_self_recomp_info iface
+                        , Just bytes <- Map.lookup reusableDefinitionsField (getExtensibleFields (mi_ext_fields iface)) -> do
           let summary = mod_summary { ms_hs_hash = mi_sr_src_hash self_recomp }
           result <- initIfaceCheck (text "oldIfaceWithoutSource") hsc_env $
                       checkVersions hsc_env summary iface self_recomp
           pure $ case result of
-            UpToDateItem _ -> Just iface
+            UpToDateItem _ -> Just (iface, bytes)
             _              -> Nothing
         _ -> pure Nothing
 
