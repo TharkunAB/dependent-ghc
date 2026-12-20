@@ -31,6 +31,41 @@ module M where
 kept :: Bool -> Bool
 kept x = x
 EOF
+  # A module with no eligible function still records the mode. Switch
+  # without editing either source. Both modules must rebuild on each
+  # switch, even when the driver ignores optimisation changes.
+  echo 'module NoRows where { data Token = Token }' > NoRows.hs
+  build() {
+    ghc --make -no-link -v1 -fignore-optim-changes -ddump-reused-definitions \
+      -fno-force-recomp "$1" M.hs NoRows.hs > "$2.log" 2>&1
+    test -s M.o
+    test -s NoRows.o
+    ghc --show-iface NoRows.hi > no-rows.iface
+    test "$(grep -cF 'ghc.reusable-definitions.v1' no-rows.iface)" = 0
+  }
+  build -fno-reuse-definitions first
+  check_field 0
+  for mode in -freuse-definitions -fno-reuse-definitions -freuse-definitions; do
+    build "$mode" switch
+    grep -Eq 'Compiling M .*Flags changed' switch.log
+    grep -Eq 'Compiling NoRows .*Flags changed' switch.log
+    if [ "$mode" = -freuse-definitions ]; then
+      grep -qF 'kept: can be stored,' switch.log
+      check_field 1
+    else
+      check_field 0
+    fi
+    build "$mode" unchanged
+    if grep -Fq 'Compiling ' unchanged.log; then cat unchanged.log; exit 1; fi
+  done
+  # With reuse still on, an edit can reuse kept. NoRows stays up to date.
+  printf 'added :: Bool -> Bool\nadded x = x\n' >> M.hs
+  build -freuse-definitions edit
+  grep -qF 'kept: reused,' edit.log
+  grep -qF 'added: can be stored,' edit.log
+  if grep -Fq 'Compiling NoRows' edit.log; then cat edit.log; exit 1; fi
+
+  # Switch back in one-shot mode before checking damaged caches.
   ghc -c M.hs -fno-reuse-definitions
   check_field 0
   recompile cold 'can be stored'

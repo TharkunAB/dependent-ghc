@@ -718,8 +718,9 @@ The recompilation checker
     without this flag for distribution. Importers read the interface file
     once and discard the cache without decoding it. When recompiling the
     module itself, GHC reads each stored result only if its keys match.
-    If the field is missing or fails its checksum, GHC checks the module
-    again. The cache does not contribute to interface fingerprints.
+    If the field is missing or fails its checksum, a recompilation checks
+    the functions again. The cache contents do not contribute to interface
+    fingerprints.
 
     GHC can reuse the result of a top-level function with a complete type
     signature and without a ``SPECIALISE`` pragma. It does so only if all of this
@@ -760,8 +761,13 @@ The recompilation checker
       them. Without the flag, it cannot. The known case is a function with an
       as-pattern on a constructor that has a field with a ``forall`` type.
 
-    The flag does not change whether GHC must compile a module again. You can
-    turn it on and off between two builds.
+    Turning the flag on or off recompiles each affected home module, even
+    if the source is unchanged or the interface contains no cached results.
+    GHC records the flag in the recompilation information independently of
+    the optional field. The first compilation after a switch checks the
+    functions again. Turning the flag off also omits the field from the new
+    interface. Turning it back on starts a fresh cache. An unchanged build
+    in the same mode still uses the normal recompilation checks.
 
 In the olden days, GHC compared the newly-generated ``.hi`` file with
 the previous version; if they were identical, it left the old one alone
