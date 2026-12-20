@@ -48,6 +48,8 @@ import GHC.Tc.Utils.Monad
   )
 import GHC.Tc.Module ( runTcInteractive )
 import GHC.Tc.Gen.SourceTable (sourceRuleOwners)
+import GHC.Tc.Reuse.Group (dumpDefinitionReuse)
+import GHC.Tc.Reuse.Store (collectDefinitions)
 import GHC.Tc.Gen.Totality
   ( SharedDesugar (..)
   , checkModuleTotality
@@ -394,6 +396,11 @@ deSugar hsc_env
         ; certified <- if certifies
             then certifyProgram hsc_env (certifiedResults has_rule ds_rules_for_imps trusted_tcs emptyNameSet) checked_program
             else pure emptyNameSet
+
+        ; when (gopt Opt_ReuseDefinitions dflags) $ do
+            dumpDefinitionReuse logger name_ppr_ctx tcg_env skip_pmc_inc
+            collectDefinitions hsc_env tcg_env raw_msgs skip_pmc_inc
+
         ; let mod_guts = ModGuts {
                 mg_module       = mod,
                 mg_hsc_src      = hsc_src,

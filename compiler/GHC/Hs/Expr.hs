@@ -736,6 +736,40 @@ data XXExprGhcTc
                              -- See Note [Non-overloaded record field selectors] and
                              -- Note [Record selectors in the AST]
 
+  | ReusedDefinitionTc Id SourceFacts
+      -- ^ The right-hand side of a function that GHC did not check again.
+      -- See Note [Stand-in for a reused definition].
+
+{- Note [Stand-in for a reused definition]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+With -freuse-definitions, GHC can take the result of a function from the last
+compilation. There is no checked syntax for it then. But later passes go through
+'tcg_binds': the certifier of source tables, the totality check, the desugarer, and
+others. So the function has a binding that stands for it:
+
+  VarBind { var_id = f, var_rhs = XExpr (ReusedDefinitionTc f facts) }
+
+* The desugarer takes the Core of f from the state for -freuse-definitions
+  ('GHC.HsToCore.Reuse.reusedCore'). So each pass that asks for the Core of a binding
+  gets it without a special case.
+* Some passes also look at the syntax of the binding. 'SourceFacts' has their answers.
+  GHC computes them from the checked syntax, before it stores the function.
+* GHC does not make a stand-in if it needs the syntax for something else: for HIE
+  files, for plugins, for coverage ticks, or in GHCi. See 'newReuseState' in
+  GHC.Tc.Reuse.State.
+-}
+
+-- | What later passes read from the checked syntax of a function.
+-- See Note [Stand-in for a reused definition].
+data SourceFacts = SourceFacts
+  { sf_has_equations  :: !Bool
+    -- ^ 'GHC.Tc.Gen.SourceTable.nominalBindPrecheck' accepts it.
+  , sf_list_rewrite, sf_uses_complete, sf_has_pat_error, sf_all_checked :: !Bool
+    -- ^ The 'BindScan' of the totality check.
+  , sf_mentions       :: ![Name]
+    -- ^ The names of the module that it mentions.
+  } deriving Data
+
 -- | A canonical RHS whose permission is fixed by committed proof use.
 -- See Note [Checked optional let alias].
 data SourceLetRhs
@@ -1209,6 +1243,7 @@ instance Outputable XXExprGhcTc where
             text ">(",
             ppr exp, text ")"]
   ppr (HsRecSelTc f)      = pprPrefixOcc f
+  ppr (ReusedDefinitionTc f _) = text "<reused definition of" <+> ppr f <> char '>'
 
 ppr_infix_expr :: forall p. (OutputableBndrId p) => HsExpr (GhcPass p) -> Maybe SDoc
 ppr_infix_expr (HsVar _ (L _ v))    = Just (pprInfixOcc v)
@@ -1239,6 +1274,7 @@ ppr_infix_expr_tc (ConLikeTc con)            = Just (pprInfixOcc (conLikeName co
 ppr_infix_expr_tc (HsTick {})                = Nothing
 ppr_infix_expr_tc (HsBinTick {})             = Nothing
 ppr_infix_expr_tc (HsRecSelTc f)            = Just (pprInfixOcc f)
+ppr_infix_expr_tc (ReusedDefinitionTc {})    = Nothing
 
 ppr_infix_hs_expansion :: HsCtxt -> Maybe SDoc
 ppr_infix_hs_expansion (ExprCtxt e) = ppr_infix_expr e
@@ -1334,6 +1370,7 @@ hsExprNeedsParens prec = go
     go_x_tc (HsTick _ (L _ e))               = hsExprNeedsParens prec e
     go_x_tc (HsBinTick _ _ (L _ e))          = hsExprNeedsParens prec e
     go_x_tc (HsRecSelTc{})                   = False
+    go_x_tc (ReusedDefinitionTc {})          = False
 
     go_x_rn :: XXExprGhcRn -> Bool
     go_x_rn (ExpandedThingRn (HSE thing _))  = hsExpandedNeedsParens thing
@@ -1392,6 +1429,7 @@ isAtomicHsExpr (XExpr x)
     go_x_tc (HsTick {})               = False
     go_x_tc (HsBinTick {})            = False
     go_x_tc (HsRecSelTc{})            = True
+    go_x_tc (ReusedDefinitionTc {})   = True
 
     go_x_rn :: XXExprGhcRn -> Bool
     go_x_rn (ExpandedThingRn (HSE thing _))   = isAtomicExpandedThingRn thing

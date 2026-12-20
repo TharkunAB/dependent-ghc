@@ -65,6 +65,9 @@ import GHC.Tc.Zonk.Type
 import GHC.Tc.Gen.Expr
 import GHC.Tc.Utils.Monad
 import GHC.Tc.Gen.Export
+import GHC.Tc.Reuse.Group (recordSource)
+import GHC.Tc.Reuse.Load (loadDefinitions)
+import GHC.Tc.Reuse.State (setFamInstModules)
 import GHC.Tc.Types.Evidence
 import GHC.Tc.Types.Constraint
 import GHC.Tc.Types.ErrCtxt( ReportRedundantConstraints(..) )
@@ -87,7 +90,7 @@ import GHC.Tc.Gen.SourceClosure
   ( checkLocalIndexedLookupExports, earlyClosureCandidateType, earlyIndexedLookups
   , pruneUnusedIndexedLookups, retainedOnlyIndexedType, sourceEarlyClosureTables )
 import {-# SOURCE #-} GHC.Tc.Gen.ClosedEval (checkClosedCallLocalRules)
-import GHC.Tc.Gen.SourceTable (hasExprHole, hasPendingTypedSplice, sourceTableTyCons, sourceCaseTables, uninterpEquationTables, sourceMapperType, sourceMapperTable, sourceCharacterTables, sourceRetainedWitnessTables, sourceLocalBooleanCases, checkLocalRetainedWitnessExports, isMonomorphicRetainedWitness,
+import GHC.Tc.Gen.SourceTable (bindingCore, shareBindingCore, hasExprHole, hasPendingTypedSplice, sourceTableTyCons, sourceCaseTables, uninterpEquationTables, sourceMapperType, sourceMapperTable, sourceCharacterTables, sourceRetainedWitnessTables, sourceLocalBooleanCases, checkLocalRetainedWitnessExports, isMonomorphicRetainedWitness,
                                isStructuralSourceTable, isNominalStructuralSource, isSimpleNominalTable, isLargeElimTable, pruneDeadNonRecLets, rebuildSourceFamilyWith,
                                isSourceFilterGuard, sourceTableCallees, sourceTableCompanions, isMaybeResultCompanion, isWitnessCompanion, maybeResultSourceSccs, sourceTableFamilyUse,
                                sourceRuleOwners, sourceRuleOwnersAt, unverifiedLocalRuleOwners, visibleSourceMethodRules, unloadedSourceRuleHeads,
@@ -224,7 +227,7 @@ import qualified Data.List.NonEmpty as NE
 import Data.Ord
 import qualified Data.Set as S
 import qualified Data.Map as M
-import Data.Foldable ( for_ )
+import Data.Foldable ( for_, traverse_ )
 import Data.Traversable ( for )
 import Data.IORef( newIORef )
 
@@ -387,7 +390,7 @@ tcRnModuleTcRnM hsc_env mod_sum
                          }
                     HsSrcFile ->
                       {-# SCC "tcRnSrcDecls" #-}
-                        tcRnSrcDecls explicit_mod_hdr export_ies local_decls
+                        tcRnSrcDecls (Just mod_sum) explicit_mod_hdr export_ies local_decls
 
                ; whenM (goptM Opt_DoCoreLinting) $
                  lintGblEnv (hsc_logger hsc_env) (hsc_dflags hsc_env) tcg_env
@@ -555,6 +558,8 @@ tcRnImports hsc_env import_decls
             updateEps_ $ \eps  -> eps { eps_is_boot = imp_boot_mods imports }
          }
 
+        ; liftIO $ setFamInstModules (tcg_reuse gbl_env) (imp_finsts imports)
+
                 -- Update the gbl env
         ; updGblEnv ( \ gbl ->
             gbl {
@@ -611,13 +616,15 @@ tcRnImports hsc_env import_decls
 ************************************************************************
 -}
 
-tcRnSrcDecls :: Bool  -- False => no 'module M(..) where' header at all
+tcRnSrcDecls :: Maybe ModSummary  -- Nothing: declarations at the GHCi prompt
+             -> Bool  -- False => no 'module M(..) where' header at all
              -> Maybe [LIE GhcPs]
              -> [LHsDecl GhcPs]               -- Declarations
              -> TcM TcGblEnv
-tcRnSrcDecls explicit_mod_hdr export_ies decls
+tcRnSrcDecls mod_sum explicit_mod_hdr export_ies decls
  = do { -- Do all the declarations
-      ; (tcg_env, tcl_env, lie) <- tc_rn_src_decls decls
+      ; let renamed group = recordSource explicit_mod_hdr export_ies group >> traverse_ loadDefinitions mod_sum
+      ; (tcg_env, tcl_env, lie) <- tc_rn_src_decls renamed decls
       ; traceTc "tcRnSrcDecls" (ppr (tcg_type_env tcg_env))
 
       ------ Simplify constraints ---------
@@ -746,9 +753,11 @@ tcRnSrcDecls explicit_mod_hdr export_ies decls
                 | v <- typeEnvIds (tcg_type_env tcg_env')
                 , Just tbl <- [sourceTableId_maybe v]
                 , tyConName tbl `elemNameSet` local_used_tables ]
+          -- See Note [Desugaring for the final tables] in GHC.Tc.Gen.SourceTable.
+          core_of <- shareBindingCore
           (tables, final_maybe_sccs, lost_maybe_owners) <-
             if tables_enabled || write_equations
-              then sourceTableTyCons False True binds
+              then sourceTableTyCons core_of False True binds
               else pure ([], emptyNameSet, emptyNameSet)
           -- Earlier equations can already occur in local proofs. Reject the
           -- module before the ordinary fallback can keep part of the group.
@@ -780,7 +789,7 @@ tcRnSrcDecls explicit_mod_hdr export_ies decls
                 else emptyNameSet
           -- See Note [Exporting function bodies] in GHC.Tc.Gen.SourceTable.
           (cases0, fields) <- if tables_enabled || write_equations
-                              then sourceCaseTables nominal_owners binds
+                              then sourceCaseTables core_of nominal_owners binds
                               else pure ([], [])
           -- Keep the existing ordinary certificates when both checkers
           -- accept the same owner. Enumeration cases retain executable origin,
@@ -1067,7 +1076,7 @@ installSourceTables tables = do
 -- | Check only the bindings in the declaration group that is now in scope.
 sourceTablesFor :: Bool -> NameSet -> TcGblEnv -> TcM ([(Id, TyCon)], NameSet)
 sourceTablesFor structural names env = do
-    (tables, maybe_members, _) <- sourceTableTyCons structural False (filter requested (tcg_binds env))
+    (tables, maybe_members, _) <- sourceTableTyCons bindingCore structural False (filter requested (tcg_binds env))
     pure (tables, maybe_members)
   where
     requested bind = any ((`elemNameSet` names) . idName)
@@ -1297,7 +1306,7 @@ run_th_modfinalizers = do
 
       -- Finalizers can add top-level declarations with addTopDecls, so
       -- we have to run tc_rn_src_decls to get them
-    (tcg_env, tcl_env, lie_top_decls) <- tc_rn_src_decls []
+    (tcg_env, tcl_env, lie_top_decls) <- tc_rn_src_decls (\_ -> pure ()) []
 
     restoreEnvs (tcg_env, tcl_env) $ do
       -- Subsequent rounds of finalizers run after any new constraints are
@@ -1441,12 +1450,13 @@ checkLogicalDomain fam_envs trusted_tcs ty =
 logicalModuleError :: SDoc -> TcM a
 logicalModuleError = failWithTc . TcRnLogicalModuleRestriction
 
-tc_rn_src_decls :: [LHsDecl GhcPs]
+tc_rn_src_decls :: (HsGroup GhcRn -> TcM ())   -- What to do with the renamed declarations
+                -> [LHsDecl GhcPs]
                 -> TcM (TcGblEnv, TcLclEnv, WantedConstraints)
 -- Loops around dealing with each top level inter-splice group
 -- in turn, until it's dealt with the entire module
 -- Never emits constraints; calls captureTopConstraints internally
-tc_rn_src_decls ds
+tc_rn_src_decls renamed ds
  = {-# SCC "tc_rn_src_decls" #-}
    do { (first_group, group_tail) <- findSplice ds
                 -- If ds is [] we get ([], Nothing)
@@ -1499,6 +1509,7 @@ tc_rn_src_decls ds
       -- get reported w.r.t. the right GlobalRdrEnv. It is for this reason that
       -- the captureTopConstraints must go here, not in tcRnSrcDecls.
       ; traceRn "about to typechecke decls" (ppr rn_decls)
+      ; setGblEnv tcg_env (renamed rn_decls)
       ; demands <- maybe (pure []) (fmap reverse . readTcRef) local_demands
       ; ((tcg_env, tcl_env), lie1) <- setGblEnv (tcg_env { tcg_local_open_demands = Nothing }) $
                                       captureTopConstraints $
@@ -1533,7 +1544,7 @@ tc_rn_src_decls ds
                  -- Glue them on the front of the remaining decls and loop
                ; setGblEnv (tcg_env `addTcgDUs` usesOnly splice_fvs) $
                  addTopEvBinds ev_binds1                             $
-                 tc_rn_src_decls (spliced_decls ++ rest_ds)
+                 tc_rn_src_decls renamed (spliced_decls ++ rest_ds)
                }
           }
       }
@@ -4694,6 +4705,8 @@ references once and build the map only if a representation is used.
 localOpenReferences :: Data a => a -> [Name]
 localOpenReferences node = case cast node :: Maybe (HsExpr GhcTc) of
     Just (HsVar _ (L _ v)) -> [idName v]
+    -- See Note [Stand-in for a reused definition] in GHC.Hs.Expr.
+    Just (XExpr (ReusedDefinitionTc _ facts)) -> sf_mentions facts
     Just HsTypedSplice{} -> []
     _ -> case cast node :: Maybe PatSyn of
            Just ps ->
@@ -4766,13 +4779,6 @@ scope.
 hsGroupTopSigs :: HsGroup GhcRn -> [LSig GhcRn]
 hsGroupTopSigs HsGroup{hs_valds = XValBindsLR (HsVBG _ sigs)} = sigs
 hsGroupTopSigs _ = []
-
-wcHasExprHole :: WantedConstraints -> Bool
-wcHasExprHole WC{wc_impl = implics, wc_errors = errors} =
-    anyBag is_expr_hole errors || anyBag (wcHasExprHole . ic_wanted) implics
-  where
-    is_expr_hole (DE_Hole Hole{hole_sort = ExprHole _}) = True
-    is_expr_hole _                                      = False
 
 -- | Bring complete user type signatures from the remaining group into scope
 -- when simplifying an early group that contains an expression hole.
@@ -5058,7 +5064,7 @@ tcTopSrcDeclGroupWithMethods deferred_val_names previous_deriving group@(HsGroup
                     [ goptM Opt_DeferTypeErrors
                     , goptM Opt_DeferTypedHoles
                     , goptM Opt_DeferOutOfScopeVariables ] ;
-                  (meth_tables0, _, _) <- sourceTableTyCons True False zonked_staged ;
+                  (meth_tables0, _, _) <- sourceTableTyCons bindingCore True False zonked_staged ;
                   g3 <- installSourceTables meth_tables0 ;
                   (inst_defs, extra_meth_binds, extra_meth_tables, extra_dfuns) <-
                     if not defer_on && not (null staged_binds)
@@ -6526,7 +6532,7 @@ tcRnDeclsi hsc_env local_decls
   -- See Note [Stop TcM plugins after desugaring] in GHC.Driver.Main.
   = runTcInteractive StartAndKeepRunningTcMPlugins hsc_env $ do
     checkLogicalModuleSource hsc_env HsSrcFile False local_decls
-    tcRnSrcDecls False Nothing local_decls
+    tcRnSrcDecls Nothing False Nothing local_decls
 
 externaliseAndTidyId :: Module -> Id -> TcM Id
 externaliseAndTidyId this_mod id

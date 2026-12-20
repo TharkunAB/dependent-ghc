@@ -1095,6 +1095,24 @@ Checking for consistency
     Turn on heavyweight intra-pass sanity-checking within GHC, at Core
     level. (It checks GHC's sanity, not yours.)
 
+.. ghc-flag:: -dcheck-reused-definitions
+    :shortdesc: Check each result that :ghc-flag:`-freuse-definitions` reuses
+    :type: dynamic
+
+    With :ghc-flag:`-freuse-definitions`, check each definition again as
+    without the flag, and stop with an error if the stored result differs.
+
+.. ghc-flag:: -ddump-reused-definitions
+    :shortdesc: Say which functions :ghc-flag:`-freuse-definitions` can reuse
+    :type: dynamic
+
+    With :ghc-flag:`-freuse-definitions`, print a line for each top-level
+    function with a complete type signature. The line says if GHC reused its
+    result, if GHC can store the result for the next compilation, or why not. The
+    last line says how many functions GHC can reuse after an edit of one function.
+    If the coverage checker gave up in the module, then GHC stores nothing, and the
+    output says so.
+
 .. ghc-flag:: -dlinear-core-lint
     :shortdesc: Turn on internal sanity checking
     :type: dynamic

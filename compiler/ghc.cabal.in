@@ -621,6 +621,7 @@ Library
         GHC.HsToCore.Pmc.Types
         GHC.HsToCore.Pmc.Utils
         GHC.HsToCore.Quote
+        GHC.HsToCore.Reuse
         GHC.HsToCore.Ticks
         GHC.HsToCore.Types
         GHC.HsToCore.Usage
@@ -898,6 +899,13 @@ Library
         GHC.Tc.Instance.Typeable
         GHC.Tc.Module
         GHC.Tc.Plugin
+        GHC.Tc.Reuse.File
+        GHC.Tc.Reuse.Group
+        GHC.Tc.Reuse.GroupHash
+        GHC.Tc.Reuse.Key
+        GHC.Tc.Reuse.Load
+        GHC.Tc.Reuse.State
+        GHC.Tc.Reuse.Store
         GHC.Tc.Solver
         GHC.Tc.Solver.Default
         GHC.Tc.Solver.Rewrite

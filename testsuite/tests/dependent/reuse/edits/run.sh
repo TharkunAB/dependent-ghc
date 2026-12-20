@@ -1,0 +1,138 @@
+#!/usr/bin/env bash
+# run.sh: compile a module, edit it, and compile it again with -freuse-definitions. The result must be the same as that
+# of a new build with the flag: the exit status, the messages, and the whole interface with its usages.
+# Print for each edit the result and the functions that GHC reused. After a type error, GHC writes no dump. The cases B and C
+# edit the module Base, and M only moves. C uses -c, and C-MOVED does not edit Base. Module P has a function with a position in its Core. Only
+# the object file shows the position.
+set -uo pipefail
+HC=$1; OPTS=$2; here=$PWD; export HC OPTS here
+
+# The local cache must survive an edit with unchanged ABI. An importer skips
+# even a truncated cache. When the producer recompiles, it must check again.
+(
+  set -e
+  mkdir field
+  cd field
+  ghc() { "$HC" $OPTS -v0 -package-env - "$@"; }
+  check_field() {
+    ghc --show-iface M.hi > iface
+    test "$(grep -cF 'ghc.reusable-definitions.v1' iface)" = "$1"
+    test ! -e M.defs
+  }
+  recompile() {
+    echo "-- $1" >> M.hs
+    ghc -c M.hs -freuse-definitions -ddump-reused-definitions -fno-force-recomp > dump 2>&1
+    grep -qF "kept: $2," dump
+    check_field 1
+  }
+  cat > M.hs <<'EOF'
+{-# LANGUAGE DependentTypes #-}
+module M where
+kept :: Bool -> Bool
+kept x = x
+EOF
+  # A module with no eligible function still records the mode. Switch
+  # without editing either source. Both modules must rebuild on each
+  # switch, even when the driver ignores optimisation changes.
+  echo 'module NoRows where { data Token = Token }' > NoRows.hs
+  build() {
+    ghc --make -no-link -v1 -fignore-optim-changes -ddump-reused-definitions \
+      -fno-force-recomp "$1" M.hs NoRows.hs > "$2.log" 2>&1
+    test -s M.o
+    test -s NoRows.o
+    ghc --show-iface NoRows.hi > no-rows.iface
+    test "$(grep -cF 'ghc.reusable-definitions.v1' no-rows.iface)" = 0
+  }
+  build -fno-reuse-definitions first
+  check_field 0
+  for mode in -freuse-definitions -fno-reuse-definitions -freuse-definitions; do
+    build "$mode" switch
+    grep -Eq 'Compiling M .*Flags changed' switch.log
+    grep -Eq 'Compiling NoRows .*Flags changed' switch.log
+    if [ "$mode" = -freuse-definitions ]; then
+      grep -qF 'kept: can be stored,' switch.log
+      check_field 1
+    else
+      check_field 0
+    fi
+    build "$mode" unchanged
+    if grep -Fq 'Compiling ' unchanged.log; then cat unchanged.log; exit 1; fi
+  done
+  # With reuse still on, an edit can reuse kept. NoRows stays up to date.
+  printf 'added :: Bool -> Bool\nadded x = x\n' >> M.hs
+  build -freuse-definitions edit
+  grep -qF 'kept: reused,' edit.log
+  grep -qF 'added: can be stored,' edit.log
+  if grep -Fq 'Compiling NoRows' edit.log; then cat edit.log; exit 1; fi
+
+  # Switch back in one-shot mode before checking damaged caches.
+  ghc -c M.hs -fno-reuse-definitions
+  check_field 0
+  recompile cold 'can be stored'
+  recompile warm reused
+  # The final byte is part of the checksum. Corrupt it without changing
+  # the length. The previous interface and its usages still read normally.
+  end=$(( $(wc -c < M.hi) - 1 ))
+  printf X | dd of=M.hi bs=1 seek="$end" conv=notrunc 2>/dev/null
+  check_field 1
+  recompile corrupt 'can be stored'
+  dd if=M.hi of=short.hi bs=1 count="$(( $(wc -c < M.hi) - 1 ))" 2>/dev/null
+  mv short.hi M.hi
+  echo 'module Client where { import M; client = kept True }' > Client.hs
+  ghc -c Client.hs -freuse-definitions
+  recompile truncated 'can be stored'
+  # Disabling the recompilation record disables the cache. It must leave
+  # the per-function constraint solving of -freuse-definitions in place.
+  echo '-- omit the recompilation record' >> M.hs
+  ghc -c M.hs -freuse-definitions -fno-write-if-self-recomp -ddump-reused-definitions -fno-force-recomp > dump 2>&1
+  grep -qF 'kept: can be stored,' dump
+  check_field 0
+)
+if [ "$?" != 0 ]; then echo "Interface cache check failed"; exit 1; fi
+
+edited() { # DIR MODULE EDIT...: the sources with the edits
+  mkdir -p "$1"; cp "$here/edits/Base.hs" "$1/"; local dir=$1 mod=$2; shift 2
+  { sed -n 1p "$here/edits/$mod.hs"; echo "#define VERSION $*"; for e in "$@"; do echo "#define $e"; done
+    [ $# != 0 ] || echo "#define UNCHANGED"
+    # CPP keeps the line numbers of a block that it skips, so MOVED adds lines here.
+    case " $* " in *" MOVED "*) printf '\n\n\n' ;; esac
+    sed -n '2,$p' "$here/edits/$mod.hs"; } > "$dir/$mod.hs"; }
+
+# With -c, a dump flag turns on -fforce-recomp, and then GHC reuses nothing.
+compile() { # DIR MODULE LOG FLAG...: compile the module in the directory, with -c if 'oneshot' is set
+  (cd "$1" && mod=$2 && log=$3 && shift 3 && {
+    ghc() { "$HC" $OPTS -v0 -no-link -package-env - -outputdir out "$@"; }
+    if [ -n "${oneshot:-}" ]; then ghc -c "$@" -fno-force-recomp Base.hs && ghc -c "$@" -fno-force-recomp "$mod.hs"; else ghc --make "$@" "$mod.hs"; fi > "$log" 2>&1
+    echo $? > "$log.exit"; }); }
+
+interface() { # DIR MODULE: the interface, and the positions in the object file
+  (cd "$1" && [ ! -e "out/$2.hi" ] || { "$HC" --show-iface "out/$2.hi" 2>&1; grep -ao "$2\.hs:[0-9(][-0-9:,()]*|[a-z]* [a-z]*" "out/$2.o"; }); }
+export -f edited compile interface
+
+one() { # MODULE-EDIT
+  local case=$1 mod=${1%%-*} edit=${1#*-} reuse="-freuse-definitions" dump="-ddump-reused-definitions -ddump-to-file"
+  local base="" oneshot=""
+  case $mod in B|C) [ "$mod" = B ] || oneshot=yes; [ "$edit" = MOVED ] || { base=$edit; edit=MOVED; }; mod=M ;; esac
+  [ "$mod" = M ] || reuse="$reuse -O1"
+  edited "$case/again" "$mod"; compile "$case/again" "$mod" first $reuse $dump; cp -r "$case/again" "$case/compared"
+  rm -f "$case/again"/out/*.dump-reused-definitions
+  for d in again compared new; do edited "$case/$d" "$mod" "$edit"; [ -z "$base" ] || edited "$case/$d" Base "$base"; done
+  compile "$case/again" "$mod" log $reuse $dump
+  compile "$case/compared" "$mod" log $reuse $dump -dcheck-reused-definitions
+  compile "$case/new" "$mod" log $reuse
+  local same=yes
+  [ "$(cat "$case/again/first.exit")" = 0 ] || same="NO: first build"
+  cmp -s "$case/again/log.exit" "$case/new/log.exit" || same="NO: exit status"
+  cmp -s "$case/again/log" "$case/new/log" || same="NO: messages"
+  cmp -s "$case/compared/log.exit" "$case/new/log.exit" || same="NO: comparison"
+  # After an error, the interface is that of the last good build.
+  if [ "$(cat "$case/new/log.exit")" = 0 ]; then cmp -s <(interface "$case/again" "$mod") <(interface "$case/new" "$mod") || same="NO: interface"; fi
+  local reused="no dump" file
+  for file in "$case/again/out/$mod".*dump-reused-definitions; do
+    [ ! -e "$file" ] || reused=$(sed -nE 's/^ *([^ :]+): reused,.*/\1/p' "$file" | tr '\n' ' '); done
+  printf '%s: exit %s, as a new build: %s, reused: %s\n' "$case" "$(cat "$case/again/log.exit")" "$same" "$reused" > "$case/result"
+}
+export -f one
+cases="M-NOTHING M-EDIT M-ADDED M-MOVED M-METHOD M-SYNONYM M-LOOP M-EXPORTS P-EDIT P-MOVED B-FALSE B-TRUE C-FALSE C-MOVED"
+printf '%s\n' $cases | xargs -P 4 -I{} bash -c 'one {}'
+for c in $cases; do cat "$c/result"; done

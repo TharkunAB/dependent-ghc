@@ -179,6 +179,7 @@ hsExprType (XExpr (ConLikeTc con)) = conLikeType con
 hsExprType (XExpr (HsTick _ e)) = lhsExprType e
 hsExprType (XExpr (HsBinTick _ _ e)) = lhsExprType e
 hsExprType (XExpr (HsRecSelTc (FieldOcc _ id))) = idType (unLoc id)
+hsExprType (XExpr (ReusedDefinitionTc f _)) = idType f
 
 arithSeqInfoType :: ArithSeqInfo GhcTc -> Type
 arithSeqInfoType asi = mkListTy $ case asi of

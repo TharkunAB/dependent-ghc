@@ -483,6 +483,7 @@ data DumpFlag
    | Opt_D_dump_ds
    | Opt_D_dump_ds_preopt
    | Opt_D_dump_totality
+   | Opt_D_dump_reused_definitions
    | Opt_D_dump_foreign
    | Opt_D_dump_inlinings
    | Opt_D_dump_verbose_inlinings
@@ -601,6 +602,7 @@ data GeneralFlag
    | Opt_DumpWithWays                   -- ^ Use foo.ways.<dumpFlag> instead of foo.<dumpFlag>
    | Opt_D_dump_minimal_imports
    | Opt_DoCoreLinting
+   | Opt_CheckReusedDefinitions
    | Opt_DoLinearCoreLinting
    | Opt_DoStgLinting
    | Opt_DoCmmLinting
@@ -747,6 +749,7 @@ data GeneralFlag
    | Opt_ForceRecomp
    | Opt_IgnoreOptimChanges
    | Opt_IgnoreHpcChanges
+   | Opt_ReuseDefinitions
    | Opt_ExcessPrecision
    | Opt_EagerBlackHoling
    | Opt_OrigThunkInfo
@@ -1023,6 +1026,9 @@ codeGenFlags = EnumSet.fromList
    , Opt_NoBignumRules
    , Opt_ObjectDeterminism
    , Opt_Haddock
+     -- The flag changes constraint solving even if the cache is empty.
+     -- See Note [Solving the constraints of a group with the group] in GHC.Tc.Gen.Bind.
+   , Opt_ReuseDefinitions
 
      -- Flags that affect catching of runtime errors
    , Opt_CatchNonexhaustiveCases

@@ -95,6 +95,7 @@ import GHC.JS.Syntax
 
 
 import GHC.Iface.DefinitionStamp ( noDefinitionStamps )
+import GHC.Tc.Reuse.Load ( saveDefinitions )
 import GHC.Iface.Load   ( writeIface, flagsToIfCompression, getGhcPrimIface, loadSysInterface )
 import GHC.Iface.Make
 import GHC.Iface.Recomp
@@ -1113,10 +1114,12 @@ hscDesugarAndSimplifyInternal opaque summary (FrontendTypecheck tc_result) tc_wa
                               (sourceRuleOwners (tcg_rules tc_result))
                               (tcg_withheld_bodies tc_result)
                               trusted_tcs total_pragmas stamps)
+          definitions <- liftIO $ saveDefinitions hsc_env summary tc_result partial_iface
 
           return HscRecomp { hscs_guts = cg_guts,
                              hscs_mod_location = ms_location summary,
                              hscs_partial_iface = partial_iface,
+                             hscs_definitions = definitions,
                              hscs_old_iface_hash = mb_old_hash
                            }
 

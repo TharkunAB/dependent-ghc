@@ -34,6 +34,7 @@ import GHC.HsToCore.Errors.Types
 
 import GHC.Core (CoreExpr)
 import GHC.Core.FamInstEnv
+import GHC.Tc.Reuse.State (ReuseState)
 import GHC.Utils.Outputable as Outputable
 import GHC.Unit.Module
 import GHC.Driver.Hooks (DsForeignsHook)
@@ -68,6 +69,7 @@ data DsGblEnv
         --    - when looking up know-key names
   , ds_type_env     :: TypeEnv            -- Like tcg_type_enb
   , ds_fam_inst_env :: FamInstEnv         -- Like tcg_fam_inst_env
+  , ds_reuse        :: !(Maybe ReuseState) -- Like tcg_reuse
   , ds_tcm_plugins :: TcMPluginsRun
       -- ^ 'TcM' plugins, stored here so that we can invoke the typechecker
       -- without having to repeatedly re-initialise them.

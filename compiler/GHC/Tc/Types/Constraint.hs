@@ -54,7 +54,7 @@ module GHC.Tc.Types.Constraint (
         DelayedError(..), ExpectedSourceDFun(..), mkExpectedSourceDFun, eqExpectedSourceDFun,
         NotConcreteError(..),
 
-        WantedConstraints(..), insolubleWC, emptyWC, isEmptyWC,
+        WantedConstraints(..), insolubleWC, wcHasExprHole, emptyWC, isEmptyWC,
         isSolvedWC, andWC, unionsWC, mkSimpleWC, mkImplicWC,
         addInsols, dropMisleading, addSimples, addImplics, addHoles,
         addNotConcreteError, addMultiplicityCoercionError, addDelayedErrors,
@@ -1282,6 +1282,14 @@ nonDefaultableTyVarsOfWC (WC { wc_simple = simples, wc_impl = implics, wc_errors
       non_defaultable_tvs_of_err (DE_Multiplicity {}) = emptyVarSet
       non_defaultable_tvs_of_err (DE_SourceMethod ev _ _ _) = tyCoVarsOfType (varType ev)
       non_defaultable_tvs_of_err (DE_SourceSuper ev _ _ _) = tyCoVarsOfType (varType ev)
+
+-- | Is there a hole in an expression, also in a nested implication?
+wcHasExprHole :: WantedConstraints -> Bool
+wcHasExprHole WC{wc_impl = implics, wc_errors = errors} =
+    anyBag is_expr_hole errors || anyBag (wcHasExprHole . ic_wanted) implics
+  where
+    is_expr_hole (DE_Hole Hole{hole_sort = ExprHole _}) = True
+    is_expr_hole _                                      = False
 
 insolubleWC :: WantedConstraints -> Bool
 insolubleWC (WC { wc_impl = implics, wc_simple = simples, wc_errors = errors })
