@@ -2,24 +2,31 @@
 module GHC.Tc.Reuse.State
   ( ReuseState, newReuseState
   , addGroupEvidence, takeGroupEvidence
+  , Questions(..), recordQuestions
+  , askGlobal, askInstances, askUnrecorded
   , setFamInstModules, countedFamInsts
   ) where
 
 import GHC.Prelude
 
+import GHC.Core.Class (Class)
 import GHC.Core.Coercion.Axiom (coAxiomName)
 import GHC.Core.FamInstEnv
+import GHC.Core.TyCo.Rep (Type)
 import GHC.Data.Bag (Bag, emptyBag, unionBags)
 import GHC.Driver.DynFlags
 import qualified GHC.LanguageExtensions as LangExt
 import GHC.Platform.Ways (Way(WayProf), hasWay)
 import GHC.Tc.Types.Evidence (EvBind)
 import GHC.Types.Name (Name, nameModule_maybe)
+import GHC.Types.Name.Set (NameSet, emptyNameSet, extendNameSet, unionNameSet)
 import GHC.Types.SourceFile (HscSource(..))
 import GHC.Unit.Module (Module, ModuleSet, elemModuleSet, emptyModuleSet, mkModuleSet)
 import GHC.Unit.Types (isInteractiveModule)
 
+import Control.Monad.IO.Class (MonadIO(..))
 import Data.IORef
+import Data.Maybe (fromMaybe)
 
 {- Note [Family instances that count for a reused definition]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -44,6 +51,8 @@ data ReuseState = ReuseState
     -- ^ The external instances that count, with the number of all external instances.
   , rs_evidence    :: !(IORef (Bag EvBind))
     -- ^ The evidence of the groups that GHC solved, until 'tcTopBinds' takes it.
+  , rs_questions   :: !(IORef (Maybe Questions))
+    -- ^ The questions of the group that GHC checks now, if it checks one.
   }
 
 -- | Make the state, if the flags and the kind of the module allow a reuse. The
@@ -51,7 +60,7 @@ data ReuseState = ReuseState
 newReuseState :: DynFlags -> Bool -> HscSource -> Module -> IO (Maybe ReuseState)
 newReuseState dflags has_plugins hsc_src this_mod
   | not (gopt Opt_ReuseDefinitions dflags) = pure Nothing
-  | allowed   = Just <$> (ReuseState <$> newIORef emptyModuleSet <*> newIORef (-1, emptyFamInstEnv) <*> newIORef emptyBag)
+  | allowed   = Just <$> (ReuseState <$> newIORef emptyModuleSet <*> newIORef (-1, emptyFamInstEnv) <*> newIORef emptyBag <*> newIORef Nothing)
   | otherwise = pure Nothing
   where
     allowed = hsc_src == HsSrcFile
@@ -75,6 +84,71 @@ takeGroupEvidence (Just st) = do
   evs <- readIORef (rs_evidence st)
   writeIORef (rs_evidence st) emptyBag
   pure evs
+
+{- Note [Recording the questions of a definition]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+The check of a definition depends on its source and on the answers to its questions:
+what is the declaration of this name, which instances match these types, and so on.
+GHC can reuse the result if the source is the same and each question still has the
+same answer. So it must record each question. A question that nobody records lets GHC
+reuse a wrong result, and that can be a false proof.
+
+* 'askGlobal' is in front of the type environment and of the interfaces, so also in
+  front of their caches. It records names of this module and of other modules.
+* 'askInstances' records a class constraint that the solver looks up, also one without
+  a match. Its answer must cover the instances that only unify.
+* Other code takes the whole instance environment and asks it directly. GHC cannot
+  see the question then. So 'GHC.Tc.Utils.Env.tcGetInstEnvs' calls 'askUnrecorded',
+  and GHC does not store the result of such a check. A new reader of the environment
+  can only cost a reuse.
+* The questions about tables and bodies are in 'SourceCheckState' already. The check
+  of a group starts with empty sets and caches there, because a cache answers a
+  question that an earlier group asked, and then nobody records it.
+
+GHC records more than it needs: also the questions of an attempt that fails, because
+it could succeed with another answer.
+-}
+
+-- | What the check of one definition asked for.
+data Questions = Questions
+  { qs_globals   :: !NameSet            -- ^ The names whose declaration it read.
+  , qs_instances :: ![(Class, [Type])]  -- ^ The class constraints that it looked up.
+  , qs_unrecorded :: !Bool              -- ^ It asked something else. Do not store the result.
+  }
+
+noQuestions :: Questions
+noQuestions = Questions emptyNameSet [] False
+
+-- | Run the check of a definition and record its questions. A check inside another
+-- one adds its questions to the outer one.
+recordQuestions :: MonadIO m => ReuseState -> m a -> m (a, Questions)
+recordQuestions st check = do
+  outer <- liftIO (readIORef ref)
+  liftIO (writeIORef ref (Just noQuestions))
+  result <- check
+  asked <- fromMaybe noQuestions <$> liftIO (readIORef ref)
+  liftIO (writeIORef ref (add asked <$> outer))
+  pure (result, asked)
+  where
+    ref = rs_questions st
+    add (Questions g i u) (Questions g' i' u') = Questions (g `unionNameSet` g') (i ++ i') (u || u')
+
+-- | Record that the check read the declaration of a name.
+askGlobal :: MonadIO m => Maybe ReuseState -> Name -> m ()
+askGlobal Nothing   _    = pure ()
+askGlobal (Just st) name = liftIO $ modifyIORef' (rs_questions st) $
+  fmap (\qs -> qs { qs_globals = extendNameSet (qs_globals qs) name })
+
+-- | Record that the check looked for the instances of a class at some types.
+askInstances :: MonadIO m => Maybe ReuseState -> Class -> [Type] -> m ()
+askInstances Nothing   _   _   = pure ()
+askInstances (Just st) cls tys = liftIO $ modifyIORef' (rs_questions st) $
+  fmap (\qs -> qs { qs_instances = (cls, tys) : qs_instances qs })
+
+-- | Record that the check can ask something that GHC does not see.
+askUnrecorded :: MonadIO m => Maybe ReuseState -> m ()
+askUnrecorded Nothing   = pure ()
+askUnrecorded (Just st) = liftIO $ modifyIORef' (rs_questions st) (fmap (\qs -> qs { qs_unrecorded = True }))
 
 -- | Set the modules whose family instances count.
 setFamInstModules :: Maybe ReuseState -> [Module] -> IO ()
