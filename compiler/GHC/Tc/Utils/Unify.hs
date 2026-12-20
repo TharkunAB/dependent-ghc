@@ -99,6 +99,7 @@ import GHC.Tc.Types.ErrCtxt( UserTypeCtxt(..), ReportRedundantConstraints(..)
 import GHC.Tc.Zonk.TcType
 import GHC.Tc.Utils.TcMType qualified as TcM
 
+import GHC.Builtin.KnownKeys ( hasKey, unsafeReflDataConKey )
 
 import GHC.Tc.Solver.InertSet
 
@@ -621,7 +622,7 @@ checkConstraints skol_info skol_tvs given thing_inside
 
        ; if implication_needed
          then do { (tclvl, wanted, result) <- pushLevelAndCaptureConstraints $
-                                               tcExtendLexicalGivens given thing_inside
+                                               tcExtendLexicalGivens given $ matched thing_inside
                  ; (implics, ev_binds) <- buildImplicationFor tclvl skol_info skol_tvs given wanted
                  ; traceTc "checkConstraints A" (ppr tclvl $$ ppr skol_tvs $$ traceCallStackDoc)
                  ; emitImplications implics
@@ -634,6 +635,10 @@ checkConstraints skol_info skol_tvs given thing_inside
                                                  traceCallStackDoc)
                  ; res <- thing_inside
                  ; return (emptyTcEvBinds, res) } }
+  where
+    matched = case skol_info of
+      PatSkol (RealDataCon con) _ | con `hasKey` unsafeReflDataConKey -> tcWithUnsafeEquations given
+      _                                                               -> id
 
 -- | Check a local alias body with evidence selected by its actual dictionaries.
 -- See Note [Conditional source let evidence] in GHC.Tc.Solver.Solve.

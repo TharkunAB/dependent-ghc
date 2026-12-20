@@ -50,8 +50,8 @@ import GHC.Core.FVs
 import GHC.Core.Utils
 import GHC.Core.Dependent (hasScopedDictionaryExpr, hasScopedDictionaryProgram)
 import GHC.Core.Termination (isFiniteLogicalArgumentForLint, isFiniteLogicalIndex,
-                             isLogicalProofArgumentForLint, isLogicalProofArrow,
-                             isLogicalProofResultType, logicalProofEqualityKind_maybe)
+                            isLogicalProofArgumentForLint, isLogicalProofArrow, isLogicalEqualityAlias,
+                            isLogicalEqualityCon, isLogicalProofResultType, logicalProofEqualityKind_maybe)
 import GHC.Core.Stats ( coreBindsStats )
 import GHC.Core.Class (classMethods, classTyVars)
 import GHC.Core.DataCon
@@ -1163,6 +1163,7 @@ lintCoreExpr (Let (NonRec bndr rhs) body)
   = do { -- First Lint the RHS, before bringing the binder into scope
          (rhs_ty, let_ue) <- lintRhs bndr rhs
        ; finite <- logicalArgumentFact rhs
+       ; alias  <- logicalAliasFact bndr rhs
 
          -- See Note [Multiplicity of let binders] in Var
          -- Now lint the binder
@@ -1171,6 +1172,7 @@ lintCoreExpr (Let (NonRec bndr rhs) body)
        ; addAliasUE bndr let_ue $
          markLetVars [bndr] $
          withLogicalValue bndr finite $
+         (if alias then withLogicalGiven bndr else id) $
          lintLetBody (BodyOfLet bndr) [bndr] body } }
 
   | otherwise
@@ -1875,9 +1877,11 @@ lintAltBinders pat_loc scrut_finite case_bndr scrut_ty con_ty fields lint_rhs
     in_pat m = allowDeadOccs (addLoc pat_loc m)
     go ty [] check_usage
       = do { in_pat (ensureEqTys ty scrut_ty (mkBadPatMsg ty scrut_ty))
-           ; ue <- case logicalProofEqualityKind_maybe scrut_ty of
-               Just{} -> foldr (withLogicalGiven . snd) lint_rhs fields
-               Nothing -> lint_rhs
+             -- See Note [Matched equalities as logical evidence] in GHC.Core.Termination.
+           ; ue <- case pat_loc of
+               CasePat (Alt (DataAlt con) _ _)
+                 | isLogicalEqualityCon con -> foldr (withLogicalGiven . snd) lint_rhs fields
+               _ -> lint_rhs
            ; in_pat (check_usage ue) }
     go ty ((var_w, bndr):bndrs) check_usage
       = lintBinder CasePatBind bndr $
@@ -4868,13 +4872,22 @@ withLogicalValue v finite body
       unLintM body (env { le_logical_values = extendVarEnv (le_logical_values env) v finite }) errs
   | otherwise = body
 
--- | Record a CoVar from a checked case alternative. See Note [Logical
--- equality premises] in GHC.Core.Termination.
+-- | Record a nominal CoVar from a checked case alternative, or an alias of one. See
+-- Note [Matched equalities as logical evidence] in GHC.Core.Termination.
 withLogicalGiven :: Var -> LintM a -> LintM a
 withLogicalGiven v body
-  | isCoVar v = LintM $ \env errs ->
+  | isCoVar v, coVarRole v == Nominal = LintM $ \env errs ->
       unLintM body (env { le_logical_values = extendVarEnv (le_logical_values env) v True }) errs
   | otherwise = body
+
+-- | Does this binding name a coercion that uses only recorded evidence?
+-- See Note [Matched equalities as logical evidence] in GHC.Core.Termination.
+logicalAliasFact :: Id -> CoreExpr -> LintM Bool
+logicalAliasFact v rhs = LintM $ \env errs ->
+  let recorded cv = fromMaybe False (lookupVarEnv (le_logical_values env) cv)
+  in fromBoxedLResult (Just (case rhs of
+       Coercion co | isCoVar v -> isLogicalEqualityAlias recorded v co
+       _                       -> False), errs)
 
 -- | The finite-argument check is evaluated only if its result is needed.
 logicalArgumentFact :: CoreExpr -> LintM Bool
