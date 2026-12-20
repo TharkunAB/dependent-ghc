@@ -1036,15 +1036,16 @@ storesPlainTypes seen k = case coreFullView k of
 -- | Does an equation of this closed family take something too large out of a
 -- pattern? See Note [Taking something large out of a type] in GHC.Tc.Gen.Totality.
 isProjectingFamily :: TyCon -> Bool
-isProjectingFamily = any (isProjectingEquation (const False)) . closedFamilyBranches
+isProjectingFamily = any (isProjectingEquation (const False) id) . closedFamilyBranches
 
 -- | Does an equation take something too large out of a pattern, and use it on the
 -- right side? A variable that a pattern also gives without such a step does not
 -- count: its other occurrences only have to match. A field type of a datatype in
 -- the patterns does not count either, if the first argument accepts the datatype.
+-- The second argument replaces the variables in a kind by what a use knows of them.
 -- See Note [Taking something large out of a type] in GHC.Tc.Gen.Totality.
-isProjectingEquation :: (TyCon -> Bool) -> CoAxBranch -> Bool
-isProjectingEquation use_fields br =
+isProjectingEquation :: (TyCon -> Bool) -> (Kind -> Kind) -> CoAxBranch -> Bool
+isProjectingEquation use_fields inst br =
   any (\tv -> not (tv `elemVarSet` given) && tv `elemVarSet` used) [ tv | (tv, True) <- occs ]
   where
     lhs   = map expandTypeSynonyms (coAxBranchLHS br)
@@ -1065,7 +1066,7 @@ isProjectingEquation use_fields br =
       _ -> []
 
     step too_large whole part =
-      walk (too_large || isLargerKind (typeKind part) (typeKind whole)) part
+      walk (too_large || isLargerKind (inst (typeKind part)) (inst (typeKind whole))) part
 
     -- The variables of the right side outside the field types.
     used_in ty
@@ -1845,7 +1846,8 @@ data FamEquation = FamEquation
   { fe_id         :: !Int             -- ^ The number of the equation in its table
   , fe_branch     :: !CoAxBranch
   , fe_rough      :: [RoughMatchTc]   -- ^ The heads of the patterns
-  , fe_bad        :: Bool             -- ^ Is the equation non-positive? Lazy.
+  , fe_bad        :: Bool             -- ^ Is the right side non-positive? Lazy.
+  , fe_projecting :: Bool             -- ^ 'isProjectingEquation' for unknown kinds. Lazy.
   }
 
 -- | The equations of the type families that some types can reach.
@@ -1892,13 +1894,13 @@ nonPositiveEquation pos_env fam_cache fam_envs home_envs non_pos universe =
       | isOpenFamilyTyCon tc
       , Just args <- args'
       , Just redn <- reduct
-      = if any fe_bad (usable (map instance_equation (familyInstancesFor fam_envs tc args)))
+      = if any is_bad (usable (map instance_equation (familyInstancesFor fam_envs tc args)))
           then found else continue_with redn
       | not risky        = select tables fuel apps
-      | any fe_bad in_use = found
+      | any is_bad in_use = found
       | Just redn <- reduct = continue_with redn
       -- A local equality can select each of the equations.
-      | otherwise = second ([ (table, eqn) | eqn <- in_use ] ++) (select tables fuel apps)
+      | otherwise = second ([ (table, eqn) | (eqn, _) <- in_use ] ++) (select tables fuel apps)
       where
         args'  = map (normaliseField fam_envs) <$> mfilter (`lengthAtLeast` tyConArity tc) mb_args
         reduct = case args' of
@@ -1910,18 +1912,25 @@ nonPositiveEquation pos_env fam_cache fam_envs home_envs non_pos universe =
         found         = first (tyConName tc :) (select tables fuel apps)
         continue_with redn = select tables (fuel - 1) (famApps (reductionReducedType redn) ++ apps)
         usable these = case args' of
-          Nothing   -> these
+          Nothing   -> [ (eqn, id) | eqn <- these ]
           Just args ->
-            [ eqn | let rough = roughMatchTcs args, eqn <- these, not (instanceCantMatch (fe_rough eqn) rough)
-                  , canMatch args (fe_branch eqn) ]
+            [ (eqn, inst) | let rough = roughMatchTcs args, eqn <- these
+                          , not (instanceCantMatch (fe_rough eqn) rough)
+                          , Just inst <- [instantiation (fe_branch eqn) args] ]
 
-    -- Not apart from the arguments. Rename the variables of the equation first.
-    canMatch args br =
+    is_bad (eqn, inst) =
+      fe_bad eqn || (fe_projecting eqn && isProjectingEquation (not . non_pos) inst (fe_branch eqn))
+
+    -- What the variables of an equation stand for at these arguments. The result is
+    -- Nothing if the equation is apart from the arguments. If unification does not
+    -- decide, the variables stay unknown. Rename them first.
+    instantiation br args =
       let in_scope   = mkInScopeSet (tyCoVarsOfTypes args)
-          (subst, _) = substVarBndrs (mkEmptySubst in_scope) (coAxBranchTyVars br)
-      in case tcUnifyTysFG alwaysBindFam alwaysBindTv (map (substTy subst) (coAxBranchLHS br)) args of
-           SurelyApart -> False
-           _           -> True
+          (rename, _) = substVarBndrs (mkEmptySubst in_scope) (coAxBranchTyVars br)
+      in case tcUnifyTysFG alwaysBindFam alwaysBindTv (map (substTy rename) (coAxBranchLHS br)) args of
+           SurelyApart     -> Nothing
+           Unifiable subst -> Just (substTy subst . substTy rename)
+           MaybeApart {}   -> Just id
 
     mk_table tcs = table
       where
@@ -1951,7 +1960,7 @@ nonPositiveEquation pos_env fam_cache fam_envs home_envs non_pos universe =
                            | (_, eqns, next) <- members ]
           in extendNameEnvList env [ (tyConName tc, (eqns, risky)) | (tc, eqns, _) <- members ]
 
-        can_be_bad eqn = fe_bad eqn
+        can_be_bad eqn = fe_bad eqn || fe_projecting eqn
 
         equation_sccs = stronglyConnCompFromEdgedVerticesUniq
           [ DigraphNode (eqn, names, map fe_id next) (fe_id eqn) (map fe_id next)
@@ -1978,7 +1987,8 @@ nonPositiveEquation pos_env fam_cache fam_envs home_envs non_pos universe =
       { fe_id         = 0
       , fe_branch     = br
       , fe_rough      = roughMatchTcs (coAxBranchLHS br)
-      , fe_bad        = isProjectingEquation (not . non_pos) br || bad home br
+      , fe_bad        = bad home br
+      , fe_projecting = isProjectingEquation (not . non_pos) id br
       }
 
     -- Is an opaque family reachable from this family?

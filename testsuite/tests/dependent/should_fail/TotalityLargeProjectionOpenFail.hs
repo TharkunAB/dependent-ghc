@@ -82,3 +82,30 @@ type instance Hom (C hom a) b = hom a b
 {-# TOTAL fromHom #-}
 fromHom :: Hom (C hom a) b -> hom a b
 fromHom x = x
+
+-- 5. A family that splits an application at every kind. These uses split a type.
+type family Split (w :: a -> p) (q :: p) :: (a -> p, a) where Split w (f x) = '(f, x)
+type family Second (q :: (a, b)) :: b where Second '(x, y) = y
+type Un5 (a :: Type) = (Second (Split D a) :: Type -> Type)
+
+up5 :: forall t x. t x -> Un5 (D t) x
+up5 n = n
+
+rewrite5 :: forall a b x. a :~: b -> Un5 a x -> Un5 b x
+rewrite5 Refl y = y
+
+down5 :: forall x. Un5 (D N) x -> N x
+down5 n = n
+
+not5 :: R (D N) -> Falso
+not5 r = case r of
+  MkR e n -> case down5 (rewrite5 @(D _) @(D N) @(D N) (sym e) (up5 n)) of MkN k -> k r
+
+{-# TOTAL bad5 #-}
+bad5 :: Falso
+bad5 = not5 (MkR Refl (MkN not5))
+
+-- 6. The kind of the use is a variable, so a caller can choose a large one.
+{-# TOTAL poly6 #-}
+poly6 :: forall k (w :: k -> Type) (x :: k). Second (Split w (w x)) :~: x
+poly6 = Refl
