@@ -1684,8 +1684,10 @@ Under :extension:`DependentTypes`, two per-binding pragmas complement
     family without equations; and an existential type variable of a
     constructor, because a GADT index, a constraint or another field can
     make it equal to the datatype. These rules also reject some harmless
-    types, such as ``forall b. Show b => MkObj (b -> String) b``, and classes
-    with an associated type in an argument of a method, such as ``IsList``.
+    types, such as ``forall b. Show b => MkObj (b -> String) b``.
+    If an open family in a method is the only problem of a class, as in
+    ``Generic`` and ``IsList``, GHC does not report the class. It checks each
+    instance instead, and an instance that does not pass is not total.
     Use ``-Werror=non-positive-datatypes`` to reject non-positive datatypes
     and classes as compile errors.
 

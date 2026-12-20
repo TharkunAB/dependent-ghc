@@ -39,6 +39,7 @@ module GHC.Tc.Gen.Totality.Types
   , mkCastReason
   , mkCastAssumedTrusted
   , castReason
+  , dfunContext
   , dfunHead
   , isEqualityEvidence
   , coreTyConsInto
@@ -110,7 +111,7 @@ import GHC.Types.Totality
   )
 import GHC.Types.Unique (hasKey)
 import GHC.Types.Unique.Set (UniqSet, addOneToUniqSet, nonDetEltsUniqSet, unionUniqSets)
-import GHC.Types.Var (Var, isCoVar, isInvisibleFunArg, isNonCoVarId, isTyVar)
+import GHC.Types.Var (Var, isCoVar, isInvisibleFunArg, isNonCoVarId, isTyVar, varType)
 import GHC.Types.Var.Env (VarEnv, mkInScopeSet)
 import GHC.Types.Var.Set (elemVarSet, emptyVarSet, extendVarSet, extendVarSetList, unionVarSet)
 import GHC.Unit.Module (Module)
@@ -552,6 +553,9 @@ data ClassifyCtx = ClassifyCtx
     -- ^ Target machine word size in bits for unchecked shift range checks.
   , cc_fam_envs :: !FamInstEnvs
   , cc_non_pos  :: !(TyCon -> Bool)
+  , cc_dfun_reason :: !(Id -> Maybe TotalityReason)
+    -- ^ Why the dictionaries of a local dictionary function are not positive, if so.
+    -- See Note [Instances of classes with open families] in GHC.Tc.Gen.Totality.
   , cc_assumed_trusted_deps :: !(TyCon -> [Name])
     -- ^ Cached @TRUSTED@-assumed datatype dependencies of each 'TyCon'.
   , cc_same_scc :: !(TyCon -> TyCon -> Bool)
@@ -978,6 +982,15 @@ dfunHead ty = case coreFullView ty of
     | isInvisibleFunArg af                   -> dfunHead body
   DepDictTy _ body                           -> dfunHead body
   _                                          -> ty
+
+-- | The constraints of the context of a dictionary function.
+dfunContext :: Type -> [Type]
+dfunContext ty = case coreFullView ty of
+  ForAllTy _ _ body                          -> dfunContext body
+  FunTy { ft_af = af, ft_arg = arg, ft_res = body }
+    | isInvisibleFunArg af                   -> arg : dfunContext body
+  DepDictTy d body                           -> varType d : dfunContext body
+  _                                          -> []
 
 -- | Is this the type of equality evidence? Such evidence is a coercion, so
 -- it is total.

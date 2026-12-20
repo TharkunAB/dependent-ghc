@@ -19,8 +19,10 @@ module GHC.Core.Positivity
   , lookupFamReachEnv
   , mkEqSpecsClean
   , computeDatatypeSccs
+  , DeclPositivity (..)
   , findNonPositiveDatatypes
-  , nonPositiveTyCon
+  , tyConPositivity
+  , dictReachesOpaque
   , isStrictlyPositiveDatatype
   , normaliseField
   , whnfField
@@ -62,7 +64,7 @@ import GHC.Core.TyCo.Subst
   , substTyVarBndr
   )
 import GHC.Core.TyCon
-  ( Role (Nominal)
+  ( Role (Nominal, Representational)
   , TyCon
   , closedFamilyTyConCoAxiom_maybe
   , closedTypeFamily_maybe
@@ -155,6 +157,9 @@ data PosFamEnv = PosFamEnv
   { pfe_resolve       :: TyCon -> TyCon
   , pfe_is_source_imp :: Name -> Bool
   , pfe_safe_empty    :: !NameSet
+  , pfe_open_ok       :: !Bool
+    -- ^ An application of an open family is not an occurrence. Only
+    -- 'declPositivity' sets it, to find the classes that it defers.
   }
 
 -- | Conservative default 'PosFamEnv' (no local 'TyCon' refresh, no safe
@@ -164,6 +169,7 @@ defaultPosFamEnv = PosFamEnv
   { pfe_resolve       = id
   , pfe_is_source_imp = const False
   , pfe_safe_empty    = emptyNameSet
+  , pfe_open_ok       = False
   }
 
 -- | Conservative pure 'PosFamEnv' for logical strict positivity checks.
@@ -398,15 +404,35 @@ assumedTrustedDepsFn fam_cache fam_envs local_trusted_tcs universe =
                       ]
           in here ++ go seen' (next ++ ts)
 
--- | Is a TyCon not strictly positive? Local and same-unit imported datatypes
+-- | The result of the positivity check for one declaration.
+data DeclPositivity
+  = PositiveDecl
+  | DeferredClass
+    -- ^ A class that is strictly positive except for applications of open
+    -- families. The check of each instance decides.
+    -- See Note [Instances of classes with open families] in GHC.Tc.Gen.Totality.
+  | NonPositiveDecl
+  deriving Eq
+
+-- | Check one datatype or class against its SCC.
+declPositivity :: PosFamEnv -> FamReachCache -> FamInstEnvs -> NameEnv Bool
+               -> NameSet -> TyCon -> DeclPositivity
+declPositivity pos_env fam_cache fam_envs eq_clean scc_names tc
+  | positive pos_env                                        = PositiveDecl
+  | isClassTyCon tc, positive pos_env { pfe_open_ok = True } = DeferredClass
+  | otherwise                                               = NonPositiveDecl
+  where
+    positive env = isStrictlyPositiveDatatype env fam_cache fam_envs eq_clean scc_names tc
+
+-- | Is a TyCon strictly positive? Local and same-unit imported datatypes
 -- and classes share one SCC graph so cross-module @hs-boot@ cycles are detected. Any
 -- TyCon discovered later (for example through synonym or family expansion)
 -- computes its SCC on demand. The table is lazy, so each TyCon in the
 -- universe is analysed at most once.
 -- See Note [Positivity through type families and indices] in GHC.Tc.Gen.Totality.
-nonPositiveTyCon :: PosFamEnv -> FamReachCache -> FamInstEnvs -> Module -> NameSet -> NameSet
-                 -> NameEnv ([TyCon], NameSet) -> [TyCon] -> TyCon -> Bool
-nonPositiveTyCon pos_env fam_cache fam_envs this_mod local_trusted_tcs local_non_pos scc_env universe = \tc ->
+tyConPositivity :: PosFamEnv -> FamReachCache -> FamInstEnvs -> Module -> NameSet -> NameSet
+                -> NameEnv ([TyCon], NameSet) -> [TyCon] -> TyCon -> DeclPositivity
+tyConPositivity pos_env fam_cache fam_envs this_mod local_trusted_tcs local_non_pos scc_env universe = \tc ->
   fromMaybe (compute tc) (lookupNameEnv memo (tyConName tc))
   where
     is_assumed_trusted tc =
@@ -422,12 +448,13 @@ nonPositiveTyCon pos_env fam_cache fam_envs this_mod local_trusted_tcs local_non
       , m <- scc_members
       ]
     compute tc
-      | is_assumed_trusted tc = False
-      | isLocal tc = tyConName tc `elemNameSet` local_non_pos
-      | not (isAlgOrClassTyCon tc) = False
+      | is_assumed_trusted tc = PositiveDecl
+      | isLocal tc, tyConName tc `elemNameSet` local_non_pos = NonPositiveDecl
+      | not (isAlgOrClassTyCon tc) = PositiveDecl
+      | isLocal tc, not (isClassTyCon tc) = PositiveDecl
       | otherwise =
           let (scc_names, eq_clean) = sccOf tc
-          in not (isStrictlyPositiveDatatype pos_env fam_cache fam_envs eq_clean scc_names tc)
+          in declPositivity pos_env fam_cache fam_envs eq_clean scc_names tc
 
     isLocal tc = nameModule_maybe (tyConName tc) == Just this_mod
     sccOf tc = case lookupNameEnv scc_env (tyConName tc) of
@@ -465,11 +492,12 @@ findNonPositiveDatatypes pos_env fam_envs this_mod local_trusted_tcs tcs =
         -- Report a local datatype if it fails strict positivity itself, or if
         -- a non-local mutually recursive partner (via hs-boot) fails strict
         -- positivity in their shared SCC.
-        fails_itself = not (isStrictlyPositiveDatatype pos_env fam_cache fam_envs eq_clean scc_names tc)
+        fails m = declPositivity pos_env fam_cache fam_envs eq_clean scc_names m == NonPositiveDecl
+        fails_itself = fails tc
         fails_imported_partner =
           any (\m -> nameModule_maybe (tyConName m) /= Just this_mod
                      && not (is_assumed_trusted m)
-                     && not (isStrictlyPositiveDatatype pos_env fam_cache fam_envs eq_clean scc_names m))
+                     && fails m)
               scc_members
   , fails_itself || fails_imported_partner
   ]
@@ -658,6 +686,38 @@ reachableTyConsWith fam_cache fam_envs ty0 =
   reachableFromTyConsWith fam_cache fam_envs
     (nonDetEltsUniqSet (tyConsOfType (normaliseField fam_envs ty0)))
 
+-- | Does the dictionary type @tc tys@ of a class, or the context @theta@ of its
+-- instance, reach something that the check cannot see completely: an application
+-- of an opaque family, or an abstract declaration? The search goes through the
+-- constructors of the datatypes and classes of all packages.
+-- See Note [Instances of classes with open families] in GHC.Tc.Gen.Totality.
+dictReachesOpaque :: PosFamEnv -> FamReachCache -> FamInstEnvs -> [Type] -> TyCon -> [Type] -> Bool
+dictReachesOpaque pos_env fam_cache fam_envs theta class_tc tys =
+  go emptyNameSet (concatMap tycons (theta ++ map inst (conTypes class_tc)))
+  where
+    inst = substTyWithUnchecked (tyConTyVars class_tc) tys
+
+    go _ [] = False
+    go seen (tc : tcs)
+      | tyConName tc `elemNameSet` seen = go seen tcs
+      | isAbstractTyCon tc || isOpaqueFamilyWith pos_env tc = True
+      | otherwise = go (extendNameSet seen (tyConName tc)) (concatMap tycons (conTypes tc) ++ tcs)
+
+    conTypes tc =
+      [ substTyWithUnchecked univ_tvs (mkTyVarTys (tyConTyVars tc)) ty
+      | dc <- tyConDataCons tc
+      , let (univ_tvs, _, _, con_theta, orig_args, _) = dataConFullSig dc
+      , ty <- dataConEqSpecPreds dc ++ con_theta ++ map scaledThing orig_args
+      ]
+
+    -- At the representational role, an application of a data family becomes the
+    -- TyCon of its instance. Expand the synonyms that an equation brings in
+    -- first: in @type D1 = M1 D@, the arguments of @D1@ have the nominal role.
+    tycons ty =
+      let ty' = expandTypeSynonyms (normaliseField fam_envs ty)
+      in reachableFromTyConsWith fam_cache fam_envs $ nonDetEltsUniqSet $ tyConsOfType $
+           reductionReducedType (normaliseTypeWithFuel 64 fam_envs Representational ty')
+
 -- | Cached variant of 'reachableFromTyConsSet' returning a 'UniqSet'.
 reachableFromTyConsSetWith :: FamReachCache -> [TyCon] -> UniqSet TyCon
 reachableFromTyConsSetWith fam_cache initial_tcs =
@@ -713,6 +773,7 @@ isOpaqueFamilyWith :: PosFamEnv -> TyCon -> Bool
 isOpaqueFamilyWith pos_env tc0 =
   let tc = pfe_resolve pos_env tc0
   in isFamilyTyCon tc
+       && not (pfe_open_ok pos_env && isOpenFamilyTyCon tc)
        && (case closedTypeFamily_maybe tc of
              Just (CTF (Just _))     -> False
              Just (CTF_Scoped _ _ _) -> False

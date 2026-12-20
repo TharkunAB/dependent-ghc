@@ -1365,6 +1365,7 @@ test('NativeWorkWrapDropDeadPromoted',
       extra_files(['NativeWorkWrapDropDeadPromoted.hs'])],
      makefile_test, ['NativeWorkWrapDropDeadPromoted'])
 test('TotalityClassPositivity', normal, compile, ['-O0 -dcore-lint -Werror=non-total'])
+test('TotalityOpenFamilyClass', normal, compile, ['-O0 -dcore-lint -Werror=non-total'])
 test('TotalityPolyFieldSubterm',
      normal,
      compile, ['-XGHC2024 -O0 -Werror=non-total -fwrite-totality -dcore-lint -dstg-lint'])
