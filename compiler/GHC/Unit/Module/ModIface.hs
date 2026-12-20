@@ -62,6 +62,7 @@ module GHC.Unit.Module.ModIface
    , set_mi_complete_matches
    , set_mi_docs
    , set_mi_abi_hashes
+   , set_mi_ordinary_hashes
    , set_mi_ext_fields
    , set_mi_caches
    , set_mi_decl_warn_fn
@@ -208,7 +209,7 @@ data IfaceAbiHashes = IfaceAbiHashes
   , mi_abi_orphan_hash :: !Fingerprint
     -- ^ Hash for orphan rules, class and family instances combined
     -- NOT transitive
-  , mi_abi_ordinary_hashes :: ![(Int, Fingerprint)]
+  , mi_abi_ordinary_hashes :: [(Int, Fingerprint)]
     -- ^ The ordinary fingerprints that are not the fingerprint in 'mi_decls',
     -- with the position of the declaration, in ascending order.
     -- See Note [Ordinary fingerprints] in GHC.Iface.Recomp.Tables.
@@ -1175,6 +1176,14 @@ set_mi_complete_matches val = set_mi_public (\iface -> iface { mi_complete_match
 
 set_mi_abi_hashes :: IfaceAbiHashesExts phase -> ModIface_ phase -> ModIface_ phase
 set_mi_abi_hashes val = set_mi_public (\iface -> iface { mi_abi_hashes_ = val })
+
+-- | Restore the ordinary fingerprints and their lookup cache together.
+-- See Note [Declaration evidence in interfaces] in GHC.Iface.Binary.
+set_mi_ordinary_hashes :: [(Int, Fingerprint)] -> ModIface -> ModIface
+set_mi_ordinary_hashes hashes = set_mi_public $ \public ->
+  public { mi_abi_hashes_ = (mi_abi_hashes_ public) { mi_abi_ordinary_hashes = hashes }
+         , mi_caches_ = (mi_caches_ public)
+             { mi_cache_ordinary_hash_fn = mkIfaceOrdinaryCache (mi_decls_ public) hashes } }
 
 {- Setters for mi_caches interface fields -}
 

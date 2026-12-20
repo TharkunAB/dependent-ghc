@@ -214,7 +214,7 @@ data IfaceDecl
               ifIdTotality :: TotalityInfo,
                 -- ^ See Note [Totality verdicts in interfaces]
                 -- in GHC.Tc.Gen.Totality
-              ifIdLogicalResult :: !LogicalResultStatus
+              ifIdLogicalResult :: LogicalResultStatus
                 -- ^ See Note [Certified logical return values]
                 -- in GHC.Core.Termination
               }
@@ -256,7 +256,7 @@ data IfaceDecl
                    ifResKind :: IfaceKind,         -- Kind of the *tycon*
                    ifFamFlav :: IfaceFamTyConFlav,
                    ifFamInj  :: Injectivity,
-                   ifFamLogicalResult :: !Bool
+                   ifFamLogicalResult :: Bool
                      -- ^ See Note [Certified logical return values]
                      -- in GHC.Core.Termination
                  }      -- injectivity information
