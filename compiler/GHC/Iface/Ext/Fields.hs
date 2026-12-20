@@ -5,6 +5,8 @@ module GHC.Iface.Ext.Fields
    -- * Reading
    , readField
    , readFieldWith
+   , ReadDefinitions(..)
+   , getIfaceFields
    -- * Writing
    , writeField
    , writeFieldWith
@@ -17,6 +19,7 @@ module GHC.Iface.Ext.Fields
    , installedProofDepsField
    , installedProofUnitsField
    , definitionStampsField
+   , reusableDefinitionsField
    , charTablesField
    )
 where
@@ -25,6 +28,7 @@ import GHC.Prelude
 import GHC.Utils.Binary
 
 import Control.Monad
+import Data.List (partition)
 import Data.Map         ( Map )
 import qualified Data.Map as Map
 import Control.DeepSeq
@@ -39,7 +43,10 @@ instance Binary ExtensibleFields where
 
     -- Put the names of each field, and reserve a space
     -- for a payload pointer after each name:
-    header_entries <- forM (Map.toList fs) $ \(name, dat) -> do
+    -- Write the optional cache last. Damage to its payload must not
+    -- truncate a field that importers need.
+    let (cache, ordinary) = partition ((== reusableDefinitionsField) . fst) (Map.toList fs)
+    header_entries <- forM (ordinary ++ cache) $ \(name, dat) -> do
       put_ bh name
       field_p_p <- tellBinWriter bh
       put_ bh field_p_p
@@ -53,7 +60,17 @@ instance Binary ExtensibleFields where
       seekBinWriter bh field_p
       put_ bh dat
 
-  get bh = do
+  get bh = fst <$> getIfaceFields ReadDefinitions bh
+
+-- | Only the previous compilation of the module itself can supply results
+-- for reuse. An importer has no use for them.
+data ReadDefinitions = ReadDefinitions | SkipDefinitions
+
+-- | Read all the requested fields. Report whether we dropped a field so
+-- the caller can release its storage. See Note [Reading stored definitions]
+-- in GHC.Iface.Binary.
+getIfaceFields :: ReadDefinitions -> ReadBinHandle -> IO (ExtensibleFields, Bool)
+getIfaceFields mode bh = do
     n <- get bh :: IO Int
 
     -- Get the names and field pointers:
@@ -61,12 +78,19 @@ instance Binary ExtensibleFields where
       (,) <$> get bh <*> getRelBin bh
 
     -- Seek to and get each field's payload:
-    fields <- forM header_entries $ \(name, field_p) -> do
+    let wanted = case mode of
+          ReadDefinitions -> header_entries
+          SkipDefinitions -> filter ((/= reusableDefinitionsField) . fst) header_entries
+    fields <- forM wanted $ \(name, field_p) -> do
       seekBinReaderRel bh field_p
-      dat <- get bh
+      dat <- if name == reusableDefinitionsField then getBinDataView bh else get bh
       return (name, dat)
 
-    return . ExtensibleFields . Map.fromList $ fields
+    let !result = Map.fromList fields
+    -- Never use a cache from an ambiguous directory.
+    return $ if Map.size result == n
+      then (ExtensibleFields result, False)
+      else (ExtensibleFields (Map.delete reusableDefinitionsField result), True)
 
 instance NFData ExtensibleFields where
   rnf (ExtensibleFields fs) = rnf fs
@@ -128,6 +152,11 @@ installedProofUnitsField = "ghc.installed-proof-units.v1"
 -- See Note [Definition stamps] in GHC.Iface.DefinitionStamp.
 definitionStampsField :: FieldName
 definitionStampsField = "ghc.definition-stamps.v1"
+
+-- | Local results for -freuse-definitions. See Note [Stored definitions]
+-- in GHC.Tc.Reuse.File.
+reusableDefinitionsField :: FieldName
+reusableDefinitionsField = "ghc.reusable-definitions.v1"
 
 -- | The functions whose tables have the form that the certifier of their callers
 -- asks for. See Note [Ordinary fingerprints] in GHC.Iface.Recomp.Tables.

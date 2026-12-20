@@ -1,8 +1,8 @@
 {-# OPTIONS_GHC -Wno-orphans #-}
--- | The file M.defs with the results of the checked definitions of a module.
+-- | The optional interface field with the results of checked definitions.
 module GHC.Tc.Reuse.File
   ( ModuleKey(..), compilerIdentity, interfaceIdentity
-  , definitionsFile, writeDefinitions, readDefinitions, definitionHash
+  , writeDefinitions, readDefinitions, definitionHash
   ) where
 
 import GHC.Prelude
@@ -15,42 +15,40 @@ import GHC.Settings.Constants (hiVersion)
 import GHC.Tc.Reuse.State (StoredDefinition(..), StoredUses(..))
 import GHC.Types.Name.Cache (NameCache)
 import GHC.Unit.Module (Module)
-import GHC.Unit.Module.Location (ModLocation, ml_hi_file)
 import GHC.Unit.Module.ModIface (IfaceSelfRecomp, ModIface_, mi_self_recomp_info)
 import GHC.Utils.Binary
-import GHC.Utils.Exception (IOException, evaluate)
+import GHC.Utils.Exception (evaluate)
 import GHC.Utils.Fingerprint (Fingerprint, fingerprintByteString, fingerprintString)
-import GHC.Utils.Misc (withAtomicRename)
 import GHC.Utils.Panic (tryMost)
 
-import Control.Exception (try)
 import Control.Monad (void)
 import qualified Data.ByteString as BS
 import qualified Data.ByteString.Char8 as BC
-import System.Directory (createDirectoryIfMissing, getFileSize, getModificationTime)
+import qualified Data.ByteString.Internal as BSI
+import System.Directory (getFileSize, getModificationTime)
 import System.Environment (getExecutablePath)
-import System.FilePath ((-<.>), takeDirectory)
 
-{- Note [The file of stored definitions]
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-With -freuse-definitions, GHC writes M.defs next to M.hi. It holds a 'ModuleKey' and
-the 'StoredDefinition's of the module.
+{- Note [Stored definitions]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~
+With -freuse-definitions, GHC writes an optional field in the primary
+interface. The field holds a 'ModuleKey', the imported modules to load,
+the 'StoredDefinition's and a checksum of the preceding bytes.
 
-* The first line has a checksum of the rest. GHC writes the file under another name
-  and then renames it. A file that GHC cannot read counts as no file.
+* The writer adds the field after fingerprinting. GHC replaces the
+  interface and the cache together. A missing or damaged field is a miss.
+  See Note [Reading stored definitions] in GHC.Iface.Binary.
 * 'mk_compiler' is the version of the interface format, the commit, and the path, size
   and time of the running program. Two builds of one commit have the same version, but
   they can be different compilers.
-* 'mk_interface' ties the file to its interface. It covers the hash of the source and
-  all usages. GHC trusts the stored results only if the usages of M.hi still hold, so
-  these must be the usages of the same compilation. If another compilation writes M.hi
-  later, without this flag or with an error after the type checker, they differ.
-* No hash of the interface covers the file. GHC writes it only with the flag, and
-  without the flag it neither reads nor deletes it.
+* 'mk_interface' covers the old source hash and all usages. GHC checks
+  these usages before reading the field. Only a matching source, layout
+  and visible state can demand the payload of an individual function.
+  The usual passes compute the tables and verdicts again. The cache
+  supplies no equations or verdicts to an importer.
 -}
 
 -- | What must be the same for all definitions of the module.
--- See Note [The file of stored definitions].
+-- See Note [Stored definitions].
 data ModuleKey = ModuleKey
   { mk_compiler  :: !Fingerprint
   , mk_module    :: !Module
@@ -59,7 +57,7 @@ data ModuleKey = ModuleKey
   , mk_rest      :: !Fingerprint   -- ^ 'GHC.Tc.Reuse.State.sh_rest'
   } deriving Eq
 
--- | Identify the running compiler. See Note [The file of stored definitions].
+-- | Identify the running compiler. See Note [Stored definitions].
 compilerIdentity :: IO Fingerprint
 compilerIdentity = do
     program <- getExecutablePath
@@ -75,32 +73,27 @@ interfaceIdentity iface = hash <$> mi_self_recomp_info iface
     hash :: IfaceSelfRecomp -> Fingerprint
     hash = computeFingerprint putNameLiterally
 
-definitionsFile :: ModLocation -> FilePath
-definitionsFile location = ml_hi_file location -<.> "defs"
-
 -- | Write the key, the interfaces to load before a reuse, and the definitions.
-writeDefinitions :: FilePath -> ModuleKey -> [Module] -> [StoredDefinition] -> IO ()
-writeDefinitions file key loaded defs = do
-    createDirectoryIfMissing True (takeDirectory file)   -- GHC writes the interface later
-    bh <- openBinMem (1024 * 1024)
+writeDefinitions :: ModuleKey -> [Module] -> [StoredDefinition] -> IO BinData
+writeDefinitions key loaded defs = do
+    bh <- openBinMem 4096
     putWithUserData QuietBinIFace NormalCompression bh (key, loaded, defs)
-    withBinBuffer bh $ \contents ->
-      withAtomicRename file $ \temp ->
-        BS.writeFile temp (BS.concat [checksum contents, contents])
+    digest <- withBinBuffer bh (evaluate . checksum)
+    putByteString bh digest
+    handleData bh
 
--- | The interfaces and the definitions, if the file exists, is complete and has an
--- equal key.
-readDefinitions :: NameCache -> FilePath -> ModuleKey -> IO ([Module], [StoredDefinition])
-readDefinitions name_cache file key = do
-    found <- try (BS.readFile file) :: IO (Either IOException BS.ByteString)
-    case BS.splitAt checksum_size <$> found of
-      Right (expected, contents) | expected == checksum contents -> do
-        decoded <- tryMost $ do
-          bh <- unsafeUnpackBinBuffer contents
-          (key', loaded, defs) <- getWithUserData name_cache bh
-          if key' == key then (loaded, defs) <$ void (evaluate (length defs)) else pure ([], [])
-        pure (either (const ([], [])) id decoded)
-      _ -> pure ([], [])
+-- | Check the field before reading any of its names or data.
+readDefinitions :: NameCache -> BinData -> ModuleKey -> IO ([Module], [StoredDefinition])
+readDefinitions name_cache (BinData size bytes) key
+  | size <= checksum_size || expected /= checksum contents = pure ([], [])
+  | otherwise = do
+      decoded <- tryMost $ do
+        bh <- unsafeUnpackBinBuffer contents
+        (key', loaded, defs) <- getWithUserData name_cache bh
+        if key' == key then (loaded, defs) <$ void (evaluate (length defs)) else pure ([], [])
+      pure (either (const ([], [])) id decoded)
+  where
+    (contents, expected) = BS.splitAt (size - checksum_size) (BSI.fromForeignPtr bytes 0 size)
 
 -- | Hash a stored definition, for -dcheck-reused-definitions.
 definitionHash :: StoredDefinition -> Fingerprint
@@ -117,9 +110,13 @@ instance Binary ModuleKey where
   get bh = ModuleKey <$> get bh <*> get bh <*> get bh <*> get bh <*> get bh
 
 instance Binary StoredDefinition where
-  put_ bh (StoredDefinition a b c d e f g) =
-    put_ bh a >> put_ bh b >> put_ bh c >> put_ bh d >> put_ bh e >> put_ bh f >> put_ bh g
-  get bh = StoredDefinition <$> get bh <*> get bh <*> get bh <*> get bh <*> get bh <*> get bh <*> get bh
+  put_ bh (StoredDefinition a b c d e f g) = do
+    put_ bh a >> put_ bh b >> put_ bh c >> put_ bh d
+    lazyPut bh (e, f, g)
+  get bh = do
+    def <- StoredDefinition <$> get bh <*> get bh <*> get bh <*> get bh
+    ~(core, facts, uses) <- lazyGet bh
+    pure $! def core facts uses
 
 instance Binary StoredUses where
   put_ bh (StoredUses a b c d e f g h i j k) =

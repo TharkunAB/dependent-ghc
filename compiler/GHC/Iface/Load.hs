@@ -34,7 +34,7 @@ module GHC.Iface.Load (
         -- IfM functions
         loadInterface,
         loadSysInterface, loadUserInterface, loadPluginInterface,
-        findAndReadIface, findAndReadIfaceRaw, readIface, writeIface,
+        findAndReadIface, findAndReadIfaceRaw, readIface, readIfaceWith, writeIface,
         checkInstalledProofDeps, installedUnitCodeFingerprint,
         flagsToIfCompression,
         moduleFreeHolesPrecise,
@@ -1770,10 +1770,17 @@ readIface
   -> Module
   -> FilePath
   -> IO (MaybeErr ReadInterfaceError ModIface)
-readIface hooks logger dflags name_cache wanted_mod file_path = do
+readIface = readIfaceWith SkipDefinitions
+
+-- | Read the local definition cache only when checking the previous
+-- compilation for possible reuse.
+readIfaceWith
+  :: ReadDefinitions -> Hooks -> Logger -> DynFlags -> NameCache -> Module -> FilePath
+  -> IO (MaybeErr ReadInterfaceError ModIface)
+readIfaceWith mode hooks logger dflags name_cache wanted_mod file_path = do
   trace_if logger (text "readIFace" <+> text file_path)
   let profile = targetProfile dflags
-  res <- tryMost $ readBinIface profile name_cache CheckHiWay QuietBinIFace file_path
+  res <- tryMost $ readBinIfaceWith mode profile name_cache CheckHiWay QuietBinIFace file_path
   case res of
     Right iface
         -- NB: This check is NOT just a sanity check, it is
