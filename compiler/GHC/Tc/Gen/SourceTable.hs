@@ -428,6 +428,9 @@ the functions that evaluation in types used: 'scs_table_uses' and
 * Open evaluation can fail after it read some bodies ('readOpenIdInfo' in
   GHC.Tc.Gen.OpenTypeEval). GHC then keeps the call, or runs compiled code. With
   other bodies, the evaluation could succeed.
+* The check that the final Core of an indexed function agrees with its desugared
+  rows can reduce tables ('sameAfterTables' in GHC.Tc.Gen.SourceClosure). The
+  module publishes a table only if the two agree.
 
 This code records the function in 'scs_read_bodies' with 'recordReadBodies'.
 

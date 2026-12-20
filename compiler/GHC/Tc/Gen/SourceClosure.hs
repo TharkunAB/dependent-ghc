@@ -75,19 +75,20 @@ import GHC.Driver.Env (visibleSourceRuleHeads)
 import GHC.Driver.Plugins (hasActiveCorePlugins)
 import GHC.Hs.Utils (CollectFlag(CollNoDictBinders), collectHsBindBinders)
 import GHC.Iface.Env (lookupOrig)
+import GHC.Iface.Recomp.Tables (followsTable, reachedFamilies)
 import GHC.Tc.Errors.Types (RetainedQuantificationError(RetainedSourceRule), TcRnMessage(..))
 import GHC.Tc.Gen.SizeChange (SizeArg(..), SizePat(..), basicSct, callGraph, checkSctGraphs)
 import GHC.Tc.Gen.SourceTable
   ( currentImportedId, hasSourceMethodRule, isBootModuleReady, isNominalStructuralSource, isReflexiveNominalProof, ordinaryImport
-  , rebuildSourceFamilyWith, sourceEquationDatatypes, sourceRuleOwners, sourceTableCallees, sourceTableKind
+  , rebuildSourceFamilyWith, recordReadBodies, sourceEquationDatatypes, sourceRuleOwners, sourceTableCallees, sourceTableKind
   , sourceTableOwner, splitRequiredForeach, strictFieldsAcyclic, strictTableConFieldTypes, tidySourceAxBranch, visibleSourceMethodRules )
 import GHC.Tc.TyCl.Build (buildDataCon, newImplicitBinder, newTyConRepName)
 import GHC.Tc.Types (tcVisibleOrphanMods)
 import GHC.Tc.Utils.Env (tcLookupIdMaybe)
 import GHC.Tc.Utils.Instantiate (freshenTyVarBndrs)
 import GHC.Tc.Utils.Monad
-  ( SourceCheckState(..), TcGblEnv(..), TcM, TcRef, addErr, failIfErrsM, getGblEnv, getGlobalRdrEnv, getTopEnv, goptM
-  , liftIO, newSysName, newTcRef, readTcRef, setSrcSpan, writeTcRef )
+  ( SourceCheckState(..), TcGblEnv(..), TcM, TcRef, addErr, allM, failIfErrsM, getGblEnv, getGlobalRdrEnv, getTopEnv, goptM
+  , liftIO, newSysName, newTcRef, orM, readTcRef, setSrcSpan, writeTcRef )
 import GHC.Tc.Utils.TcType (isTyFamFree)
 import GHC.Types.Avail (AvailInfo, availsToNameSet)
 import GHC.Types.Basic (SourceTableOrigin(NominalSourceTable))
@@ -772,6 +773,18 @@ normaliseClosedTables = go . coreFullView
     go (CastTy inner co) = mkCastTy (normaliseClosedTables inner) co
     go ty = ty
 
+-- | Are two types equal after GHC reduces the closed tables in them? If the
+-- answer depends on the equations, record the tables.
+-- See Note [Functions whose bodies GHC reads] in GHC.Tc.Gen.SourceTable.
+sameAfterTables :: Type -> Type -> TcM Bool
+sameAfterTables left right
+  | left `eqType` right = pure True
+  | otherwise = do
+      hsc_env <- getTopEnv
+      let tables = [tc | tc <- nonDetEltsUniqSet (tyConsOfTypes [left, right]), isJust (closedFamilyTyConCoAxiom_maybe tc)]
+      recordReadBodies (map tyConName (reachedFamilies (followsTable hsc_env) tables))
+      pure (normaliseClosedTables left `eqType` normaliseClosedTables right)
+
 sameIndexedRow :: CoAxBranch -> CoAxBranch -> MaybeT TcM ()
 sameIndexedRow left right = do
     subst <- MaybeT (pure (tcMatchTys (coAxBranchLHS left) (coAxBranchLHS right)))
@@ -795,13 +808,11 @@ sameIndexedRow left right = do
       Just (CoVarCo cv') -> Just cv'
       _                  -> Nothing) (coAxBranchCoVars left)))
     let renamed = concat renamed_lists
-        lhs_rhs = normaliseClosedTables (substTyUnchecked subst (coAxBranchRHS left))
-        rhs_rhs = normaliseClosedTables (coAxBranchRHS right)
     guard (length renamed == length (coAxBranchTyVars right) &&
            mkVarSet renamed == mkVarSet (coAxBranchTyVars right) &&
            length renamed_cvs == length (coAxBranchCoVars right) &&
-           mkVarSet renamed_cvs == mkVarSet (coAxBranchCoVars right) &&
-           lhs_rhs `eqType` rhs_rhs)
+           mkVarSet renamed_cvs == mkVarSet (coAxBranchCoVars right))
+    guard =<< lift (sameAfterTables (substTyUnchecked subst (coAxBranchRHS left)) (coAxBranchRHS right))
 
 conAt :: DC.DataCon -> Type -> [Type] -> Maybe Type
 conAt con result fields = do
@@ -2378,9 +2389,8 @@ compileIndexedCore allow_ordinary bindings resolveTable mb_case_names mb_expecte
                         (cb_suffix, cb_inner_env, cb_co_env) <- buildRowLhs [] cb_spec cb_mixed cb_row_pats
                         let merged_env = cb_inner_env ++ [(u, cb_spec t) | (u, t) <- val_env]
                         (_, _, c_fn) <- compileExpr False cb_row_pats [] fl merged_env (cb_co_env ++ co_env) cb_spec (cb_all_proofs ++ map fst cb_co_env) Nothing False cb_leaf
-                        let reduced = normaliseClosedTables (mkTyConApp map_tc (map cb_spec map_prefix ++ cb_suffix))
-                            actual_ty = normaliseClosedTables (c_fn header)
-                        unless (reduced `eqType` actual_ty) $ do
+                        same <- lift (sameAfterTables (mkTyConApp map_tc (map cb_spec map_prefix ++ cb_suffix)) (c_fn header))
+                        unless same $ do
                           lift (for_ mb_mismatch (\r -> writeTcRef r True))
                           MaybeT (pure Nothing)
                       _ -> MaybeT (pure Nothing)
@@ -2464,9 +2474,8 @@ compileIndexedCore allow_ordinary bindings resolveTable mb_case_names mb_expecte
                                     (unwrapLocalCallbackLets alt_rhs)
                       guard (not a_self)
                       let exp_as_at_con = [if i == arg_idx then alt_pat_ty else alt_body_spec a | (i, a) <- zip [0 ..] exp_as]
-                          reduced = normaliseClosedTables (mkTyConApp exp_tc exp_as_at_con)
-                          actual_ty = normaliseClosedTables (a_fn header)
-                      unless (reduced `eqType` actual_ty) $ do
+                      same <- lift (sameAfterTables (mkTyConApp exp_tc exp_as_at_con) (a_fn header))
+                      unless same $ do
                         lift (for_ mb_mismatch (\r -> writeTcRef r True))
                         MaybeT (pure Nothing)
                       pure a_tabs) cons
@@ -3020,13 +3029,11 @@ sameCompiledIndexed header orig fin
             in fam
           orig_fam = mkTemp (ci_rows orig)
           fin_fam  = mkTemp (ci_rows fin)
-          agreesOn fam brs = all (\br ->
-            normaliseClosedTables (TyConApp fam (coAxBranchLHS br))
-              `eqType` normaliseClosedTables (coAxBranchRHS br)) brs
+          agreesOn fam = allM (\br -> sameAfterTables (TyConApp fam (coAxBranchLHS br)) (coAxBranchRHS br))
           orig_brs = [applyRow eq orig_fam | (eq, _) <- ci_rows orig]
           fin_brs  = [applyRow eq fin_fam  | (eq, _) <- ci_rows fin]
-      guard (not (null orig_brs) && not (null fin_brs) &&
-             (agreesOn orig_fam fin_brs || agreesOn fin_fam orig_brs))
+      guard (not (null orig_brs) && not (null fin_brs))
+      guard =<< lift (orM (agreesOn orig_fam fin_brs) (agreesOn fin_fam orig_brs))
   | otherwise = MaybeT (pure Nothing)
 
 publishCompiledIndexedM :: Bool -> (TyCon -> Bool) -> Id -> CompiledIndexed -> Maybe CompiledIndexed -> [Id]
@@ -4576,11 +4583,10 @@ runClosureStage is_early public candidates orig_env mb_fin_env desugared_check
             fin_ax  <- MaybeT (pure (closedFamilyTyConCoAxiom_maybe fin_tc))
             let orig_brs = fromBranches (coAxiomBranches orig_ax)
                 fin_brs  = fromBranches (coAxiomBranches fin_ax)
-                agreesOn fam brs = all (\br ->
-                  normaliseClosedTables (TyConApp fam (coAxBranchLHS br))
-                    `eqType` normaliseClosedTables (coAxBranchRHS br)) brs
-                norm_ok = guard (not (null orig_brs) && not (null fin_brs) &&
-                                 (agreesOn orig_tc fin_brs || agreesOn fin_tc orig_brs))
+                agreesOn fam = allM (\br -> sameAfterTables (TyConApp fam (coAxBranchLHS br)) (coAxBranchRHS br))
+                norm_ok = do
+                  guard (not (null orig_brs) && not (null fin_brs))
+                  guard =<< lift (orM (agreesOn orig_tc fin_brs) (agreesOn fin_tc orig_brs))
             if length orig_brs == length fin_brs
               then zipWithM_ sameIndexedRow orig_brs fin_brs <|> norm_ok
               else norm_ok
