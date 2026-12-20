@@ -903,6 +903,7 @@ Library
         GHC.Tc.Reuse.GroupHash
         GHC.Tc.Reuse.Key
         GHC.Tc.Reuse.State
+        GHC.Tc.Reuse.Store
         GHC.Tc.Solver
         GHC.Tc.Solver.Default
         GHC.Tc.Solver.Rewrite

@@ -3,7 +3,7 @@
 -- | Check one definition and find what belongs to it.
 module GHC.Tc.Reuse.Group
   ( recordSource, visibleState, checkAlone
-  , dumpDefinitionReuse
+  , dumpDefinitionReuse, whyNotStored
   ) where
 
 import GHC.Prelude
@@ -145,16 +145,7 @@ dumpDefinitionReuse logger name_ppr_ctx env = do
                       <> case lookupNameEnv forms (ds_name def) of
                            Just (_ : _ : _) -> text ", has several forms of Core"
                            _                -> empty
-        reason def mb_checked
-          | isNothing (ds_hash def) = Just "its source has no hash"
-          | otherwise = case mb_checked of
-              Nothing -> Just "GHC does not check it alone"
-              Just c | not (cd_solved c)            -> Just "a constraint is open after its check"
-                     | not (cd_silent c)            -> Just "it gave a message"
-                     | so_unclassified (cd_uses c)  -> Just "its check changed other state of the module"
-                     | otherwise -> case lookupNameEnv forms (ds_name def) of
-                         Nothing     -> Just "GHC did not desugar it"
-                         Just shapes -> listToMaybe (lefts shapes)
+        reason def mb_checked = whyNotStored def mb_checked (lookupNameEnv forms (ds_name def))
     putDumpFileMaybe' logger name_ppr_ctx Opt_D_dump_reused_definitions "Reuse of definitions" FormatText $ case source of
       Just hashes | Nothing <- sh_rest hashes -> text "No reuse: a declaration has no hash"
                   | otherwise                 -> report (sh_definitions hashes)
@@ -165,6 +156,21 @@ dumpDefinitionReuse logger name_ppr_ctx env = do
       | name <- concatMap nameSetElemsStable
                   [so_tables uses, so_evaluated uses, so_bodies uses, so_type_heads uses, so_local_bodies uses]
       , isExternalName name, nameIsLocalOrFrom this_mod name ]
+
+-- | Why GHC cannot store the result of a function, from its source, its check, and the
+-- forms of its Core.
+whyNotStored :: DefinitionSource -> Maybe CheckedDefinition -> Maybe [Either String a] -> Maybe String
+whyNotStored def mb_checked forms
+  | isNothing (ds_hash def) = Just "its source has no hash"
+  | otherwise = case mb_checked of
+      Nothing -> Just "GHC does not check it alone"
+      Just c | not (cd_solved c)                      -> Just "a constraint is open after its check"
+             | not (cd_silent c)                      -> Just "it gave a message"
+             | so_unclassified (cd_uses c)            -> Just "its check changed other state of the module"
+             | not (null (so_rule_modules (cd_uses c))) -> Just "its check used rules of other modules"
+             | otherwise -> case forms of
+                 Nothing     -> Just "GHC did not desugar it"
+                 Just shapes -> listToMaybe (lefts shapes)
 
 -- | Run the check of a definition with its own state. Return what it used, with a mark
 -- if it changed something that GHC cannot store, and if it gave no message.

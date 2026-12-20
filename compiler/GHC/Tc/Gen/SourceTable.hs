@@ -6,7 +6,7 @@
 module GHC.Tc.Gen.SourceTable
   ( recordSourceUses, recordUnfoldedSourceUses, recordReadBodies, sourceTableTyCons, certifyLocalSourceTable, sourceCaseTables, uninterpEquationTables
   , clearCheckedSourceUseCache, lookupLocalSourceCaptures
-  , BindingCore, bindingCore, shareBindingCore
+  , BindingCore, bindingCore, shareBindingCore, nominalBindPrecheck, readEmbSpec
   , CaseTableScope(..), caseTablesFromCore
   , sourceMapperType, sourceMapperTable, sourceCharacterTables, sourceRetainedWitnessTables
   , publishRetainedRecordWitness, publishPlainRecordFieldSelector, certifyImportedRecordSelector
