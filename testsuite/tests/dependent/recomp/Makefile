@@ -10,7 +10,7 @@ HC_BASE = '$(TEST_HC)' $(TEST_HC_OPTS) -package-env -
         DepRecompImplicitExistential DepRecompClosedEval \
         DepRecompClosedProjection DepRecompClosedNested DepRecompClosedSum \
         DepRecompClosedOptimised DepRecompBodyUses DepDefinitionStamps \
-        DepRecompRuleFlag
+        DepRecompRuleFlag DepRecompRuleModules
 
 # A type that uses a function of a boot file.
 .PHONY: DepRecompBootFunction
@@ -328,3 +328,7 @@ DepDefinitionStamps:
 # 6. -fignore-optim-changes must not keep a proof that depends on a rule.
 DepRecompRuleFlag:
 	@HC='$(TEST_HC)' HC_OPTS='$(TEST_HC_OPTS) -package-env -' ./run.sh
+
+# A second rule in a module that is on the list of modules with rules.
+DepRecompRuleModules:
+	@HC='$(TEST_HC)' HC_OPTS='$(TEST_HC_OPTS) -package-env -' GHC_PKG='$(GHC_PKG)' ./run.sh

@@ -2154,6 +2154,7 @@ tryTcDiscardingErrsUnless hard recover thing_inside
 
 -- | Discard the source uses of an attempt. Keep the names of the functions whose
 -- bodies it read, because the attempt could have succeeded with other bodies.
+-- For the same reason, keep that it asked for rules.
 -- See Note [Functions whose bodies GHC reads] in GHC.Tc.Gen.SourceTable.
 restoreSourceCheck :: TcGblEnv -> SourceCheckState -> TcM ()
 restoreSourceCheck gbl old = updTcRef (tcg_source_check gbl) $ \new ->
@@ -2161,7 +2162,8 @@ restoreSourceCheck gbl old = updTcRef (tcg_source_check gbl) $ \new ->
         -- Most attempts record nothing. This test is cheaper than a union.
         | 1# <- reallyUnsafePtrEquality# (field new) (field old) = names
         | otherwise = names `unionNameSet` field new
-  in old { scs_read_bodies = foldl' add (scs_read_bodies old) [scs_read_bodies, scs_table_uses, scs_evaluated_uses] }
+  in old { scs_read_bodies = foldl' add (scs_read_bodies old) [scs_read_bodies, scs_table_uses, scs_evaluated_uses]
+         , scs_asked_rules = scs_asked_rules new }
 
 {- Note [Constraints and errors]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~

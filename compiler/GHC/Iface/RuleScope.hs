@@ -14,8 +14,8 @@ import GHC.Core.Rules (RuleBase)
 import GHC.Core.Rules.Trust (bootRuleUnit)
 import GHC.Driver.Env (HscEnv, hsc_units)
 import GHC.Iface.Load (loadModuleInterfaces, loadSysInterface)
-import GHC.Tc.Types (TcGblEnv(..), TcM)
-import GHC.Tc.Utils.Monad (getTopEnv, initIfaceLoad)
+import GHC.Tc.Types (SourceCheckState(..), TcGblEnv(..), TcM)
+import GHC.Tc.Utils.Monad (getTopEnv, initIfaceLoad, updTcRef)
 import GHC.Types.Name (Name, nameIsLocalOrFrom, nameModule_maybe)
 import GHC.Types.Name.Set (NameSet, nameSetAny)
 import GHC.Types.Unique.FM (mapMaybeUFM)
@@ -23,6 +23,8 @@ import GHC.Unit.Module (Module, ModuleSet, elemModuleSet, mkModuleSet)
 import GHC.Unit.Module.Deps (ImportAvails(..))
 import GHC.Unit.Types (isInteractiveModule, moduleUnitId)
 import GHC.Utils.Outputable
+
+import Data.IORef (modifyIORef')
 
 {- Note [Rules that count for a module]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -54,8 +56,10 @@ The list leaves out the boot libraries, because GHC trusts their rules. So a rul
 of a boot library counts only in case (1). Home modules in 'hugRulesBelow' are all
 below X. In GHCi, all loaded rules count.
 
-If GHC looked at rules, the module records the interface hash of each module on
-its list (installedProofUses in GHC.Iface.Make). The list is part of the
+If a check asked for rules ('scs_asked_rules'), the module records the interface
+hash of each module on its list (installedProofUses in GHC.Iface.Make). All checks
+must run before GHC computes the usages. If a later one asks for the first time,
+'GHC.Iface.Make.lateRecompUsageInfo' computes them again. The list is part of the
 orphan-like hash, so GHC compiles the importers again when the list changes.
 A proof in an installed package records only the modules that were on its list. It
 does not notice when another module below it gets its first rule of case (2) and
@@ -82,12 +86,14 @@ ruleModulesForInterface hsc_env env heads = [ this | own ] ++ filter (/= this) (
     own = nameSetAny (not . nameIsLocalOrFrom (tcg_semantic_mod env)) heads
           && not (bootRuleUnit (hsc_units hsc_env) (moduleUnitId this))
 
--- | Load the interfaces whose rules count for the module.
+-- | Load the interfaces whose rules count for the module. Record that a check asked
+-- for rules. Each reader of rules calls this function or 'loadRuleScopeIO'.
 loadRuleScope :: TcGblEnv -> TcM RuleScope
 loadRuleScope env
   | isInteractiveModule (tcg_mod env) = pure Nothing
   | otherwise = do
       hsc_env <- getTopEnv
+      updTcRef (tcg_source_check env) asked
       let mods = ruleModulesBelow hsc_env env
       loadModuleInterfaces rule_doc mods
       pure (Just (mkModuleSet mods))
@@ -97,9 +103,13 @@ loadRuleScopeIO :: HscEnv -> TcGblEnv -> IO RuleScope
 loadRuleScopeIO hsc_env env
   | isInteractiveModule (tcg_mod env) = pure Nothing
   | otherwise = do
+      modifyIORef' (tcg_source_check env) asked
       let mods = ruleModulesBelow hsc_env env
       initIfaceLoad hsc_env (mapM_ (loadSysInterface rule_doc) mods)
       pure (Just (mkModuleSet mods))
+
+asked :: SourceCheckState -> SourceCheckState
+asked scs = scs { scs_asked_rules = True }
 
 rule_doc :: SDoc
 rule_doc = text "Loading modules with rules for other modules"
