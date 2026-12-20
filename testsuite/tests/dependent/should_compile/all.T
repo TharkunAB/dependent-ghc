@@ -1378,6 +1378,7 @@ test('TotalityBootAbstract',
 test('TotalityGenericHigherKind', normal, compile, ['-O0 -dcore-lint -Werror=non-total'])
 test('TotalityLargeProjection', normal, compile, ['-O0 -dcore-lint -Werror=non-total'])
 test('TotalityLargeProjectionOpen', normal, compile, ['-O0 -dcore-lint -Werror=non-total'])
+test('TotalityLawfulInstances', normal, compile, ['-O0 -dcore-lint -Werror=non-total'])
 test('TotalityManyCasts',
      [only_ways(['normal']),
       collect_compiler_stats('bytes allocated', 5),

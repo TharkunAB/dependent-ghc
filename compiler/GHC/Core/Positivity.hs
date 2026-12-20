@@ -102,6 +102,7 @@ import GHC.Core.Type
   , isTypeLikeKind
   , mkTvSubstPrs
   , mkTyVarTy
+  , mkTyConApp
   , mkTyVarTys
   , splitAppTys
   , substTy
@@ -160,8 +161,9 @@ import GHC.Types.Var.Set
   , unitVarSet
   )
 import GHC.Unit.Module (Module, moduleUnit)
-import GHC.Utils.Misc (equalLength, lengthAtLeast, lengthIs)
+import GHC.Utils.Misc (equalLength, lengthAtLeast, lengthIs, lengthLessThan, splitAtList)
 
+import Control.Monad (mfilter)
 import Data.Bifunctor (first, second)
 import qualified Data.IntMap as IntMap
 import Data.List (isPrefixOf, sortBy)
@@ -724,16 +726,31 @@ reachableTyConsWith fam_cache fam_envs ty0 =
 dictReachesOpaque :: PosFamEnv -> FamReachCache -> FamInstEnvs -> (TyCon -> FamInstEnvs)
                   -> [Type] -> TyCon -> [Type] -> Bool
 dictReachesOpaque pos_env fam_cache fam_envs home_envs theta class_tc tys =
-  go emptyNameSet (concatMap (tycons fam_envs) (theta ++ map inst (conTypes class_tc)))
+  go emptyNameSet (concatMap (tycons emptyNameSet fam_envs) (theta ++ dictTypes emptyNameEnv [mkTyConApp class_tc tys]))
   where
-    inst = substTyWithUnchecked (tyConTyVars class_tc) tys
+    -- Replace each dictionary type by the arguments and the types in the
+    -- dictionary, because a dictionary contains the dictionaries of its
+    -- superclasses. A class with too many different arguments stays as it is.
+    dictTypes _ [] = []
+    dictTypes seen (ty : rest) = case coreFullView ty of
+      TyConApp tc args
+        | is_dict, any (eqTypes args) done -> dictTypes seen rest
+        | is_dict, length done < maxDicts  ->
+            args ++ dictTypes (extendNameEnv seen (tyConName tc) (args : done))
+                      (map (substTyWithUnchecked (tyConTyVars tc) args) (conTypes tc) ++ rest)
+        where
+          is_dict = isClassTyCon tc && not (isOpaqueTyConWith pos_env tc)
+          done    = fromMaybe [] (lookupNameEnv seen (tyConName tc))
+      _ -> ty : dictTypes seen rest
+
+    maxDicts = 10 :: Int
 
     go _ [] = False
     go seen (tc0 : tcs)
       | tyConName tc `elemNameSet` seen = go seen tcs
       | isOpaqueTyConWith pos_env tc = True
       | otherwise =
-          go (extendNameSet seen (tyConName tc)) (concatMap (tycons (home_envs tc)) (conTypes tc) ++ tcs)
+          go (extendNameSet seen (tyConName tc)) (concatMap (tycons emptyNameSet (home_envs tc)) (conTypes tc) ++ tcs)
       where
         tc = pfe_resolve pos_env tc0
 
@@ -747,10 +764,28 @@ dictReachesOpaque pos_env fam_cache fam_envs home_envs theta class_tc tys =
     -- At the representational role, an application of a data family becomes the
     -- TyCon of its instance. Expand the synonyms that an equation brings in
     -- first: in @type D1 = M1 D@, the arguments of @D1@ have the nominal role.
-    tycons envs ty =
-      let ty' = expandTypeSynonyms (normaliseField envs ty)
-      in reachableFromTyConsWith fam_cache envs $ nonDetEltsUniqSet $ tyConsOfType $
-           reductionReducedType (normaliseTypeWithFuel 64 envs Representational ty')
+    tycons inside envs ty0 =
+      filter (not . isTypeFamilyTyCon) (nonDetEltsUniqSet (tyConsOfType ty)) ++ concatMap family (famApps ty)
+      where
+        ty = reductionReducedType $ normaliseTypeWithFuel 64 envs Representational $
+               expandTypeSynonyms (normaliseField envs ty0)
+
+        -- A type-level lambda is a family without its last arguments. Reduce it
+        -- at fresh variables, so that its equation has the actual arguments. Do
+        -- not repeat this for a family inside its own result.
+        family (tc, Just args)
+          | args `lengthLessThan` tyConArity tc
+          , not (tyConName tc `elemNameSet` inside)
+          , Just redn <- reduceTyFamApp_maybe envs Nominal tc (args ++ missingArgs tc args)
+          = tycons (extendNameSet inside (tyConName tc)) envs (reductionReducedType redn)
+        family (tc, Just _)  = reachableFromTyConsWith fam_cache envs [tc]
+        -- Only in a coercion, which holds no value.
+        family (_, Nothing)  = []
+
+    missingArgs tc args =
+      let (given, missing) = splitAtList args (tyConTyVars tc)
+          subst0 = extendSubstInScopeSetFromSource (mkTvSubstPrs (zip given args)) (tyCoVarsOfTypes args)
+      in mkTyVarTys (snd (substVarBndrs subst0 missing))
 
 -- | Cached variant of 'reachableFromTyConsSet' returning a 'UniqSet'.
 reachableFromTyConsSetWith :: FamReachCache -> [TyCon] -> UniqSet TyCon
@@ -1865,7 +1900,7 @@ nonPositiveEquation pos_env fam_cache fam_envs home_envs non_pos universe =
       -- A local equality can select each of the equations.
       | otherwise = second ([ (table, eqn) | eqn <- in_use ] ++) (select tables fuel apps)
       where
-        args'  = map (normaliseField fam_envs) <$> mb_args
+        args'  = map (normaliseField fam_envs) <$> mfilter (`lengthAtLeast` tyConArity tc) mb_args
         reduct = case args' of
           Just args | fuel > 0 -> reduceTyFamApp_maybe fam_envs Nominal tc args
           _                    -> Nothing
@@ -1968,20 +2003,18 @@ nonPositiveEquation pos_env fam_cache fam_envs home_envs non_pos universe =
           strictlyPositiveInSet pos_env { pfe_stuck_ok = True } fam_cache (home_envs home) emptyNameEnv
             emptyNameSet emptyNameSet emptyVarSet emptyVarSet [] rhs
 
--- | The applications of type families in a type, with the arguments up to the
--- arity. A family in a coercion has no known arguments.
+-- | The applications of type families in a type, with at most as many arguments as
+-- the arity. A family in a coercion has no known arguments.
 famApps :: Type -> [(TyCon, Maybe [Type])]
 famApps = go . expandTypeSynonyms
   where
     go ty = case coreFullView ty of
       TyConApp tc args
-        | isTypeFamilyTyCon tc
-        , args `lengthAtLeast` tyConArity tc -> (tc, Just (take (tyConArity tc) args)) : concatMap go args
-        | isTypeFamilyTyCon tc               -> (tc, Nothing) : concatMap go args
-        | otherwise                          -> concatMap go args
+        | isTypeFamilyTyCon tc -> (tc, Just (take (tyConArity tc) args)) : concatMap go args
+        | otherwise            -> concatMap go args
       AppTy f a            -> go f ++ go a
-      FunTy _ _ w a b      -> go w ++ go a ++ go b
-      ForAllTy _ bndr body -> go (binderType bndr) ++ go body
+      FunTy _ m w a b      -> go m ++ go w ++ go a ++ go b
+      ForAllTy m bndr body -> go m ++ go (binderType bndr) ++ go body
       DepFunTy _ b body    -> go (varType b) ++ go (idMult b) ++ go body
       ExistsTy _ tv body   -> go (varType tv) ++ go body
       DepDictTy b body     -> go (varType b) ++ go body
