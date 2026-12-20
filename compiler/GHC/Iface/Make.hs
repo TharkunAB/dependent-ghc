@@ -501,11 +501,10 @@ installedProofUses hsc_env env body_names = do
                                     , not (isHoleModule m || isInteractiveModule m)
                                     , external m ]
         imports = Map.keysSet (imp_mods (tcg_imports env))
-    -- If GHC looked at rules, record the modules whose rules count.
+    -- If a check asked for rules, record the modules whose rules count.
     -- See Note [Rules that count for a module] in GHC.Iface.RuleScope.
     scs <- readIORef (tcg_source_check env)
-    let looked = isJust (scs_visible_rules scs) || isJust (scs_unloaded_heads scs)
-        rule_modules = if looked then Set.fromList (ruleModulesBelow hsc_env env) else Set.empty
+    let rule_modules = if scs_asked_rules scs then Set.fromList (ruleModulesBelow hsc_env env) else Set.empty
         providers = Set.union body_modules rule_modules
         modules = Set.delete this_mod (Set.union providers imports)
     checked <- forM (Set.toList modules) $ \m -> do
@@ -605,8 +604,9 @@ mkRecompUsageInfo hsc_env tc_result = do
 lateRecompUsageInfo :: HscEnv -> TcGblEnv -> SourceCheckState -> ModGuts -> IO ModGuts
 lateRecompUsageInfo hsc_env tc_result early guts = do
   late <- readIORef (tcg_source_check tc_result)
-  let same field = field late == field early
-  if same scs_read_bodies && same scs_table_uses && same scs_evaluated_uses
+  let same :: Eq a => (SourceCheckState -> a) -> Bool
+      same field = field late == field early
+  if same scs_read_bodies && same scs_table_uses && same scs_evaluated_uses && same scs_asked_rules
     then pure guts
     else do
       usages <- mkRecompUsageInfo hsc_env tc_result
