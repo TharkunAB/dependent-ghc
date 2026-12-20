@@ -47,7 +47,7 @@ package() {
   (cd "$1" && "$HC" $opts -fforce-recomp -this-unit-id rules-1 -this-package-name rules -i../src -outputdir . -c ../src/Function.hs ../src/Rule.hs ../src/Middle.hs)
   [ ! -d "$1/db" ] || return 0
   printf '%s\n' "name: rules" "version: 1" "id: rules-1" "key: rules-1" "exposed: True" "exposed-modules: Function Rule Middle" \
-    "import-dirs: $PWD/$1" "depends: $("$GHC_PKG" field base id --simple-output | head -1)" > "$1/conf"
+    "import-dirs: \"$PWD/$1\"" "depends: $("$GHC_PKG" field base id --simple-output | head -1)" > "$1/conf"
   "$GHC_PKG" init "$1/db" > /dev/null
   "$GHC_PKG" --package-db="$1/db" register --force "$1/conf" > /dev/null 2>&1
 }
