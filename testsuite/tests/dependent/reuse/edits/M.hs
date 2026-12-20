@@ -1,6 +1,6 @@
 {-# LANGUAGE CPP, DependentTypes, NoListTuplePuns #-}
 #if defined(EXPORTS)
-module M (Step(..), Two, step, two, self, viaMethod, viaSynonym, count, down, up, alone) where
+module M (Step(..), Two, step, two, self, viaMethod, viaSynonym, viaImported, count, down, up, alone) where
 #else
 module M where
 #endif
@@ -49,6 +49,11 @@ viaMethod = self (next Z)
 -- A proof about a synonym. The source does not name 'two'.
 viaSynonym :: Two :~: S (S Z)
 viaSynonym = Refl
+
+-- Only the body uses the proof of the other module. The interface of this module says
+-- which rules the proof depends on.
+viaImported :: Nat
+viaImported = case grown of Refl -> Z
 
 -- Two total functions that call each other.
 {-# TOTAL down #-}
