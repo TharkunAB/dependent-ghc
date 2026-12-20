@@ -5426,6 +5426,9 @@ tcInstFunWithPrefix look_arg prefix_only prefix retained_holes_ref expected_rho 
 
     -- Rule IRESULT from Fig 4 of the QL paper; no more arguments
     go1 plan fun_orig pos acc fun_ty []
+       -- requires# has no code. See Note [The proof of requires#].
+       | isRequires tc_fun, n_val_args < 2
+       = failWithTc (TcRnLogicalArrowRestriction LogicalArrowRequires)
        | Just (_ : _) <- plan
        = pprPanic "tcInstFun: unused retained instantiations" (ppr plan)
        | inst_final
@@ -5594,6 +5597,7 @@ tcInstFunWithPrefix look_arg prefix_only prefix retained_holes_ref expected_rho 
                 matchActualFunTyWithMode herald
                   (Just $ HsExprTcThing tc_fun)
                   (n_val_args, fun_sigma) fun_ty
+           ; when (isRequires tc_fun && not (any isHsValArg acc)) $ checkRequiredProof arg
            ; (checked_arg, force_bool) <- case term_mode of
                ProgrammaticMode -> pure (arg, False)
                LogicalMode -> do
@@ -6764,6 +6768,51 @@ logicalListConstructorTree arg@(L loc _)
     prepend element rest =
       wrapGenSpan (genHsApps (dataConName consDataCon)
         [fromMaybe element (logicalListConstructorTree element), rest])
+
+-- | Is this the function 'requires#'?
+isRequires :: HsExpr GhcTc -> Bool
+isRequires (HsVar _ (L _ fun_id)) = fun_id `hasKey` requiresIdKey
+isRequires _                      = False
+
+-- | Check the first argument of @requires#@. See Note [The proof of requires#].
+checkRequiredProof :: LHsExpr GhcRn -> TcM ()
+checkRequiredProof arg = setSrcSpanA (getLoc arg) $ case unLoc (stripParensLHsExpr arg) of
+  ExprWithTySig _ proof _ -> checkRequiredProof proof
+  HsAppType _ fun _       -> checkRequiredProof fun
+  HsApp _ fun field       -> constructor fun *> checkRequiredProof field
+  HsVar _ (L _ (WithUserRdr _ name))
+    | isDataConName name -> pure ()
+    | otherwise -> tcLookupLcl_maybe name >>= \case
+        Just ATcId { tct_id = v } | varTermMode v == LogicalMode -> pure ()
+        _ -> reject
+  _ -> reject
+  where
+    reject = failWithTc (TcRnLogicalArrowRestriction LogicalArrowRequires)
+    constructor fun = case unLoc (stripParensLHsExpr fun) of
+      HsApp _ fun' field                                        -> constructor fun' *> checkRequiredProof field
+      HsAppType _ fun' _                                        -> constructor fun'
+      HsVar _ (L _ (WithUserRdr _ name)) | isDataConName name   -> pure ()
+      _                                                         -> reject
+
+{- Note [The proof of requires#]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+requires# p x keeps x behind the conditions of the proof p. See Note [requires# magic] in
+GHC.Builtin.WiredIn.Ids. So p must mention its conditions. These forms do:
+
+* A variable that a logical arrow binds. The caller has checked it.
+* A constructor applied to proofs. A constructor such as Refl mentions the equality that gives it
+  its type. Here the equality can also come from a constraint:
+
+    readIn :: forall b. (b ~ True) => Int -> Arr -> Int
+    readIn (I# i) (Arr a) = case indexArray# (requires# (Refl :: b :~: True) a) i of (# x #) -> x
+
+  requires# does not say that the proof is true. It says that the operation needs it.
+
+An ordinary variable or a call does not. Nothing evaluates the first argument of requires#, so a
+proof that fails would go unnoticed. Match on such a proof first.
+
+requires# has no code, so it needs both arguments.
+-}
 
 -- | A literal Refl or a lexical logical proof at the expected equality.
 -- Ordinary argument checking still checks the complete instantiated type.

@@ -2577,6 +2577,7 @@ module GHC.Prim where
   remWord8X16# :: Word8X16# -> Word8X16# -> Word8X16#
   remWord8X32# :: Word8X32# -> Word8X32# -> Word8X32#
   remWord8X64# :: Word8X64# -> Word8X64# -> Word8X64#
+  requires# :: forall {r :: GHC.Internal.Types.RuntimeRep} a (b :: TYPE r). a -> b -> b
   resizeMutableByteArray# :: forall d. MutableByteArray# d -> Int# -> State# d -> (# State# d, MutableByteArray# d #)
   resizeMutableByteArrayKeepPinnedness# :: forall d. MutableByteArray# d -> Int# -> State# d -> (# State# d, MutableByteArray# d #)
   resizeMutableByteArrayMakeAlignedPinned# :: forall d. MutableByteArray# d -> Int# -> Int# -> State# d -> (# State# d, MutableByteArray# d #)

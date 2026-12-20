@@ -4820,6 +4820,7 @@ module GHC.Base where
   remWord8X16# :: Word8X16# -> Word8X16# -> Word8X16#
   remWord8X32# :: Word8X32# -> Word8X32# -> Word8X32#
   remWord8X64# :: Word8X64# -> Word8X64# -> Word8X64#
+  requires# :: forall {r :: RuntimeRep} a (b :: TYPE r). a -> b -> b
   resizeMutableByteArray# :: forall d. MutableByteArray# d -> Int# -> State# d -> (# State# d, MutableByteArray# d #)
   retry# :: forall {l :: Levity} (a :: TYPE (BoxedRep l)). State# RealWorld -> (# State# RealWorld, a #)
   returnIO :: forall a. a -> IO a
@@ -6897,6 +6898,7 @@ module GHC.Exts where
   remWord8X16# :: Word8X16# -> Word8X16# -> Word8X16#
   remWord8X32# :: Word8X32# -> Word8X32# -> Word8X32#
   remWord8X64# :: Word8X64# -> Word8X64# -> Word8X64#
+  requires# :: forall {r :: RuntimeRep} a (b :: TYPE r). a -> b -> b
   resizeMutableByteArray# :: forall d. MutableByteArray# d -> Int# -> State# d -> (# State# d, MutableByteArray# d #)
   resizeSmallMutableArray# :: forall s a. SmallMutableArray# s a -> Int# -> a -> State# s -> (# State# s, SmallMutableArray# s a #)
   retry# :: forall {l :: Levity} (a :: TYPE (BoxedRep l)). State# RealWorld -> (# State# RealWorld, a #)

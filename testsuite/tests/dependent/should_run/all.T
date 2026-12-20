@@ -1356,6 +1356,9 @@ test('LogicalEvidenceOnce',
 test('LogicalCheckedCertificates',
      [only_ways(['normal']), extra_files(['LogicalCheckedCertificates.sh'])],
      run_command, ['bash LogicalCheckedCertificates.sh "{compiler}" "{libdir}"'])
+test('LogicalReadsInTurn',
+     [only_ways(['normal']), extra_files(['LogicalReadsInTurn.sh'])],
+     run_command, ['bash LogicalReadsInTurn.sh "{compiler}" "{libdir}"'])
 test('LogicalBootFile',
      [only_ways(['normal']), extra_files(['LogicalBootFile.sh'])],
      run_command, ['bash LogicalBootFile.sh "{compiler}" "{libdir}"'])

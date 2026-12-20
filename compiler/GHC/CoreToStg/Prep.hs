@@ -2074,6 +2074,12 @@ cpeApp top_env expr
         = let (terminal, args') = collect_args arg
           in cpe_app env terminal (args' ++ args)
 
+    -- Replace (requires# proof x) by x. See Note [requires# magic] in GHC.Builtin.WiredIn.Ids
+    cpe_app env (Var f) (AIApp Type{} : AIApp Type{} : AIApp Type{} : AIApp _proof : AIApp arg : args)
+        | f `hasKey` requiresIdKey
+        = let (terminal, args') = collect_args arg
+          in cpe_app env terminal (args' ++ args)
+
     -- runRW# magic
     cpe_app env (Var f) (AIApp _runtimeRep@Type{} : AIApp _type@Type{} : AIApp arg : rest)
         | f `hasKey` runRWKey

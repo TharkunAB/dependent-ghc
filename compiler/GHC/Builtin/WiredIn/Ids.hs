@@ -27,6 +27,7 @@ module GHC.Builtin.WiredIn.Ids (
         coerceName, leftSectionName, rightSectionName,
         pcRepPolyId,
         boxId, unboxId,
+        requiresId,
 
         unboxedUnitExpr,
         mkRepPolyIdConcreteTyVars,
@@ -38,6 +39,7 @@ import GHC.Builtin.WiredIn.Prim
 import GHC.Builtin.WiredIn.Types
 import GHC.Builtin.WiredIn.Types.Box ( boxTyCon )
 import GHC.Builtin.KnownKeys
+import GHC.Types.Demand ( absDmd, evalDmd, mkClosedDmdSig, topDiv )
 import GHC.Builtin.Modules( gHC_PRIM, gHC_MAGIC )
 
 import GHC.Core
@@ -162,6 +164,7 @@ ghcPrimIds
     , leftSectionId
     , rightSectionId
     , boxId, unboxId
+    , requiresId
     ]
 
 {-
@@ -197,6 +200,9 @@ coerceName        = mkWiredInIdName gHC_PRIM  (fsLit "coerce")         coerceKey
 proxyName         = mkWiredInIdName gHC_PRIM  (fsLit "proxy#")         proxyHashKey       proxyHashId
 leftSectionName   = mkWiredInIdName gHC_PRIM  (fsLit "leftSection")    leftSectionKey     leftSectionId
 rightSectionName  = mkWiredInIdName gHC_PRIM  (fsLit "rightSection")   rightSectionKey    rightSectionId
+
+requiresName :: Name
+requiresName      = mkWiredInIdName gHC_PRIM  (fsLit "requires#")      requiresIdKey      requiresId
 
 -- Names listed in magicIds; see Note [magicIds]
 lazyIdName, oneShotName, nospecIdName :: Name
@@ -264,6 +270,23 @@ seqId = pcRepPolyId seqName ty concs info
         [ ((openBetaTy, mkArgPos 2 Top), runtimeRep2TyVar)]
 
     arity = 2
+
+------------------------------------------------
+requiresId :: Id    -- See Note [requires# magic]
+requiresId = pcRepPolyId requiresName ty concs info
+  where
+    -- GHC does not evaluate the proof.
+    info = totalWiredInInfo `setArityInfo` 2
+                            `setDmdSigInfo` mkClosedDmdSig [absDmd, evalDmd] topDiv
+
+    -- requires# :: forall {r :: RuntimeRep} p (b :: TYPE r). p -> b -> b
+    ty  =
+      mkInfForAllTy unmatchableDataConTy runtimeRep2TyVar
+      $ mkSpecForAllTys [(unmatchableDataConTy, tv) | tv <- [alphaTyVar, openBetaTyVar]]
+      $ mkVisFunTyManyU alphaTy (mkVisFunTyManyU openBetaTy openBetaTy)
+
+    concs = mkRepPolyIdConcreteTyVars
+        [ ((openBetaTy, mkArgPos 2 Top), runtimeRep2TyVar)]
 
 ------------------------------------------------
 lazyId :: Id    -- See Note [lazyId magic]
@@ -640,6 +663,82 @@ This is crucial: otherwise, we could import an unfolding in which
 
 * To defeat the specialiser when we have incoherent instances.
   See Note [Coherence and specialisation: overview] in GHC.Core.InstEnv.
+
+Note [requires# magic]
+~~~~~~~~~~~~~~~~~~~~~~
+An unsafe operation can be safe only because of a proof. For example, this read has no bounds
+check at run time:
+
+  readAt :: forall k n a. Lt k n %L -> Idx k -> Arr n a -> a
+  readAt p (UnsafeIdx i) (UnsafeArr a) = case indexArray# (requires# p a) i of (# x #) -> x
+
+Two things must hold. GHC must evaluate the evidence of the proof, because evidence can fail. And the
+read must not run before it.
+
+The second one does not need requires#: GHC can move the read in front of a match, but then the read
+stays a thunk that runs in its turn. See Note [Moved bindings run in their turn] in
+GHC.Core.Opt.SetLevels.
+
+The first one needs requires#. GHC drops evidence that nothing uses:
+
+  go :: forall (b :: Bool). Safe b => Idx b -> Arr a -> a     -- class b ~ True => Safe b
+  go i a = readAt .. i a
+
+The equality b ~ True is a superclass of Safe b. Without requires#, the read does not mention it, so
+GHC never evaluates the dictionary. If the dictionary is a loop, then b ~ True is false, and the
+program reads outside of the array.
+
+  requires# :: forall {r} p (b :: TYPE r). p -> b -> b
+
+requires# p x is x. It checks nothing at run time. But the expression mentions the proof, and the
+proof mentions each equality that it uses. So GHC keeps the evidence, and it moves the operation not
+even as a thunk out of the scope of that evidence.
+
+* requires# has no unfolding, so no pass can look through it.
+* A proof without a condition has no evidence to keep. For example, the proof can be a closed
+  constructor tree, or use an equality from an erased lemma. Then the simplifier replaces
+  (requires# p x) by x. See Note [Conditions of an erased proof] in GHC.Core.Opt.Pipeline. The
+  operation can still depend on a match around it, through the types of its operands. It runs in its
+  turn, so this is safe.
+* CorePrep replaces (requires# p x) by x. No later pass moves code out of a case alternative. This
+  happens after GHC wrote the unfoldings to the interface, as for nospec.
+* The type checker accepts only a proof that is in scope as the first argument, and it refuses a
+  partial application. See Note [The proof of requires#] in GHC.Tc.Gen.App.
+* A cast of the operand with the equality would not work: GHC removes a cast from Int# to Int#.
+
+Note [Proofs without a size]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+A function can take a logical proof that only requires# uses, or that it only gives to itself:
+
+  loop :: forall k n. Below k n %L -> Window k n -> Int -> Double -> Double
+  loop p w i acc = .. indexArray# (requires# p a) j .. loop (Next p) (forward w) ..
+
+The proof must not exist at run time. But the worker must mention it: if nothing in the worker
+depends on its caller, GHC can move the read out of the worker and in front of the proof.
+
+So worker/wrapper passes a coercion in the place of the proof. A coercion has no size:
+
+  loop  = \p w i acc -> case proofToken# p of (cv :: Proved ~# Below k n) -> $wloop cv ..
+  $wloop = \cv a j i acc -> let p = proofOf# cv in ..
+
+* proofToken# :: forall p. p -> (Proved ~# p) is the mention of a proof.
+* proofOf# :: forall p. (Proved ~# p) -> p is the proof in the worker. Nothing evaluates it, because
+  the demand analysis found that the worker does not use the proof.
+* Proved is a type without values and without another use. The equation must have two different
+  sides, because GHC replaces a coercion of type t ~# t by a trivial one. See Note [Optimise CoVarCo
+  to Refl] in GHC.Core.Coercion.Opt.
+
+The simplifier replaces proofToken# e by a coercion that depends on the coercion variables of e. See
+evidenceConditions in GHC.Core.Opt.ConstantFold. So proofToken# (Next (proofOf# cv)) depends on cv, and
+the loop passes cv itself at each step. Next is not allocated.
+
+If GHC loses a coercion variable of a proof, the mark loses its condition. So:
+
+* The demand analysis counts the coercion variables of an unused proof argument as used. See Note
+  [Unused proofs in demand analysis] in GHC.Core.Opt.DmdAnal.
+* GHC never replaces an unused local proof by a filler. It keeps the definition.
+
+CorePrep removes both functions. The type checker cannot see them.
 
 Note [seq# magic]
 ~~~~~~~~~~~~~~~~~
