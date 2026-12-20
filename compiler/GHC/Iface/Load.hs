@@ -61,6 +61,7 @@ import qualified GHC.Data.ShortText as ST
 import {-# SOURCE #-} GHC.IfaceToCore
    ( tcIfaceDeclsFromIface, tcIfaceRules, tcIfaceInst, tcIfaceFamInst
    , tcIfaceAnnotations, tcIfaceCompleteMatches, tcIfaceDefaults)
+import {-# SOURCE #-} GHC.Iface.StoredProof (staleStoredProof)
 
 import GHC.Hs.Extension (GhcPass)
 import GHC.Hs.Doc
@@ -1505,8 +1506,9 @@ dropped the import compiles, and a client that keeps the import fails with
 GHC-94237 on both incremental and fresh builds.
 -}
 
--- | Validate an installed proof before admitting any of its declarations.
--- See Note [Installed proof dependencies] in GHC.Iface.Make.
+-- | Validate the stored proofs of an interface before admitting any of its declarations.
+-- See Note [Installed proof dependencies] in GHC.Iface.Make and
+-- Note [Stored proofs] in GHC.Iface.StoredProof.
 checkInstalledProofDeps :: HscEnv -> ModIface -> IO (MaybeErr MissingInterfaceError ModIface)
 checkInstalledProofDeps hsc_env iface = do
   deps  <- installedProofDeps (hsc_NC hsc_env) iface
@@ -1528,7 +1530,9 @@ checkInstalledProofDeps hsc_env iface = do
         Just provider | mi_iface_hash provider == expected -> go_mods rest units
         _ -> pure (Failed (StaleProofDependency (mi_module iface) (Left m)))
 
-    go_units [] = pure (Succeeded iface)
+    go_units [] = staleStoredProof hsc_env iface >>= \case
+      Nothing                -> pure (Succeeded iface)
+      Just (client, changed) -> pure (Failed (StaleProofDependency client (Left changed)))
     go_units ((uid, expected) : rest) = do
       actual <- installedUnitCodeFingerprint hsc_env uid
       case actual of

@@ -48,7 +48,7 @@ import GHC.Driver.Main.Hsc
       nativeOptLevel,
       checkNativeDependentModule,
       hasNativeDependentModuleBody,
-      hscSimpleIface )
+      hscSimpleIface, hscSimpleIfaceWithStamps )
 
 import GHC.Driver.Plugins
 import GHC.Driver.DynFlags ( optLevelFlags )
@@ -98,6 +98,7 @@ import GHC.Iface.DefinitionStamp ( noDefinitionStamps )
 import GHC.Iface.Load   ( writeIface, flagsToIfCompression, getGhcPrimIface, loadSysInterface )
 import GHC.Iface.Make
 import GHC.Iface.Recomp
+import GHC.Iface.StoredProof ( stampStoredProofs )
 import GHC.Iface.Tidy
 import GHC.Iface.Ext.Ast    ( mkHieFile )
 import GHC.Iface.Ext.Types  ( getAsts, hie_asts, hie_module, hie_types )
@@ -1097,15 +1098,20 @@ hscDesugarAndSimplifyInternal opaque summary (FrontendTypecheck tc_result) tc_wa
               when (isJust (lookupTypeEnv (md_types details) (idName i))) $
                 liftIO $ throwGhcExceptionIO (ProgramError "duplicate checked native binding after Tidy")
               pure details { md_types = extendTypeEnv (md_types details) (AnId i) }
+          -- See Note [Stored proofs] in GHC.Iface.StoredProof.
+          (stamped_types, stamps) <- liftIO $
+            stampStoredProofs hsc_env desugared_guts tc_result (mg_binds desugared_guts)
+              (md_types public_details)
           !partial_iface <- liftIO $
                 {-# SCC "GHC.Driver.Main.mkPartialIface" #-}
                 -- This `force` saves 2M residency in test T10370
                 -- See Note [Avoiding space leaks in toIface*] for details.
-                fmap force (mkPartialIfaceWithRuleHeads hsc_env (cg_binds cg_guts) public_details summary
+                fmap force (mkPartialIfaceWithRuleHeads hsc_env (cg_binds cg_guts)
+                              public_details { md_types = stamped_types } summary
                               (tcg_import_decls tc_result) iface_guts
                               (sourceRuleOwners (tcg_rules tc_result))
                               (tcg_withheld_bodies tc_result)
-                              trusted_tcs noDefinitionStamps)
+                              trusted_tcs stamps)
 
           return HscRecomp { hscs_guts = cg_guts,
                              hscs_mod_location = ms_location summary,
@@ -1169,8 +1175,12 @@ hscDesugarAndSimplifyInternal opaque summary (FrontendTypecheck tc_result) tc_wa
                             , tcg_tcs = tcg_tcs stored_tc ++ families }
                 | otherwise = stored_tc
 
+          (stamped_types, stamps) <- liftIO $
+            stampStoredProofs hsc_env desugared_guts tc_result (mg_binds desugared_guts)
+              (tcg_type_env tc_result_final)
           (iface, _details) <- liftIO $
-            hscSimpleIface hsc_env (Just final_binds) (cg_modBreaks cg_guts) tc_result_final summary
+            hscSimpleIfaceWithStamps stamps hsc_env (Just final_binds) (cg_modBreaks cg_guts)
+              tc_result_final { tcg_type_env = stamped_types } summary
 
           liftIO $ hscMaybeWriteIface logger dflags True iface mb_old_hash (ms_location summary)
 
@@ -1247,8 +1257,13 @@ hscDesugarAndSimplifyInternal opaque summary (FrontendTypecheck tc_result) tc_wa
                                finalizeEarlyClosureTypes Nothing
                                  (availsToNameSet (tcg_exports checked_tc))
                                  (tcg_type_env checked_tc) }
+        -- Nothing reads the interface in the other cases.
+        (stamped_types, stamps) <- liftIO $ case mb_desugar of
+          Just guts | produces_iface ->
+            stampStoredProofs hsc_env guts tc_result (mg_binds guts) (tcg_type_env final_tc)
+          _ -> pure (tcg_type_env final_tc, noDefinitionStamps)
         (iface, _details) <- liftIO $
-          hscSimpleIface hsc_env Nothing Nothing final_tc summary
+          hscSimpleIfaceWithStamps stamps hsc_env Nothing Nothing final_tc { tcg_type_env = stamped_types } summary
 
         liftIO $ hscMaybeWriteIface logger dflags True iface mb_old_hash (ms_location summary)
 

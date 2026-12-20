@@ -35,6 +35,7 @@ module GHC.Driver.Main.Hsc
         -- * Low-level exports for hooks(?)
     , hscSimpleIface
     , hscSimpleIface'
+    , hscSimpleIfaceWithStamps
     , writeInterfaceOnlyMode
     , genModDetails
     , nativeOptLevel
@@ -63,6 +64,7 @@ import GHC.Driver.Hooks
 import GHC.Runtime.Context
 
 import GHC.IfaceToCore  ( typecheckIface )
+import GHC.Iface.DefinitionStamp ( DefinitionStamps, noDefinitionStamps )
 import GHC.Iface.Load   ( ifaceStats )
 import GHC.Iface.Make
 import GHC.Iface.Tidy
@@ -411,12 +413,22 @@ hscSimpleIface :: HscEnv
 hscSimpleIface hsc_env mb_core_program mb_modBreaks tc_result summary
     = runHsc hsc_env $ hscSimpleIface' mb_core_program mb_modBreaks tc_result summary
 
+-- | Variant of 'hscSimpleIface' with the definitions that the stored proofs of the module use.
+hscSimpleIfaceWithStamps :: DefinitionStamps -> HscEnv -> Maybe CoreProgram -> Maybe ModBreaks
+                         -> TcGblEnv -> ModSummary -> IO (ModIface, ModDetails)
+hscSimpleIfaceWithStamps stamps hsc_env mb_core_program mb_modBreaks tc_result summary
+    = runHsc hsc_env $ simpleIface stamps mb_core_program mb_modBreaks tc_result summary
+
 hscSimpleIface' :: Maybe CoreProgram
                 -> Maybe ModBreaks
                 -> TcGblEnv
                 -> ModSummary
                 -> Hsc (ModIface, ModDetails)
-hscSimpleIface' mb_core_program mb_modBreaks tc_result summary = do
+hscSimpleIface' = simpleIface noDefinitionStamps
+
+simpleIface :: DefinitionStamps -> Maybe CoreProgram -> Maybe ModBreaks -> TcGblEnv -> ModSummary
+            -> Hsc (ModIface, ModDetails)
+simpleIface stamps mb_core_program mb_modBreaks tc_result summary = do
     hsc_env   <- getHscEnv
     logger    <- getLogger
     details   <- liftIO $ mkBootModDetailsTc logger tc_result
@@ -424,7 +436,7 @@ hscSimpleIface' mb_core_program mb_modBreaks tc_result summary = do
     new_iface
         <- {-# SCC "MkFinalIface" #-}
            liftIO $
-               mkIfaceTc hsc_env safe_mode details summary mb_core_program mb_modBreaks tc_result
+               mkIfaceTcWithStamps stamps hsc_env safe_mode details summary mb_core_program mb_modBreaks tc_result
     -- And the answer is ...
     liftIO $ dumpIfaceStats hsc_env
     return (new_iface, details)
