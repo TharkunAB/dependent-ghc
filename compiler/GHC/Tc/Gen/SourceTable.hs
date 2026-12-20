@@ -195,10 +195,10 @@ import GHC.Unit.Home (homeUnitId)
 import GHC.Unit.Home.Graph (lookupHugByModule)
 import GHC.Unit.Home.ModInfo (hm_details, hm_iface)
 import GHC.Unit.Module (Module, getModuleInstantiation, isHoleModule, moduleUnit, toUnitId)
-import GHC.Unit.Module.Deps (dep_direct_pkgs, imp_boot_mods)
-import GHC.Unit.Module.Env (installedModuleEnvElts, lookupInstalledModuleEnv, moduleEnvKeys, moduleSetElts, sizeModuleEnv)
+import GHC.Unit.Module.Deps (imp_boot_mods)
+import GHC.Unit.Module.Env (lookupInstalledModuleEnv, moduleSetElts, sizeModuleEnv)
 import GHC.Unit.Module.ModDetails (md_rules)
-import GHC.Unit.Module.ModIface (ModIface, mi_boot, mi_decls, mi_deps, mi_ext_fields, mi_hash_fn, mi_hsc_src, mi_sc_extra_decls, mi_semantic_module, mi_simplified_core)
+import GHC.Unit.Module.ModIface (ModIface, mi_boot, mi_decls, mi_ext_fields, mi_hash_fn, mi_hsc_src, mi_sc_extra_decls, mi_semantic_module, mi_simplified_core)
 import GHC.Unit.Types (GenWithIsBoot(..), IsBootInterface(IsBoot, NotBoot), ghcInternalUnitId, isInteractiveModule, moduleName, moduleUnitId)
 import GHC.Utils.Misc (equalLength, lengthAtLeast, lengthIs)
 import GHC.Utils.Monad (allM, anyM)
@@ -9377,21 +9377,10 @@ Do not share this Core with other readers:
 
 'caseTablesFromCore' reads the Core of its candidates and of the helpers that
 they call. Only a list function with a predicate argument needs all bindings.
-But to desugar a binding can load interfaces. For example, the warning for an
-unused result in a @do@ block looks through newtypes:
-
-  module W where  { e :: Nat -> Nat; {-# RULES "W/f" forall n. f (e n) = Z #-} }
-  module N where  { import W; newtype T = T U; act :: IO T }
-  module X where  { import N; g n = f n; run = do { act; pure () } }
-
-Only the desugaring of @run@ loads W. The rule of W applies to @f@, so GHC does
-not publish equations for @g@. If GHC did not desugar @run@ before that check,
-it would accept proofs about @g@ because it did not see the rule. The rule can
-matter: the optimiser can inline a function that calls @e@.
-
-So 'caseTablesFromCore' desugars all bindings before the check, except when
-each interface that it can load comes from a boot library ('onlyBootInterfaces').
-GHC trusts the rules of these libraries.
+To desugar a binding can load interfaces, also ones with user rules. This does not
+matter for the rule checks that follow, because the rules that count do not depend
+on the loaded interfaces. See Note [Rules that count for a module] in
+GHC.Iface.RuleScope.
 -}
 
 -- | How to get the Core of a binding for one of its binders. The result is
@@ -9414,25 +9403,6 @@ shareBindingCore = do
                   updTcRef cores_ref (\env -> extendNameEnv env (idName owner) mb_core)
                   pure mb_core
     pure core_of
-
--- | Does each interface that GHC can still load for this module come from a
--- boot library? An interface refers to other interfaces only through the units
--- that it depends on, and boot libraries depend only on boot libraries.
--- The home interfaces do not include hs-boot files, so answer no for these.
--- See Note [Desugaring for the final tables].
-onlyBootInterfaces :: TcGblEnv -> TcM Bool
-onlyBootInterfaces env
-  | isInteractiveModule (tcg_mod env) || any ((== IsBoot) . gwib_isBoot . snd) boot_mods = pure False
-  | otherwise = do
-      hsc <- getTopEnv
-      eps <- getEps
-      home <- liftIO $ hugRuleInterfacesBelow hsc (homeUnitId (hsc_home_unit hsc))
-                         (GWIB (moduleName (tcg_mod env)) (hscSourceToIsBoot (tcg_src env)))
-      let boot = bootRuleUnit (hsc_units hsc)
-      pure $ all (boot . moduleUnitId) (moduleEnvKeys (eps_PIT eps))
-          && all (all (boot . snd) . dep_direct_pkgs . mi_deps) home
-  where
-    boot_mods = installedModuleEnvElts (imp_boot_mods (tcg_imports env))
 
 bindingCore :: BindingCore
 bindingCore bind owner = do
@@ -11260,8 +11230,7 @@ sourceCaseTables core_of nominal_owners binds = do
         , cts_final_core = generates_code || (no_code_structural && produces_iface &&
                                               gopt Opt_WriteSourceEquations dflags && not (gopt Opt_Hpc dflags))
         , cts_structural = generates_code || no_code_structural
-        , cts_changed    = Nothing
-        , cts_all_cores  = not <$> onlyBootInterfaces env }
+        , cts_changed    = Nothing }
       imported = ordinaryImport rdr_env
       -- See Note [Certifying imported callees during source-table construction].
       callee actual
@@ -11284,9 +11253,6 @@ data CaseTableScope = CaseTableScope
   , cts_changed    :: Maybe (Id -> Bool)
     -- ^ The functions that a rule can change. 'Nothing' asks the rules
     -- that the current module can see.
-  , cts_all_cores  :: TcM Bool
-    -- ^ Must GHC read the Core of all functions before the next rule check?
-    -- See Note [Desugaring for the final tables].
   }
 
 -- | Certify the case tables of the given functions from their Core. The
@@ -11354,8 +11320,7 @@ caseTablesFromCore scope callee nominal_owners owners = do
     let prepare = safeSimpleOptExpr (initSimpleOpts dflags)
         finalOwner o t = setIdDetails o (SourceTableId (idName o) t FinalCoreSourceTable)
     -- See Note [Desugaring for the final tables].
-    all_cores <- cts_all_cores scope
-    all_bind_pairs <- if all_cores || any (guarded_cand . snd) candidates
+    all_bind_pairs <- if any (guarded_cand . snd) candidates
       then fmap catMaybes $ forM owners $ \(core, o) -> fmap (o,) <$> core
       else pure []
     prepared <- fmap catMaybes $ forM candidates $ \(bind, owner) -> do

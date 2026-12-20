@@ -263,8 +263,7 @@ certifyImportedModule hsc_env mod
                       , cts_final_core = True, cts_structural = True
                       , cts_changed = Just (\o -> idName o `elemNameSet` heads
                                                || (is_boot && idName o `elemNameSet` rule_heads
-                                                   && sourceMapperType (varType o)))
-                      , cts_all_cores = pure False }
+                                                   && sourceMapperType (varType o))) }
                     certified m = maybe False snd (lookupModuleEnv (eps_source_table_mods eps) m)
                     current v = case lookupTypeEnv (eps_PTE eps) (idName v) of
                       Just (AnId c) -> c
