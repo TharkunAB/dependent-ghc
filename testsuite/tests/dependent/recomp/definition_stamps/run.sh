@@ -5,7 +5,8 @@ set -euo pipefail
 hc() { "$HC" $HC_OPTS "$@"; }
 libdir=$("$HC" --print-libdir)
 hc -v0 -package ghc -XLambdaCase -XTupleSections Stamps.hs -o stamps
-stamps() { ./stamps "$libdir" "$@"; }
+# The session needs the options too: the way decides which interfaces it accepts.
+stamps() { ./stamps "$libdir" $HC_OPTS -- "$@"; }
 build() { local m; for m in "$@"; do hc -v0 -c "$m.hs"; touch -r "$m.hi" "$m.o"; done; }
 # The interpreter loads the modules from their source and writes no interfaces.
 interpreted() { stamps interpreted "$@"; }
@@ -27,6 +28,9 @@ type Want = True
 gone :: Bool
 gone = True
 data N = Z | S N
+-- No check shows that this function ends, so it has no table.
+loop :: [Bool] -> Bool
+loop xs = if null xs then True else loop (xs ++ xs)
 EOF
 cat > B.hs <<'EOF'
 {-# LANGUAGE DependentTypes #-}
@@ -34,6 +38,9 @@ module B where
 import A
 viaBig :: [Bool] -> Bool
 viaBig ys = big ys
+viaLoop :: [Bool] -> Bool
+viaLoop [] = True
+viaLoop (_ : xs) = loop xs
 EOF
 # F does not mention anything of A or B.
 echo 'module F where' > F.hs
@@ -44,6 +51,7 @@ stamps stamp all.stamps b:B.viaBig d:A.Want "d:A.'S" d:A.N d:A.gone d:A.T:big d:
 stamps stamp bad.stamps d:A.Want d:A.absent
 stamps stamp bad.stamps b:A.N
 stamps stamp bad.stamps d:Missing.x
+stamps stamp bad.stamps b:A.loop
 echo "--- no change"
 stamps check all.stamps
 stamps check all.stamps b:B.viaBig d:A.Want
@@ -67,6 +75,12 @@ stamps check all.stamps b:B.viaBig
 stamps check declaration.stamps
 again F
 build A B
+echo "--- a function that calls a function without a table"
+stamps stamp loop.stamps b:B.viaLoop
+stamps check loop.stamps
+edit 's/^viaLoop \[\] = True/viaLoop [] = False/' B.hs
+build B
+stamps check loop.stamps b:B.viaLoop
 echo "--- the interpreter, and an old interface next to a newer module"
 stamps stamp all.stamps b:B.viaBig d:A.Want
 interpreted B all.stamps b:B.viaBig d:A.Want
@@ -115,14 +129,14 @@ stamps stamp h.stamps d:H.h
 stamps store h.stamps I; touch -r I.hi I.o
 one; make
 echo "--- the declaration of h changes, and nobody compiles G again"
-edit 's/^h :: Int -> Int/h :: Num a => Int -> a/; s/else n$/else 0/' H.hs
+edit 's/^h n = .*/h _ = 0/' H.hs
 hc -O1 -v0 -c H.hs; touch -r H.hi H.o
 one
 echo "--- the same change, and GHC compiles G again"
-edit 's/^h :: Num a => Int -> a/h :: Int -> Int/; s/else 0$/else n/' H.hs
+edit 's/^h _ = 0/h n = if n > 3 then h (n - 1) else n/' H.hs
 chain
 g_before=$(hc --show-iface G.hi | grep 'ABI hash')
-printf '{-# DEPRECATED h "no" #-}\n' >> H.hs; edit 's/^\{-# NOINLINE h #-\}/{-# OPAQUE h #-}/' H.hs
+edit 's/^h n = .*/h _ = 0/' H.hs
 hc -O1 -v0 -c H.hs G.hs
 [ "$g_before" != "$(hc --show-iface G.hi | grep 'ABI hash')" ] && echo "the ABI of G changes too"
 echo "--- only the stamp differs"

@@ -1,7 +1,7 @@
 -- | Record which definitions a stored proof used, and check them later.
 -- See Note [Definition stamps].
 module GHC.Iface.DefinitionStamp
-  ( DefinitionUse(..), DefinitionStamps, noDefinitionStamps, stampedNames
+  ( DefinitionUse(..), DefinitionStamps, noDefinitionStamps, stampedNames, stampedUses
   , StampedDefinitions(..), stampDefinitions
   , DefinitionChange(..), ChangeReason(..), changedDefinition, changedStamp
   , definitionStamps, loadDefinitionStamps, writeDefinitionStamps
@@ -18,7 +18,7 @@ import GHC.Iface.Load (findAndReadIfaceRaw)
 import GHC.Iface.Recomp.Tables (followsTable, functionTable_maybe, reachedFamilies)
 import GHC.Tc.Utils.Env (lookupGlobal_maybe)
 import GHC.Types.Name
-  ( Name, OccName, isExternalName, isWiredInName, nameModule, nameModule_maybe, nameOccName, nameStableString, occNameString
+  ( Name, OccName, isExternalName, isWiredInName, mkTcOcc, nameModule, nameModule_maybe, nameOccName, occNameString
   , sourceTableTermOcc, mkSourceTableOcc, stableNameCmp, uninterpretedTermOcc )
 import GHC.Types.TyThing (TyThing(ATyCon))
 import GHC.Types.TypeEnv (TypeEnv, lookupTypeEnv)
@@ -35,10 +35,11 @@ import GHC.Utils.Panic (panic)
 
 import Control.Applicative ((<|>))
 import Control.DeepSeq (NFData(..))
+import Data.Array (Array, elems, listArray, (!))
 import Data.Containers.ListUtils (nubOrdOn)
-import Data.List (findIndex, isPrefixOf, partition, sortBy)
-import qualified Data.List.NonEmpty as NE
-import Data.Maybe (fromMaybe, isJust)
+import Data.List (isPrefixOf, partition, sortBy)
+import qualified Data.Map.Strict as Map
+import Data.Maybe (catMaybes, fromMaybe, isJust, isNothing)
 import Data.Semigroup ((<>))
 import qualified Data.Set as Set
 
@@ -86,20 +87,25 @@ data DefinitionUse
                     --   its constructors or the right-hand side of a synonym.
   | BodyUse         -- ^ Also its equations, and those of every function that
                     --   they reach.
-  deriving (Eq, Enum)
+  deriving (Eq, Ord, Enum)
 
 -- | A definition and its fingerprint at the time of the use.
 data DefinitionStamp = DefinitionStamp !Name !StampedPart !Fingerprint
 
 -- | The stamps of one module. See Note [Definition stamps].
 data DefinitionStamps = DefinitionStamps
-  { dss_stamps :: [DefinitionStamp]                 -- in a stable order, without duplicates
-  , dss_uses   :: [((Name, DefinitionUse), [Int])]  -- the positions of the stamps of each use
+  { dss_stamps :: Array Int DefinitionStamp           -- in a stable order, without duplicates
+  , dss_uses   :: [((Name, DefinitionUse), [Int])]    -- the positions of the stamps of each use
+  , dss_index  :: Map.Map (Name, DefinitionUse) [Int] -- 'dss_uses', to find one use
   }
+
+mkDefinitionStamps :: [DefinitionStamp] -> [((Name, DefinitionUse), [Int])] -> DefinitionStamps
+mkDefinitionStamps stamps uses =
+    DefinitionStamps (listArray (0, length stamps - 1) stamps) uses (Map.fromList uses)
 
 -- | No stamps.
 noDefinitionStamps :: DefinitionStamps
-noDefinitionStamps = DefinitionStamps [] []
+noDefinitionStamps = mkDefinitionStamps [] []
 
 -- | What the fingerprint of a stamp covers.
 data StampedPart
@@ -109,9 +115,15 @@ data StampedPart
   | StampedInterface    -- ^ The whole interface of the module.
   deriving (Eq, Ord, Enum)
 
--- | The definitions that the stamps describe.
+-- | The definitions that the stamps describe. This includes the definitions that
+-- the body of a stamped function reaches.
 stampedNames :: DefinitionStamps -> [Name]
-stampedNames stamps = [name | DefinitionStamp name _ _ <- dss_stamps stamps]
+stampedNames stamps = [name | DefinitionStamp name _ _ <- elems (dss_stamps stamps)]
+
+-- | The uses that the module stamped. Another module can give them to
+-- 'stampDefinitions' to stamp the same definitions.
+stampedUses :: DefinitionStamps -> [(Name, DefinitionUse)]
+stampedUses = map fst . dss_uses
 
 -- | The result of 'stampDefinitions'.
 data StampedDefinitions = StampedDefinitions
@@ -131,7 +143,8 @@ data StampedDefinitions = StampedDefinitions
 --   constructor, synonym, family, class, method, field, pattern synonym, or the
 --   axiom of a family instance. The family `T:f` or `U:f` of a checked type
 --   stands for the function `f`. No stamp notices an instance that is added.
--- * 'BodyUse' covers the declaration too. It gives a stamp for each imported
+-- * 'BodyUse' covers the declaration too. The equations are those of `T:f`, or
+--   those of `U:f` if `f` calls a function without a table. It gives a stamp for each imported
 --   function that the equations reach, so the result can contain names that are
 --   not in the argument. A closed call that runs compiled code is not covered.
 -- * A name with both uses has two entries. The check of its 'DeclarationUse' does
@@ -148,13 +161,13 @@ stampDefinitions hsc_env this_mod type_env uses = go emptyModuleEnv [] [] uses
     go ifaces found own (use@(listed, mode) : rest) = do
       name <- functionName hsc_env listed
       covered <- case mode of
-        DeclarationUse -> pure (Just [(name, StampedDeclaration)])
-        BodyUse        -> fmap (map (, StampedBody)) <$> bodies name
+        DeclarationUse -> pure (Just [(name, Nothing)])
+        BodyUse        -> bodies name
       case covered of
         Nothing -> pure (Left listed)
         Just ds -> do
           let (here, imported) = partition (is_own . fst) ds
-          (ifaces', stamps) <- mapAccumLM (\env (n, part) -> stampDefinition hsc_env env part n) ifaces imported
+          (ifaces', stamps) <- mapAccumLM (stampDefinition hsc_env) ifaces imported
           case sequence stamps of
             Nothing -> pure (Left listed)
             Just ss
@@ -164,38 +177,45 @@ stampDefinitions hsc_env this_mod type_env uses = go emptyModuleEnv [] [] uses
     is_own name = nameModule_maybe name == Just this_mod
 
     -- Store each stamp once.
-    pool found = DefinitionStamps stamps [(use, map position ss) | (use, ss) <- nubOrdOn (key . fst) found]
+    pool found = mkDefinitionStamps stamps [(use, map position ss) | (use, ss) <- nubOrdOn fst found]
       where
         order (DefinitionStamp n p _) (DefinitionStamp m q _) = stableNameCmp n m <> compare p q
-        same a b = order a b == EQ
-        stamps = map NE.head (NE.groupBy same (sortBy order (concatMap snd found)))
-        position s = fromMaybe (panic "stampDefinitions") (findIndex (same s) stamps)
-        key (name, mode) = (nameStableString name, fromEnum mode)
+        key (DefinitionStamp n p _) = (n, p)
+        stamps    = sortBy order (nubOrdOn key (concatMap snd found))
+        positions = Map.fromList (zip (map key stamps) [0 ..])
+        position  = fromMaybe (panic "stampDefinitions") . (`Map.lookup` positions) . key
 
     sibling name occ = lookupNameCache (hsc_NC hsc_env) (nameModule name) occ
 
-    -- The definitions that the equations of a function reach.
+    -- The definitions that the equations of a function reach, each with the
+    -- family that holds its equations.
     bodies name
       | not (isExternalName name) = pure Nothing
       | otherwise = do
-          family <- sibling name (mkSourceTableOcc (nameOccName name))
-          table <- if nameModule name == this_mod
-            then pure (lookupTypeEnv type_env family)
-            else lookupGlobal_maybe hsc_env family >>= \case
-              Succeeded thing -> pure (Just thing)
-              Failed _        -> pure Nothing
-          case table of
-            Just (ATyCon tc) | isJust (closedFamilyTyConCoAxiom_maybe tc) ->
-              Just . concat <$> mapM definition (reachedFamilies (followsTable hsc_env) [tc])
-            _ -> pure Nothing
+          let occ = nameOccName name
+          tables <- mapM (equations name) [mkSourceTableOcc occ, mkTcOcc ("U:" ++ occNameString occ)]
+          case catMaybes tables of
+            tc : _ -> Just . concat <$> mapM definition (reachedFamilies (followsTable hsc_env) [tc])
+            []     -> pure Nothing
+
+    equations name occ = do
+      family <- sibling name occ
+      table <- if nameModule name == this_mod
+        then pure (lookupTypeEnv type_env family)
+        else lookupGlobal_maybe hsc_env family >>= \case
+          Succeeded thing -> pure (Just thing)
+          Failed _        -> pure Nothing
+      pure $ case table of
+        Just (ATyCon tc) | isJust (closedFamilyTyConCoAxiom_maybe tc) -> Just tc
+        _ -> Nothing
 
     -- The hash of a function covers the companions of its table, because all of
     -- them are in one module.
-    definition :: TyCon -> IO [Name]
+    definition :: TyCon -> IO [(Name, Maybe Name)]
     definition tc
-      | Just occ <- functionOcc_maybe (nameOccName name) = (: []) <$> sibling name occ
+      | Just occ <- functionOcc_maybe (nameOccName name) = (\fun -> [(fun, Just name)]) <$> sibling name occ
       | isJust (functionTable_maybe (nameOccName name)) || "$" `isPrefixOf` occNameString (nameOccName name) = pure []
-      | otherwise = pure [name]
+      | otherwise = pure [(name, Just name)]
       where name = tyConName tc
 
 -- | The name whose declaration a client means: `f` for the family `T:f` or `U:f`.
@@ -215,18 +235,23 @@ functionOcc_maybe occ = do
       '#' : rest | ':' `elem` rest -> Nothing
       _                            -> Just function
 
--- | Stamp one definition of another module. Return 'Nothing' if no interface
--- declares it.
-stampDefinition :: HscEnv -> Interfaces -> StampedPart -> Name -> IO (Interfaces, Maybe DefinitionStamp)
-stampDefinition hsc_env ifaces part0 name = do
+-- | Stamp one definition of another module. A use of the body also gives the
+-- family that holds the equations. Return 'Nothing' if no interface declares the
+-- definition.
+stampDefinition :: HscEnv -> Interfaces -> (Name, Maybe Name) -> IO (Interfaces, Maybe DefinitionStamp)
+stampDefinition hsc_env ifaces (name, table) = do
     (ifaces', mb_iface) <- if isWiredInName name then pure (ifaces, Nothing) else currentInterface hsc_env ifaces name
-    let part | isWiredInName name = StampedWiredIn
-             | StampedBody <- part0, Just iface <- mb_iface, not (declares_table iface), other_unit = StampedInterface
-             | otherwise = part0
+    let undeclared family = case mb_iface of
+          Just iface -> isNothing (mi_hash_fn iface (nameOccName family))
+          Nothing    -> False
+        part = case table of
+          _ | isWiredInName name -> StampedWiredIn
+          Nothing                -> StampedDeclaration
+          Just family | other_unit, undeclared family -> StampedInterface
+                      | otherwise                     -> StampedBody
     (ifaces'', hash) <- currentFingerprint hsc_env ifaces' part name
     pure (ifaces'', DefinitionStamp name part <$> hash)
   where
-    declares_table iface = isJust (mi_hash_fn iface (mkSourceTableOcc (nameOccName name)))
     other_unit = moduleUnitId (nameModule name) `Set.notMember` hsc_all_home_unit_ids hsc_env
 
 -- | A stamp that does not match.
@@ -254,21 +279,21 @@ data ChangeReason
 -- table (-c).
 changedDefinition :: HscEnv -> DefinitionStamps -> [(Name, DefinitionUse)]
                   -> IO (Maybe (Name, DefinitionChange))
-changedDefinition hsc_env (DefinitionStamps stamps stored) = go emptyModuleEnv
+changedDefinition hsc_env stamps = go emptyModuleEnv
   where
     go _ [] = pure Nothing
     go ifaces ((listed, mode) : rest) = do
       name <- functionName hsc_env listed
-      let entry m = lookup (name, m) stored
+      let entry m = Map.lookup (name, m) (dss_index stamps)
       case entry mode <|> entry BodyUse of
         Nothing -> pure (Just (listed, DefinitionChange name DefinitionUnstamped))
-        Just positions -> firstChange hsc_env ifaces [stamps !! i | i <- positions] >>= \case
+        Just positions -> firstChange hsc_env ifaces [dss_stamps stamps ! i | i <- positions] >>= \case
           (_, Just change) -> pure (Just (listed, change))
           (ifaces', Nothing) -> go ifaces' rest
 
 -- | The first of all stamps of a module that does not match.
 changedStamp :: HscEnv -> DefinitionStamps -> IO (Maybe DefinitionChange)
-changedStamp hsc_env = fmap snd . firstChange hsc_env emptyModuleEnv . dss_stamps
+changedStamp hsc_env = fmap snd . firstChange hsc_env emptyModuleEnv . elems . dss_stamps
 
 firstChange :: HscEnv -> Interfaces -> [DefinitionStamp] -> IO (Interfaces, Maybe DefinitionChange)
 firstChange _ ifaces [] = pure (ifaces, Nothing)
@@ -332,7 +357,7 @@ moduleInterface hsc_env mod = do
       _ -> found
 
 instance Outputable DefinitionStamps where
-  ppr stamps = vcat [ ppr name <+> part <+> ppr hash | DefinitionStamp name p hash <- dss_stamps stamps
+  ppr stamps = vcat [ ppr name <+> part <+> ppr hash | DefinitionStamp name p hash <- elems (dss_stamps stamps)
                                                     , let part = text (show_part p) ]
     where
       show_part StampedWiredIn     = "wired in"
@@ -353,10 +378,10 @@ instance Binary DefinitionStamp where
   get bh = DefinitionStamp <$> get bh <*> get bh <*> get bh
 
 instance Binary DefinitionStamps where
-  put_ bh (DefinitionStamps stamps uses) = put_ bh stamps >> put_ bh uses
-  get bh = DefinitionStamps <$> get bh <*> get bh
+  put_ bh stamps = put_ bh (elems (dss_stamps stamps)) >> put_ bh (dss_uses stamps)
+  get bh = mkDefinitionStamps <$> get bh <*> get bh
 
 instance NFData DefinitionStamps where
-  rnf (DefinitionStamps stamps uses) =
-    rnf [ rnf name `seq` part `seq` hash `seq` () | DefinitionStamp name part hash <- stamps ] `seq`
-    rnf [ rnf name `seq` mode `seq` rnf positions | ((name, mode), positions) <- uses ]
+  rnf stamps =
+    rnf [ rnf name `seq` part `seq` hash `seq` () | DefinitionStamp name part hash <- elems (dss_stamps stamps) ] `seq`
+    rnf [ rnf name `seq` mode `seq` rnf positions | ((name, mode), positions) <- dss_uses stamps ]
