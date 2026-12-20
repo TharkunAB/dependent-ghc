@@ -22,6 +22,9 @@ module GHC.Core.Termination
   , logicalProofEqualityKind_maybe
   , isLogicalProofResultType
   , isLogicalProofArrow
+  , isLogicalIndexedPremise
+  , isLogicalArgumentCo
+  , isLogicalIndexedDomain
   , isLogicalProofArgument
   , isLogicalProofArgumentForLint
   , isLogicalEqualityCon
@@ -76,16 +79,15 @@ import GHC.Builtin.WiredIn.Types (manyDataConTy, tupleTyCon, unboxedUnitDataCon,
 import GHC.Core (Alt(..), AltCon(..), Bind(..), CoreExpr, CoreProgram, CoreRule(..),
                  Expr(..), collectArgs, collectArgsTicks, collectBinders, flattenBinds, isAutoRule,
                  isTypeArg, isValArg, ltAlt, mkApps, ruleActivation)
-import GHC.Core.Coercion (Role(Nominal, Representational), coercionKind, coercionLKind, coercionRole,
-                          coercionType, isReflCo)
+import GHC.Core.Coercion (Role(Nominal, Representational), coercionKind, coercionLKind, coercionRole, coercionType, isReflCo, isReflexiveCo)
 import GHC.Core.Coercion.Axiom (Branched, ClosedTyFam(..), CoAxiom, CoAxiomRule(BranchedAxiom, UnbranchedAxiom),
                                 coAxBranchRHS, sourceProofAxiomRules,
                                 coAxBranchTyVars, coAxiomBranches, fromBranches)
 import GHC.Core.DataCon (DataCon, dataConCannotMatch, dataConEqSpecPreds, dataConExTyCoVars, dataConFullSig,
-                         dataConInstArgTys, dataConInstOrigArgTys, dataConOrigArgTys,
-                         dataConOrigResTy, dataConOtherTheta, dataConRepArgBinders,
-                         dataConRepArgTys, dataConTyCon, dataConUnivTyVars,
-                         dataConWorkId, dataConWrapId_maybe)
+                         dataConInstArgTys, dataConInstOrigArgTys, dataConOrigArgTys, dataConOrigResTy,
+                         dataConOtherTheta, dataConRepArgBinders, dataConRepArgTys, dataConStupidTheta,
+                         dataConTeleBndrs, dataConTyCon, dataConUnivTyVars, dataConWorkId, dataConWrapId_maybe,
+                         eqSpecType)
 import GHC.Core.FamInstEnv (FamInstEnvs, emptyFamInstEnvs, reduceTyFamApp_maybe)
 import GHC.Core.FVs (exprFreeVars)
 import GHC.Core.Map.Type (TypeMap, emptyTypeMap, extendTypeMap, lookupTypeMap)
@@ -129,11 +131,15 @@ import GHC.Core.TyCo.Rep (Coercion(AppCo, AxiomCo, CoVarCo, FunCo, GRefl, Refl, 
 import GHC.Core.TyCon (TyCon, closedTypeFamily_maybe, isBoxedDataTyCon, isAbstractTyCon, isAssumedTrustedTyCon,
                        isClassTyCon, isCoinductiveTyCon, isDataFamilyTyCon, isEnumerationTyCon, isFamilyTyCon,
                        isLogicalResultTyCon, isNamedTyConBinder, isNewTyCon, isPrimTyCon, isPromotedDataCon,
-                       isPromotedDataCon_maybe, isTcTyCon, isTypeFamilyTyCon, isTypeSynonymTyCon, newTyConRhs,
-                       tyConArity, tyConBinders, tyConDataCons, tyConName, tyConResKind, tyConTyVars)
-import GHC.Core.Type (coreFullView, coreView, isLiftedTypeKind, isManyTy, isNativeClosedIndexType, isOneTy,
-                      mkAppTys, mkVisFunTyManyU, nativeLiftedNewtypeField_maybe, nativeMachineFieldRep_maybe,
-                      splitAppTys, splitFunTy_maybe, splitTyConApp_maybe, substTy, substTyWith, typeKind)
+                       isPromotedDataCon_maybe, isTcTyCon, isTypeFamilyTyCon, isTypeSynonymTyCon,
+                       isVanillaAlgTyCon, newTyConRhs, tyConArity, tyConBinders, tyConDataCons, tyConName,
+                       tyConResKind, tyConTyVars)
+import GHC.Core.Type (coreFullView, coreView,
+                      isLiftedTypeKind, isManyTy, isNativeClosedIndexType, isOneTy, mkAppTys,
+                      mkVisFunTyManyU, nativeLiftedNewtypeField_maybe, nativeMachineFieldRep_maybe,
+                      splitAppTys,
+                      splitFunTy_maybe, splitTyConApp_maybe, substTy, substTyWith,
+                      tcIsLiftedTypeKind, typeKind)
 import GHC.Core.Utils (applyTypeToArgs_maybe, exprType, isEmptyTy, stripTicksE)
 import GHC.Data.FastString (fsLit)
 import GHC.Data.Pair (Pair(..))
@@ -1270,6 +1276,93 @@ checkedIndex (VisibleDepFun LogicalMode) b =
   isManyTy (idMult b) && logicalProofEnumeration (varType b)
 checkedIndex _ _ = False
 
+-- | An indexed datatype that can be the domain of a logical arrow.
+-- The answer depends only on the declaration of the datatype, so it is stable
+-- under substitution for the indices. See Note [Indexed logical premises].
+isLogicalIndexedPremise :: Type -> Bool
+isLogicalIndexedPremise ty
+  | Just (tc, args) <- splitTyConApp_maybe ty
+  = tyConArity tc == length args && isJust (indexedPremiseTyCon [] tc)
+  | otherwise = False
+
+{- Note [Casts of logical functions]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+The optimizer can move a cast of the result to the outside of a function:
+
+  send :: IsOpen s %L -> Conn s -> String -> IO ()
+  send = send1 |> (<IsOpen s> %L -> <Conn s> -> <String> -> Sym (N:IO ()))
+
+Such a cast is harmless. A cast of the argument is not, if the argument is a proof. The
+type of an indexed premise is the proposition. With a coercion from Lt k n to Lt k' n' in
+the cast, a proof of one proposition would count for the other, and nothing records the
+evidence for this coercion.
+
+So Core Lint and the interface reader apply one rule to each logical arrow of a cast:
+
+* The argument coercion is reflexive. Or both sides are closed structural types: such a
+  type states no proposition, and the cast keeps the value finite.
+* The mode, the multiplicity and the matchability are the same on both sides.
+-}
+
+-- | Can the argument of a logical arrow change its type by this coercion?
+-- See Note [Casts of logical functions].
+isLogicalArgumentCo :: Coercion -> Bool
+isLogicalArgumentCo co =
+  isNativeClosedIndexType from && isNativeClosedIndexType to
+  || isReflexiveCo co && (isLogicalIndexedPremise from || isJust (logicalProofEqualityKind_maybe from))
+  where Pair from to = coercionKind co
+
+-- | An indexed premise whose written indices need no reduction.
+-- Only the source formation check uses the second condition.
+-- See Note [Indexed logical premises].
+isLogicalIndexedDomain :: Type -> Bool
+isLogicalIndexedDomain ty =
+  isLogicalIndexedPremise ty
+  && maybe False (all simplePremiseIndex . snd) (splitTyConApp_maybe ty)
+
+-- | Check a datatype and the datatypes of its fields. Return the checked
+-- datatypes, or Nothing if one of them fails. A datatype that is already in the
+-- list is in progress or checked.
+-- See Note [Indexed logical premises].
+indexedPremiseTyCon :: [TyCon] -> TyCon -> Maybe [TyCon]
+indexedPremiseTyCon seen tc
+  | tc `elem` seen = Just seen
+  | isAlgDataTyCon tc, isVanillaAlgTyCon tc, isBoxedDataTyCon tc, not (isNewTyCon tc)
+  , not (isAssumedTrustedTyCon tc), not (isCoinductiveTyCon tc)
+  , tcIsLiftedTypeKind (tyConResKind tc)
+  , not (null params), all (isNativeClosedIndexType . tyVarKind) params
+  = foldM con (tc : seen) (tyConDataCons tc)
+  | otherwise = Nothing
+  where
+    params = tyConTyVars tc
+
+    con checked dc
+      | null theta, null (dataConStupidTheta dc)
+      , null (dataConRepArgBinders dc), null (dataConTeleBndrs dc)
+      , all simplePremiseIndex indices
+      , all fixed existentials
+      = foldM field checked (map scaledThing fields)
+      | otherwise = Nothing
+      where
+        (_, existentials, eqs, theta, fields, _) = dataConFullSig dc
+        indices = map eqSpecType eqs
+        fixed ex = isTyVar ex && ex `elemVarSet` tyCoVarsOfTypes indices
+                   && isNativeClosedIndexType (tyVarKind ex)
+
+    field checked ty
+      | Just (field_tc, args) <- splitTyConApp_maybe ty
+      , tyConArity field_tc == length args, all simplePremiseIndex args
+      = indexedPremiseTyCon checked field_tc
+      | otherwise = Nothing
+
+-- | An index that contains only type variables and type constructors.
+-- Such an index determines each of its type variables.
+simplePremiseIndex :: Type -> Bool
+simplePremiseIndex ty = case coreFullView ty of
+  TyVarTy v       -> isTyVar v
+  TyConApp tc args -> not (isFamilyTyCon tc) && all simplePremiseIndex args
+  _               -> False
+
 -- | Recognize the boxed data representation used by an indexed judgment.
 -- This does not check formation or prove an expression of this type.
 isLogicalIndexedBoxType :: Type -> Bool
@@ -1310,16 +1403,22 @@ logicalIndexedSignature accept = go emptyVarSet
                     && indexedLogicalBox accept (`elemVarSet` indices) ty
 
 -- | Prove a logical operand in the lexical value environment.
--- Used by the interface reader at a lifted equality premise.
+-- Used by the interface reader at a lifted equality or indexed premise.
 isLogicalProofArgument :: VarEnv Bool -> CoreExpr -> Bool
--- The mandatory declaration checker is the only caller that can follow
--- imported proof certificates. It checks rules at the call's module.
-isLogicalProofArgument = logicalProofValue False (const False)
+isLogicalProofArgument = logicalProofOperand False
 
 -- | Check a proof operand under GHCi breakpoint instrumentation.
 -- See Note [Logical declarations under breakpoints].
 isLogicalProofArgumentForLint :: VarEnv Bool -> CoreExpr -> Bool
-isLogicalProofArgumentForLint = logicalProofValue True (const False)
+isLogicalProofArgumentForLint = logicalProofOperand True
+
+-- | The type of the operand selects the form of the proposition.
+-- The mandatory declaration checker is the only caller that can follow
+-- imported proof certificates. It checks rules at the call's module.
+logicalProofOperand :: Bool -> VarEnv Bool -> CoreExpr -> Bool
+logicalProofOperand through_breakpoints values expr =
+  check EqualityForm || check PremiseForm
+  where check form = logicalProofValueWith form through_breakpoints (const False) values expr
 
 -- | Check the original lambdas against the declared telescope before checking
 -- the result. The application step substitutes each retained value in scope.
@@ -1357,38 +1456,54 @@ checkLogicalIndexedBody accept certified = go emptyVarEnv
       , Just body_ty <- applyTypeToArgs_maybe ty [Var b]
       = go (extendVarEnv values b True) body_ty body
       | otherwise = exprType expr `eqType` ty
-                    && logicalProofValueWith (Just accept) False certified values expr
+                    && logicalProofValueWith (DeclaredForm accept) False certified values expr
 
 -- | Check a proof value without changing the general structural-index grammar.
 -- The finite premise and proof premise share a lexical environment. The type
 -- of each entry determines the proposition it supplies.
 logicalProofValue :: Bool -> (Id -> Bool) -> VarEnv Bool -> CoreExpr -> Bool
-logicalProofValue = logicalProofValueWith Nothing
+logicalProofValue = logicalProofValueWith EqualityForm
 
--- | The indexed mode is for the mandatory declaration checker only.
--- See Note [Checked indexed decisions].
-logicalProofValueWith :: Maybe (Type -> Bool) -> Bool -> (Id -> Bool)
+-- | The propositions that a proof check accepts.
+data ProofForm
+  = EqualityForm
+    -- ^ A lifted equality or a pair. See Note [Logical equality premises].
+  | DeclaredForm (Type -> Bool)
+    -- ^ An indexed value or a refutation in a logical declaration. Only the
+    -- mandatory declaration checker uses this form. The function checks the
+    -- formation of a type. See Note [Checked indexed decisions].
+  | PremiseForm
+    -- ^ An operand of a logical arrow. See Note [Indexed logical premises].
+
+logicalProofValueWith :: ProofForm -> Bool -> (Id -> Bool)
                       -> VarEnv Bool -> CoreExpr -> Bool
-logicalProofValueWith indexed through_breakpoints certified values0 expr0 = prove values0 emptyVarSet expr0
+logicalProofValueWith form through_breakpoints certified values0 expr0 = prove values0 emptyVarSet expr0
   where
     known values v = fromMaybe False (lookupVarEnv values v)
-    box values ty = maybe False (\accept -> indexedLogicalBox accept (known values) ty) indexed
+    indexed = case form of
+      EqualityForm -> False
+      _            -> True
+    box values ty = case form of
+      EqualityForm        -> False
+      DeclaredForm accept -> indexedLogicalBox accept (known values) ty
+      PremiseForm         -> isLogicalIndexedPremise ty
 
     refutation values ty
-      | FunTy FTF_T_T ma mult dom res <- coreFullView ty
+      | DeclaredForm{} <- form
+      , FunTy FTF_T_T ma mult dom res <- coreFullView ty
       , ma `eqType` unmatchableDataConTy, isManyTy mult
       , box values dom && box values res && isEmptyTy res
       = Just (dom, res)
       | otherwise = Nothing
 
-    checked_type values ty = case indexed of
-      Nothing -> isLogicalProofResultType ty
-      Just _  -> box values ty || isJust (refutation values ty)
+    checked_type values ty
+      | indexed   = box values ty || isJust (refutation values ty)
+      | otherwise = isLogicalProofResultType ty
 
     prove values covars (Tick tick body)
       | skipLogicalTick through_breakpoints tick = prove values covars body
     prove values covars (Let (NonRec v (Coercion co)) body)
-      | Just{} <- indexed, isCoVar v, coercionRole co == Nominal
+      | indexed, isCoVar v, coercionRole co == Nominal
       , coercionType co `eqType` varType v
       , proofCoercion (knownGiven values covars) co
       = prove values (extendVarSet covars v) body
@@ -1452,12 +1567,12 @@ logicalProofValueWith indexed through_breakpoints certified values0 expr0 = prov
                                                            && prove values covars e)
                                                    fields [left, right])
                      _ -> False
-              else case indexed of
-                Nothing -> all (proofArg values covars) args
-                Just _  -> flatIndexedCon con && all (indexedArg values covars) args
+              else if indexed
+                then flatIndexedCon con && all (indexedArg values covars) args
+                else all (proofArg values covars) args
         | certified fun, logicalProofDeclarationSignature (const True) (varType fun) ->
             provesApplication values covars ty (varType fun) args
-        | certified fun, Just accept <- indexed, logicalIndexedSignature accept (varType fun) ->
+        | certified fun, DeclaredForm accept <- form, logicalIndexedSignature accept (varType fun) ->
             provesApplication values covars ty (varType fun) args
         | known values fun, Just (dom, result) <- refutation values (varType fun)
         , [arg] <- args, exprType arg `eqType` dom, ty `eqType` result ->
@@ -1536,9 +1651,11 @@ logicalProofValueWith indexed through_breakpoints certified values0 expr0 = prov
     proofArg values covars (Coercion co) = proofCoercion (knownGiven values covars) co
     proofArg _ _ _ = False
 
+    -- A coercion is also a value argument, so test for it first. The
+    -- optimizer exposes these arguments when it inlines a constructor wrapper.
     indexedArg values covars arg
-      | isValArg arg = value values covars arg
       | Coercion co <- arg = proofCoercion (knownGiven values covars) co
+      | isValArg arg = value values covars arg
       | otherwise = proofArg values covars arg
 
     knownGiven values covars v =
@@ -1721,6 +1838,63 @@ fields needs its own evidence.
 An ordinary totality verdict and a legacy structural certificate
 supply no proof premise. The programmatic proof and the one-index
 funextAt projection have their own rules.
+-}
+
+{- Note [Indexed logical premises]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+A logical arrow can take a proof of an indexed proposition:
+
+  data Lt (k :: Nat) (n :: Nat) where
+    LtZero :: forall (m :: Nat). Lt Zero (Succ m)
+    LtSucc :: forall (k :: Nat) (m :: Nat). Lt k m -> Lt (Succ k) (Succ m)
+
+  readAt :: forall k n a. Lt k n %L -> Idx k -> MArr n a %1 -> (Ur a, MArr n a)
+
+The caller must supply a finite tree of constructors whose type is exactly the
+instantiated domain. The existence of such a tree proves the proposition. The
+callee can thus rely on it without evaluating the proof.
+
+This form is separate from isNativeClosedIndexType. A closed index type is a
+domain of runtime indices, and logical induction needs its properties. An
+indexed premise is only a proposition. It is never the type of an index.
+
+Formation. isLogicalIndexedPremise accepts a saturated datatype T if
+
+* T is a boxed data declaration. It is not a newtype, a class, a data family
+  instance, type data, or an abstract, TRUSTED or coinductive type.
+* T has at least one parameter, and each parameter has a closed structural
+  kind. Thus a premise has no field of a caller's choice of type.
+* Each constructor has no context and no retained or late binder. A dictionary
+  can be bottom, so it supplies no evidence.
+* Each existential has a closed structural kind and occurs in an index of the
+  result. An index of the result or of a field contains only type variables and
+  type constructors, so it determines its variables. Transitivity,
+  Lt a b -> Lt b c -> Lt a c, hides b and fails this rule.
+* Each field is again an indexed premise. There are no functions, so T is
+  strictly positive, and no field can hide a computation.
+
+These conditions mention only the declaration of T. They say nothing about the
+actual indices. Core applies a function to types without a new check of its
+arrows, and the optimizer can substitute any type for an index, including a type
+family application. A condition on the actual indices would not survive that.
+The source formation check is stricter: isLogicalIndexedDomain also requires
+each written index to be simple.
+
+Operands. A proof is a variable bound by a logical arrow, or a saturated
+constructor whose fields are proofs. There are two independent checks:
+
+* GHC.Tc.Gen.App.checkLogicalIndexedOperand checks the source expression. It
+  unifies the type of each node with the type that its context requires. The
+  proof cannot use an equation from its context, because nobody evaluates a
+  dictionary.
+* Core Lint checks the Core directly after the desugarer with
+  logicalProofValueWith. It reads the instantiated type from the expression
+  itself and uses no result of the source check. This Lint runs in each
+  module that contains logical evidence, also without -dcore-lint.
+  See Note [Always-on pre-erasure logical verification] in GHC.Driver.Config.Core.Lint.
+
+A call is not a proof, even if its body is total. Its certificate would have to
+name its indices.
 -}
 
 -- | The reason an indexed logical declaration could not be certified.

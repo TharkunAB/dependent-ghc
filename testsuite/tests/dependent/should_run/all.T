@@ -1132,6 +1132,21 @@ test('LogicalStructuralSynonyms',
      [only_ways(['normal']), extra_files(['LogicalStructuralSynonyms.sh'])],
      run_command, ['bash LogicalStructuralSynonyms.sh "{compiler}" "{libdir}"'])
 
+test('LogicalIndexedPremise',
+     [only_ways(['normal']),
+      extra_files(['LogicalIndexedPremise.sh', 'LogicalIndexedPremise.hs',
+                   'LogicalIndexedPremiseProvider.hs'])],
+     run_command, ['bash LogicalIndexedPremise.sh "{compiler}" "{libdir}"'])
+
+test('LogicalIndexedPlainHaskell',
+     [only_ways(['normal']), extra_files(['LogicalIndexedPlainHaskell.sh'])],
+     run_command, ['bash LogicalIndexedPlainHaskell.sh "{compiler}" "{libdir}"'])
+
+test('LogicalIndexedReexport',
+     [only_ways(['normal']), extra_files(['LogicalIndexedReexport.sh'])],
+     run_command, ['bash LogicalIndexedReexport.sh "{compiler}" "{libdir}"'])
+test('LogicalIndexedLoops', [only_ways(['normal'])], compile_and_run, ['-O2 -dcore-lint -dstg-lint'])
+
 test('LogicalIndexedDecision',
      [only_ways(['normal']),
       extra_files(['LogicalIndexedDecision.sh', 'LogicalIndexedDecisionData.hs',

@@ -50,8 +50,10 @@ import GHC.Core.FVs
 import GHC.Core.Utils
 import GHC.Core.Dependent (hasScopedDictionaryExpr, hasScopedDictionaryProgram)
 import GHC.Core.Termination (isFiniteLogicalArgumentForLint, isFiniteLogicalIndex,
-                            isLogicalProofArgumentForLint, isLogicalProofArrow, isLogicalEqualityAlias,
-                            isLogicalEqualityCon, isLogicalProofResultType, logicalProofEqualityKind_maybe)
+                             isLogicalArgumentCo, isLogicalIndexedPremise,
+                             isLogicalProofArgumentForLint, isLogicalProofArrow,
+                             isLogicalEqualityAlias, isLogicalEqualityCon,
+                             isLogicalProofResultType, logicalProofEqualityKind_maybe)
 import GHC.Core.Stats ( coreBindsStats )
 import GHC.Core.Class (classMethods, classTyVars)
 import GHC.Core.DataCon
@@ -1901,6 +1903,7 @@ lintAltBinders pat_loc scrut_finite case_bndr scrut_ty con_ty fields lint_rhs
             -> do { (body, mode) <- in_pat (lintCaseField bndr ty)
                   ; let structural = isNativeClosedIndexType (idType bndr)
                                 || isLogicalProofResultType (idType bndr)
+                                || isLogicalIndexedPremise (idType bndr)
                   ; when (mode == LogicalMode) $
                       in_pat (lintL (isNonCoVarId bndr && structural)
                         (text "Logical case field requires a closed structural value domain:" <+> ppr bndr))
@@ -2119,7 +2122,8 @@ lintCaseExpr scrut case_bndr alt_ty alts
          -- See GHC.Core Note [Case expression invariants] item (7)
 
        ; let closed_scrut = isNativeClosedIndexType scrut_ty
-             scrut_finite = finite && (closed_scrut || isLogicalProofResultType scrut_ty)
+             scrut_finite = finite && (closed_scrut || isLogicalProofResultType scrut_ty
+                                       || isLogicalIndexedPremise scrut_ty)
              lint_alt alt =
                let observed = finiteCaseAlternative scrut_ty alt && closed_scrut
                    checked = withLogicalValue case_bndr (scrut_finite || observed) $
@@ -3072,8 +3076,10 @@ lintArrow what af ma t1 t2 tw  -- Eg lintArrow "type or kind `blah'" k1 k2 kw
            addErrL (text "Constraint arrow must be unmatchable:" <+> ppr ma)
 
        ; when (funTyTermMode af == LogicalMode) $
-           lintL (isNativeClosedIndexType t1 || isLogicalProofArrow t1 t2 tw ma)
-             (text "Logical arrow requires a closed structural or equality premise:" <+> ppr t1)
+           -- See Note [Indexed logical premises] in GHC.Core.Termination.
+           lintL (isNativeClosedIndexType t1 || isLogicalIndexedPremise t1
+                  || isLogicalProofArrow t1 t2 tw ma)
+             (text "Logical arrow requires a closed structural, indexed or equality premise:" <+> ppr t1)
        ; let real_af = chooseFunTyFlag t1 t2
        ; unless (real_af == funTyShape af) $ addErrL $
          hang (text "Bad FunTyFlag")
@@ -3651,6 +3657,10 @@ lintCoercion (FunCo { fco_role = r, fco_afl = afl, fco_afr = afr
                     , fco_ma = coma, fco_mult = cow, fco_arg = co1, fco_res = co2 })
   = do { lintL (funTyTermMode afl == funTyTermMode afr)
            (text "Function coercion changes the argument termination mode")
+         -- See Note [Casts of logical functions] in GHC.Core.Termination.
+       ; when (funTyTermMode afl == LogicalMode) $
+           lintL (isLogicalArgumentCo co1 && isReflexiveCo coma && isReflexiveCo cow)
+             (text "Function coercion changes a logical argument:" <+> ppr co1)
        ; lintCoercion co1
        ; lintCoercion co2
        ; lintCoercion cow
@@ -4861,8 +4871,9 @@ withLogicalLambda v body
       withLogicalIndexBinder LogicalMode v body
   | otherwise = do
       lintL (isNonCoVarId v && (isNativeClosedIndexType (varType v)
+                               || isLogicalIndexedPremise (varType v)
                                || isJust (logicalProofEqualityKind_maybe (varType v))))
-        (text "Logical lambda requires a closed structural or equality premise:" <+> ppr v)
+        (text "Logical lambda requires a closed structural, indexed or equality premise:" <+> ppr v)
       withLogicalValue v True body
 
 -- | Record a finite-value judgment in its own lexical scope.

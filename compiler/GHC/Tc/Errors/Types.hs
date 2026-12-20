@@ -5654,6 +5654,8 @@ data LogicalArrowRestriction
   | LogicalArrowKindShape
   | LogicalArrowKindArgument !Type
   | LogicalArrowEqualityOperand
+  | LogicalArrowIndexedOperand
+  | LogicalArrowIndexMismatch !Type !Type -- ^ Actual and expected types
 
 -- | The restriction that prevented erased logical forall checking.
 data ErasedLogicalProblem
