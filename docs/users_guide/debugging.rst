@@ -1095,6 +1095,13 @@ Checking for consistency
     Turn on heavyweight intra-pass sanity-checking within GHC, at Core
     level. (It checks GHC's sanity, not yours.)
 
+.. ghc-flag:: -dcheck-reused-definitions
+    :shortdesc: Check each result that :ghc-flag:`-freuse-definitions` reuses
+    :type: dynamic
+
+    With :ghc-flag:`-freuse-definitions`, check each definition again as
+    without the flag, and stop with an error if the stored result differs.
+
 .. ghc-flag:: -dlinear-core-lint
     :shortdesc: Turn on internal sanity checking
     :type: dynamic

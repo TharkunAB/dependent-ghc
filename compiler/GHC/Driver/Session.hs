@@ -1708,6 +1708,8 @@ dynamic_flags_deps = [
         (NoArg enableDLint)
   , make_ord_flag defGhcFlag "dcore-lint"
         (NoArg (setGeneralFlag Opt_DoCoreLinting))
+  , make_ord_flag defGhcFlag "dcheck-reused-definitions"
+        (NoArg (setGeneralFlag Opt_CheckReusedDefinitions))
   , make_ord_flag defGhcFlag "dlinear-core-lint"
         (NoArg (setGeneralFlag Opt_DoLinearCoreLinting))
   , make_ord_flag defGhcFlag "dstg-lint"
@@ -2544,6 +2546,7 @@ fFlagsDeps = [
   flagSpec "force-recomp"                     Opt_ForceRecomp,
   flagSpec "ignore-optim-changes"             Opt_IgnoreOptimChanges,
   flagSpec "ignore-hpc-changes"               Opt_IgnoreHpcChanges,
+  flagSpec "reuse-definitions"                Opt_ReuseDefinitions,
   flagSpec "full-laziness"                    Opt_FullLaziness,
   depFlagSpec' "fun-to-thunk"                 Opt_FunToThunk
       (useInstead "-f" "full-laziness"),

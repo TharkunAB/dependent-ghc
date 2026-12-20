@@ -700,6 +700,33 @@ The recompilation checker
     :reverse: -fno-ignore-hpc-changes
     :category: recompilation
 
+.. ghc-flag:: -freuse-definitions
+    :shortdesc: Reuse the results of unchanged functions when a module is
+        compiled again. Experimental.
+    :type: dynamic
+    :reverse: -fno-reuse-definitions
+    :category: recompilation
+    :default: off
+    :since: 10.2
+
+    This flag is experimental. When GHC compiles a module again, it checks and
+    desugars only the functions that can have another result. GHC stores the
+    results of the last compilation in a file ``M.defs`` next to ``M.hi``.
+
+    GHC reuses a result only for a top-level function with a complete type
+    signature, and only if its source, the flags, the imports and everything
+    that its check asked for are the same. It checks all other declarations as
+    without the flag: functions without a signature, instance methods, class and
+    data declarations, and pattern synonyms. It also checks a function again
+    if it uses a splice or a ``SPECIALISE`` pragma, or if it had a warning.
+
+    GHC does not reuse results in GHCi, with Template Haskell, plugins, program
+    coverage, profiling, :ghc-flag:`-g` or :ghc-flag:`-fwrite-ide-info`, with
+    deferred type errors, or if a ``{-# SOURCE #-}`` import is below the module.
+
+    The flag does not change whether GHC must compile a module again. You can
+    turn it on and off between two builds.
+
 In the olden days, GHC compared the newly-generated ``.hi`` file with
 the previous version; if they were identical, it left the old one alone
 and didn't change its modification date. In consequence, importers of a
