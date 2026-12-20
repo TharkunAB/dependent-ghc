@@ -456,7 +456,7 @@ checkModuleTotality hsc_env tcg_env mb_shared = do
                      emptyUniqSet raw_entries
         pos_env <- mkPosFamEnv hsc_env tcg_env fam_envs is_source_imp (tcg_tcs tcg_env ++ raw_universe)
         let fam_cache    = mkFamReachCache pos_env fam_envs raw_universe
-            scc_env      = computeDatatypeSccs fam_cache fam_envs raw_universe
+            scc_env      = computeDatatypeSccs pos_env fam_cache fam_envs raw_universe
             home_envs    = declaringFamEnvs this_mod fam_envs home_ifaces (eps_PIT eps_now)
             positivity_fn = tyConPositivity pos_env fam_cache fam_envs (home_envs . tyConName) this_mod
                               trusted_tcs (mkNameSet (map tyConName local_non_pos)) scc_env raw_universe
@@ -469,7 +469,7 @@ checkModuleTotality hsc_env tcg_env mb_shared = do
               , Just r <- [dfunPositivityReason positivity_fn (dictReachesOpaque pos_env fam_cache fam_envs (home_envs . tyConName)) b]
               ]
             assumed_trusted_fn = assumedTrustedDepsFn fam_cache fam_envs trusted_tcs raw_universe
-            same_scc_fn  = sameInductiveScc fam_cache fam_envs non_pos_fn scc_env
+            same_scc_fn  = sameInductiveScc pos_env fam_cache fam_envs non_pos_fn scc_env
             cast_reason   = mkCastReason fam_cache fam_envs non_pos_fn
                               (nonPositiveEquation pos_env fam_cache fam_envs home_envs raw_universe) raw_universe
             cast_assumed_trusted = mkCastAssumedTrusted fam_cache fam_envs assumed_trusted_fn raw_universe
@@ -1912,7 +1912,8 @@ packages. The dictionary function is not total if the search finds one of these:
     later module defines @F Int@, and two instances that each see the family of
     the other one as stuck.
 
-  * An abstract declaration of an hs-boot file. It can hide a dictionary.
+  * An abstract declaration of an hs-boot file. It can hide a dictionary; see
+    Note [Abstract types in positivity].
 
 An application of a data family stands for the TyCon of its instance. The
 verdict of the dictionary function records the result, so only the module of the
@@ -2072,6 +2073,31 @@ local equality can select each of them.
 The table starts from the TyCons that the module mentions. If a cast mentions another
 family, the search makes a table for that cast. The limit for the number of reductions
 holds for each cast and for each equation separately.
+-}
+
+{- Note [Abstract types in positivity]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+An hs-boot file can declare a datatype or a class without its definition:
+
+  module KA where { data K }                                     -- hs-boot
+  module KB where { import {-# SOURCE #-} KA; data T = C (K -> Int) }
+  module KA where { import KB; data K = MkK T }
+
+KB cannot see that K holds T. So an abstract type counts as an occurrence of
+every TyCon, as an application of an opaque family does ('isOpaqueTyConWith').
+T is non-positive in KB, and the functions of KB that use T are not total. A
+class is not deferred for this reason, because its instances do not change it.
+
+In a strictly positive position an abstract type is harmless, as in @data T = C K@.
+The negative occurrence must then be in the definition of K. KA sees the fields
+of T, so the check of K finds it. The arguments of an abstract type are not a
+strictly positive position, because its definition can use them to the left of an
+arrow.
+
+The fields of T can still refer to the abstract TyCon when GHC compiles KA, with
+the same name as the local K. 'pfe_resolve' finds the local TyCon. Without it,
+the SCC graph loses the edge from T to K, and the check of K accepts
+@data K = MkK (T -> Int)@.
 -}
 
 {- Note [Equationless closed and uninterpreted families in positivity]

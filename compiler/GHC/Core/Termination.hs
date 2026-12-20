@@ -966,7 +966,7 @@ checkLogicalTypeWithState fam_envs trusted_tcs init_cache root_ty
           let fam_env'  = extendFamReachEnv defaultLogicalPosFamEnv
                             fam_envs (lcc_fam_env cache) [tc]
               fam_cache = lookupFamReachEnv defaultLogicalPosFamEnv fam_envs fam_env'
-              new_sccs  = computeDatatypeSccs fam_cache fam_envs [tc]
+              new_sccs  = computeDatatypeSccs defaultLogicalPosFamEnv fam_cache fam_envs [tc]
               scc_env'  = plusNameEnv (lcc_scc_env cache) new_sccs
               (ms, nms) = fromMaybe ([tc], unitNameSet tc_name) (lookupNameEnv new_sccs tc_name)
           modifyCache (\c -> c { lcc_fam_env = fam_env', lcc_scc_env = scc_env' })

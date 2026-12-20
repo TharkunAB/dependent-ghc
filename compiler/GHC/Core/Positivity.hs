@@ -265,8 +265,8 @@ isAlgOrClassTyCon tc =
 -- | Compute the mutually recursive SCCs of datatypes and classes reachable
 -- within the same unit from a seed list of 'TyCon's (covering both local and
 -- same-unit imported ones, including @hs-boot@ cycles).
-computeDatatypeSccs :: FamReachCache -> FamInstEnvs -> [TyCon] -> NameEnv ([TyCon], NameSet)
-computeDatatypeSccs fam_cache fam_envs seeds = mkNameEnv
+computeDatatypeSccs :: PosFamEnv -> FamReachCache -> FamInstEnvs -> [TyCon] -> NameEnv ([TyCon], NameSet)
+computeDatatypeSccs pos_env fam_cache fam_envs seeds = mkNameEnv
   [ (tyConName t, (ts, names))
   | scc <- stronglyConnCompFromEdgedVerticesUniq
              [ DigraphNode t (tyConName t) (map tyConName next) | (t, next) <- refined_reached ]
@@ -275,7 +275,10 @@ computeDatatypeSccs fam_cache fam_envs seeds = mkNameEnv
   , t <- ts
   ]
   where
-    reached = go emptyNameSet (filter isAlgOrClassTyCon seeds)
+    reached = go emptyNameSet (nodesOf seeds)
+    -- A field of an imported declaration can still refer to the abstract TyCon
+    -- of an hs-boot file. See Note [Abstract types in positivity] in GHC.Tc.Gen.Totality.
+    nodesOf = filter isAlgOrClassTyCon . map (pfe_resolve pos_env)
     go _ [] = []
     go seen (t : ts)
       | tyConName t `elemNameSet` seen = go seen ts
@@ -317,7 +320,7 @@ computeDatatypeSccs fam_cache fam_envs seeds = mkNameEnv
 
     fastNext t =
       [ t'
-      | t' <- nonDetEltsUniqSet $ unionManyUniqSets
+      | t' <- nodesOf $ nonDetEltsUniqSet $ unionManyUniqSets
                 [ let ty' = expandTypeSynonyms ty
                       raw = nonDetEltsUniqSet (tyConsOfType ty')
                       fast = reachableFromTyConsSetWith fam_cache raw
@@ -337,7 +340,7 @@ computeDatatypeSccs fam_cache fam_envs seeds = mkNameEnv
 
     refineNext scc_set t =
       [ t'
-      | t' <- nonDetEltsUniqSet $ unionManyUniqSets
+      | t' <- nodesOf $ nonDetEltsUniqSet $ unionManyUniqSets
                 [ let ty' = expandTypeSynonyms ty
                       raw = nonDetEltsUniqSet (tyConsOfType ty')
                       fast = reachableFromTyConsSetWith fam_cache raw
@@ -478,7 +481,7 @@ tyConPositivity pos_env fam_cache fam_envs home_envs this_mod local_trusted_tcs 
       Just (_, nms) -> (nms, eq_specs_memo)
       Nothing ->
         let (ms, nms) = fromMaybe ([tc], unitNameSet (tyConName tc))
-                          (lookupNameEnv (computeDatatypeSccs fam_cache fam_envs [tc]) (tyConName tc))
+                          (lookupNameEnv (computeDatatypeSccs pos_env fam_cache fam_envs [tc]) (tyConName tc))
         in (nms, mkEqSpecsClean pos_env fam_cache (home_envs tc) ms nms)
 
 -- | Lazily compute, for each member of a datatype SCC, whether its GADT
@@ -530,7 +533,7 @@ findNonPositiveDatatypes pos_env fam_envs this_mod local_trusted_tcs tcs =
       , nameModule_maybe (tyConName tc) == Just this_mod
       ]
     fam_cache = mkFamReachCache pos_env fam_envs local_tcs
-    scc_env = computeDatatypeSccs fam_cache fam_envs local_tcs
+    scc_env = computeDatatypeSccs pos_env fam_cache fam_envs local_tcs
 
 -- | Collect all family 'TyCon's reachable from @seeds@, same-unit datatype
 -- and class fields, and closed-family equation right-hand sides.
@@ -717,11 +720,13 @@ dictReachesOpaque pos_env fam_cache fam_envs home_envs theta class_tc tys =
     inst = substTyWithUnchecked (tyConTyVars class_tc) tys
 
     go _ [] = False
-    go seen (tc : tcs)
+    go seen (tc0 : tcs)
       | tyConName tc `elemNameSet` seen = go seen tcs
-      | isAbstractTyCon tc || isOpaqueFamilyWith pos_env tc = True
+      | isOpaqueTyConWith pos_env tc = True
       | otherwise =
           go (extendNameSet seen (tyConName tc)) (concatMap (tycons (home_envs tc)) (conTypes tc) ++ tcs)
+      where
+        tc = pfe_resolve pos_env tc0
 
     conTypes tc =
       [ substTyWithUnchecked univ_tvs (mkTyVarTys (tyConTyVars tc)) ty
@@ -802,6 +807,14 @@ isOpaqueFamilyWith pos_env tc0 =
              Just (CTF_BuiltIn _)    -> True
              Nothing                 -> True)
        && kindHoldsTypes (tyConResKind tc)
+
+-- | Does this TyCon hide what it stands for: an opaque family, or an abstract
+-- type of an hs-boot file that the module does not define itself?
+-- See Note [Abstract types in positivity] in GHC.Tc.Gen.Totality.
+isOpaqueTyConWith :: PosFamEnv -> TyCon -> Bool
+isOpaqueTyConWith pos_env tc =
+  isOpaqueFamilyWith pos_env tc
+    || (isAbstractTyCon tc && isAbstractTyCon (pfe_resolve pos_env tc))
 
 -- | True if an equationless closed family ('CTF Nothing') can stand for
 -- hidden equations (withheld @T:@ tables, @P1:/P2:@ placeholders, @hs-boot@
@@ -954,7 +967,7 @@ hasDirectRecTyCon rec_tcs = go
       ClassAppTy _ is d o k -> go d || go o || go k || any go is
       _                     -> False
 
--- | Does a type reach one of the given TyCons, or an opaque family?
+-- | Does a type reach one of the given TyCons, an opaque family or an abstract type?
 mentionsTyConsWith :: PosFamEnv -> FamReachCache -> FamInstEnvs -> NameSet -> Type -> Bool
 mentionsTyConsWith pos_env fam_cache fam_envs rec_tcs ty
   | hasDirectRecTyCon rec_tcs ty = True
@@ -963,8 +976,8 @@ mentionsTyConsWith pos_env fam_cache fam_envs rec_tcs ty
       in hasDirectRecTyCon rec_tcs ty'
            || let fast = nonDetEltsUniqSet $
                     reachableFromTyConsSetWith fam_cache (nonDetEltsUniqSet (tyConsOfType ty'))
-              in any (\tc -> tyConName tc `elemNameSet` rec_tcs || isOpaqueFamilyWith pos_env tc || isOpenFamilyTyCon tc) fast
-                   && any (\tc -> tyConName tc `elemNameSet` rec_tcs || isOpaqueFamilyWith pos_env tc)
+              in any (\tc -> tyConName tc `elemNameSet` rec_tcs || isOpaqueTyConWith pos_env tc || isOpenFamilyTyCon tc) fast
+                   && any (\tc -> tyConName tc `elemNameSet` rec_tcs || isOpaqueTyConWith pos_env tc)
                           (reachableTyConsWith fam_cache fam_envs ty')
 
 -- | Does a kind contain a function or quantifier arrow?
@@ -1564,9 +1577,14 @@ strictlyPositiveInSet pos_env fam_cache fam_envs scc_eq_specs_clean safe_kinds
           where
             (univ_tvs, ex_tvs, eq_spec, theta, orig_args, _) = dataConFullSig dc
 
+    -- See Note [Abstract types in positivity] in GHC.Tc.Gen.Totality.
+    resolve_head ty = case ty of
+      TyConApp tc args -> TyConApp (pfe_resolve pos_env tc) args
+      _                -> ty
+
     go same_rec rec_tcs pos_tvs risky_tvs eq_rhss ty0
       | no_risk rec_tcs pos_tvs risky_tvs ty0 = True
-      | otherwise = case coreFullView ty0 of
+      | otherwise = case resolve_head (coreFullView ty0) of
           TyVarTy _ -> True
           FunTy _ _ _ a b ->
             negArgSafe rec_tcs pos_tvs risky_tvs a && go same_rec rec_tcs pos_tvs risky_tvs eq_rhss b
@@ -1605,6 +1623,11 @@ strictlyPositiveInSet pos_env fam_cache fam_envs scc_eq_specs_clean safe_kinds
           TyConApp tc args
             | isPromotedDataCon tc
             -> all (go same_rec rec_tcs pos_tvs risky_tvs eq_rhss) args
+            -- An abstract type is harmless in a strictly positive position, but
+            -- it can use its arguments to the left of an arrow.
+            -- See Note [Abstract types in positivity] in GHC.Tc.Gen.Totality.
+            | isAbstractTyCon tc
+            -> all (no_risk rec_tcs pos_tvs risky_tvs) args
             | isDelayedTyCon tc
             , [_, s_arg, f_arg] <- args
             -> no_risk rec_tcs pos_tvs risky_tvs s_arg

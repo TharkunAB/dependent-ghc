@@ -16,6 +16,7 @@ import GHC.Core.FamInstEnv (FamInstEnvs)
 import GHC.Core.Multiplicity (scaledThing)
 import GHC.Core.Positivity
   ( FamReachCache
+  , PosFamEnv
   , computeDatatypeSccs
   , isAlgDataTyCon
   , normaliseField
@@ -214,9 +215,9 @@ isFunLikeType fam_envs = go False
 -- Uses the shared lazy SCC map from 'computeDatatypeSccs'. A class can connect
 -- the members of an SCC, but a dictionary is never a structural subterm.
 -- See Note [Class dictionaries in positivity] in GHC.Tc.Gen.Totality.
-sameInductiveScc :: FamReachCache -> FamInstEnvs -> (TyCon -> Bool)
+sameInductiveScc :: PosFamEnv -> FamReachCache -> FamInstEnvs -> (TyCon -> Bool)
                  -> NameEnv ([TyCon], NameSet) -> TyCon -> TyCon -> Bool
-sameInductiveScc fam_cache fam_envs non_pos scc_env tc res_tc
+sameInductiveScc pos_env fam_cache fam_envs non_pos scc_env tc res_tc
   | isCoinductiveTyCon tc || isCoinductiveTyCon res_tc = False
   | res_tc == tc = True
   | isAlgDataTyCon res_tc
@@ -232,4 +233,4 @@ sameInductiveScc fam_cache fam_envs non_pos scc_env tc res_tc
       Just (_, names) -> names
       Nothing ->
         maybe (unitNameSet (tyConName t)) snd
-              (lookupNameEnv (computeDatatypeSccs fam_cache fam_envs [t]) (tyConName t))
+              (lookupNameEnv (computeDatatypeSccs pos_env fam_cache fam_envs [t]) (tyConName t))

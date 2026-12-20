@@ -1372,6 +1372,9 @@ test('TotalityFamilyEquations', normal, compile, ['-O0 -dcore-lint -Werror=non-t
 test('TotalityGenericStuckField',
      [extra_files(['TotalityGenericStuckFieldProv.hs'])],
      multimod_compile, ['TotalityGenericStuckField', '-v0 -O0 -dcore-lint -fwrite-interface -fwrite-totality'])
+test('TotalityBootAbstract',
+     [extra_files(['TotalityBootAbstractK.hs-boot', 'TotalityBootAbstractK.hs', 'TotalityBootAbstractT.hs'])],
+     multimod_compile, ['TotalityBootAbstract', '-v0 -O0 -dcore-lint -fwrite-interface -fwrite-totality -Werror=non-total'])
 test('TotalityManyCasts',
      [only_ways(['normal']),
       collect_compiler_stats('bytes allocated', 5),
