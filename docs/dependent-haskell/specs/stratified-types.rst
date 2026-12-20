@@ -831,9 +831,6 @@ References
 * `Lean Language Reference: Universes <https://lean-lang.org/doc/reference/latest/The-Type-System/Universes/>`_.
 * Yiyun Liu and Stephanie Weirich, *Dependently-Typed Programming with Logical
   Equality Reflection* (System DE), PACMPL 7(ICFP):202, 2023.
-* Aram Hăvărneanu, *Adjoint Logic*, manuscript, December 2026 (Proposition 9.26
-  on universe-vs-mode separation; Remark 9.25 on Hook--Howe strong ``Sigma``
-  analysis in adjoint logic).
 * GHC Proposals: `#242 (Unsaturated Type Families) <https://ghc-proposals.readthedocs.io/en/latest/proposals/0242-unsaturated-type-families.html>`_,
   `#370 (Modifiers) <https://ghc-proposals.readthedocs.io/en/latest/proposals/0370-modifiers.html>`_,
   `#378 (Dependent Type Design) <https://ghc-proposals.readthedocs.io/en/latest/proposals/0378-dependent-type-design.html>`_,
