@@ -18,6 +18,7 @@ module GHC.Core.Termination
   , certifiedResults
   , checkLogicalDefinitionBinds
   , checkLogicalDefinitionBindsWithBreakpoints
+  , logicalCertificateFacts
   , LogicalIndexedFailure(..)
   , logicalProofEqualityKind_maybe
   , isLogicalProofResultType
@@ -84,12 +85,12 @@ import GHC.Core.Coercion.Axiom (Branched, ClosedTyFam(..), CoAxiom, CoAxiomRule(
                                 coAxBranchRHS, sourceProofAxiomRules,
                                 coAxBranchTyVars, coAxiomBranches, fromBranches)
 import GHC.Core.DataCon (DataCon, dataConCannotMatch, dataConEqSpecPreds, dataConExTyCoVars, dataConFullSig,
-                         dataConInstArgTys, dataConInstOrigArgTys, dataConOrigArgTys, dataConOrigResTy,
-                         dataConOtherTheta, dataConRepArgBinders, dataConRepArgTys, dataConStupidTheta,
-                         dataConTeleBndrs, dataConTyCon, dataConUnivTyVars, dataConWorkId, dataConWrapId_maybe,
-                         eqSpecType)
+                         dataConInstArgTys, dataConInstOrigArgTys, dataConOrigArgTys,
+                         dataConOrigResTy, dataConOtherTheta, dataConRepArgBinders,
+                         dataConRepArgTys, dataConRepType, dataConStupidTheta, dataConTeleBndrs, dataConTyCon,
+                         dataConUnivTyVars, dataConWorkId, dataConWrapId_maybe, eqSpecType)
 import GHC.Core.FamInstEnv (FamInstEnvs, emptyFamInstEnvs, reduceTyFamApp_maybe)
-import GHC.Core.FVs (exprFreeVars)
+import GHC.Core.FVs (exprFreeVars, orphNamesOfExprs)
 import GHC.Core.Map.Type (TypeMap, emptyTypeMap, extendTypeMap, lookupTypeMap)
 import GHC.Core.Positivity
   ( FamReachCache
@@ -122,18 +123,19 @@ import GHC.Core.Positivity
   )
 import GHC.Core.Reduction (reductionReducedType)
 import GHC.Core.TyCo.Compare (eqType, eqTypes)
-import GHC.Core.TyCo.FVs (coVarsOfCo, tyCoVarsOfType, tyCoVarsOfTypes)
+import GHC.Core.TyCo.FVs (coVarsOfCo, tyConsOfType, tyCoVarsOfType, tyCoVarsOfTypes)
 import GHC.Core.TyCo.Rep (Coercion(AppCo, AxiomCo, CoVarCo, FunCo, GRefl, Refl, SelCo, SubCo, SymCo, TransCo,
                                    TyConAppCo, UnivCo, fco_afl,
                                    fco_afr, fco_arg, fco_ma, fco_mult, fco_res, uco_lty, uco_rty),
                           CoSel(SelTyCon), Kind, Mult, MCoercion(..), Type(..), UnivCoDeps(NoUnivCoDeps),
                           UnivCoProvenance(SubMultProv), scaledThing)
-import GHC.Core.TyCon (TyCon, closedTypeFamily_maybe, isBoxedDataTyCon, isAbstractTyCon, isAssumedTrustedTyCon,
-                       isClassTyCon, isCoinductiveTyCon, isDataFamilyTyCon, isEnumerationTyCon, isFamilyTyCon,
-                       isLogicalResultTyCon, isNamedTyConBinder, isNewTyCon, isPrimTyCon, isPromotedDataCon,
-                       isPromotedDataCon_maybe, isTcTyCon, isTypeFamilyTyCon, isTypeSynonymTyCon,
-                       isVanillaAlgTyCon, newTyConRhs, tyConArity, tyConBinders, tyConDataCons, tyConName,
-                       tyConResKind, tyConTyVars)
+import GHC.Core.TyCon (TyCon, closedTypeFamily_maybe, isBoxedDataTyCon,
+                       isAbstractTyCon, isAssumedTrustedTyCon, isClassTyCon,
+                       isCoinductiveTyCon, isDataFamilyTyCon, isEnumerationTyCon, isFamilyTyCon, isLogicalResultTyCon,
+                       isNamedTyConBinder, isNewTyCon, isPrimTyCon,
+                       isPromotedDataCon, isPromotedDataCon_maybe, isTcTyCon,
+                       isTypeFamilyTyCon, isTypeSynonymTyCon, isVanillaAlgTyCon, newTyConRhs, synTyConDefn_maybe,
+                       tyConArity, tyConBinders, tyConDataCons, tyConDataCons_maybe, tyConName, tyConResKind, tyConTyVars)
 import GHC.Core.Type (coreFullView, coreView,
                       isLiftedTypeKind, isManyTy, isNativeClosedIndexType, isOneTy, mkAppTys,
                       mkVisFunTyManyU, nativeLiftedNewtypeField_maybe, nativeMachineFieldRep_maybe,
@@ -2698,6 +2700,83 @@ The type constructor caches the closed domain check for nullary types.
 For other types, check the exact result type each time. Check the constructor
 worker, arity, fields, and lexical scope at every occurrence.
 -}
+
+{- Note [Facts of a logical certificate]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+A certificate says that the result of a function is finite, or that it proves its type.
+The module that declares the function checks this once. A client reads only the status.
+Suppose f in package F calls the certified function g of package G. If somebody replaces
+G by a version with a partial g, and does not compile F again, then the status of f is
+false.
+
+The rule: a certificate relies on each declaration of another module that its check can
+read. These are
+
+* each function that the body mentions: its type, its certificate, its inline and rule
+  information, and whether its totality rests on TERMINATING or TRUSTED;
+* each datatype of the type and of the body, with the datatypes that its fields reach:
+  the constructors and fields, and whether it is TRUSTED, coinductive or positive;
+* each type synonym of the type, with the synonyms of its right-hand side, because the
+  type states what the certificate proves.
+
+A pattern synonym counts through its matcher and builder, which the body calls.
+
+logicalCertificateFacts collects the names. The interface gets a stamp for each of them, and
+GHC compares the stamps when it reads the interface. A client refuses a module with a stamp
+that differs with GHC-94237. See Note [Stored proofs] in GHC.Iface.StoredProof.
+
+The facts come from the Core directly after the desugarer, because GHC certifies that Core. See
+Note [Certificates of the checked Core]. The optimiser can inline a callee later. The certificate
+of that callee was valid at that time, so the result stays true.
+
+An interface from a compiler without this rule has no such entries. GHC accepts its
+certificates as before. Only a change of hiVersion can refuse them.
+-}
+
+-- | The names of the declarations that the certificate of a definition relies on.
+-- See Note [Facts of a logical certificate].
+logicalCertificateFacts :: Id -> CoreExpr -> NameSet
+logicalCertificateFacts v rhs =
+  mkNameSet (map tyConName (synonyms (varType v)))
+  `unionNameSet` orphNamesOfExprs [rhs]
+  `unionNameSet` datatypes emptyNameSet (tyConsIn (varType v) ++ body_tycons)
+  where
+    tyConsIn = nonDetEltsUniqSet . tyConsOfType
+    body_tycons = inBody rhs
+
+    -- The datatypes in the body: of the constructors, the binders, the type arguments and the casts.
+    -- The check of the body reads the fields of each of them.
+    inBody expr = case expr of
+      Var u | Just con <- isDataConWorkId_maybe u <|> isDataConWrapId_maybe u -> [dataConTyCon con]
+      App fun arg -> inBody fun ++ inBody arg
+      Lam b body -> inBinder b ++ inBody body
+      Let bind body -> concat [inBinder b ++ inBody e | (b, e) <- flattenBinds [bind]] ++ inBody body
+      Case scrut b ty alts -> inBody scrut ++ inBinder b ++ tyConsIn ty
+                              ++ concat [concatMap inBinder bs ++ inBody e | Alt _ bs e <- alts]
+      Cast body co -> inBody body ++ inCoercion co
+      Tick _ body -> inBody body
+      Pack schema witness body -> tyConsIn schema ++ tyConsIn witness ++ inBody body
+      Unpack tv v package body -> inBinder tv ++ inBinder v ++ inBody package ++ inBody body
+      Type ty -> tyConsIn ty
+      Coercion co -> inCoercion co
+      _ -> []
+    inBinder b = tyConsIn (varType b)
+    inCoercion co = let Pair from to = coercionKind co in tyConsIn from ++ tyConsIn to
+
+    datatypes seen [] = seen
+    datatypes seen (tc : tcs)
+      | tyConName tc `elemNameSet` seen = datatypes seen tcs
+      | otherwise = datatypes (extendNameSet seen (tyConName tc))
+                      (concatMap (tyConsIn . dataConRepType) (fromMaybe [] (tyConDataCons_maybe tc)) ++ tcs)
+
+    synonyms ty = case ty of
+      TyConApp tc args | Just (_, body) <- synTyConDefn_maybe tc -> tc : synonyms body ++ concatMap synonyms args
+                       | otherwise -> concatMap synonyms args
+      AppTy fun arg -> synonyms fun ++ synonyms arg
+      FunTy { ft_arg = arg, ft_res = res } -> synonyms arg ++ synonyms res
+      DepFunTy _ b res -> synonyms (varType b) ++ synonyms res
+      ForAllTy _ (Bndr tv _) body -> synonyms (tyVarKind tv) ++ synonyms body
+      _ -> []
 
 {- Note [Published logical constructor functions]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~

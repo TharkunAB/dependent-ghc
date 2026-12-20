@@ -74,6 +74,10 @@ the name of one definition and its fingerprint at the time of the use.
   of another unit. No fingerprint of a declaration covers that Core, but the
   hash of the whole interface does. See Note [Installed proof dependencies] in
   GHC.Iface.Make. The stamp of such a function holds that hash.
+* The equations of an exported function can call a private function. Without
+  optimisation, its interface has only the family of the private function and not
+  the function itself. The stamp of such a function also holds the hash of the
+  whole interface.
 * The compiler defines a wired-in name, and no interface declares it. Its stamp
   always matches. The version of the interface file covers a change.
 * A boot file gives no stamp. With --make a later check would read the boot file,
@@ -245,13 +249,13 @@ functionOcc_maybe occ = do
 stampDefinition :: HscEnv -> Interfaces -> (Name, Maybe Name) -> IO (Interfaces, Maybe DefinitionStamp)
 stampDefinition hsc_env ifaces (name, table) = do
     (ifaces', mb_iface) <- if isWiredInName name then pure (ifaces, Nothing) else currentInterface hsc_env ifaces name
-    let undeclared family = case mb_iface of
-          Just iface -> isNothing (mi_hash_fn iface (nameOccName family))
+    let undeclared n = case mb_iface of
+          Just iface -> isNothing (mi_hash_fn iface (nameOccName n))
           Nothing    -> False
         part = case table of
           _ | isWiredInName name -> StampedWiredIn
           Nothing                -> StampedDeclaration
-          Just family | other_unit, undeclared family -> StampedInterface
+          Just family | other_unit && undeclared family || undeclared name -> StampedInterface
                       | otherwise                     -> StampedBody
     (ifaces'', hash) <- currentFingerprint hsc_env ifaces' part name
     pure (ifaces'', DefinitionStamp name part <$> hash)

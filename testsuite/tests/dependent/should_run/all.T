@@ -616,6 +616,12 @@ test('LogicalNewtypeResults',
      [only_ways(['normal']), extra_files(['LogicalNewtypeResults.sh'])],
      run_command, ['bash LogicalNewtypeResults.sh "{compiler}" "{libdir}"'])
 test('LogicalFloatOut', [only_ways(['normal'])], compile_and_run, ['-O2 -dcore-lint -dstg-lint'])
+test('LogicalInstalledCertificates',
+     [only_ways(['normal']), extra_files(['LogicalInstalledCertificates.sh'])],
+     run_command, ['bash LogicalInstalledCertificates.sh "{compiler}" "{libdir}"'])
+test('LogicalStaleOneShot',
+     [only_ways(['normal']), extra_files(['LogicalStaleOneShot.sh'])],
+     run_command, ['bash LogicalStaleOneShot.sh "{compiler}" "{libdir}"'])
 test('LogicalRetainedEnum',
      [only_ways(['normal']),
       extra_files(['LogicalRetainedEnum.sh', 'LogicalRetainedEnum.hs', 'LogicalRetainedEnumProvider.hs'])],

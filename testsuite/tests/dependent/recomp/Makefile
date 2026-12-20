@@ -125,6 +125,10 @@ DepRecompSourceUpgrade:
 	sed -e "s/upper 'x' = 'X'/upper 'x' = 'Y'/" -e "s/flag 'x' = True/flag 'x' = False/" CharacterCase.hs > ch_prov/CharacterCase.hs; \
 	( cd ch_prov && $(HC_BASE) -v0 -O0 -fforce-recomp -fomit-interface-pragmas -fno-write-if-simplified-core -c CharacterCase.hs ); \
 	cp ch_prov/CharacterCase.hi ch_cli/; \
+	( cd ch_cli && ! $(HC_BASE) -v0 -O0 -i -i. -fomit-interface-pragmas -fno-write-if-simplified-core -c Proof.hs > stale.log 2>&1 && { grep -Fq '[GHC-94237]' stale.log || { cat stale.log >&2; exit 1; }; } ); \
+	cp ch_prov/CharacterCase.hi ch_exp/; \
+	( cd ch_exp && $(HC_BASE) -v0 -O0 -i -i. -fomit-interface-pragmas -fno-write-if-simplified-core -c Forward.hs CharacterExport.hs AliasExport.hs ); \
+	cp ch_exp/*.hi ch_cli/; \
 	( cd ch_cli && ! $(HC_BASE) -v0 -O0 -i -i. -fomit-interface-pragmas -fno-write-if-simplified-core -c Proof.hs > changed.log 2>&1 && { grep -Fq '[GHC-83865]' changed.log || { cat changed.log >&2; exit 1; }; } ); \
 	cp CharacterCase.hs NativeOpenCharFamily.hs ch_fwd/; \
 	cp recomp_source_upgrade/CharForward.hs ch_fwd/Forward.hs; \
@@ -164,14 +168,20 @@ DepRecompMapRules:
 	( cd mp_cons_cli && $(HC_BASE) -v0 -O1 -i -i. -fenable-rewrite-rules -c ConsProof.hs ); \
 	( cd mp_cons && $(HC_BASE) -v0 -O1 -fenable-rewrite-rules -DCONS_RULE -DFORCE_HEAD -fforce-recomp -c NativeOpenInstalledMapProducer.hs ); \
 	cp mp_cons/NativeOpenInstalledMapProducer.hi mp_cons_cli/; \
-	( cd mp_cons_cli && ! $(HC_BASE) -v0 -O1 -i -i. -fenable-rewrite-rules -c ConsProof.hs > changed.log 2>&1 && grep -Fq '[GHC-83605]' changed.log ); \
+	( cd mp_cons_cli && ! $(HC_BASE) -v0 -O1 -i -i. -fenable-rewrite-rules -c ConsProof.hs > stale.log 2>&1 && { grep -Fq '[GHC-94237]' stale.log || { cat stale.log >&2; exit 1; }; } ); \
+	( cd mp_cons && $(HC_BASE) -v0 -O1 -fenable-rewrite-rules -DCONS_RULE -DFORCE_HEAD -c PreludeMapSource.hs ); \
+	cp mp_cons/*.hi mp_cons_cli/; \
+	( cd mp_cons_cli && ! $(HC_BASE) -v0 -O1 -i -i. -fenable-rewrite-rules -c ConsProof.hs > changed.log 2>&1 && { grep -Fq '[GHC-83605]' changed.log || { cat changed.log >&2; exit 1; }; } ); \
 	cp NativeOpenInstalledMapProducer.hs recomp_source_upgrade/TwiceSource.hs mp_comp/; \
 	( cd mp_comp && $(HC_BASE) -v0 -O1 -fenable-rewrite-rules -DCOMPOSE_RULE -c NativeOpenInstalledMapProducer.hs TwiceSource.hs ); \
 	cp mp_comp/*.hi recomp_source_upgrade/TwiceProof.hs mp_comp_cli/; \
 	( cd mp_comp_cli && $(HC_BASE) -v0 -O1 -i -i. -fenable-rewrite-rules -c TwiceProof.hs ); \
 	( cd mp_comp && $(HC_BASE) -v0 -O1 -fenable-rewrite-rules -DCOMPOSE_RULE -DFORCE_INTERMEDIATE -fforce-recomp -c NativeOpenInstalledMapProducer.hs ); \
 	cp mp_comp/NativeOpenInstalledMapProducer.hi mp_comp_cli/; \
-	( cd mp_comp_cli && ! $(HC_BASE) -v0 -O1 -i -i. -fenable-rewrite-rules -c TwiceProof.hs > changed.log 2>&1 && grep -Fq '[GHC-83605]' changed.log )
+	( cd mp_comp_cli && ! $(HC_BASE) -v0 -O1 -i -i. -fenable-rewrite-rules -c TwiceProof.hs > stale.log 2>&1 && { grep -Fq '[GHC-94237]' stale.log || { cat stale.log >&2; exit 1; }; } ); \
+	( cd mp_comp && $(HC_BASE) -v0 -O1 -fenable-rewrite-rules -DCOMPOSE_RULE -DFORCE_INTERMEDIATE -c TwiceSource.hs ); \
+	cp mp_comp/*.hi mp_comp_cli/; \
+	( cd mp_comp_cli && ! $(HC_BASE) -v0 -O1 -i -i. -fenable-rewrite-rules -c TwiceProof.hs > changed.log 2>&1 && { grep -Fq '[GHC-83605]' changed.log || { cat changed.log >&2; exit 1; }; } )
 
 # 2c. Local open family source upgrades and stale objects.
 DepRecompLocalOpen:

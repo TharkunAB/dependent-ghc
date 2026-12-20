@@ -14,6 +14,8 @@ module GHC.Iface.Make
    , mkPartialIfaceWithRuleHeads
    , mkFullIface
    , mkIfaceTc
+   , mkIfaceTcWithStamps
+   , proofBodyNames
    , mkRecompUsageInfo
    , lateRecompUsageInfo
    , mkInstalledProofUnits
@@ -345,7 +347,12 @@ mkIfaceTc :: HscEnv
           -> Maybe ModBreaks
           -> TcGblEnv           -- Usages, deprecations, etc
           -> IO ModIface
-mkIfaceTc hsc_env safe_mode mod_details mod_summary mb_program mb_modBreaks
+mkIfaceTc = mkIfaceTcWithStamps noDefinitionStamps
+
+-- | Variant of 'mkIfaceTc' with the definitions that the stored proofs of the module use.
+mkIfaceTcWithStamps :: DefinitionStamps -> HscEnv -> SafeHaskellMode -> ModDetails -> ModSummary
+                    -> Maybe CoreProgram -> Maybe ModBreaks -> TcGblEnv -> IO ModIface
+mkIfaceTcWithStamps definition_stamps hsc_env safe_mode mod_details mod_summary mb_program mb_modBreaks
   tc_result@TcGblEnv{ tcg_mod = this_mod,
                       tcg_src = hsc_src,
                       tcg_imports = imports,
@@ -380,7 +387,7 @@ mkIfaceTc hsc_env safe_mode mod_details mod_summary mb_program mb_modBreaks
                    (sourceRuleOwners (tcg_rules tc_result))
                    (tcg_withheld_bodies tc_result)
                    trusted_tcs
-                   noDefinitionStamps
+                   definition_stamps
 
           mkFullIface hsc_env partial_iface Nothing Nothing NoStubs []
 
