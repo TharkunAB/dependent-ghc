@@ -8,6 +8,7 @@ import Foreign.Storable
 import GHC.Exts
 import GHC.IO (IO(..))
 import GHC.Int
+import GHC.Prim
 import GHC.Word
 
 -- | Compare every lane with the scalar operation at the same width.
