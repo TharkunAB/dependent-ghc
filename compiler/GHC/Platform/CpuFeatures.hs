@@ -40,6 +40,7 @@ module GHC.Platform.CpuFeatures
   , x86Avx512FEnabled
   , x86Avx512BWEnabled
   , x86Avx512DQEnabled
+  , x86Avx512VPOPCNTDQEnabled
   , x86Avx512VLEnabled
   , x86Bmi2Enabled
   )
@@ -61,7 +62,7 @@ others:
   1. AVX2 -> AVX -> SSE4.2 -> SSE4 -> SSSE3 -> SSE3 -> SSE2 -> SSE1
   2. BMI2 -> BMI1
   3. FMA -> AVX    (on X86)
-  4. AVX512{BW,CD,DQ,ER,PF,VL} -> AVX512F -> AVX2 + FMA
+  4. AVX512{BW,CD,DQ,ER,PF,VL,VPOPCNTDQ} -> AVX512F -> AVX2 + FMA
 
 We keep two representations:
 
@@ -99,6 +100,7 @@ data CpuFeature
   | Feat_BMI
   | Feat_BMI2
   | Feat_GFNI
+  | Feat_AVX512VPOPCNTDQ
   deriving (Eq, Show, Enum, Bounded)
 
 -- | The name of the @-m\<feature\>@ flag for a 'CpuFeature' (without the
@@ -122,6 +124,7 @@ cpuFeatureFlag = \case
   Feat_AVX512ER -> ("avx512er" , Just "AVX-512ER was only available on Xeon Phi")
   Feat_AVX512PF -> ("avx512pf" , Just "AVX-512PF was only available on Xeon Phi")
   Feat_AVX512VL -> ("avx512vl" , Nothing)
+  Feat_AVX512VPOPCNTDQ -> ("avx512vpopcntdq", Nothing)
   Feat_FMA      -> ("fma"      , Nothing)
   Feat_BMI      -> ("bmi"      , Nothing)
   Feat_BMI2     -> ("bmi2"     , Nothing)
@@ -213,11 +216,12 @@ data Avx512Exts = Avx512Exts
   , avx512er :: !Bool -- ^ exponential and reciprocal
   , avx512pf :: !Bool -- ^ prefetch
   , avx512vl :: !Bool -- ^ AVX-512 instructions on 128-bit and 256-bit vectors
+  , avx512vpopcntdq :: !Bool -- ^ doubleword and quadword population counts
   }
   deriving (Eq, Show)
 
 noAvx512Exts :: Avx512Exts
-noAvx512Exts = Avx512Exts False False False False False False
+noAvx512Exts = Avx512Exts False False False False False False False
 
 -- | x86 BMI (bit manipulation) instruction sets (BMI2 including BMI1).
 data BmiVersion
@@ -256,6 +260,7 @@ initX86Features feats = X86Features
       , avx512er = has Feat_AVX512ER
       , avx512pf = has Feat_AVX512PF
       , avx512vl = has Feat_AVX512VL
+      , avx512vpopcntdq = has Feat_AVX512VPOPCNTDQ
       }
     sseAvx
       | has Feat_AVX512F || avx512 /= noAvx512Exts = Avx (Avx512 avx512)
@@ -327,6 +332,10 @@ x86Avx512BWEnabled = maybe False avx512bw . x86Avx512Exts . x86SseAvx
 x86Avx512DQEnabled :: X86Features -> Bool
 x86Avx512DQEnabled = maybe False avx512dq . x86Avx512Exts . x86SseAvx
 
+-- | Whether the target supports VPOPCNTD and VPOPCNTQ.
+x86Avx512VPOPCNTDQEnabled :: X86Features -> Bool
+x86Avx512VPOPCNTDQEnabled = maybe False avx512vpopcntdq . x86Avx512Exts . x86SseAvx
+
 x86Avx512VLEnabled :: X86Features -> Bool
 x86Avx512VLEnabled = maybe False avx512vl . x86Avx512Exts . x86SseAvx
 
@@ -361,14 +370,15 @@ sseAvxVersionIncludes enabled required = case (enabled, required) of
 
     avx512ExtsInclude :: Avx512Exts -> Avx512Exts -> Bool
     avx512ExtsInclude
-      (Avx512Exts ebw ecd edq eer epf evl)
-      (Avx512Exts rbw rcd rdq rer rpf rvl)
+      (Avx512Exts ebw ecd edq eer epf evl epop)
+      (Avx512Exts rbw rcd rdq rer rpf rvl rpop)
       =  rbw `implies` ebw
       && rcd `implies` ecd
       && rdq `implies` edq
       && rer `implies` eer
       && rpf `implies` epf
       && rvl `implies` evl
+      && rpop `implies` epop
 
     implies :: Bool -> Bool -> Bool
     implies a b = b || not a
@@ -390,8 +400,10 @@ unionSseAvxVersion v1 v2 = case (v1, v2) of
       (Avx1 fa, Avx2 fb)     -> Avx2 (fa || fb)
       (Avx2 fa, Avx1 fb)     -> Avx2 (fa || fb)
       (Avx2 fa, Avx2 fb)     -> Avx2 (fa || fb)
-    avx512ExtsUnion (Avx512Exts bw1 cd1 dq1 er1 pf1 vl1) (Avx512Exts bw2 cd2 dq2 er2 pf2 vl2)
-      = Avx512Exts (bw1 || bw2) (cd1 || cd2) (dq1 || dq2) (er1 || er2) (pf1 || pf2) (vl1 || vl2)
+    avx512ExtsUnion (Avx512Exts bw1 cd1 dq1 er1 pf1 vl1 pop1)
+                    (Avx512Exts bw2 cd2 dq2 er2 pf2 vl2 pop2)
+      = Avx512Exts (bw1 || bw2) (cd1 || cd2) (dq1 || dq2) (er1 || er2)
+                   (pf1 || pf2) (vl1 || vl2) (pop1 || pop2)
 
 -- | The SSE/AVX instruction sets required to operate on vectors of the given
 -- width in bits, with floating-point or integer elements.
@@ -422,7 +434,7 @@ sseAvxVersionFlags = \case
     | fma       -> [ "-mfma" ] -- FMA implies AVX
     | otherwise -> [ "-mavx" ]
   Avx (Avx2 fma) -> "-mavx2" : [ "-mfma" | fma ]
-  Avx (Avx512 (Avx512Exts bw cd dq er pf vl))
+  Avx (Avx512 (Avx512Exts bw cd dq er pf vl pop))
     -- Every AVX-512 extension implies AVX-512F
     | null exts -> [ "-mavx512f" ]
     | otherwise -> exts
@@ -436,5 +448,6 @@ sseAvxVersionFlags = \case
             , ("-mavx512er", er)
             , ("-mavx512pf", pf)
             , ("-mavx512vl", vl)
+            , ("-mavx512vpopcntdq", pop)
             ]
         , enabled ]

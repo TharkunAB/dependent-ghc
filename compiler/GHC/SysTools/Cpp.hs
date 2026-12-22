@@ -174,6 +174,7 @@ doCpp logger tmpfs dflags unit_env opts input_fn output_fn = do
                  [ "-D__AVX512ER__" | maybe False avx512er avx512 ] ++
                  [ "-D__AVX512PF__" | maybe False avx512pf avx512 ] ++
                  [ "-D__AVX512VL__" | maybe False avx512vl avx512 ] ++
+                 [ "-D__AVX512VPOPCNTDQ__" | maybe False avx512vpopcntdq avx512 ] ++
                  [ "-D__GFNI__"     | gfni ]
             GenericCpuFeatures {} -> []
 
