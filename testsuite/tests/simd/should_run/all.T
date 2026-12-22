@@ -68,6 +68,24 @@ test('T25659', [], compile_and_run, [''])
 test('T26550', [], compile_and_run, ['-O1 -fno-worker-wrapper'])
 
 # Use just the required AVX-512 subsets, even on CPUs that also have VL.
+test('avx512_gather_shift',
+     [ unless(arch('x86_64'), skip)
+     , only_ways(['normal', 'optasm'])
+     , extra_hc_opts('-fasm -mavx512f')
+     ],
+     compile_and_run if have_cpu_feature('avx512f') else compile,
+     [''])
+
+# Linux and the CPUID fallback use different names for this feature.
+vpopcntdq = have_cpu_feature('avx512_vpopcntdq') or have_cpu_feature('avx512vpopcntdq')
+test('avx512_popcnt',
+     [ unless(arch('x86_64'), skip)
+     , only_ways(['normal', 'optasm'])
+     , extra_hc_opts('-fasm -mavx512vpopcntdq')
+     ],
+     compile_and_run if have_cpu_feature('avx512f') and vpopcntdq else compile,
+     [''])
+
 test('avx512_int_arith',
      [ unless(arch('x86_64'), skip)
      , extra_hc_opts('-fasm -mavx512f -mavx512bw -mavx512dq')
