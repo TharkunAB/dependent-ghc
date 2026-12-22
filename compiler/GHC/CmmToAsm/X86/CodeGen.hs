@@ -4872,9 +4872,9 @@ genPrim = \cases
   MO_I64X2_Max         [dst]   [x,y]          -> genPrimCCall (fsLit "hs_maxInt64X2") [dst] [x,y]
   MO_W64X2_Min         [dst]   [x,y]          -> genPrimCCall (fsLit "hs_minWord64X2") [dst] [x,y]
   MO_W64X2_Max         [dst]   [x,y]          -> genPrimCCall (fsLit "hs_maxWord64X2") [dst] [x,y]
-  MO_VecMem op [dst] [base,indices] | not (isVecScatter op) ->
+  (MO_VecMem op) [dst] [base,indices] | not (isVecScatter op) ->
     genGather op dst base indices
-  MO_VecMem op [] [base,indices,values] | isVecScatter op -> do
+  (MO_VecMem op) [] [base,indices,values] | isVecScatter op -> do
     checkAvx512
     (addr, addrCode) <- getNonClobberedReg base
     (idx, idxCode) <- getNonClobberedReg indices
