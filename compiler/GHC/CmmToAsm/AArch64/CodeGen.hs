@@ -996,6 +996,9 @@ getRegister' config plat expr
           -- The NEG here will be printed as FNEG
           where fmt = VecFormat l (floatScalarFormat sw)
                 vw = formatToWidth fmt
+        MO_Simd {} -> sorry "AArch64 does not support AVX-512 instructions."
+        MO_V_Bitcast {} -> sorry "AArch64 does not support 512-bit vector bitcasts."
+        MO_VF_Bitcast {} -> sorry "AArch64 does not support 512-bit vector bitcasts."
         MO_V_PopCnt {} -> sorry "AArch64 does not support 512-bit vector population counts."
         MO_VS_Abs l sw -> return $ Any fmt (\dst -> code `snocOL` ABS fmt (OpReg vw dst) (OpReg vw reg))
           where fmt = VecFormat l (intScalarFormat sw)
@@ -1648,6 +1651,9 @@ getRegister' config plat expr
         MO_VF_Neg {} -> notDyadic
         MO_VF_Abs {} -> notDyadic
         MO_VS_Abs {} -> notDyadic
+        MO_Simd {} -> sorry "AArch64 does not support AVX-512 instructions."
+        MO_V_Bitcast {} -> notDyadic
+        MO_VF_Bitcast {} -> notDyadic
         MO_V_PopCnt {} -> notDyadic
         MO_VF_Sqrt {} -> notDyadic
         MO_FMA {} -> notDyadic

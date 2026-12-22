@@ -1234,6 +1234,8 @@ genPrim prof bound ty op = case op of
   VecMinOp {}                       -> unhandledPrimop op
   VecMaxOp {}                       -> unhandledPrimop op
   VecAndOp {}                       -> unhandledPrimop op
+  SimdOp {}                         -> unhandledPrimop op
+  VecBitcastOp {}                   -> unhandledPrimop op
   VecPopCntOp {}                    -> unhandledPrimop op
   VecSrlOp {}                       -> unhandledPrimop op
   VecSllOp {}                       -> unhandledPrimop op

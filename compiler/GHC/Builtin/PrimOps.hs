@@ -37,6 +37,7 @@ import GHC.Builtin.Modules ( gHC_PRIMOPWRAPPERS )
 import GHC.Core.TyCon    ( isPrimTyCon, isUnboxedTupleTyCon, PrimRep(..) )
 import GHC.Core.Type
 
+import qualified GHC.Cmm.MachOp as SIMD
 import GHC.Cmm.Type
 
 import GHC.Types.Demand

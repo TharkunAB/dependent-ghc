@@ -1653,6 +1653,27 @@ emitPrimOp cfg primop =
   (VecSrlOp    cat n w) -> vectorBits cat n w MO_VU_Shr
   (VecSllOp    cat n w) -> vectorBits cat n w MO_V_Shl
 
+  VecBitcastOp {} -> \[arg] -> inlinePrimop $ \[res] -> do
+    checkSimdFeature Feat_AVX512F
+    let ty = localRegType res
+        elt = vecElemType ty
+        cast = if isFloatType elt then MO_VF_Bitcast else MO_V_Bitcast
+    emitAssign (CmmLocal res) (CmmMachOp (cast (vecLength ty) (typeWidth elt)) [arg])
+
+  SimdOp simd -> \args -> inlinePrimop $ \[res] -> do
+    checkSimdFeature (simdOpFeature simd)
+    let lower imm = emitAssign (CmmLocal res) . CmmMachOp (MO_Simd simd imm)
+    case simdOpImmediate simd of
+      Nothing -> lower Nothing args
+      Just values -> case reverse args of
+        CmmLit (CmmInt i _) : operands
+          | i `elem` values -> lower (Just (fromInteger i)) (reverse operands)
+        _ -> pgmErrorDoc "SIMD immediate:" $
+               ppr primop <+> text "requires a final Int# literal"
+               <+> case values of
+                     [0,1,16,17] -> text "in {0, 1, 16, 17}."
+                     _ -> text "between 0 and" <+> ppr (maximum values)
+
   -- Vector FMA instructions
   VecFMAdd  _ n w -> fmaOp FMAdd  n w
   VecFMSub  _ n w -> fmaOp FMSub  n w
@@ -1909,6 +1930,23 @@ emitPrimOp cfg primop =
   vectorBits cat n w op args = inlinePrimop $ \[res] -> do
     checkVecCompatibility cfg cat n w
     emit (mkAssign (CmmLocal res) (CmmMachOp (op n w) args))
+
+  -- | Check every operation, including those that consume a register
+  -- argument directly. GFNI and VPCLMULQDQ also need the foundation flag.
+  checkSimdFeature :: CpuFeature -> FCode ()
+  checkSimdFeature feature = do
+    unless (stgToCmmX86_64Ncg cfg) $
+      sorryDoc "SIMD:" (ppr primop <+> text "requires the x86-64 native code generator.")
+    checkVecCompatibility cfg WordVec 16 W32
+    let enabled = case stgToCmmCpuFeatures cfg of
+          X86CpuFeatures feats -> case feature of
+            Feat_AVX512F   -> True
+            Feat_GFNI      -> x86Gfni feats
+            Feat_VPCLMULQDQ -> x86Vpclmulqdq feats
+            _ -> feature `elem` maybe [] avx512Features (x86Avx512Exts (x86SseAvx feats))
+          _ -> False
+    unless enabled $
+      sorryDoc "SIMD:" (ppr primop <+> text ("requires -m" ++ fst (cpuFeatureFlag feature) ++ "."))
 
   opTranslate64
     :: MachOp
