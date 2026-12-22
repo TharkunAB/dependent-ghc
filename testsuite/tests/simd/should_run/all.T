@@ -86,6 +86,14 @@ test('avx512_gather_shift',
      compile_and_run if have_cpu_feature('avx512f') else compile,
      [''])
 
+test('avx512_memory',
+     [ unless(arch('x86_64'), skip)
+     , only_ways(['normal', 'optasm'])
+     , extra_hc_opts('-fasm -mavx512f -fcheck-prim-bounds')
+     ],
+     compile_and_run if have_cpu_feature('avx512f') else compile,
+     [''])
+
 # Linux and the CPUID fallback use different names for this feature.
 vpopcntdq = have_cpu_feature('avx512_vpopcntdq') or have_cpu_feature('avx512vpopcntdq')
 test('avx512_popcnt',
