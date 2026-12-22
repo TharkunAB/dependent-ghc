@@ -1153,7 +1153,47 @@ pprInstr platform i = case i of
    VMINMAX minMax ty fmt src1 src2 dst
      -> pprMinMax True minMax ty fmt [src1, OpReg src2, OpReg dst]
 
+   VSHUFI32X4 fmt imm src dst
+     -> pprVShuf (text "vshufi32x4") fmt imm (OpReg src) src dst
+   AVX512 op imm srcs dst
+     -> pprSimd (text (map toLower (show op))) imm srcs dst
+
   where
+   -- See Note [AVX-512 register operands] in GHC.CmmToAsm.X86.CodeGen.
+   pprSimd :: Line doc -> Maybe Word8 -> [RegWithFormat] -> RegWithFormat -> doc
+   pprSimd name imm srcs dst = case (srcs, dst) of
+     (RegWithFormat _ (VecFormat n _) : _, RegWithFormat r II64)
+       -> insn srcs (text "%k1") $$ moveMask n r False
+     (RegWithFormat r II64 : args, RegWithFormat _ (VecFormat n _))
+       -> moveMask n r True $$ insn args (reg dst <> text "{%k1}" <> zero)
+       where zero = case args of
+               [_] -> text "{z}"  -- compress or expand
+               _   -> empty       -- blend takes two explicit alternatives
+     ([_, x, y], _) -> insn [x,y] (reg dst)  -- first source is tied to dst
+     _              -> insn srcs (reg dst)
+     where
+       reg :: RegWithFormat -> Line doc
+       reg (RegWithFormat r fmt) = pprReg platform fmt r
+
+       insn :: [RegWithFormat] -> Line doc -> doc
+       insn args result =
+         let prefix = [char '$' <> int (fromIntegral i) | Just i <- [imm]]
+             operands = prefix ++ map reg (reverse args) ++ [result]
+         in line $ pprMnemonic_ name <> hcat (intersperse comma operands)
+
+       -- KMOVW needs only AVX-512F. Its 32-bit GPR write clears the
+       -- high bits, including for masks with only eight active lanes.
+       moveMask :: Length -> Reg -> Bool -> doc
+       moveMask n r toMask =
+         let (mnemonic, fmt) | n == 64   = ("kmovq", II64)
+                             | n == 32   = ("kmovd", II32)
+                             | otherwise = ("kmovw", II32)
+             mask = text "%k1"
+             gpr = pprReg platform fmt r
+             args | toMask    = [gpr, mask]
+                  | otherwise = [mask, gpr]
+         in line $ pprMnemonic_ (text mnemonic) <> hcat (intersperse comma args)
+
    gtab :: Line doc
    gtab  = char '\t'
 

@@ -61,6 +61,7 @@ import GHC.CmmToAsm.Config
 import GHC.Cmm.BlockId
 import GHC.Cmm.Dataflow.Label
 import GHC.Cmm
+import qualified GHC.Cmm.MachOp as M
 import GHC.Utils.Constants ( debugIsOn )
 import GHC.Utils.Outputable
 import GHC.Utils.Panic
@@ -76,6 +77,7 @@ import GHC.Cmm.DebugBlock (UnwindTable)
 import GHC.Utils.Misc ( HasDebugCallStack )
 
 import GHC.Data.Maybe
+import Data.Word (Word8)
 
 -- Format of an x86/x86_64 memory address, in bytes.
 --
@@ -419,6 +421,10 @@ data Instr
         | MINMAX  MinOrMax MinMaxType Format Operand Reg
         | VMINMAX MinOrMax MinMaxType Format Operand Reg Reg
 
+        -- See Note [AVX-512 register operands] in GHC.CmmToAsm.X86.CodeGen.
+        | AVX512 M.SimdOp (Maybe Word8) [RegWithFormat] RegWithFormat
+        | VSHUFI32X4 Format Imm Reg Reg  -- Same vector in both source positions
+
 data PrefetchVariant = NTA | Lvl0 | Lvl1 | Lvl2
 
 -- | 'MIN' or 'MAX'
@@ -748,6 +754,10 @@ regUsageOfInstr platform instr
       -> readOp fmt src <.> modifyReg fmt dst
     VMINMAX _ _ fmt src1 src2 dst
       -> readOp fmt src1 <.> readReg fmt src2 <.> writeReg fmt dst
+    AVX512 _ _ srcs (RegWithFormat dst fmt)
+      -> readRegs srcs <.> writeReg fmt dst
+    VSHUFI32X4 fmt _ src dst
+      -> readReg fmt src <.> writeReg fmt dst
 
 -- Helpers for regUsageOfInstr. See Note [Register usage DSL] in
 -- GHC.CmmToAsm.RegUsage.
@@ -1062,6 +1072,11 @@ patchRegsOfInstr platform instr env
       -> MINMAX minMax ty fmt (patchOp src) (env dst)
     VMINMAX minMax ty fmt src1 src2 dst
       -> VMINMAX minMax ty fmt (patchOp src1) (env src2) (env dst)
+    AVX512 op imm srcs dst
+      -> AVX512 op imm (map patch srcs) (patch dst)
+      where patch (RegWithFormat r fmt) = RegWithFormat (env r) fmt
+    VSHUFI32X4 fmt imm src dst
+      -> VSHUFI32X4 fmt imm (env src) (env dst)
 
   where
     patch1 :: (Operand -> a) -> Operand -> a

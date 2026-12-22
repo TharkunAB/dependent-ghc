@@ -69,6 +69,7 @@ import GHC.Unit.Types ( ghcInternalUnitId )
 import GHC.Cmm.Utils
 import GHC.Cmm.Switch
 import GHC.Cmm
+import qualified GHC.Cmm.MachOp as M
 import GHC.Cmm.Dataflow.Block
 import GHC.Cmm.Dataflow.Graph
 import GHC.Cmm.Dataflow.Label
@@ -978,6 +979,7 @@ getRegister' platform is32Bit (CmmMachOp mop [x]) = do -- unary MachOps
     avx2     <- x86Feature x86Avx2Enabled
     avx512vl <- x86Feature x86Avx512VLEnabled
     case mop of
+      MO_Simd op imm -> genSimdOp op imm [x]
       MO_F_Neg w  -> sse2NegCode w x
 
 
@@ -1574,6 +1576,7 @@ getRegister' platform is32Bit (CmmMachOp mop [x, y]) = do -- dyadic MachOps
       MO_VF_Max l w         | avx       -> vector_float_op_avx (VMINMAX Max FloatMinMax) l w x y
                             | otherwise -> vector_float_op_sse (MINMAX Max FloatMinMax) l w x y
 
+      MO_Simd op imm -> genSimdOp op imm [x, y]
       MO_VU_Shr 16 W32 -> vector_int_op_512 VPSRLV 16 W32
       MO_V_Shl  16 W32 -> vector_int_op_512 VPSLLV 16 W32
       MO_VU_Shr {} -> needLlvm mop
@@ -3108,6 +3111,8 @@ getRegister' platform _is32Bit (CmmMachOp mop [x, y, z]) = do -- ternary MachOps
   avx    <- x86Feature x86AvxEnabled
   sse4_1 <- x86Feature x86Sse4_1Enabled
   case mop of
+      MO_Simd op imm -> genSimdOp op imm [x, y, z]
+
       -- Floating point fused multiply-add operations @ ± x*y ± z@
       MO_FMA var l w
         | l * widthInBits w > 256
@@ -3591,6 +3596,109 @@ For element j of each DWord, select the DWord that contains the requested
 source element i with VPERMI2D. Rotate right by (i-j) element widths
 modulo 32 bits to move the element to position j. Mask off the other
 positions and combine the disjoint results with OR.
+-}
+
+{- Note [AVX-512 register operands]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+StgToCmm checks the target extensions and the immediate of MO_Simd.
+Each non-reduction constructor of SimdOp names one instruction. Its
+signature fixes the register formats in Intel source order. Keep the
+formats of each input and the result separate. For example, VPMOVDB
+reads a ZMM register but writes an XMM register.
+
+* A scalar second argument is a uniform shift count. Move the entire
+  unsigned count to the low 64 bits of an XMM register. In particular,
+  large counts must not wrap around to small ones.
+* Three vector arguments denote a destructive operation, such as a
+  dot product, a two-table permutation or a multiply-add. Copy the
+  first input to a fresh register. Use that register as both an input
+  and the destination. The allocator can eliminate the copy when safe.
+* A scalar first argument or a scalar result is a mask. The allocator
+  keeps masks in general-purpose registers. The printer moves the mask
+  to or from k1 as part of the same instruction. No mask register is
+  live across instructions. Compress and expand zero inactive lanes.
+-}
+
+-- | Select a register operation. See Note [AVX-512 register operands].
+genSimdOp :: M.SimdOp -> Maybe Word8 -> [CmmExpr] -> NatM Register
+genSimdOp op imm args = do
+  checkAvx512
+  let (argTypes, resultType) = M.simdOpType op
+      result = cmmTypeFormat resultType
+      instr inputs dst = AVX512 op imm inputs (RegWithFormat dst result)
+  (regs, blocks) <- unzip <$> mapM getNonClobberedReg args
+  let code = concatOL blocks
+      operands = zipWith RegWithFormat regs (map cmmTypeFormat argTypes)
+  case operands of
+    [RegWithFormat r fmt] | Just combine <- reductionOp op ->
+      reduceVector combine fmt result r code
+    [v, RegWithFormat n II64] -> do
+      let xmm = VecFormat 2 FmtInt64
+      count <- getNewRegNat xmm
+      return $ Any result $ \dst ->
+        code `snocOL` MOVD II64 xmm (OpReg n) (OpReg count)
+             `snocOL` instr [v, RegWithFormat count xmm] dst
+    [RegWithFormat x fmt@VecFormat{}, y, z] -> do
+      config <- getConfig
+      tmp <- getNewRegNat result
+      return $ Fixed result tmp $
+        code `snocOL` mkRegRegMoveInstr config fmt x tmp
+             `snocOL` instr [RegWithFormat tmp fmt, y, z] tmp
+    _ -> return $ Any result $ \dst -> code `snocOL` instr operands dst
+
+-- | Select the operation that combines the lower and upper halves.
+reductionOp :: M.SimdOp -> Maybe (Format -> Operand -> Reg -> Reg -> Instr)
+reductionOp = \case
+  M.ReduceSumInt32X16 -> Just VPADD
+  M.ReduceSumInt64X8  -> Just VPADD
+  M.ReduceSumFloatX16 -> Just VADD
+  M.ReduceSumDoubleX8 -> Just VADD
+  M.ReduceMinInt32X16 -> Just (VMINMAX Min (IntVecMinMax True))
+  M.ReduceMinInt64X8  -> Just (VMINMAX Min (IntVecMinMax True))
+  M.ReduceMinFloatX16 -> Just (VMINMAX Min FloatMinMax)
+  M.ReduceMinDoubleX8 -> Just (VMINMAX Min FloatMinMax)
+  M.ReduceMaxInt32X16 -> Just (VMINMAX Max (IntVecMinMax True))
+  M.ReduceMaxInt64X8  -> Just (VMINMAX Max (IntVecMinMax True))
+  M.ReduceMaxFloatX16 -> Just (VMINMAX Max FloatMinMax)
+  M.ReduceMaxDoubleX8 -> Just (VMINMAX Max FloatMinMax)
+  _                   -> Nothing
+
+-- | Reduce a vector by pairing its lower lanes with its upper lanes.
+-- See Note [AVX-512 reduction order].
+reduceVector :: (Format -> Operand -> Reg -> Reg -> Instr)
+             -> Format -> Format -> Reg -> InstrBlock -> NatM Register
+reduceVector combine fmt result src code = do
+  let exchangeQuarters imm r = VSHUFI32X4 fmt (ImmInt imm) r
+      exchangeDwords imm r = VPSHUFD fmt (ImmInt imm) (OpReg r)
+      dwords = formatToWidth result == W32
+      steps = [ exchangeQuarters 0x4e, exchangeQuarters 0xb1, exchangeDwords 0x4e ]
+              ++ [exchangeDwords 0xb1 | dwords]
+      step (v, block) exchange = do
+        upper <- getNewRegNat fmt
+        lower <- getNewRegNat fmt
+        return (lower, block `snocOL` exchange v upper
+                             `snocOL` combine fmt (OpReg upper) v lower)
+  (final, block) <- foldM step (src, code) steps
+  if isFloatFormat result
+    then return (Fixed result final block)
+    else do
+      let xmm = if dwords then VecFormat 4 FmtInt32 else VecFormat 2 FmtInt64
+      return $ Any result $ \dst ->
+        block `snocOL` MOVD xmm result (OpReg final) (OpReg dst)
+
+{- Note [AVX-512 reduction order]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+Only the low half of each result contributes to the next step. Keep
+the full vector width so the operations require only AVX-512F.
+
+First exchange the 256-bit halves and then adjacent 128-bit quarters.
+Within each quarter, exchange pairs of double words, then adjacent
+double words for 32-bit elements. The permutation 0x4e exchanges
+[0,1] with [2,3]. The permutation 0xb1 swaps neighbours.
+
+The original lower lane is always the first source. This matters for
+floating-point minimum and maximum. x86 selects the second source for
+equal values (including opposite signed zeros) or unordered operands.
 -}
 
 intLoadCode :: (Operand -> Operand -> Instr) -> CmmExpr
