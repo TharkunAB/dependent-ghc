@@ -706,6 +706,7 @@ The recompilation checker
     :type: dynamic
     :reverse: -fno-reuse-definitions
     :category: recompilation
+
     :default: off
     :since: 10.2
 
@@ -787,7 +788,8 @@ The recompilation checker
     in the same mode still uses the normal recompilation checks.
     With reuse enabled, adding the first plugin or removing the last
     recompiles the module even if the plugin is pure. This also applies
-    to plugins loaded with :ghc-flag:`-fplugin-library`.
+    to plugins loaded with
+    :ghc-flag:`-fplugin-library <-fplugin-library=⟨file-path⟩;⟨unit-id⟩;⟨module⟩;⟨args⟩>`.
 
 In the olden days, GHC compared the newly-generated ``.hi`` file with
 the previous version; if they were identical, it left the old one alone
