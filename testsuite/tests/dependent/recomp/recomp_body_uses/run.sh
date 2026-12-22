@@ -566,7 +566,10 @@ build() {
       # The proof dependencies are interface hashes, and those cover the usages. A
       # module that GHC skips keeps its old usages. The size of the field depends
       # on the hashes.
+      # Declaration evidence also contains usage hashes. Ignore its byte count,
+      # but keep the field name so a missing field still differs.
       sed -E -e '/^Self-Recomp/,/^  orphan hash/d' -e '/ghc\.installed-proof-deps\.v1 - /d' \
+        -e 's/^(  ghc\.declaration-evidence\.v1 - )[0-9]+( bytes)$/\1<size>\2/' \
         -e 's/\b[0-9a-f]{32}\b//g' "$m.dump" > "$m.iface"
     fi
   done
