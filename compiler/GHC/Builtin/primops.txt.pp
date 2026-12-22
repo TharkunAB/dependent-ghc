@@ -4645,6 +4645,29 @@ primop PrefetchValueOp0 "prefetchValue0#" GenPrimOp
    a -> State# s -> State# s
    with effect = ReadWriteEffect
 
+------------------------------------------------------------------------
+section "SIMD vector bit operations"
+------------------------------------------------------------------------
+
+primop VecPopCntOp "popCnt#" GenPrimOp
+   VECTOR -> VECTOR
+   {Count the set bits in each lane.}
+   with vector = [<Word64,Word64#,8>]
+
+primop VecSrlOp "srl#" GenPrimOp
+   VECTOR -> VECTOR -> VECTOR
+   {Shift each lane of the first vector right by the unsigned count in
+    the corresponding lane of the second vector. Shift in zeros.
+    A count of 32 or more gives zero.}
+   with vector = [<Word32,Word32#,16>]
+
+primop VecSllOp "sll#" GenPrimOp
+   VECTOR -> VECTOR -> VECTOR
+   {Shift each lane of the first vector left by the unsigned count in
+    the corresponding lane of the second vector. Shift in zeros.
+    A count of 32 or more gives zero.}
+   with vector = [<Word32,Word32#,16>]
+
 
 -- Note [RuntimeRep polymorphism in continuation-style primops]
 -- ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~

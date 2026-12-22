@@ -977,6 +977,12 @@ pprInstr platform i = case i of
      -> pprFormatOpReg (text "pmull") format src dst
    VPMULL format s1 s2 dst
      -> pprFormatOpRegReg (text "vpmull") format s1 s2 dst
+   VPSRLV format counts src dst
+     -> pprFormatOpRegReg (text "vpsrlv") format counts src dst
+   VPSLLV format counts src dst
+     -> pprFormatOpRegReg (text "vpsllv") format counts src dst
+   VPOPCNT format src dst
+     -> pprFormatOpOp (text "vpopcnt") format src (OpReg dst)
    PMULUDQ format src dst
      -> pprOpReg (text "pmuludq") format src dst
    PABS format src dst -> pprFormatOpReg (text "pabs") format src dst

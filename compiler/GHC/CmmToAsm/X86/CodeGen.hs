@@ -1070,15 +1070,22 @@ getRegister' platform is32Bit (CmmMachOp mop [x]) = do -- unary MachOps
 
       MO_VF_Abs l w ->     vector_float_abs      l w x
 
+      MO_V_PopCnt 8 W64 -> do
+        checkAvx512
+        enabled <- x86Feature x86Avx512VPOPCNTDQEnabled
+        unless enabled $ sorry "512-bit vector population count requires -mavx512vpopcntdq."
+        vector_int_unary_avx VPOPCNT 8 W64 x
+      MO_V_PopCnt {} -> needLlvm mop
+
       MO_VS_Abs l w
         | l * widthInBits w == 512
-        -> checkAvx512Arithmetic w >> vector_int_abs_avx l w x
+        -> checkAvx512Arithmetic w >> vector_int_unary_avx VPABS l w x
         -- PABS[B|W|D] require SSSE3
         | w `elem` [W8, W16, W32] && ssse3 -> vector_int_abs_ssse3 l w x
         | w `elem` [W8, W16, W32] -> vector_int_abs_sse2 l w x
       MO_VS_Abs l w@W64
         -- VPABSQ for 128-bit vectors requires AVX-512VL
-        | avx512vl  -> vector_int_abs_avx l w x
+        | avx512vl  -> vector_int_unary_avx VPABS l w x
         | sse42     -> vector_int64_abs_sse42 l w x
         | otherwise -> vector_int64_abs_sse2 l w x
       MO_VS_Abs {} -> pprPanic "Unsupported integer vector operation for: " (pdoc platform x)
@@ -1161,6 +1168,8 @@ getRegister' platform is32Bit (CmmMachOp mop [x]) = do -- unary MachOps
       MO_VF_Min {}  -> incorrectOperands
       MO_VF_Max {}  -> incorrectOperands
 
+      MO_VU_Shr {}        -> incorrectOperands
+      MO_V_Shl {}         -> incorrectOperands
       MO_V_And {}         -> incorrectOperands
       MO_V_Or {}          -> incorrectOperands
       MO_V_Xor {}         -> incorrectOperands
@@ -1299,11 +1308,13 @@ getRegister' platform is32Bit (CmmMachOp mop [x]) = do -- unary MachOps
 
           return (Any fmt code)
 
-        vector_int_abs_avx :: Length -> Width -> CmmExpr -> NatM Register
-        vector_int_abs_avx len w expr = do
+        -- | Emit a packed unary instruction with equal input and output formats.
+        vector_int_unary_avx :: (Format -> Operand -> Reg -> Instr)
+                             -> Length -> Width -> CmmExpr -> NatM Register
+        vector_int_unary_avx instr len w expr = do
           (reg, exp) <- getSomeReg expr
           let fmt = VecFormat len (intScalarFormat w)
-              code dst = exp `snocOL` VPABS fmt (OpReg reg) dst
+              code dst = exp `snocOL` instr fmt (OpReg reg) dst
 
           return (Any fmt code)
 
@@ -1563,6 +1574,10 @@ getRegister' platform is32Bit (CmmMachOp mop [x, y]) = do -- dyadic MachOps
       MO_VF_Max l w         | avx       -> vector_float_op_avx (VMINMAX Max FloatMinMax) l w x y
                             | otherwise -> vector_float_op_sse (MINMAX Max FloatMinMax) l w x y
 
+      MO_VU_Shr 16 W32 -> vector_int_op_512 VPSRLV 16 W32
+      MO_V_Shl  16 W32 -> vector_int_op_512 VPSLLV 16 W32
+      MO_VU_Shr {} -> needLlvm mop
+      MO_V_Shl  {} -> needLlvm mop
       MO_V_And l w
         | l * widthInBits w == 512 -> checkAvx512 >> vector_int_op_avx VPAND l w x y
         | avx       -> vector_int_op_avx VPAND l w x y
@@ -1707,6 +1722,7 @@ getRegister' platform is32Bit (CmmMachOp mop [x, y]) = do -- dyadic MachOps
       MO_VS_Neg {} -> incorrectOperands
       MO_VF_Neg {} -> incorrectOperands
       MO_VS_Abs {} -> incorrectOperands
+      MO_V_PopCnt {} -> incorrectOperands
       MO_VF_Abs {} -> incorrectOperands
       MO_VF_Sqrt {} -> incorrectOperands
       MO_V_Broadcast {} -> incorrectOperands
