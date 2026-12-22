@@ -1004,20 +1004,13 @@ llvmOptions llvm_config llvm_version dflags =
             ++ [ "+fma"     | x86FmaEnabled feats ]
             ++ ( case avx512 of
                    Nothing -> []
-                   Just (Avx512Exts { avx512bw = bw, avx512cd = cd, avx512dq = dq
-                                    , avx512er = er, avx512pf = pf, avx512vl = vl
-                                    , avx512vpopcntdq = pop }) ->
+                   Just exts ->
                         [ "+avx512f" ]
                      ++ [ "+evex512" | maybe False (>= LlvmVersion (18 NE.:| [])) llvm_version ]
                           -- +evex512 is recognized by LLVM 18 or newer and needed on macOS (#26410).
                           -- It may become deprecated in a future LLVM version, though.
-                     ++ [ "+avx512bw" | bw ]
-                     ++ [ "+avx512cd" | cd ]
-                     ++ [ "+avx512dq" | dq ]
-                     ++ [ "+avx512er" | er ]
-                     ++ [ "+avx512pf" | pf ]
-                     ++ [ "+avx512vl" | vl ]
-                     ++ [ "+avx512vpopcntdq" | pop ] )
+                     ++ [ "+" ++ fst (cpuFeatureFlag f) | f <- avx512Features exts ] )
+            ++ [ "+vpclmulqdq" | x86Vpclmulqdq feats ]
             ++ [ "+bmi"     | bmi >= Just BMI1 ]
             ++ [ "+bmi2"    | bmi >= Just BMI2 ]
             ++ [ "+gfni"    | gfni ]

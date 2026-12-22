@@ -141,8 +141,10 @@ fingerprintDynFlags hsc_env this_mod nameio =
         -- AVX-512 extensions affect CPP and the instructions the CPU must
         -- support. Recheck even with -fignore-optim-changes.
         cpu_fp = case targetCpuFeatures dflags of
-                   X86CpuFeatures X86Features{ x86SseAvx = v@(Avx (Avx512 _)) } ->
-                       computeFingerprint nameio (base_fp, sseAvxVersionFlags v)
+                   X86CpuFeatures feats@X86Features{ x86SseAvx = v@(Avx (Avx512 _)) } ->
+                       computeFingerprint nameio (base_fp, sseAvxVersionFlags v
+                         ++ [ "-mgfni" | x86Gfni feats ]
+                         ++ [ "-mvpclmulqdq" | x86Vpclmulqdq feats ])
                    _ -> base_fp
 
         -- See Note [Fingerprinting UnsaturatedTypeFamilies].
