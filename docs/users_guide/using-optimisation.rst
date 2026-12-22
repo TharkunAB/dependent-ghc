@@ -264,10 +264,11 @@ as such you shouldn't need to set any of them explicitly. A flag
     :default: off but enabled by :ghc-flag:`-O2`.
 
     On x86-64, the native code generator can use AVX-512F to sum
-    consecutive 32-bit integers in a byte array. Both the array elements
-    and the accumulator must be 32-bit integers. The loop must increment
-    the index by one and have no other effects. GHC keeps a scalar loop
-    for short inputs and the remaining elements.
+    consecutive 32-bit or 64-bit integers in a byte array. The accumulator
+    must have the same width as the elements. The loop can multiply each
+    element by a constant before adding it. It must increment the index by
+    one and have no other effects. GHC keeps a scalar loop for short inputs
+    and the remaining elements.
 
     This optimisation requires :ghc-flag:`-mavx512f` or a target feature
     that implies it. GHC does not check the CPU at run time.
