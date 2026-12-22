@@ -1682,6 +1682,29 @@ Some flags only make sense for particular target platforms.
     (x86 only) This flag allows the code generator (whether the :ref:`native code generator <native-code-gen>`
     or the :ref:`LLVM backend <llvm-code-gen>`) to emit x86 AVX2 instructions.
 
+.. ghc-flag:: -mavx512bf16
+    :shortdesc: Enable AVX-512 BF16 conversions and dot products on x86-64.
+    :type: dynamic
+    :category: platform-options
+
+    :since: 10.2
+    :implies: :ghc-flag:`-mavx512f`
+
+    Use BF16 conversion and dot product instructions with the
+    :ref:`native code generator <native-code-gen>`.
+    See :ref:`avx512-conversions`.
+
+.. ghc-flag:: -mavx512bitalg
+    :shortdesc: Enable AVX-512 population counts for bytes and words on x86-64.
+    :type: dynamic
+    :category: platform-options
+
+    :since: 10.2
+    :implies: :ghc-flag:`-mavx512f`
+
+    Use ``vpopcntb#`` and ``vpopcntw#`` to count the set bits in each
+    8-bit or 16-bit lane. For wider lanes, use :ghc-flag:`-mavx512vpopcntdq`.
+
 .. ghc-flag:: -mavx512bw
     :shortdesc: (x86 only) Enable support for AVX-512BW SIMD extensions
     :type: dynamic
@@ -1742,7 +1765,8 @@ Some flags only make sense for particular target platforms.
     broadcasts on 8-bit and 16-bit elements. Add :ghc-flag:`-mavx512dq`
     to multiply 64-bit elements. These operations do not require
     :ghc-flag:`-mavx512vl`. Run the resulting code only on CPUs that
-    support the enabled instruction sets.
+    support the enabled instruction sets. See :ref:`avx512-primops`
+    for examples, types and the flags for each operation.
 
     The x86-64 native code generator supports these operations from
     ``GHC.Prim`` with :ghc-flag:`-mavx512f`.
@@ -1820,6 +1844,17 @@ Some flags only make sense for particular target platforms.
     must select a complete element. With :ghc-flag:`-fcheck-prim-bounds`,
     GHC checks all indices before the first load or store.
 
+.. ghc-flag:: -mavx512ifma
+    :shortdesc: Enable AVX-512 integer fused multiply-add on x86-64.
+    :type: dynamic
+    :category: platform-options
+
+    :since: 10.2
+    :implies: :ghc-flag:`-mavx512f`
+
+    Use ``vpmadd52luq#`` and ``vpmadd52huq#`` to accumulate the low and high
+    halves of a 52-bit by 52-bit product. See :ref:`avx512-integer`.
+
 .. ghc-flag:: -mavx512pf
     :shortdesc: (x86 only, deprecated) Enable support for AVX-512PF SIMD extensions
     :type: dynamic
@@ -1831,6 +1866,28 @@ Some flags only make sense for particular target platforms.
     or the :ref:`LLVM backend <llvm-code-gen>`) to emit x86 AVX-512PF instructions.
 
     The AVX-512PF extension is deprecated and not supported by newer LLVM versions.
+
+.. ghc-flag:: -mavx512vbmi
+    :shortdesc: Enable AVX-512 byte permutations on x86-64.
+    :type: dynamic
+    :category: platform-options
+
+    :since: 10.2
+    :implies: :ghc-flag:`-mavx512f`
+
+    Use ``vpermb#`` or ``vpermi2b#`` to select bytes from one or two vectors.
+    See :ref:`avx512-permutations`.
+
+.. ghc-flag:: -mavx512vnni
+    :shortdesc: Enable AVX-512 integer dot products on x86-64.
+    :type: dynamic
+    :category: platform-options
+
+    :since: 10.2
+    :implies: :ghc-flag:`-mavx512f`
+
+    Accumulate products of bytes or 16-bit integers in 32-bit lanes.
+    See :ref:`avx512-integer`.
 
 .. ghc-flag:: -mavx512vl
     :shortdesc: (x86 only) Enable support for AVX-512VL SIMD extensions
@@ -1853,9 +1910,11 @@ Some flags only make sense for particular target platforms.
 
     The x86-64 :ref:`native code generator <native-code-gen>` emits
     ``vpopcntq`` for ``popCntWord64X8# :: Word64X8# -> Word64X8#``
+    and ``vpopcntd`` for ``vpopcntd# :: Word32X16# -> Word32X16#``
     from ``GHC.Prim``. Each result lane holds the number of set bits in
     the corresponding input lane. Sum the eight counts separately
     if you need the total. The target CPU must support AVX-512VPOPCNTDQ.
+    See :ref:`avx512-primops` for an example.
 
 .. ghc-flag:: -msse
     :shortdesc: (x86 only) Use SSE for floating-point operations
@@ -1994,6 +2053,20 @@ Some flags only make sense for particular target platforms.
 
     (x86 only) This flag allows the code generator (whether the :ref:`native code generator <native-code-gen>`
     or the :ref:`LLVM backend <llvm-code-gen>`) to emit x86 GFNI instructions.
+
+    To use the 512-bit ``vgf2p8affineqb#`` operation, also enable
+    :ghc-flag:`-mavx512f` and use the x86-64 native code generator.
+
+.. ghc-flag:: -mvpclmulqdq
+    :shortdesc: Enable vector carry-less multiplication on x86-64.
+    :type: dynamic
+    :category: platform-options
+
+    :since: 10.2
+
+    To use the 512-bit ``vpclmulqdq#`` operation, also enable
+    :ghc-flag:`-mavx512f` and use the x86-64 native code generator.
+    See :ref:`avx512-integer` for the operand order.
 
 .. ghc-flag:: -mla664
     :shortdesc: (LoongArch only) Used for new instructions for la664 uarch
