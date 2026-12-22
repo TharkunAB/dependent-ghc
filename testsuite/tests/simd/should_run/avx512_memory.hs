@@ -57,6 +57,7 @@ main = do
         t64 = bytes64 ys
         is8 = [18,0,1,3,7,2,12,18]
         is16 = is8 ++ [8,6,9,10,4,0,17,6]
+        indices :: Num a => a -> [Int] -> [a]
         indices sign is = case args of
             [_, "end"]  -> replace 19
             [_, "sign"] -> replace sign
