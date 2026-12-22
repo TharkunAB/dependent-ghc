@@ -311,6 +311,7 @@ data Instr
         | VEXTRACT    Format Imm Reg Operand
         | INSERTPS    Format Imm Operand Reg
         | VINSERTPS   Format Imm Operand Reg Reg
+        | VINSERTFP   Format Int Reg Reg Reg -- Quarter format, element index, scalar, quarter, result
         | PINSR       Format Format Imm Operand Reg -- scalar format, vector format, offset, scalar src, vector
         | PEXTR       Format Format Imm Reg Operand -- scalar format, vector format, offset, vector src, scalar dst
         | VPINSR      Format Format Imm Reg Reg Reg
@@ -588,7 +589,9 @@ regUsageOfInstr platform instr
     MFENCE                         -> mempty
 
     -- vector instructions
-    VBROADCAST fmt src dst         -> readOp fmt src <.> writeReg fmt dst
+    VBROADCAST fmt@(VecFormat _ sFmt) src dst
+      -> readOp (scalarFormatFormat sFmt) src <.> writeReg fmt dst
+    VBROADCAST {} -> panic "VBROADCAST: expected vector format"
     VPBROADCAST sFmt vFmt src dst  -> readOp sFmt src <.> writeReg vFmt dst
     VEXTRACT     fmt _off src dst  -> readReg fmt src <.> writeOp fmt dst
     INSERTPS     fmt (ImmInt off) src dst
@@ -604,6 +607,9 @@ regUsageOfInstr platform instr
       -> readOp fmt src <.> modifyReg fmt dst
     VINSERTPS fmt _imm src2 src1 dst
       -> readOp fmt src2 <.> readReg fmt src1 <.> writeReg fmt dst
+    VINSERTFP fmt@(VecFormat _ sFmt) _index scalar src dst
+      -> readReg (scalarFormatFormat sFmt) scalar <.> readReg fmt src <.> writeReg fmt dst
+    VINSERTFP {} -> panic "VINSERTFP: expected vector format"
     PINSR sFmt vFmt _off src dst
       -> readOp sFmt src <.> modifyReg vFmt dst
     PEXTR sFmt vFmt _off src dst
@@ -941,6 +947,8 @@ patchRegsOfInstr platform instr env
       -> INSERTPS fmt off (patchOp src) (env dst)
     VINSERTPS   fmt off src2 src1 dst
       -> VINSERTPS fmt off (patchOp src2) (env src1) (env dst)
+    VINSERTFP fmt index scalar src dst
+      -> VINSERTFP fmt index (env scalar) (env src) (env dst)
     PINSR       fmt1 fmt2 off src dst
       -> PINSR fmt1 fmt2 off (patchOp src) (env dst)
     PEXTR       fmt1 fmt2 off src dst

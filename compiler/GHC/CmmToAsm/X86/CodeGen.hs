@@ -1097,6 +1097,12 @@ getRegister' platform is32Bit (CmmMachOp mop [x]) = do -- unary MachOps
         | otherwise -> vector_float_sqrt l w x
 
       MO_VF_Broadcast l w
+        | l * widthInBits w == 512
+        -> do checkAvx512
+              (reg, code) <- getSomeReg x
+              let fmt = VecFormat l (floatScalarFormat w)
+              return $ Any fmt $ \dst ->
+                code `snocOL` VBROADCAST fmt (OpReg reg) dst
         | avx
         -> vector_float_broadcast_avx l w x
         | otherwise
@@ -1278,10 +1284,13 @@ getRegister' platform is32Bit (CmmMachOp mop [x]) = do -- unary MachOps
 
           Amode mem memCode <- memConstant (mkAlignment 16) (CmmVec $ replicate len mask)
 
-          let code dst =
+          let clearSign dst
+                | formatToWidth fmt == W512 = VPAND fmt (OpAddr mem) dst dst
+                | otherwise = AND fmt (OpAddr mem) (OpReg dst)
+              code dst =
                   exp dst `appOL`
                   memCode `snocOL`
-                  AND fmt (OpAddr mem) (OpReg dst)
+                  clearSign dst
 
           return (Any fmt code)
 
@@ -1543,6 +1552,7 @@ getRegister' platform is32Bit (CmmMachOp mop [x, y]) = do -- dyadic MachOps
                              | otherwise -> vector_shuffle_doublex2_sse x y is
       MO_VF_Shuffle {} -> sorry "Please use -fllvm for wide shuffle instructions"
 
+      MO_VF_Extract l w | l * widthInBits w == 512 -> vectorFloatElement512 l w x y Nothing
       MO_VF_Extract l W32   | avx       -> vector_float_extract l W32 x y
                             | otherwise -> vector_float_extract_sse l W32 x y
       MO_VF_Extract l W64               -> vector_float_extract l W64 x y
@@ -3121,12 +3131,13 @@ getRegister' platform _is32Bit (CmmMachOp mop [x, y, z]) = do -- ternary MachOps
         -> genFMA3Code l w var x y z
 
       -- Ternary vector operations
+      MO_VF_Insert l w | l * widthInBits w == 512 -> vectorFloatElement512 l w x z (Just y)
       MO_VF_Insert l W32  | l == 4 -> vector_floatx4_insert_sse sse4_1 x y z
                           | otherwise ->
          sorry $ "FloatX" ++ show l ++ "# insert operations require -fllvm"
            -- SIMD NCG TODO:
            --
-           --   - add support for FloatX8, FloatX16.
+           --   - add support for FloatX8.
       MO_VF_Insert l W64  -> vector_double_insert avx l x y z
       MO_V_Insert 16 W8 | sse4_1 -> vector_int_insert_pinsr 16 W8 x y z
                         | otherwise -> vector_int8x16_insert_sse2 x y z
@@ -3144,7 +3155,7 @@ getRegister' platform _is32Bit (CmmMachOp mop [x, y, z]) = do -- ternary MachOps
   where
     -- SIMD NCG TODO:
     --
-    --   - add support for FloatX8, FloatX16.
+    --   - add support for FloatX8.
     vector_floatx4_insert_sse :: Bool
                               -> CmmExpr
                               -> CmmExpr
@@ -3413,7 +3424,7 @@ getRegister' platform is32Bit (CmmLit lit) = do
   avx <- x86Feature x86AvxEnabled
   bw <- x86Feature x86Avx512BWEnabled
 
-  when (isVecFormat fmt && not float_or_floatvec && formatToWidth fmt == W512)
+  when (isVecFormat fmt && formatToWidth fmt == W512)
     checkAvx512
 
   -- NB: it is important that the code produced here (to load a literal into
@@ -3596,6 +3607,52 @@ For element j of each DWord, select the DWord that contains the requested
 source element i with VPERMI2D. Rotate right by (i-j) element widths
 modulo 32 bits to move the element to position j. Mask off the other
 positions and combine the disjoint results with OR.
+-}
+
+-- | Read or replace a floating-point element in a 512-bit vector.
+-- See Note [AVX-512 floating-point lanes].
+vectorFloatElement512 :: Length -> Width -> CmmExpr -> CmmExpr -> Maybe CmmExpr -> NatM Register
+vectorFloatElement512 len w vector (CmmLit (CmmInt i _)) replacement
+  | 0 <= i, i < toInteger len = do
+      checkAvx512
+      let n = len `quot` 4
+          (q, j) = fromInteger i `quotRem` n
+          elemFmt = floatScalarFormat w
+          zFmt = VecFormat len elemFmt
+          xFmt = VecFormat n elemFmt
+          sFmt = scalarFormatFormat elemFmt
+      (src, code) <- getNonClobberedReg vector
+      part <- getNewRegNat xFmt
+      let extract = VEXTRACTI32X4 xFmt zFmt (ImmInt q) src part
+      case replacement of
+        Nothing
+          | j == 0 -> return $ Fixed sFmt part (code `snocOL` extract)
+          | otherwise -> do
+              let mask = if w == W64 then 0x4e else j
+              return $ Any sFmt $ \dst ->
+                code `snocOL` extract `snocOL` VPSHUFD xFmt (ImmInt mask) (OpReg part) dst
+        Just scalar -> do
+          (val, valCode) <- getSomeReg scalar
+          return $ Any zFmt $ \dst ->
+            code `appOL` valCode `appOL` toOL
+              [ extract
+              , VINSERTFP xFmt j val part part
+              , VINSERTI32X4 xFmt zFmt (ImmInt q) part src dst ]
+vectorFloatElement512 len _ _ _ _ =
+  pgmError $ "Vector index must be a compile-time constant in the range 0 to " ++ show (len - 1)
+
+{- Note [AVX-512 floating-point lanes]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+Use the same 128-bit quarters as for integer vectors. Bitwise moves
+preserve the sign of zero and the payload of a NaN. For extraction,
+VPSHUFD puts a selected Float or the upper Double in the low bits.
+For insertion, VINSERTFP reads a scalar and the original quarter.
+VINSERTPS selects the destination Float with bits 5 and 4. VSHUFPD
+selects one Double from each input, in low to high order.
+
+The ZMM forms of the floating-point logic instructions require
+AVX-512DQ. Use AVX-512F integer logic for these unmasked operations.
+This includes the zero vector at the start of a pack.
 -}
 
 {- Note [AVX-512 register operands]

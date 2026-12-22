@@ -698,12 +698,17 @@ pprInstr platform i = case i of
    AND format src dst
       -> pprFormatOpOp (text "and") format src dst
 
+   -- See Note [AVX-512 floating-point lanes] in GHC.CmmToAsm.X86.CodeGen.
+   VAND format src1 src2 dst | formatToWidth format == W512
+      -> pprIntLogic (text "vpand") format src1 src2 dst
    VAND format src1 src2 dst
       -> pprFormatOpRegReg (text "vand") format src1 src2 dst
 
    OR  format src dst
       -> pprFormatOpOp (text "or")  format src dst
 
+   VOR format src1 src2 dst | formatToWidth format == W512
+      -> pprIntLogic (text "vpor") format src1 src2 dst
    VOR format src1 src2 dst
       -> pprFormatOpRegReg (text "vor") format src1 src2 dst
 
@@ -719,6 +724,8 @@ pprInstr platform i = case i of
    XOR format src dst
       -> pprFormatOpOp (text "xor") format src dst
 
+   VXOR fmt src1 src2 dst | formatToWidth fmt == W512
+      -> pprIntLogic (text "vpxor") fmt src1 src2 dst
    VXOR fmt src1 src2 dst
       -> pprVXor fmt src1 src2 dst
 
@@ -1044,6 +1051,14 @@ pprInstr platform i = case i of
      -> pprInsert (text "insertps") format offset addr dst
    VINSERTPS format offset src2 src1 dst
      -> pprImmOpRegReg (text "vinsertps") format format offset src2 src1 dst
+   -- See Note [AVX-512 floating-point lanes] in GHC.CmmToAsm.X86.CodeGen.
+   VINSERTFP fmt@(VecFormat 4 FmtFloat) j val part dst
+     -> pprInstr platform (VINSERTPS fmt (ImmInt (j * 16)) (OpReg val) part dst)
+   VINSERTFP fmt@(VecFormat 2 FmtDouble) 0 val part dst
+     -> pprInstr platform (VSHUF fmt (ImmInt 2) (OpReg part) val dst)
+   VINSERTFP fmt@(VecFormat 2 FmtDouble) 1 val part dst
+     -> pprInstr platform (VSHUF fmt (ImmInt 0) (OpReg val) part dst)
+   VINSERTFP {} -> panic "VINSERTFP: invalid floating-point element"
    PINSR scalarFormat vectorFormat offset src dst
      -> pprPinsr (text "pinsr") scalarFormat vectorFormat offset src dst
    PEXTR scalarFormat vectorFormat offset src dst
