@@ -67,9 +67,19 @@ test('T25659', [], compile_and_run, [''])
 # we re-use the logic for which architectures to run the test on.
 test('T26550', [], compile_and_run, ['-O1 -fno-worker-wrapper'])
 
-# Use just the required AVX-512 subsets, even on CPUs that also have VL.
+# Keep these before the host flags below. In particular, test the byte
+# and word shuffles without BW even when the host supports it.
+test('avx512_int_lanes'
+    , [ unless(arch('x86_64'), skip)
+      , only_ways(['normal', 'optasm'])
+      , extra_hc_opts('-fasm -mavx512f')
+      ]
+    , compile_and_run if have_cpu_feature('avx512f') else compile
+    , [''])
+
 test('avx512_int_arith',
      [ unless(arch('x86_64'), skip)
+     , only_ways(['normal', 'optasm'])
      , extra_hc_opts('-fasm -mavx512f -mavx512bw -mavx512dq')
      ],
      compile_and_run if all(have_cpu_feature(f) for f in ['avx512f', 'avx512bw', 'avx512dq']) else compile,
@@ -215,14 +225,6 @@ test('T26410_prim'
 
 test('FloatConstant', [], compile_and_run, [''])
 test('IntConstant', [], compile_and_run, [''])
-
-test('avx512_int_lanes'
-    , [ unless(arch('x86_64'), skip)
-      , only_ways(['normal', 'optasm'])
-      , extra_hc_opts('-mavx512f')
-      ]
-    , compile_and_run if have_cpu_feature('avx512f') else compile
-    , [''])
 
 test('StackAlignment32'
     , [ only_ways(llvm_ways) # SIMD NCG TODO: support 256-bit wide vectors
