@@ -965,6 +965,10 @@ pprInstr platform i = case i of
      -> pprFormatOpRegReg (text "vmul") format s1 s2 dst
    VDIV format s1 s2 dst
      -> pprFormatOpRegReg (text "vdiv") format s1 s2 dst
+   VPADD format s1 s2 dst
+     -> pprFormatOpRegReg (text "vpadd") format s1 s2 dst
+   VPSUB format s1 s2 dst
+     -> pprFormatOpRegReg (text "vpsub") format s1 s2 dst
    PADD format src dst
      -> pprFormatOpReg (text "padd") format src dst
    PSUB format src dst
@@ -976,7 +980,7 @@ pprInstr platform i = case i of
    PMULUDQ format src dst
      -> pprOpReg (text "pmuludq") format src dst
    PABS format src dst -> pprFormatOpReg (text "pabs") format src dst
-   VPABS format src dst -> pprFormatOpReg (text "vpabs") format src dst
+   VPABS format src dst -> pprFormatOpOp (text "vpabs") format src (OpReg dst)
    VSQRT format src dst -> pprFormatOpReg (text "vsqrt") format src dst
    PCMPGT format src dst
      -> pprFormatOpReg (text "pcmpgt") format src dst
@@ -1016,17 +1020,17 @@ pprInstr platform i = case i of
    PXOR format src dst
      -> pprPXor (text "pxor") format src dst
    VPXOR format s1 s2 dst
-     -> pprVXor format s1 s2 dst
+     -> pprIntLogic (text "vpxor") format s1 s2 dst
    PAND format src dst
      -> pprOpReg (text "pand") format src dst
    VPAND format s1 s2 dst
-     -> pprOpRegReg (text "vpand") format s1 s2 dst
+     -> pprIntLogic (text "vpand") format s1 s2 dst
    PANDN format src dst
      -> pprOpReg (text "pandn") format src dst
    POR format src dst
      -> pprOpReg (text "por") format src dst
    VPOR format s1 s2 dst
-     -> pprOpRegReg (text "vpor") format s1 s2 dst
+     -> pprIntLogic (text "vpor") format s1 s2 dst
    VEXTRACT format offset from to
      -> pprFormatImmRegOp (text "vextract") format offset from to
    INSERTPS format offset addr dst
@@ -1059,6 +1063,10 @@ pprInstr platform i = case i of
    PBLENDW format mask src dst
      -> pprShuf (text "pblendw") format mask src dst
 
+   VPSLL format offset src dst
+     -> pprFormatOpRegReg (text "vpsll") format (OpImm offset) src dst
+   VPSRL format offset src dst
+     -> pprFormatOpRegReg (text "vpsrl") format (OpImm offset) src dst
    PSLL format offset dst
      -> pprFormatOpReg (text "psll") format offset dst
    PSLLDQ format offset dst
@@ -1275,15 +1283,16 @@ pprInstr platform i = case i of
            pprReg platform (archWordFormat (target32Bit platform)) reg
        ]
 
-   pprOpRegReg :: Line doc -> Format -> Operand -> Reg -> Reg -> doc
-   pprOpRegReg name format op1 reg2 reg3
-     = line $ hcat [
-           pprMnemonic_ name,
-           pprOperand platform format op1,
+   -- | EVEX has only D and Q forms. With no mask, both operate on all bits.
+   pprIntLogic :: Line doc -> Format -> Operand -> Reg -> Reg -> doc
+   pprIntLogic name format s1 s2 dst =
+      line $ hcat [
+           pprMnemonic_ (if formatToWidth format == W512 then name <> text "d" else name),
+           pprOperand platform format s1,
            comma,
-           pprReg platform (archWordFormat (target32Bit platform)) reg2,
+           pprReg platform format s2,
            comma,
-           pprReg platform (archWordFormat (target32Bit platform)) reg3
+           pprReg platform format dst
        ]
 
    pprFormatOpReg :: Line doc -> Format -> Operand -> Reg -> doc
@@ -1408,7 +1417,6 @@ pprInstr platform i = case i of
         FF64 -> text "vxorpd"
         VecFormat _ FmtFloat -> text "vxorps"
         VecFormat _ FmtDouble -> text "vxorpd"
-        VecFormat _ _ints -> text "vpxor"
         _ -> pprPanic "GHC.CmmToAsm.X86.Ppr.pprVXor: unexpected format"
               (ppr fmt)
 

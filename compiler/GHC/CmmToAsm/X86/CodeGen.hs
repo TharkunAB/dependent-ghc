@@ -462,6 +462,24 @@ is32BitPlatform = do
 x86Feature :: (X86Features -> res) -> NatM res
 x86Feature f = f . ncgX86Features <$> getConfig
 
+-- | Check the target before selecting a 512-bit integer instruction.
+-- Arithmetic primops can reach the NCG without a StgToCmm vector check.
+checkAvx512 :: NatM ()
+checkAvx512 = do
+  is32Bit <- is32BitPlatform
+  avx512f <- x86Feature x86Avx512FEnabled
+  when is32Bit $ sorry "512-bit integer operations require x86-64."
+  unless avx512f $ sorry "512-bit integer operations require -mavx512f."
+
+-- | Only byte and word arithmetic and broadcasts require AVX-512BW.
+-- Moves and bitwise operations can use the 32-bit instruction forms.
+checkAvx512Arithmetic :: Width -> NatM ()
+checkAvx512Arithmetic w = do
+  checkAvx512
+  when (w == W8 || w == W16) $ do
+    bw <- x86Feature x86Avx512BWEnabled
+    unless bw $ sorry "512-bit byte and word arithmetic and broadcasts require -mavx512bw."
+
 -- -----------------------------------------------------------------------------
 -- General things for putting together code sequences
 
@@ -1047,19 +1065,20 @@ getRegister' platform is32Bit (CmmMachOp mop [x]) = do -- unary MachOps
 
       MO_VF_Neg l w  | avx       -> vector_float_negate_avx l w x
                      | otherwise -> vector_float_negate_sse l w x
-      -- SIMD NCG TODO: Support 256/512-bit integer vectors
       MO_VS_Neg l w -> getRegister' platform is32Bit (CmmMachOp (MO_V_Sub l w) [zero_vec, x])
         where zero_vec = CmmLit $ CmmVec $ replicate l $ CmmInt 0 w
 
       MO_VF_Abs l w ->     vector_float_abs      l w x
 
       MO_VS_Abs l w
+        | l * widthInBits w == 512
+        -> checkAvx512Arithmetic w >> vector_int_abs_avx l w x
         -- PABS[B|W|D] require SSSE3
         | w `elem` [W8, W16, W32] && ssse3 -> vector_int_abs_ssse3 l w x
         | w `elem` [W8, W16, W32] -> vector_int_abs_sse2 l w x
       MO_VS_Abs l w@W64
         -- VPABSQ for 128-bit vectors requires AVX-512VL
-        | avx512vl  -> vector_int64_abs_avx512 l w x
+        | avx512vl  -> vector_int_abs_avx l w x
         | sse42     -> vector_int64_abs_sse42 l w x
         | otherwise -> vector_int64_abs_sse2 l w x
       MO_VS_Abs {} -> pprPanic "Unsupported integer vector operation for: " (pdoc platform x)
@@ -1074,7 +1093,15 @@ getRegister' platform is32Bit (CmmMachOp mop [x]) = do -- unary MachOps
         | otherwise
         -> vector_float_broadcast_sse l w x
       MO_V_Broadcast l w
-        | avx2, l * widthInBits w `elem` [128, 256] -- AVX-512 is not supported for now
+        | l * widthInBits w == 512
+        -> do checkAvx512Arithmetic w
+              (reg, exp) <- getSomeReg x
+              let fmt = VecFormat l (intScalarFormat w)
+                  -- Byte and word broadcasts use the low bits of a 32-bit GPR.
+                  src = if w == W64 then II64 else II32
+                  code dst = exp `snocOL` VPBROADCAST src fmt (OpReg reg) dst
+              return (Any fmt code)
+        | avx2, l * widthInBits w `elem` [128, 256]
         -> vector_int_broadcast_avx2 l w x
       MO_V_Broadcast 16 W8 -> vector_int8x16_broadcast x
       MO_V_Broadcast 8 W16 -> vector_int16x8_broadcast x
@@ -1272,7 +1299,8 @@ getRegister' platform is32Bit (CmmMachOp mop [x]) = do -- unary MachOps
 
           return (Any fmt code)
 
-        vector_int64_abs_avx512 len w expr = do
+        vector_int_abs_avx :: Length -> Width -> CmmExpr -> NatM Register
+        vector_int_abs_avx len w expr = do
           (reg, exp) <- getSomeReg expr
           let fmt = VecFormat len (intScalarFormat w)
               code dst = exp `snocOL` VPABS fmt (OpReg reg) dst
@@ -1535,12 +1563,18 @@ getRegister' platform is32Bit (CmmMachOp mop [x, y]) = do -- dyadic MachOps
       MO_VF_Max l w         | avx       -> vector_float_op_avx (VMINMAX Max FloatMinMax) l w x y
                             | otherwise -> vector_float_op_sse (MINMAX Max FloatMinMax) l w x y
 
-      MO_V_And l w          | avx       -> vector_int_op_avx VPAND l w x y
-                            | otherwise -> vector_int_op_sse PAND l w x y
-      MO_V_Or l w           | avx       -> vector_int_op_avx VPOR l w x y
-                            | otherwise -> vector_int_op_sse POR l w x y
-      MO_V_Xor l w          | avx       -> vector_int_op_avx VPXOR l w x y
-                            | otherwise -> vector_int_op_sse PXOR l w x y
+      MO_V_And l w
+        | l * widthInBits w == 512 -> checkAvx512 >> vector_int_op_avx VPAND l w x y
+        | avx       -> vector_int_op_avx VPAND l w x y
+        | otherwise -> vector_int_op_sse PAND l w x y
+      MO_V_Or l w
+        | l * widthInBits w == 512 -> checkAvx512 >> vector_int_op_avx VPOR l w x y
+        | avx       -> vector_int_op_avx VPOR l w x y
+        | otherwise -> vector_int_op_sse POR l w x y
+      MO_V_Xor l w
+        | l * widthInBits w == 512 -> checkAvx512 >> vector_int_op_avx VPXOR l w x y
+        | avx       -> vector_int_op_avx VPXOR l w x y
+        | otherwise -> vector_int_op_sse PXOR l w x y
 
       MO_VF_And l w         | avx       -> vector_float_op_avx VAND l w x y
                             | otherwise -> vector_float_op_sse (\fmt op2 -> AND fmt op2 . OpReg) l w x y
@@ -1555,10 +1589,19 @@ getRegister' platform is32Bit (CmmMachOp mop [x, y]) = do -- dyadic MachOps
       MO_V_Shuffle 4 W32 is -> vector_shuffle_int32x4 sse4_1 x y is
       MO_V_Shuffle 2 W64 is -> vector_shuffle_int64x2 sse4_1 x y is
       MO_V_Shuffle {} -> needLlvm mop
-      MO_V_Add l w | l * widthInBits w == 128 -> vector_int_op_sse PADD l w x y
+      MO_V_Add l w | l * widthInBits w == 512 -> vector_int_op_512 VPADD l w
+                   | l * widthInBits w == 128 -> vector_int_op_sse PADD l w x y
                    | otherwise -> needLlvm mop
-      MO_V_Sub l w | l * widthInBits w == 128 -> vector_int_op_sse PSUB l w x y
+      MO_V_Sub l w | l * widthInBits w == 512 -> vector_int_op_512 VPSUB l w
+                   | l * widthInBits w == 128 -> vector_int_op_sse PSUB l w x y
                    | otherwise -> needLlvm mop
+      MO_V_Mul 64 W8 -> checkAvx512Arithmetic W8 >> vector_int8x64_mul x y
+      MO_V_Mul l w
+        | l * widthInBits w == 512
+        -> do checkAvx512Arithmetic w
+              when (w == W64 && not avx512dq) $
+                sorry "512-bit quadword multiplication requires -mavx512dq."
+              vector_int_op_avx VPMULL l w x y
       MO_V_Mul 16 W8 -> vector_int8x16_mul_sse2 x y
       MO_V_Mul l@8 w@W16 | avx -> vector_int_op_avx VPMULL l w x y -- VPMULLW (AVX)
                          | otherwise -> vector_int_op_sse PMULL l w x y -- PMULLW (SSE2)
@@ -1569,6 +1612,9 @@ getRegister' platform is32Bit (CmmMachOp mop [x, y]) = do -- dyadic MachOps
                          | otherwise -> vector_int64x2_mul_sse2 x y
       MO_V_Mul {} -> needLlvm mop
 
+      MO_VU_Min l w
+        | l * widthInBits w == 512
+        -> vector_int_op_512 (VMINMAX Min (IntVecMinMax False)) l w
       MO_VU_Min l@16 w@W8
         | avx       -> vector_int_op_avx (VMINMAX Min (IntVecMinMax False)) l w x y -- VPMINUB (AVX)
         | otherwise -> vector_int_op_sse (MINMAX Min (IntVecMinMax False)) l w x y -- PMINUB (SSE2)
@@ -1585,6 +1631,9 @@ getRegister' platform is32Bit (CmmMachOp mop [x, y]) = do -- dyadic MachOps
         | sse4_2    -> vector_word_minmax_sse Min l w x y -- PCMPGTQ requires SSE4.2
         -- The SSE2 version is implemented as a C call (MO_W64X2_Min)
       MO_VU_Min {} -> needLlvm mop
+      MO_VU_Max l w
+        | l * widthInBits w == 512
+        -> vector_int_op_512 (VMINMAX Max (IntVecMinMax False)) l w
       MO_VU_Max l@16 w@W8
         | avx       -> vector_int_op_avx (VMINMAX Max (IntVecMinMax False)) l w x y -- VPMAXUB (AVX)
         | otherwise -> vector_int_op_sse (MINMAX Max (IntVecMinMax False)) l w x y -- PMAXUB (SSE2)
@@ -1601,6 +1650,9 @@ getRegister' platform is32Bit (CmmMachOp mop [x, y]) = do -- dyadic MachOps
         | sse4_2    -> vector_word_minmax_sse Max l w x y -- PCMPGTQ requires SSE4.2
         -- The SSE2 version is implemented as a C call (MO_W64X2_Max)
       MO_VU_Max {} -> needLlvm mop
+      MO_VS_Min l w
+        | l * widthInBits w == 512
+        -> vector_int_op_512 (VMINMAX Min (IntVecMinMax True)) l w
       MO_VS_Min l@16 w@W8
         | avx       -> vector_int_op_avx (VMINMAX Min (IntVecMinMax True)) l w x y -- VPMINSB (AVX)
         | sse4_1    -> vector_int_op_sse (MINMAX Min (IntVecMinMax True)) l w x y -- PMINSB (SSE4.1)
@@ -1617,6 +1669,9 @@ getRegister' platform is32Bit (CmmMachOp mop [x, y]) = do -- dyadic MachOps
         | sse4_2    -> vector_int_minmax_sse Min l w x y -- PCMPGTQ requires SSE4.2
         -- The SSE2 version is implemented as a C call (MO_I64X2_Min)
       MO_VS_Min {} -> needLlvm mop
+      MO_VS_Max l w
+        | l * widthInBits w == 512
+        -> vector_int_op_512 (VMINMAX Max (IntVecMinMax True)) l w
       MO_VS_Max l@16 w@W8
         | avx       -> vector_int_op_avx (VMINMAX Max (IntVecMinMax True)) l w x y -- VPMAXSB (AVX)
         | sse4_1    -> vector_int_op_sse (MINMAX Max (IntVecMinMax True)) l w x y -- PMAXSB (SSE4.1)
@@ -1847,6 +1902,13 @@ getRegister' platform is32Bit (CmmMachOp mop [x, y]) = do -- dyadic MachOps
 
     -----------------------
     -- Vector operations---
+    -- | Select a full-width arithmetic instruction without AVX-512VL.
+    vector_int_op_512 :: (Format -> Operand -> Reg -> Reg -> Instr)
+                      -> Length -> Width -> NatM Register
+    vector_int_op_512 instr l w = do
+      checkAvx512Arithmetic w
+      vector_int_op_avx instr l w x y
+
     vector_int_op_avx :: (Format -> Operand -> Reg -> Reg -> Instr)
                         -> Length
                         -> Width
@@ -1881,7 +1943,7 @@ getRegister' platform is32Bit (CmmMachOp mop [x, y]) = do -- dyadic MachOps
                       -> CmmExpr
                       -> NatM Register
     vector_op_avx_reg instr format expr1 expr2 = do
-      (reg1, exp1) <- getSomeReg expr1
+      (reg1, exp1) <- getNonClobberedReg expr1
       (reg2, exp2) <- getSomeReg expr2
       let -- opcode src2 src1 dst <==> dst = src1 `opcode` src2
           code dst = exp1 `appOL` exp2 `snocOL`
@@ -2076,6 +2138,33 @@ getRegister' platform is32Bit (CmmMachOp mop [x, y]) = do -- dyadic MachOps
       return (Any II64 code)
     vector_int64x2_extract_sse2 _ offset
       = pprPanic "Unsupported offset" (pdoc platform offset)
+
+    -- | Multiply adjacent byte pairs as words. The low byte of each word
+    -- contains the even product modulo 256. Shift both inputs right to
+    -- multiply the odd bytes, then combine the two sets of low bytes.
+    vector_int8x64_mul :: CmmExpr -> CmmExpr -> NatM Register
+    vector_int8x64_mul a b = do
+      (ra, ca) <- getNonClobberedReg a
+      (rb, cb) <- getSomeReg b
+      let fmt = VecFormat 32 FmtInt16
+          shift = ImmInt 8
+      evenProd <- getNewRegNat fmt
+      evenHi <- getNewRegNat fmt
+      evenLo <- getNewRegNat fmt
+      oddA <- getNewRegNat fmt
+      oddB <- getNewRegNat fmt
+      oddProd <- getNewRegNat fmt
+      oddHi <- getNewRegNat fmt
+      let code dst = ca `appOL` cb `appOL` toOL
+            [ VPMULL fmt (OpReg rb) ra evenProd
+            , VPSLL fmt shift evenProd evenHi
+            , VPSRL fmt shift evenHi evenLo
+            , VPSRL fmt shift ra oddA
+            , VPSRL fmt shift rb oddB
+            , VPMULL fmt (OpReg oddB) oddA oddProd
+            , VPSLL fmt shift oddProd oddHi
+            , VPOR fmt (OpReg evenLo) oddHi dst ]
+      return (Any (VecFormat 64 FmtInt8) code)
 
     vector_int8x16_mul_sse2 :: CmmExpr -> CmmExpr -> NatM Register
     vector_int8x16_mul_sse2 expr1 expr2 = do
@@ -3304,6 +3393,9 @@ getRegister' platform is32Bit (CmmLit lit)
 
 getRegister' platform is32Bit (CmmLit lit) = do
   avx <- x86Feature x86AvxEnabled
+
+  when (isVecFormat fmt && not float_or_floatvec && formatToWidth fmt == W512)
+    checkAvx512
 
   -- NB: it is important that the code produced here (to load a literal into
   -- a register) doesn't clobber any registers other than the destination

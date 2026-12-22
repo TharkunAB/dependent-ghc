@@ -38,6 +38,7 @@ module GHC.Platform.CpuFeatures
   , x86Avx2Enabled
   , x86FmaEnabled
   , x86Avx512FEnabled
+  , x86Avx512BWEnabled
   , x86Avx512DQEnabled
   , x86Avx512VLEnabled
   , x86Bmi2Enabled
@@ -318,6 +319,10 @@ x86FmaEnabled feats = case x86SseAvx feats of
 
 x86Avx512FEnabled :: X86Features -> Bool
 x86Avx512FEnabled = isJust . x86Avx512Exts . x86SseAvx
+
+-- | Whether AVX-512 byte and word instructions are available.
+x86Avx512BWEnabled :: X86Features -> Bool
+x86Avx512BWEnabled = maybe False avx512bw . x86Avx512Exts . x86SseAvx
 
 x86Avx512DQEnabled :: X86Features -> Bool
 x86Avx512DQEnabled = maybe False avx512dq . x86Avx512Exts . x86SseAvx
