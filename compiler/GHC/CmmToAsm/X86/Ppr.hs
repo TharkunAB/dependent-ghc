@@ -1036,11 +1036,19 @@ pprInstr platform i = case i of
    INSERTPS format offset addr dst
      -> pprInsert (text "insertps") format offset addr dst
    VINSERTPS format offset src2 src1 dst
-     -> pprImmOpRegReg (text "vinsertps") format offset src2 src1 dst
+     -> pprImmOpRegReg (text "vinsertps") format format offset src2 src1 dst
    PINSR scalarFormat vectorFormat offset src dst
      -> pprPinsr (text "pinsr") scalarFormat vectorFormat offset src dst
    PEXTR scalarFormat vectorFormat offset src dst
-     -> pprPextr (text "pextr") scalarFormat vectorFormat offset src dst
+     -> pprImmRegOp (text "pextr" <> pprFormat vectorFormat) scalarFormat vectorFormat offset src dst
+   VPINSR sFmt vFmt offset val src dst
+     -> pprImmOpRegReg (text "vpinsr" <> pprFormat vFmt) sFmt vFmt offset (OpReg val) src dst
+   VPEXTR sFmt vFmt offset src dst
+     -> pprImmRegOp (text "vpextr" <> pprFormat vFmt) sFmt vFmt offset src (OpReg dst)
+   VINSERTI32X4 xFmt zFmt offset part src dst
+     -> pprImmOpRegReg (text "vinserti32x4") xFmt zFmt offset (OpReg part) src dst
+   VEXTRACTI32X4 xFmt zFmt offset src dst
+     -> pprImmRegOp (text "vextracti32x4") xFmt zFmt offset src (OpReg dst)
 
    SHUF format offset src dst
      -> pprShuf (text "shuf" <> pprFormat format) format offset src dst
@@ -1442,15 +1450,15 @@ pprInstr platform i = case i of
            pprReg platform vectorFormat dst
        ]
 
-   pprPextr :: Line doc -> Format -> Format -> Imm -> Reg -> Operand -> doc
-   pprPextr name scalarFormat vectorFormat imm src dst
+   pprImmRegOp :: Line doc -> Format -> Format -> Imm -> Reg -> Operand -> doc
+   pprImmRegOp name dstFormat srcFormat imm src dst
      = line $ hcat [
-           pprMnemonic name vectorFormat,
+           pprMnemonic_ name,
            pprDollImm imm,
            comma,
-           pprReg platform vectorFormat src,
+           pprReg platform srcFormat src,
            comma,
-           pprOperand platform scalarFormat dst
+           pprOperand platform dstFormat dst
        ]
 
    pprShuf :: Line doc -> Format -> Imm -> Operand -> Reg -> doc
@@ -1508,13 +1516,13 @@ pprInstr platform i = case i of
            pprReg platform format reg3
        ]
 
-   pprImmOpRegReg :: Line doc -> Format -> Imm -> Operand -> Reg -> Reg -> doc
-   pprImmOpRegReg name format imm1 op2 reg3 reg4
+   pprImmOpRegReg :: Line doc -> Format -> Format -> Imm -> Operand -> Reg -> Reg -> doc
+   pprImmOpRegReg name srcFormat format imm1 op2 reg3 reg4
      = line $ hcat [
            pprGenMnemonic name format,
            pprDollImm imm1,
            comma,
-           pprOperand platform format op2,
+           pprOperand platform srcFormat op2,
            comma,
            pprReg platform format reg3,
            comma,
