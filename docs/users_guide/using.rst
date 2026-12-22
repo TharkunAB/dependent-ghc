@@ -1736,6 +1736,14 @@ Some flags only make sense for particular target platforms.
     (x86 only) This flag allows the code generator (whether the :ref:`native code generator <native-code-gen>`
     or the :ref:`LLVM backend <llvm-code-gen>`) to emit x86 AVX-512F instructions.
 
+    On x86-64, use ``-fasm -mavx512f`` for 512-bit integer vectors.
+    For example, the native code generator emits ``vpaddd`` for
+    ``plusInt32X16#``. Add :ghc-flag:`-mavx512bw` for arithmetic and
+    broadcasts on 8-bit and 16-bit elements. Add :ghc-flag:`-mavx512dq`
+    to multiply 64-bit elements. These operations do not require
+    :ghc-flag:`-mavx512vl`. Run the resulting code only on CPUs that
+    support the enabled instruction sets.
+
 .. ghc-flag:: -mavx512pf
     :shortdesc: (x86 only, deprecated) Enable support for AVX-512PF SIMD extensions
     :type: dynamic
