@@ -49,6 +49,14 @@ test('int16x8_shuffle_baseline', [], compile_and_run, [''])
 test('int32x4_shuffle_baseline', [], compile_and_run, [''])
 test('int64x2_shuffle_baseline', [], compile_and_run, [''])
 
+test('avx512_sum',
+     [ unless(arch('x86_64'), skip)
+     , only_ways(['normal', 'optasm'])
+     , extra_hc_opts('-O2 -fasm -mavx512f')
+     ],
+     compile_and_run if have_cpu_feature('avx512f') else compile,
+     [''])
+
 test('T25030', [when(arch('i386'), expect_broken_for(25498, ['optllvm']))], makefile_test, [])
 
 test('T25658', [], compile_and_run, ['']) # #25658 is a bug with SSE2 code generation
