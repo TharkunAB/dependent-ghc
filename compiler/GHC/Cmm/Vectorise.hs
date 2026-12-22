@@ -29,15 +29,18 @@ See "Memory ordering" in GHC.Cmm.Parser. This also covers plain reads
 from a mutable array. Atomic reads use other operations.
 
 Check n >= 64 before comparing i with n - 64 as unsigned. This excludes
-negative indices and ensures at least four vectors remain. After each
-vector, check i <= n - 16. Thus no index increment can overflow and each
-unaligned vector load reads exactly the bytes of 16 scalar loads. For
-this prefix, both i < n and i /= n hold on each scalar iteration.
+negative indices and ensures at least four vectors remain. Each vector
+holds 16 32-bit or 8 64-bit elements. After each vector, check
+i <= n - lanes. Thus no index increment can overflow and each unaligned
+vector load reads exactly the bytes of the corresponding scalar loads.
+For this prefix, both i < n and i /= n hold on each scalar iteration.
 
-Wrapping 32-bit addition permits reassociation. First sum each lane,
-then combine the lanes in a tree and add the scalar seed once. Return
-to the original test for the tail. The scalar back edge skips the new
-guards, including when the vector loop cannot run.
+Wrapping integer addition permits reassociation. First sum each lane,
+then combine the lanes in a tree. If each element has a constant factor,
+multiply the sum once before adding the scalar seed. This also avoids a
+64-bit vector multiply, which would require AVX-512DQ. Return to the
+original test for the tail. The scalar back edge skips the new guards,
+including when the vector loop cannot run.
 -}
 
 -- | Add a vector prefix to each eligible loop. The first argument is
@@ -72,8 +75,8 @@ cmmVectorise header graph =
       , [CmmAssign acc@(CmmLocal _) rhs, CmmAssign dst next] <- blockToList steps
       , dst == idx
       , next == CmmRegOff idx 1 || next == CmmMachOp (MO_Add W64) [i, int 1]
-      , cmmEqType (cmmRegType acc) b32
-      , Just addr <- sumAddress header acc i rhs
+      , acc /= idx, acc /= limit
+      , Just (w, addr, scale) <- sumLoad header acc i rhs
       = do
           check <- newBlockId
           start <- newBlockId
@@ -81,15 +84,19 @@ cmmVectorise header graph =
           finish <- newBlockId
           scalar <- newBlockId
           u <- getUniqueDSM
-          let vecTy = cmmVec 16 b32
+          let lanes = 512 `quot` widthInBits w
+              vecTy = cmmVec lanes (cmmBits w)
               vec = CmmLocal (LocalReg u vecTy)
               v = CmmReg vec
-              zero = CmmLit (CmmVec (replicate 16 (CmmInt 0 W32)))
-              add x = CmmAssign vec (CmmMachOp (MO_V_Add 16 W32) [v, x])
+              zero = CmmLit (CmmVec (replicate lanes (CmmInt 0 w)))
+              add x = CmmAssign vec (CmmMachOp (MO_V_Add lanes w) [v, x])
               enough k = CmmMachOp (MO_U_Le W64)
                             [i, CmmMachOp (MO_Sub W64) [n, int k]]
-              reduce d = add (CmmMachOp (MO_V_Shuffle 16 W32 (map (`xor` d) [0..15])) [v, v])
-              lane = CmmMachOp (MO_V_Extract 16 W32) [v, CmmLit (CmmInt 0 W32)]
+              reduce d = add (CmmMachOp (MO_V_Shuffle lanes w order) [v, v])
+                where order = map (`xor` d) [0 .. lanes - 1]
+              tree = map reduce (filter (< lanes) [8,4,2,1])
+              lane = CmmMachOp (MO_V_Extract lanes w) [v, CmmLit (CmmInt 0 W32)]
+              result = CmmMachOp (MO_Add w) [CmmReg acc, scale lane]
               block label stmts = BlockCC (CmmEntry label scope) (blockFromList stmts)
               changed =
                 [ block test [] (CmmCondBranch (CmmMachOp (MO_S_Ge W64) [n, int 64])
@@ -97,29 +104,37 @@ cmmVectorise header graph =
                 , block check [] (CmmCondBranch (enough 64) start scalar Nothing)
                 , block start [CmmAssign vec zero] (CmmBranch loop)
                 , block loop [add (CmmLoad addr vecTy Unaligned),
-                              CmmAssign idx (CmmRegOff idx 16)]
-                             (CmmCondBranch (enough 16) loop finish (Just True))
-                , block finish (map reduce [8,4,2,1] ++
-                    [CmmAssign acc (CmmMachOp (MO_Add W32) [CmmReg acc, lane])])
-                    (CmmBranch scalar)
+                              CmmAssign idx (CmmRegOff idx lanes)]
+                             (CmmCondBranch (enough lanes) loop finish (Just True))
+                , block finish (tree ++ [CmmAssign acc result]) (CmmBranch scalar)
                 , block scalar [] branch
                 , BlockCC entry steps (CmmBranch scalar)
                 ]
           pure $ foldr (\b -> mapInsert (entryLabel b) b) bs changed
     visit bs _ = pure bs
-    int k = CmmLit (CmmInt k W64)
+    int :: Int -> CmmExpr
+    int k = CmmLit (CmmInt (toInteger k) W64)
 
--- | Match one ordinary 32-bit load at the current index, in either
--- operand of a wrapping addition to the accumulator.
-sumAddress :: Int -> CmmReg -> CmmExpr -> CmmExpr -> Maybe CmmExpr
-sumAddress header acc i (CmmMachOp (MO_Add W32) [x, y]) = do
-    CmmLoad addr ty NaturallyAligned <-
+-- | Match one ordinary load at the current index. Return the element
+-- width, load address and the operation to apply to the sum.
+sumLoad :: Int -> CmmReg -> CmmExpr -> CmmExpr
+        -> Maybe (Width, CmmExpr, CmmExpr -> CmmExpr)
+sumLoad header acc i (CmmMachOp (MO_Add w) [x, y]) = do
+    guard (w == W32 || w == W64)
+    guard (cmmEqType (cmmRegType acc) (cmmBits w))
+    operand <-
         if x == CmmReg acc then Just y
         else if y == CmmReg acc then Just x
         else Nothing
-    guard (cmmEqType ty b32)
+    let (load, scale) = case operand of
+          CmmMachOp (MO_Mul m) [e, k@(CmmLit (CmmInt _ kw))]
+            | m == w, kw == w -> (e, \s -> CmmMachOp (MO_Mul w) [s, k])
+          _ -> (operand, id)
+    CmmLoad addr ty NaturallyAligned <- pure load
+    guard (cmmEqType ty (cmmBits w))
     CmmMachOp (MO_Add W64) [CmmRegOff base@(CmmLocal _) off,
-                            CmmMachOp (MO_Shl W64) [ix, CmmLit (CmmInt 2 W64)]] <- pure addr
+                            CmmMachOp (MO_Shl W64) [ix, CmmLit (CmmInt shift W64)]] <- pure addr
     guard (isGcPtrType (cmmRegType base) && off == header && ix == i)
-    pure addr
-sumAddress _ _ _ _ = Nothing
+    guard (shift == toInteger (widthInLog w))
+    pure (w, addr, scale)
+sumLoad _ _ _ _ = Nothing
