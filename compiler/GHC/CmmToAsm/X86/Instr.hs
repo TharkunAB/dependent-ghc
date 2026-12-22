@@ -366,6 +366,8 @@ data Instr
         -- Shuffle
         | SHUF       Format Imm Operand Reg
         | VSHUF      Format Imm Operand Reg Reg
+        | VPERMI2    Format Reg Reg Reg -- second table, first table, indices and result
+        | VPRORV     Format Operand Reg Reg
         | PSHUFB     Format Operand Reg
         | PSHUFLW    Format Imm Operand Reg
         | PSHUFHW    Format Imm Operand Reg
@@ -654,6 +656,10 @@ regUsageOfInstr platform instr
       -> readOp fmt src <.> modifyReg fmt dst
     VSHUF fmt _mask src1 src2 dst
       -> readOp fmt src1 <.> readReg fmt src2 <.> writeReg fmt dst
+    VPERMI2 fmt src2 src1 dst
+      -> readReg fmt src2 <.> readReg fmt src1 <.> modifyReg fmt dst
+    VPRORV fmt counts src dst
+      -> readOp fmt counts <.> readReg fmt src <.> writeReg fmt dst
     PSHUFB fmt mask dst
       -> readOp fmt mask <.> modifyReg fmt dst
     PSHUFLW fmt _mask src dst
@@ -961,6 +967,10 @@ patchRegsOfInstr platform instr env
       -> SHUF fmt off (patchOp src) (env dst)
     VSHUF      fmt off src1 src2 dst
       -> VSHUF fmt off (patchOp src1) (env src2) (env dst)
+    VPERMI2 fmt src2 src1 dst
+      -> VPERMI2 fmt (env src2) (env src1) (env dst)
+    VPRORV fmt counts src dst
+      -> VPRORV fmt (patchOp counts) (env src) (env dst)
     PSHUFB       fmt mask dst
       -> PSHUFB fmt (patchOp mask) (env dst)
     PSHUFLW      fmt off src dst

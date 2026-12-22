@@ -1588,6 +1588,7 @@ getRegister' platform is32Bit (CmmMachOp mop [x, y]) = do -- dyadic MachOps
       MO_V_Shuffle 8 W16 is -> vector_shuffle_int16x8 sse4_1 x y is
       MO_V_Shuffle 4 W32 is -> vector_shuffle_int32x4 sse4_1 x y is
       MO_V_Shuffle 2 W64 is -> vector_shuffle_int64x2 sse4_1 x y is
+      MO_V_Shuffle l w is | l * widthInBits w == 512 -> vectorIntShuffle512 l w x y is
       MO_V_Shuffle {} -> needLlvm mop
       MO_V_Add l w | l * widthInBits w == 512 -> vector_int_op_512 VPADD l w
                    | l * widthInBits w == 128 -> vector_int_op_sse PADD l w x y
@@ -3522,6 +3523,51 @@ element width. Their ZMM forms only require AVX-512F.
 
 Keep the original vector live until the final insert. A VEX-encoded write
 to an XMM register clears the upper bits of the same ZMM register.
+-}
+
+-- | Permute two integer vectors. The index vector is also the destination.
+vectorIntShuffle512 :: Length -> Width -> CmmExpr -> CmmExpr -> [Int] -> NatM Register
+vectorIntShuffle512 len w x y is = do
+  checkAvx512
+  bw <- x86Feature x86Avx512BWEnabled
+  (rx, cx) <- getSomeReg x
+  (ry, cy) <- getSomeReg y
+  let fmt = VecFormat len (intScalarFormat w)
+      permute width indices = do
+        let lit = CmmVec [CmmInt (toInteger i) width | i <- indices]
+            vFmt = VecFormat (length indices) (intScalarFormat width)
+        (r, code) <- getSomeReg (CmmLit lit)
+        return (r, code `snocOL` VPERMI2 vFmt ry rx r)
+
+      -- See Note [Shuffling small elements with AVX-512F].
+      bits = widthInBits w
+      n = 32 `quot` bits
+      dFmt = VecFormat 16 FmtInt32
+      part j = do
+        let indices = [i | (k, i) <- zip [0..] is, k `rem` n == j]
+            counts = [CmmInt (toInteger ((i-j) * bits `mod` 32)) W32 | i <- indices]
+            mask = ((1 `shiftL` bits) - 1) `shiftL` (bits * j)
+        (r, code) <- permute W32 (map (`quot` n) indices)
+        Amode a ca <- memConstant (mkAlignment 64) (CmmVec counts)
+        Amode b cb <- memConstant (mkAlignment 64) (CmmVec (replicate 16 (CmmInt mask W32)))
+        return (r, code `appOL` ca `snocOL` VPRORV dFmt (OpAddr a) r r
+                        `appOL` cb `snocOL` VPAND dFmt (OpAddr b) r r)
+      merge (acc, code) j = do
+        (r, next) <- part j
+        return (acc, code `appOL` next `snocOL` VPOR dFmt (OpReg r) acc acc)
+  (dst, shuffle) <- if w == W64 || w == W32 || (w == W16 && bw)
+                    then permute w is
+                    else part 0 >>= \first -> foldM merge first [1..n-1]
+  return $ Fixed fmt dst (cx `appOL` cy `appOL` shuffle)
+
+{- Note [Shuffling small elements with AVX-512F]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+VPERMI2W requires AVX-512BW. VPERMI2B requires AVX-512VBMI. Without
+these instructions, build each destination DWord one element at a time.
+For element j of each DWord, select the DWord that contains the requested
+source element i with VPERMI2D. Rotate right by (i-j) element widths
+modulo 32 bits to move the element to position j. Mask off the other
+positions and combine the disjoint results with OR.
 -}
 
 intLoadCode :: (Operand -> Operand -> Instr) -> CmmExpr
