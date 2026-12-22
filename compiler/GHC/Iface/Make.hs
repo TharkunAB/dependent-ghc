@@ -36,6 +36,7 @@ import GHC.Tc.Utils.Monad
 import GHC.Tc.Gen.OpenTypeEval (openTypeConstantSignature, openTypeFunctionSignature)
 import GHC.Tc.Gen.SourceTable (isImportedTableWithoutEquations, isStructuralSourceTable, sourceEquationOwnerOcc, sourceRuleOwners, withheldBodyUses, withholdSourceBodies)
 import GHC.Tc.Errors.Types ( TcRnMessage(TcRnExportedBodyUsesWithheld) )
+import GHC.Tc.Reuse.Key (pluginsPreventReuse)
 import GHC.Driver.Errors ( printOrThrowDiagnostics )
 import GHC.Driver.Errors.Types ( GhcMessage(GhcTcRnMessage) )
 import GHC.Driver.Config.Diagnostic ( initDiagOpts, initPrintConfig )
@@ -582,7 +583,8 @@ mkRecompUsageInfo hsc_env tc_result = do
                         && canChange hsc_env n
          uses_body = nameSetAny can_change body_names ||
                      nameSetAny (\n -> isJust (functionTable_maybe (nameOccName n)) && can_change n) source_names
-         no_plugins = null (loadedPlugins (hsc_plugins hsc_env)) && null (staticPlugins (hsc_plugins hsc_env))
+         -- See Note [Plugins and definition reuse] in GHC.Tc.Reuse.Key.
+         no_plugins = not (pluginsPreventReuse hsc_env)
      dep_files <- (readIORef (tcg_dependent_files tc_result))
      dep_dirs  <- (readIORef (tcg_dependent_dirs tc_result))
      (needed_links, needed_pkgs) <- readIORef (tcg_th_needed_deps tc_result)

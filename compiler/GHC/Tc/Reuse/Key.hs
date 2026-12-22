@@ -20,6 +20,8 @@ import GHC.Utils.Outputable (ppr, showSDocUnsafe)
 A plugin can inspect or change the checked syntax. A reused definition
 has only a stand-in for that syntax. Disable reuse for all plugins,
 including external libraries and plugins that report 'NoForceRecompile'.
+Plugins can also read imported bodies. Record full fingerprints for
+their uses even when -freuse-definitions is off.
 
 With -freuse-definitions, this choice also changes constraint solving.
 The recompilation check must detect the switch even if a pure plugin
