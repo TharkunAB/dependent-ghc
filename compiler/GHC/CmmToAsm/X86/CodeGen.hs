@@ -1423,18 +1423,14 @@ getRegister' platform is32Bit (CmmMachOp mop [x]) = do -- unary MachOps
                                   -> NatM Register
         vector_int_broadcast_avx2 len w expr = do
           (reg, exp) <- getNonClobberedReg expr
-          let (movFormat, fmt) = case w of
-                W8  -> (II32, VecFormat len FmtInt8)
-                W16 -> (II32, VecFormat len FmtInt16)
-                W32 -> (II32, VecFormat len FmtInt32)
-                W64 -> (II64, VecFormat len FmtInt64)
-                _   -> pprPanic "Broadcast not supported for: " (pdoc platform expr)
-              code dst = exp `snocOL`
-                         -- VPBROADCAST from GPR requires AVX-512,
-                         -- so we use an additional MOVD.
-                         (MOVD movFormat fmt (OpReg reg) (OpReg dst)) `snocOL`
-                         (VPBROADCAST fmt fmt (OpReg dst) dst)
-          return $ Any fmt code
+          -- AVX2 VPBROADCAST reads an XMM register even for a YMM result.
+          let src = if w == W64 then II64 else II32
+              xmm = VecFormat (128 `quot` widthInBits w) (intScalarFormat w)
+              fmt = VecFormat len (intScalarFormat w)
+          tmp <- getNewRegNat xmm
+          return $ Any fmt $ \dst ->
+            exp `snocOL` VMOVD src xmm reg tmp
+                `snocOL` VPBROADCAST xmm fmt (OpReg tmp) dst
 
         vector_int8x16_broadcast :: CmmExpr
                                  -> NatM Register
