@@ -568,8 +568,11 @@ build() {
       # on the hashes.
       # Declaration evidence also contains usage hashes. Ignore its byte count,
       # but keep the field name so a missing field still differs.
+      # The optional reuse cache stores local Core and loaded interfaces.
+      # Its size is not part of the interface ABI.
       sed -E -e '/^Self-Recomp/,/^  orphan hash/d' -e '/ghc\.installed-proof-deps\.v1 - /d' \
         -e 's/^(  ghc\.declaration-evidence\.v1 - )[0-9]+( bytes)$/\1<size>\2/' \
+        -e 's/^(  ghc\.reusable-definitions\.v1 - )[0-9]+( bytes)$/\1<size>\2/' \
         -e 's/\b[0-9a-f]{32}\b//g' "$m.dump" > "$m.iface"
     fi
   done

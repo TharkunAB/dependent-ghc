@@ -13,7 +13,10 @@ for opt in -O0 -O1; do
     hc $opt -outputdir other -dinitial-unique=16777000 -dunique-increment=-1 -c $m.hs
     for d in plain other; do
       # The hash of the flags covers the two flags. The interface hash covers it.
-      hc --show-iface $d/$m.hi | sed -E '/^  flags:/,/^  opt hash/d; /^  interface hash/d' > $d/$m.iface
+      # The optional local reuse cache is not part of the interface ABI.
+      hc --show-iface $d/$m.hi | sed -E \
+        -e '/^  flags:/,/^  opt hash/d; /^  interface hash/d' \
+        -e 's/^(  ghc\.reusable-definitions\.v1 - )[0-9]+( bytes)$/\1<size>\2/' > $d/$m.iface
     done
     if diff plain/$m.iface other/$m.iface > $m.diff; then echo "$m $opt: equal"
     else echo "$m $opt: different"; head -20 $m.diff; fi
