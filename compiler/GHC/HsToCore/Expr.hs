@@ -28,6 +28,7 @@ import GHC.HsToCore.ListComp
 import GHC.HsToCore.Utils
 import GHC.HsToCore.Arrows
 import GHC.HsToCore.Monad
+import GHC.HsToCore.Reuse ( reusedCore )
 import GHC.HsToCore.Pmc
 import GHC.HsToCore.Types( LdiNablas(..), ds_type_env )
 import GHC.HsToCore.Pmc.Utils
@@ -367,6 +368,8 @@ dsExpr e@(XExpr ext_expr_tc)
       RetainedAppTc {} -> dsApp e
 
       ExpandedThingTc (HSE _ e) -> dsLExpr e
+
+      ReusedDefinitionTc fun _ -> reusedCore (idName fun)
 
       NativeExistsPack schema witness payload
         -> Pack schema witness <$> dsLExpr payload

@@ -4,7 +4,7 @@ module GHC.Tc.Solver(
        InferMode(..), simplifyInfer, findInferredDiff,
        growThetaTyVars,
        simplifyAmbiguityCheck,
-       simplifyTop, simplifyTopNoDefaulting, simplifyTopImplic,
+       simplifyTop, simplifyTopNoDefaulting, simplifyTopImplic, simplifyGroup,
        simplifyInteractive,
        solveEqualities,
        pushLevelAndSolveEqualities, pushLevelAndSolveEqualitiesX,
@@ -186,7 +186,28 @@ simplifyTopWith solve wanteds
 
        ; binds2 <- reportUnsolved final_wc
 
-       ; traceTc "reportUnsolved (unsafe overlapping) {" empty
+       ; reportUnsafeOverlaps unsafe_ol
+       ; return (evBindMapBinds binds1 `unionBags` binds2) }
+
+-- | Solve the constraints of one binding group before the rest of the module. Give
+-- back the constraints that are left. This reports no error, so that the module
+-- reports all of them together.
+-- See Note [Solving the constraints of a group with the group] in GHC.Tc.Gen.Bind.
+simplifyGroup :: WantedConstraints -> TcM (Bag EvBind, WantedConstraints)
+simplifyGroup wanteds
+  = do { traceTc "simplifyGroup {" $ text "wanted = " <+> ppr wanteds
+       ; ((final_wc, unsafe_ol), binds) <- runTcS $
+            do { final_wc <- simplifyTopWanteds wanteds
+               ; unsafe_ol <- getSafeOverlapFailures
+               ; return (final_wc, unsafe_ol) }
+       ; traceTc "End simplifyGroup }" (ppr final_wc)
+       ; reportUnsafeOverlaps unsafe_ol
+       ; return (evBindMapBinds binds, final_wc) }
+
+-- | Tell Safe Haskell inference about the overlapping instances that GHC used.
+reportUnsafeOverlaps :: Bag DictCt -> TcM ()
+reportUnsafeOverlaps unsafe_ol
+  = do { traceTc "reportUnsolved (unsafe overlapping) {" empty
        ; unless (isEmptyBag unsafe_ol) $ do {
            -- grab current error messages and clear, warnAllUnsolved will
            -- update error messages which we'll grab and then restore saved
@@ -201,9 +222,7 @@ simplifyTopWith solve wanteds
            ; TcM.writeTcRef errs_var saved_msg
            ; recordUnsafeInfer (mkMessages whyUnsafe)
            }
-       ; traceTc "reportUnsolved (unsafe overlapping) }" empty
-
-       ; return (evBindMapBinds binds1 `unionBags` binds2) }
+       ; traceTc "reportUnsolved (unsafe overlapping) }" empty }
 
 pushLevelAndSolveEqualities :: SkolemInfoAnon -> [TyConBinder] -> TcM a -> TcM a
 -- Push level, and solve all resulting equalities

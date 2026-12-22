@@ -36,7 +36,8 @@ import {-# SOURCE #-}   GHC.HsToCore.Match ( matchWrapper )
 import GHC.HsToCore.Pmc.Utils( tracePm )
 
 import GHC.HsToCore.Monad
-import GHC.HsToCore.Types ( ds_type_env )
+import GHC.HsToCore.Reuse ( storedForm )
+import GHC.HsToCore.Types ( ds_type_env, ds_reuse )
 import GHC.HsToCore.Errors.Types
 import GHC.HsToCore.GuardedRHSs
 import GHC.HsToCore.Utils
@@ -72,7 +73,8 @@ import GHC.Builtin.WiredIn.Size ( coerceSizePrimId )
 import GHC.Builtin.WiredIn.Types ( naturalTy, typeSymbolKind, charTy )
 
 import GHC.Tc.Types.Evidence
-import GHC.Tc.Utils.Monad ( getGblEnv )
+import GHC.Tc.Reuse.State ( addCoreForm )
+import GHC.Tc.Utils.Monad ( getGblEnv, newTcRef, readTcRef, writeTcRef )
 
 import GHC.Types.Id
 import GHC.Types.Id.Info
@@ -99,6 +101,7 @@ import GHC.Utils.Outputable
 import GHC.Utils.Panic
 
 import Control.Monad
+import Control.Monad.IO.Class (liftIO)
 
 
 {-**********************************************************************
@@ -118,17 +121,40 @@ dsTopLHsBinds binds
        ; return nilOL }
 
   | otherwise
-  = do { (force_vars, prs) <- dsLHsBinds binds
+  = do { env <- getGblEnv
+       ; coverage <- dsTotalityIncompleteRef
+       ; (force_vars, prs) <- case (ds_reuse env, coverage) of
+           (Just st, Just ref) -> mconcat <$> mapM (check_one st ref) binds
+           _                   -> dsLHsBinds binds
        ; when debugIsOn $
          do { xstrict <- xoptM LangExt.Strict
             ; massertPpr (null force_vars || xstrict) (ppr binds $$ ppr force_vars) }
               -- with -XStrict, even top-level vars are listed as force vars.
 
-       ; env <- getGblEnv
        ; let prs' = mapFst (restoreSourceTableId (ds_type_env env)) prs
-       ; return (toOL prs') }
+       ; toOL <$> mapM in_stored_form prs' }
 
   where
+    -- Keep the module result for totality. Only the binding that failed
+    -- loses reuse. See Note [Coverage of stored definitions] in GHC.Tc.Reuse.Store.
+    check_one st module_ref bind = do
+      ref <- newTcRef False
+      result@(_, pairs) <- withTotalityIncompleteRef (Just ref) (dsLHsBind bind)
+      incomplete <- readTcRef ref
+      when incomplete $ do
+        writeTcRef module_ref True
+        liftIO $ forM_ pairs $ \(b, _) ->
+          addCoreForm st (idName b) (Left "the coverage check failed")
+      pure result
+
+    -- See Note [Core in the form that GHC stores] in GHC.HsToCore.Reuse.
+    in_stored_form pair@(bndr, rhs) = do
+      mb_rhs <- storedForm bndr rhs
+      case mb_rhs of
+        Nothing   -> pure pair
+        Just rhs' -> do dflags <- getDynFlags
+                        makeCorePair dflags False (idName bndr) (bndr `setIdUnfolding` noUnfolding) False rhs'
+
     unlifted_binds = filter (isUnliftedHsBind . unLoc) binds
     bang_binds     = filter (isBangedHsBind   . unLoc) binds
 

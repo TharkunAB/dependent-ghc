@@ -23,7 +23,7 @@ module GHC.Tc.Types(
 
         -- The environment types
         Env(..),
-        TcGblEnv(..), SourceRuleUses(..), emptySourceRuleUses,
+        TcGblEnv(..), SourceRuleUses(..), emptySourceRuleUses, plusSourceRuleUses, plusRuleTypes,
         SourceCheckState(..), emptySourceCheckState,
         SynthTypeState(..), emptySynthTypeState,
         TcLclEnv(..), modifyLclCtxt, TcLclCtxt(..),
@@ -199,6 +199,7 @@ import GHC.Data.List.SetOps
 import GHC.Unit
 import GHC.Unit.Module.Warnings
 import GHC.Unit.Module.Deps
+import GHC.Tc.Reuse.State ( ReuseState )
 import GHC.Unit.Module.ModDetails
 import GHC.Unit.Module.ModIface ( ModIface )
 
@@ -649,6 +650,19 @@ data SourceRuleUses = SourceRuleUses
 emptySourceRuleUses :: SourceRuleUses
 emptySourceRuleUses = SourceRuleUses emptyNameEnv Nothing emptyNameEnv [] emptyNameSet
 
+-- | The types and proofs of both. The signature and the closed results come from the
+-- second argument.
+plusSourceRuleUses :: SourceRuleUses -> SourceRuleUses -> SourceRuleUses
+plusSourceRuleUses new old = old
+    { sourceRuleTypes        = plusNameEnv_C plusRuleTypes (sourceRuleTypes new) (sourceRuleTypes old)
+    , sourceProofDefinitions = plusNameEnv_C (++) (sourceProofDefinitions new) (sourceProofDefinitions old)
+    , sourceProofOccurrences = sourceProofOccurrences new ++ sourceProofOccurrences old }
+
+-- | No type means that any type is possible.
+plusRuleTypes :: NameSet -> NameSet -> NameSet
+plusRuleTypes a b | isEmptyNameSet a || isEmptyNameSet b = emptyNameSet
+                  | otherwise                            = unionNameSet a b
+
 -- | Accumulated source-equation, evaluated-term, and rewrite-rule dependencies
 -- for the module being typechecked.
 data SourceCheckState = SourceCheckState
@@ -1012,6 +1026,9 @@ data TcGblEnv
         tcg_th_state :: TcRef (Map TypeRep Dynamic),
         tcg_th_remote_state :: TcRef (Maybe (ForeignRef (IORef QState))),
         -- ^ Template Haskell state
+
+        tcg_reuse :: !(Maybe ReuseState),
+        -- ^ The state for -freuse-definitions. Without the flag there is none.
 
         tcg_synth_type_state :: !(TcRef SynthTypeState),
         -- ^ Per-module state for synthesized closed type families, synonyms,

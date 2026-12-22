@@ -48,9 +48,12 @@ import GHC.Tc.Utils.Monad
   )
 import GHC.Tc.Module ( runTcInteractive )
 import GHC.Tc.Gen.SourceTable (sourceRuleOwners)
+import GHC.Tc.Reuse.Group (dumpDefinitionReuse)
+import GHC.Tc.Reuse.Store (collectDefinitions)
 import GHC.Tc.Gen.Totality
   ( SharedDesugar (..)
   , checkModuleTotality
+  , checkStoredCoverage
   , enableSharedPmcFlags
   , filterUserDsMessages
   , ordinaryTotalityRequested
@@ -238,11 +241,14 @@ deSugar hsc_env
                 || (not (isHsBootOrSig hsc_src)
                     && (wopt Opt_WarnNonPositiveDatatypes dflags
                         || isJust (tcg_module_trusted tcg_env)))
+              -- A later edit can start a totality check of an unchanged function.
+              -- See Note [Coverage of stored definitions] in GHC.Tc.Reuse.Store.
+              want_coverage = want_binding_totality || isJust (tcg_reuse tcg_env)
               ds_hsc_env
-                | want_binding_totality = hscUpdateFlags enableSharedPmcFlags hsc_env
-                | otherwise             = hsc_env
+                | want_coverage = hscUpdateFlags enableSharedPmcFlags hsc_env
+                | otherwise     = hsc_env
 
-        ; mb_tot_inc_ref <- if want_binding_totality
+        ; mb_tot_inc_ref <- if want_coverage
                               then Just <$> newIORef False
                               else pure Nothing
         ; (raw_msgs, mb_res) <- initDs ds_hsc_env tcg_env $
@@ -267,8 +273,8 @@ deSugar hsc_env
                                    , ds_fords `appendStubC` hpc_init) } }
 
         ; let msgs
-                | want_binding_totality = filterUserDsMessages dflags raw_msgs
-                | otherwise             = raw_msgs
+                | want_coverage = filterUserDsMessages dflags raw_msgs
+                | otherwise     = raw_msgs
 
         ; case mb_res of {
            Nothing -> return (msgs, Nothing) ;
@@ -295,6 +301,8 @@ deSugar hsc_env
         ; endPassHscEnvIOWithBodies has_logical_constructs logical_bodies hsc_env name_ppr_ctx CoreDesugar ds_binds ds_rules_for_imps
 
         ; skip_pmc_inc <- maybe (pure False) readIORef mb_tot_inc_ref
+        ; when (want_coverage && not want_binding_totality) $
+            checkStoredCoverage hsc_env tcg_env
         ; (totality_msgs, raw_verdicts) <-
             if want_totality
               then let shared
@@ -394,6 +402,11 @@ deSugar hsc_env
         ; certified <- if certifies
             then certifyProgram hsc_env (certifiedResults has_rule ds_rules_for_imps trusted_tcs emptyNameSet) checked_program
             else pure emptyNameSet
+
+        ; when (gopt Opt_ReuseDefinitions dflags) $ do
+            dumpDefinitionReuse logger name_ppr_ctx tcg_env
+            collectDefinitions hsc_env tcg_env raw_msgs
+
         ; let mod_guts = ModGuts {
                 mg_module       = mod,
                 mg_hsc_src      = hsc_src,

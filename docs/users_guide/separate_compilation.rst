@@ -700,6 +700,80 @@ The recompilation checker
     :reverse: -fno-ignore-hpc-changes
     :category: recompilation
 
+.. ghc-flag:: -freuse-definitions
+    :shortdesc: Reuse the results of unchanged functions when a module is
+        compiled again. Experimental.
+    :type: dynamic
+    :reverse: -fno-reuse-definitions
+    :category: recompilation
+    :default: off
+    :since: 10.2
+
+    This flag is experimental. When GHC compiles a module again after an edit, it
+    checks only the functions that the edit can affect. GHC stores results in
+    the optional ``ghc.reusable-definitions.v1`` field of ``M.hi``. With
+    :ghc-flag:`-dynamic-too`, only the primary interface gets the field.
+
+    The field can contain Core for private functions. Use a clean build
+    without this flag for distribution. Importers read the interface file
+    once and discard the cache without decoding it. When recompiling the
+    module itself, GHC reads each stored result only if its keys match.
+    If the field is missing or fails its checksum, a recompilation checks
+    the functions again. The cache contents do not contribute to interface
+    fingerprints.
+
+    GHC can reuse the result of a top-level function with a complete type
+    signature and without a ``SPECIALISE`` pragma. It does so only if all of this
+    is the same as in the last compilation:
+
+    - everything that the module used from other modules, and the flags,
+    - all other declarations of the module: the imports and exports, types,
+      classes, instances, rules, and functions without a signature,
+    - the source of the function, and of all functions of the module that it
+      reaches. A function also reaches the functions that the other declarations
+      mention, because its check can use an instance without naming it.
+
+    So after a change of a type or an instance, GHC checks the whole module again.
+    After a change of a function, it checks the functions again that use it. If an
+    instance or a type uses the function, this is the whole module. The flag helps
+    only in the module that you edit: if a type or a proof in another module uses
+    the equations of a function of this module, then GHC checks that other module
+    completely after each edit, also after an edit of a comment. GHC
+    also checks a function again if its last check gave a warning, or if its type
+    needed compiled code. GHC checks coverage before storing a function,
+    even when incomplete pattern warnings are off. It skips a function if
+    coverage depends on a ``COMPLETE`` pragma or if the totality check needs
+    a different form of Core. A function with a logical proof parameter also
+    needs a new check because the stored Core omits the location of that
+    parameter. :ghc-flag:`-ddump-reused-definitions` says what GHC reuses.
+
+    GHC does not reuse results in a module with its own ``RULES``, with
+    :ghc-flag:`-fforce-recomp` or ``-fno-write-if-self-recomp``, in GHCi, with
+    Template Haskell or quasi-quotes, plugins, program coverage, profiling,
+    :ghc-flag:`-g` or :ghc-flag:`-fwrite-ide-info`, with deferred type errors, or
+    if a ``{-# SOURCE #-}`` import is below the module.
+
+    With the flag, GHC solves the constraints of each function alone, and it uses
+    the form of each function that it can store. Two builds with the flag give the
+    same interface, with or without reuse. But it can differ from an interface
+    without the flag:
+
+    - in the names of local variables, and of type variables that nothing uses,
+    - in the coercions of an unfolding, which can be another proof of the same
+      equality,
+    - in the helper functions that the optimiser makes,
+    - GHC can find the equations of a few more functions, so a type can evaluate
+      them. Without the flag, it cannot. The known case is a function with an
+      as-pattern on a constructor that has a field with a ``forall`` type.
+
+    Turning the flag on or off recompiles each affected home module, even
+    if the source is unchanged or the interface contains no cached results.
+    GHC records the flag in the recompilation information independently of
+    the optional field. The first compilation after a switch checks the
+    functions again. Turning the flag off also omits the field from the new
+    interface. Turning it back on starts a fresh cache. An unchanged build
+    in the same mode still uses the normal recompilation checks.
+
 In the olden days, GHC compared the newly-generated ``.hi`` file with
 the previous version; if they were identical, it left the old one alone
 and didn't change its modification date. In consequence, importers of a

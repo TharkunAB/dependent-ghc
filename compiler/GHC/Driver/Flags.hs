@@ -551,6 +551,7 @@ data DumpFlag
    | Opt_D_dump_faststrings
    | Opt_D_faststring_stats
    | Opt_D_ipe_stats
+   | Opt_D_dump_reused_definitions
    deriving (Eq, Show, Enum)
 
 -- | Helper function to query whether a given `DumpFlag` is enabled or not.
@@ -931,6 +932,8 @@ data GeneralFlag
    | Opt_CheckedNativeNatTransport
    | Opt_LogicalTotalityScope
    | Opt_CmmVectorise
+   | Opt_ReuseDefinitions
+   | Opt_CheckReusedDefinitions
    deriving (Eq, Show, Enum)
 
 -- | The set of flags which affect optimisation for the purposes of

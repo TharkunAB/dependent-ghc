@@ -41,12 +41,13 @@ import GHC.Builtin.WiredIn.Types
 import GHC.Hs
 
 import {-# SOURCE #-} GHC.Tc.Gen.Splice (runTopSplice)
-import GHC.Tc.Types ( TcM, TcLclEnv(tcl_read_only_final_zonk) )
+import GHC.Tc.Reuse.State ( isCheckedAlone )
+import GHC.Tc.Types ( TcM, TcGblEnv(tcg_reuse, tcg_zany_n), TcLclEnv(tcl_read_only_final_zonk) )
 import GHC.Tc.Types.TcRef
 import GHC.Tc.TyCl.Build ( TcMethInfo, MethInfo )
 import GHC.Tc.Utils.Env ( tcLookupGlobalOnly )
 import GHC.Tc.Utils.TcType
-import GHC.Tc.Utils.Monad ( newUnusedType, setSrcSpanA, liftZonkM, traceTc, addErr, getLclEnv, updLclEnv )
+import GHC.Tc.Utils.Monad ( newUnusedType, setSrcSpanA, liftZonkM, traceTc, addErr, getGblEnv, getLclEnv, updLclEnv )
 import GHC.Tc.Types.Evidence
 import GHC.Tc.Errors.Types
 import GHC.Tc.Zonk.Env
@@ -745,7 +746,7 @@ zonkTopDecls :: Bag EvBind
 zonkTopDecls ev_binds binds rules imp_specs fords pat_syns
   = initZonkEnv DefaultFlexi $
     runZonkBndrT (zonkEvBinds ev_binds)   $ \ ev_binds' ->
-    runZonkBndrT (zonkRecMonoBinds binds) $ \ binds'    ->
+    runZonkBndrT (zonkRecBindsWith zonk_top binds) $ \ binds' ->
      -- Top level is implicitly recursive
   do  { rules'    <- zonkRules rules
       ; specs'    <- zonkLTcSpecPrags imp_specs
@@ -753,6 +754,28 @@ zonkTopDecls ev_binds binds rules imp_specs fords pat_syns
       ; pat_syns' <- traverse zonkPatSyn pat_syns
       ; ty_env    <- zonkEnvIds <$> getZonkEnv
       ; return (ty_env, ev_binds', binds', fords', specs', rules', pat_syns') }
+  where
+    zonk_top bind = numberUnusedTypesAlone (collectHsBindBinders CollNoDictBinders (unLoc bind)) (zonk_lbind bind)
+
+-- | Number the 'UnusedType's of a function from 0, if -freuse-definitions checked it
+-- alone. The number must not depend on other functions, because GHC does not zonk a
+-- function that it reuses, and an unfolding can have the number. A function that GHC
+-- checked alone shares no type variable with another binding, so no two variables get the
+-- same number in it. All other bindings use the numbers of the module.
+-- See Note [The types Any and UnusedType] in GHC.Builtin.WiredIn.Types, wrinkle (Any6).
+numberUnusedTypesAlone :: [Id] -> ZonkTcM a -> ZonkTcM a
+numberUnusedTypesAlone binders zonk
+  = do { env <- lift getGblEnv
+       ; alone <- case tcg_reuse env of
+           Nothing -> return False
+           Just st -> liftIO (allM (isCheckedAlone st . idName) binders)
+       ; if not alone then zonk else
+    do { let next = tcg_zany_n env
+       ; of_module <- readTcRef next
+       ; writeTcRef next 0
+       ; result <- zonk
+       ; writeTcRef next of_module
+       ; return result } }
 
 ---------------------------------------------
 zonkLocalBinds :: LHsLocalBinds GhcTc
@@ -782,15 +805,15 @@ zonkLocalBinds (L l (HsIPBinds x (IPBinds dict_binds binds ))) = do
 
 ---------------------------------------------
 zonkRecMonoBinds :: LHsBinds GhcTc -> ZonkBndrTcM (LHsBinds GhcTc)
-zonkRecMonoBinds binds
+zonkRecMonoBinds = zonkRecBindsWith zonk_lbind
+
+zonkRecBindsWith :: (LHsBind GhcTc -> ZonkTcM (LHsBind GhcTc)) -> LHsBinds GhcTc -> ZonkBndrTcM (LHsBinds GhcTc)
+zonkRecBindsWith zonk binds
   = mfix $ \ new_binds ->
   do { extendIdZonkEnvRec (collectHsBindsBinders CollNoDictBinders new_binds)
-     ; noBinders $ zonkMonoBinds binds }
+     ; noBinders $ mapM zonk binds }
 
 ---------------------------------------------
-zonkMonoBinds :: LHsBinds GhcTc -> ZonkTcM (LHsBinds GhcTc)
-zonkMonoBinds binds = mapM zonk_lbind binds
-
 zonk_lbind :: LHsBind GhcTc -> ZonkTcM (LHsBind GhcTc)
 zonk_lbind = wrapLocZonkMA zonk_bind
 
@@ -1250,6 +1273,10 @@ zonkExpr (XExpr (NativeLetAlias rhs canonical value proof result_ty body))
       return UnavailableSourceLetRhs
 
 zonkExpr e@(XExpr (ConLikeTc {}))
+  = return e
+
+-- The type comes from a complete signature, so it is zonked.
+zonkExpr e@(XExpr (ReusedDefinitionTc {}))
   = return e
 
 zonkExpr (XExpr (HsRecSelTc (FieldOcc occ (L l v))))

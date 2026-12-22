@@ -1559,6 +1559,8 @@ dynamic_flags_deps = [
         (setDumpFlag Opt_D_dump_ds_preopt)
   , make_ord_flag defGhcFlag "ddump-totality"
         (setDumpFlag Opt_D_dump_totality)
+  , make_ord_flag defGhcFlag "ddump-reused-definitions"
+        (setDumpFlag Opt_D_dump_reused_definitions)
   , make_ord_flag defGhcFlag "ddump-foreign"
         (setDumpFlag Opt_D_dump_foreign)
   , make_ord_flag defGhcFlag "ddump-inlinings"
@@ -1708,6 +1710,8 @@ dynamic_flags_deps = [
         (NoArg enableDLint)
   , make_ord_flag defGhcFlag "dcore-lint"
         (NoArg (setGeneralFlag Opt_DoCoreLinting))
+  , make_ord_flag defGhcFlag "dcheck-reused-definitions"
+        (NoArg (setGeneralFlag Opt_CheckReusedDefinitions))
   , make_ord_flag defGhcFlag "dlinear-core-lint"
         (NoArg (setGeneralFlag Opt_DoLinearCoreLinting))
   , make_ord_flag defGhcFlag "dstg-lint"
@@ -2544,6 +2548,7 @@ fFlagsDeps = [
   flagSpec "force-recomp"                     Opt_ForceRecomp,
   flagSpec "ignore-optim-changes"             Opt_IgnoreOptimChanges,
   flagSpec "ignore-hpc-changes"               Opt_IgnoreHpcChanges,
+  flagSpec "reuse-definitions"                Opt_ReuseDefinitions,
   flagSpec "full-laziness"                    Opt_FullLaziness,
   depFlagSpec' "fun-to-thunk"                 Opt_FunToThunk
       (useInstead "-f" "full-laziness"),

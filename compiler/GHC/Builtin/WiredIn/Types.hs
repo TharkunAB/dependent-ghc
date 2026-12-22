@@ -540,7 +540,8 @@ what that type is. The leading example that is relevant for GHC itself is this:
 
    The unique-name generation comes from field `tcg_zany_n` of `TcGblEnv`; and
    `GHC.Tc.Zonk.Type.commitFlexi` calls `GHC.Tc.Utils.Monad.newUnusedTypeType` to
-   make up a fresh type.
+   make up a fresh type. With -freuse-definitions, a function that GHC checked alone
+   has its own numbers, see `GHC.Tc.Zonk.Type.numberUnusedTypesAlone`.
 
    If this example seems unconvincing (e.g. in this case foo must be bottom)
    see #24817 for larger but more compelling examples.

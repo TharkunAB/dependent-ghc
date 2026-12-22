@@ -40,6 +40,8 @@ import GHC.Tc.Types.Origin
 import GHC.Tc.Types.ErrCtxt( ReportRedundantConstraints(..) )
 import GHC.Tc.Utils.Env
 import GHC.Tc.Utils.Unify
+import GHC.Tc.Reuse.Group (checkAlone, reuseDefinition, visibleState)
+import GHC.Tc.Reuse.State (CheckedDefinition(..), StoredDefinition(..), addCheckedDefinition, addGroupEvidence, addTopIds, isReusableSource, takeGroupEvidence)
 import GHC.Tc.Solver
 import GHC.Tc.Types.Evidence
 import GHC.Tc.Types.Constraint
@@ -198,7 +200,10 @@ tcTopBinds :: [(RecFlag, LHsBinds GhcRn)] -> [LSig GhcRn]
 -- The TcLclEnv has an extended type envt for the new bindings
 tcTopBinds binds sigs
   = do  { -- Pattern synonym bindings populate the global environment
-          (binds', (tcg_env, tcl_env)) <- tcValBinds TopLevel binds sigs getEnvs
+          reuse <- tcg_reuse <$> getGblEnv
+        ; _ <- liftIO (takeGroupEvidence reuse)  -- of an attempt that failed
+        ; (binds', (tcg_env, tcl_env)) <- tcValBinds TopLevel binds sigs getEnvs
+        ; evidence <- liftIO (takeGroupEvidence reuse)
         ; specs <- tcImpPrags sigs   -- SPECIALISE prags for imported Ids
 
 
@@ -206,7 +211,7 @@ tcTopBinds binds sigs
                                       = specs ++ tcg_imp_specs tcg_env }
                            `addTypecheckedBinds` map snd binds' }
 
-        ; return (tcg_env', tcl_env) }
+        ; return (tcg_env' `addEvBinds` evidence, tcl_env) }
         -- The top level bindings are flattened into a giant
         -- implicitly-mutually-recursive LHsBinds
 
@@ -669,9 +674,14 @@ tcPolyBinds top_lvl sig_fn prag_fn rec_group rec_tc closed bind_list
     ; result@(_, scaled_poly_ids) <- case plan of
          NoGen              -> tcPolyNoGen top_lvl rec_tc prag_fn sig_fn bind_list
          InferGen           -> tcPolyInfer top_lvl rec_tc prag_fn sig_fn bind_list
-         CheckGen lbind sig -> tcPolyCheck prag_fn sig lbind
+         CheckGen lbind sig
+           | isTopLevel top_lvl -> reuseOrCheck prag_fn sig lbind
+           | otherwise          -> tcPolyCheck prag_fn sig lbind
 
     ; let poly_ids = map scaledThing scaled_poly_ids
+    ; when (isTopLevel top_lvl) $ do
+        reuse <- tcg_reuse <$> getGblEnv
+        liftIO (addTopIds reuse poly_ids)
 
     ; mapM_ (\ poly_id ->
         hasFixedRuntimeRep_syntactic (FRRBinder $ idName poly_id) (idType poly_id))
@@ -688,6 +698,88 @@ tcPolyBinds top_lvl sig_fn prag_fn rec_group rec_tc closed bind_list
          -- The mbinds have been dependency analysed and
          -- may no longer be adjacent; so find the narrowest
          -- span that includes them all
+
+{- Note [Solving the constraints of a group with the group]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+GHC solves the constraints of all top-level bindings together, at the end of the
+module. Then two functions can share a dictionary, and the result of one function
+depends on the other functions. To store the result of one function,
+-freuse-definitions needs constraints and evidence that belong to it alone. So with
+the flag, 'solveWithGroup' solves the constraints of a top-level function with a
+complete signature directly after its check:
+
+* The evidence goes to the top level of the module, as without the flag. It does not
+  go to the 'abs_ev_binds' of the function, because the certifier of source tables
+  refuses a function with evidence of its own. 'tcTopBinds' takes it from the state.
+* If GHC cannot solve all constraints of the function, or finds an error, it forgets
+  this check and checks the function as without the flag. At this time, an instance of
+  the module may not have its certified methods yet, so the solver can fail here and
+  not at the end of the module. So each message comes from the ordinary path, and the
+  module still reports all errors together.
+* GHC does this only for a function that it can reuse. See 'recordSource' in
+  GHC.Tc.Reuse.Group.
+* GHC does not do this if the type of a sibling is not closed, as with the
+  monomorphism restriction: a later binding can still refine that type.
+
+The cost is that two functions do not share a dictionary.
+-}
+
+-- | Take the result of a top-level function from the last compilation, or check the
+-- function. See Note [When GHC can reuse a definition] in GHC.Tc.Reuse.State and
+-- Note [Stand-in for a reused definition] in GHC.Hs.Expr.
+reuseOrCheck :: TcPragEnv -> TcCompleteSig -> LHsBind GhcRn -> TcM (LHsBinds GhcTc, [Scaled TcId])
+reuseOrCheck prag_fn sig bind = do
+    reuse  <- tcg_reuse <$> getGblEnv
+    stored <- case (reuse, unLoc bind) of
+      (Just state, FunBind { fun_id = L _ name }) | name == idName (sig_bndr sig) -> reuseDefinition state (locA (getLoc bind)) name
+      _ -> pure Nothing
+    case stored of
+      Nothing  -> solveWithGroup bind (tcPolyCheck prag_fn sig bind)
+      Just def -> do
+        poly_id <- addInlinePrags (sig_bndr sig) (lookupPragEnv prag_fn (st_name def))
+        let rhs = XExpr (ReusedDefinitionTc poly_id (st_facts def))
+        pure ( [L (getLoc bind) (VarBind { var_ext = noExtField, var_id = poly_id, var_rhs = L (getLoc bind) rhs })]
+             , [Scaled ManyTy poly_id] )
+
+-- | Check a function with a complete signature. With -freuse-definitions, solve its
+-- constraints too. See Note [Solving the constraints of a group with the group].
+solveWithGroup :: LHsBind GhcRn -> TcM a -> TcM a
+solveWithGroup bind check = do
+    reuse <- tcg_reuse <$> getGblEnv
+    case reuse of
+      Nothing -> check
+      Just state -> do
+        type_env <- getLclTypeEnv
+        let closed name = case lookupNameEnv type_env name of
+              Just (ATcId { tct_id = sibling }) -> noFreeVarsOfType <$> liftZonkM (zonkTcType (idType sibling))
+              _                                 -> pure True
+        let names = collectHsBindBinders CollNoDictBinders (unLoc bind)
+        reusable   <- liftIO (allM (isReusableSource state) names)
+        all_closed <- allM closed (nameSetElemsStable (lHsBindFreeVars bind))
+        if not (reusable && all_closed) then check else do
+          visible <- forM names (visibleState state)
+          alone <- checkAlone state $ do
+            (result, wanted) <- captureConstraints check
+            (evidence, rest) <- simplifyGroup wanted
+            -- The rest keeps solved implications, for the warnings.
+            emitConstraints rest
+            warn_redundant <- woptM Opt_WarnRedundantConstraints
+            pure (isSolvedWC rest, (result, evidence, warn_redundant && has_dead_givens rest))
+          case alone of
+            Nothing -> check
+            Just ((result, evidence, pending_warning), uses, silent) -> do
+              liftIO $ do
+                addGroupEvidence state evidence
+                forM_ (zip names visible) $ \(name, seen) ->
+                  addCheckedDefinition state (CheckedDefinition name seen uses evidence (silent && not pending_warning))
+              pure result
+  where
+    -- 'reportImplic' in GHC.Tc.Errors reports redundant Givens only after
+    -- 'checkAlone' has counted the messages. A nested signature can have one too.
+    has_dead_givens = anyBag pending . wc_impl
+    pending ic = case ic_status ic of
+      IC_Solved { ics_dead = _ : _ } -> True
+      _ -> has_dead_givens (ic_wanted ic)
 
 --------------
 -- If typechecking the binds fails, then return with each
