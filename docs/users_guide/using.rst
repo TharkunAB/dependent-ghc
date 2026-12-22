@@ -1736,13 +1736,50 @@ Some flags only make sense for particular target platforms.
     (x86 only) This flag allows the code generator (whether the :ref:`native code generator <native-code-gen>`
     or the :ref:`LLVM backend <llvm-code-gen>`) to emit x86 AVX-512F instructions.
 
-    On x86-64, use ``-fasm -mavx512f`` for 512-bit integer vectors.
-    For example, the native code generator emits ``vpaddd`` for
-    ``plusInt32X16#``. Add :ghc-flag:`-mavx512bw` for arithmetic and
-    broadcasts on 8-bit and 16-bit elements. Add :ghc-flag:`-mavx512dq`
-    to multiply 64-bit elements. These operations do not require
-    :ghc-flag:`-mavx512vl`. Run the resulting code only on CPUs that
-    support the enabled instruction sets.
+    On x86-64, compile the following example with ``-fasm -mavx512f``.
+    The native code generator emits ``vpaddd`` for the lane-wise addition.
+    Import the operations from ``GHC.Prim`` directly. ``GHC.Exts`` exports
+    only a subset of the SIMD operations.
+
+    .. code-block:: haskell
+
+        {-# LANGUAGE MagicHash #-}
+        module Add where
+        import GHC.Prim (Int32X16#, plusInt32X16#)
+
+        add :: Int32X16# -> Int32X16# -> Int32X16#
+        add x y = plusInt32X16# x y
+
+    The following flags apply to signed and unsigned 512-bit integer vectors.
+
+    .. list-table::
+        :header-rows: 1
+
+        * - Required flag
+          - Operations
+        * - :ghc-flag:`-mavx512f`
+          - Loads, stores, bitwise operations, packing, unpacking, inserting,
+            shuffling, quotient and remainder at all element widths.
+            Arithmetic, minimum, maximum and broadcast on 32-bit and 64-bit
+            elements, except 64-bit multiplication.
+        * - :ghc-flag:`-mavx512bw`
+          - Addition, subtraction, multiplication, signed negation and absolute
+            value, minimum, maximum and broadcast on 8-bit and 16-bit elements.
+        * - :ghc-flag:`-mavx512dq`
+          - Multiplication on 64-bit elements.
+
+    BW and DQ each imply F. These operations do not require
+    :ghc-flag:`-mavx512vl`. Quotient and remainder each use four calls to
+    128-bit runtime routines. Use constant indices, starting at zero.
+    For a vector with ``n`` elements, insertion accepts indices below ``n``.
+    A shuffle selects from the two input vectors in order, so its indices
+    must be below ``2*n``.
+
+    Run the code only on CPUs that support the enabled instruction sets.
+    GHC does not generate run-time dispatch. The native backend cannot
+    pass 512-bit vectors to C on Windows or pass them on the stack on
+    other x86-64 targets. For automatic vectorisation of scalar sums,
+    see :ghc-flag:`-fcmm-vectorise`.
 
 .. ghc-flag:: -mavx512pf
     :shortdesc: (x86 only, deprecated) Enable support for AVX-512PF SIMD extensions
