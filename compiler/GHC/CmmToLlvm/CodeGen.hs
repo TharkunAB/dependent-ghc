@@ -1523,6 +1523,9 @@ genMachOp _ op [x] = case op of
             all0s = LMLitVar $ LMVectorLit (replicate len all0)
         in negateVec vecty all0s LM_MO_FSub
 
+    MO_Simd {} -> Panic.sorry "The LLVM backend does not support native AVX-512 operations."
+    MO_V_Bitcast {} -> Panic.sorry "The LLVM backend does not support 512-bit vector bitcasts."
+    MO_VF_Bitcast {} -> Panic.sorry "The LLVM backend does not support 512-bit vector bitcasts."
     MO_V_PopCnt len w -> intrinsCallVec (LMVector len (widthToLlvmInt w)) "ctpop" []
 
     MO_VS_Abs len w ->
@@ -1844,6 +1847,9 @@ genMachOp_slow opt op [x, y] = case op of
 
     MO_VF_Abs {} -> panicOp
     MO_VS_Abs {} -> panicOp
+    MO_Simd {} -> Panic.sorry "The LLVM backend does not support native AVX-512 operations."
+    MO_V_Bitcast {} -> panicOp
+    MO_VF_Bitcast {} -> panicOp
     MO_V_PopCnt {} -> panicOp
 
     MO_VF_Sqrt {} -> panicOp

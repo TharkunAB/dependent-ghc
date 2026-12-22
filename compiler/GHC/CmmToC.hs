@@ -878,6 +878,9 @@ pprMachOp_for_C platform mop = case mop of
                                 (text "MO_V_Mul")
                                 (panic $ "PprC.pprMachOp_for_C: MO_V_Mul"
                                       ++ "unsupported by the unregisterised backend")
+        MO_Simd {}        -> sorry "The C backend does not support AVX-512 instructions."
+        MO_V_Bitcast {}   -> sorry "The C backend does not support vector bitcasts."
+        MO_VF_Bitcast {}  -> sorry "The C backend does not support vector bitcasts."
         MO_V_PopCnt {}    -> sorry "The C backend does not support vector population counts."
         MO_VU_Shr {}      -> sorry "The C backend does not support vector shifts."
         MO_V_Shl {}       -> sorry "The C backend does not support vector shifts."

@@ -1,5 +1,8 @@
+{-# LANGUAGE CPP #-}
+
 module GHC.Cmm.MachOp
     ( MachOp(..)
+    , SimdOp(..), simdOpType, simdOpFeature, simdOpImmediate
     , pprMachOp, isCommutableMachOp, isAssociativeMachOp
     , isComparisonMachOp, maybeIntComparison, machOpResultType
     , machOpArgReps, maybeInvertComparison, isFloatComparison
@@ -35,11 +38,15 @@ where
 import GHC.Prelude
 
 import GHC.Platform
+import GHC.Platform.CpuFeatures (CpuFeature(..))
 import GHC.Cmm.Type
 import GHC.Utils.Outputable
 import GHC.Utils.Misc (expectNonEmpty)
 
 import Data.List.NonEmpty (NonEmpty (..))
+import Data.Word (Word8)
+
+#include "primop-simd.hs-incl"
 
 -----------------------------------------------------------------------------
 --              MachOp
@@ -197,6 +204,15 @@ data MachOp
   | MO_VU_Max Length Width
   | MO_VF_Min Length Width
   | MO_VF_Max Length Width
+
+  -- The immediate operand, if present, must satisfy simdOpImmediate.
+  | MO_Simd SimdOp (Maybe Word8)
+
+  -- Bitcasts preserve the bits and specify the destination lane type.
+  -- Keep the cast until instruction selection. Otherwise constant folding
+  -- can select a lane with the source width instead of the destination width.
+  | MO_V_Bitcast Length Width
+  | MO_VF_Bitcast Length Width
 
   -- Bitwise vector operations
   | MO_V_PopCnt Length Width
@@ -521,6 +537,9 @@ machOpResultType platform mop tys =
     MO_V_Sub l w        -> cmmVec l (cmmBits w)
     MO_V_Mul l w        -> cmmVec l (cmmBits w)
 
+    MO_Simd op _        -> snd (simdOpType op)
+    MO_V_Bitcast l w    -> cmmVec l (cmmBits w)
+    MO_VF_Bitcast l w   -> cmmVec l (cmmFloat w)
     MO_V_PopCnt l w     -> cmmVec l (cmmBits w)
     MO_VU_Shr l w       -> cmmVec l (cmmBits w)
     MO_V_Shl l w        -> cmmVec l (cmmBits w)
@@ -672,6 +691,9 @@ machOpArgReps platform op =
     MO_VF_Min  l w      -> Just [vecwidth l w, vecwidth l w]
     MO_VF_Max  l w      -> Just [vecwidth l w, vecwidth l w]
 
+    MO_Simd simd _      -> Just (map typeWidth (fst (simdOpType simd)))
+    MO_V_Bitcast l w    -> Just [vecwidth l w]
+    MO_VF_Bitcast l w   -> Just [vecwidth l w]
     MO_V_PopCnt l w     -> Just [vecwidth l w]
     MO_VU_Shr l w       -> Just [vecwidth l w, vecwidth l w]
     MO_V_Shl  l w       -> Just [vecwidth l w, vecwidth l w]
