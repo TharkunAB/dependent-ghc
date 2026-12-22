@@ -354,6 +354,9 @@ data Instr
         | VPSUB      Format Operand Reg Reg
         | PMULL      Format Operand Reg
         | VPMULL     Format Operand Reg Reg
+        | VPSRLV     Format Operand Reg Reg
+        | VPSLLV     Format Operand Reg Reg
+        | VPOPCNT    Format Operand Reg
         | PMULUDQ    Format Operand Reg
 
         -- Absolute value and square root
@@ -646,6 +649,9 @@ regUsageOfInstr platform instr
     PSUB         fmt src dst       -> readOp fmt src <.> modifyReg fmt dst
     PMULL        fmt src dst       -> readOp fmt src <.> modifyReg fmt dst
     VPMULL       fmt s1 s2 dst     -> readOp fmt s1 <.> readReg fmt s2 <.> writeReg fmt dst
+    VPSRLV       fmt s1 s2 dst     -> readOp fmt s1 <.> readReg fmt s2 <.> writeReg fmt dst
+    VPSLLV       fmt s1 s2 dst     -> readOp fmt s1 <.> readReg fmt s2 <.> writeReg fmt dst
+    VPOPCNT      fmt src dst       -> readOp fmt src <.> writeReg fmt dst
     PMULUDQ      fmt src dst       -> readOp fmt src <.> modifyReg fmt dst
     PABS         fmt src dst       -> readOp fmt src <.> writeReg fmt dst
     VPABS        fmt src dst       -> readOp fmt src <.> writeReg fmt dst
@@ -957,6 +963,9 @@ patchRegsOfInstr platform instr env
     PSUB       fmt src dst   -> PSUB fmt (patchOp src) (env dst)
     PMULL      fmt src dst   -> PMULL fmt (patchOp src) (env dst)
     VPMULL     fmt s1 s2 dst -> VPMULL fmt (patchOp s1) (env s2) (env dst)
+    VPSRLV     fmt s1 s2 dst -> VPSRLV fmt (patchOp s1) (env s2) (env dst)
+    VPSLLV     fmt s1 s2 dst -> VPSLLV fmt (patchOp s1) (env s2) (env dst)
+    VPOPCNT    fmt src dst   -> VPOPCNT fmt (patchOp src) (env dst)
     PMULUDQ    fmt src dst   -> PMULUDQ fmt (patchOp src) (env dst)
     PABS       fmt src dst   -> PABS fmt (patchOp src) (env dst)
     VPABS      fmt src dst   -> VPABS fmt (patchOp src) (env dst)

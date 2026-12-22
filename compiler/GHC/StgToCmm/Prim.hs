@@ -1634,6 +1634,9 @@ emitPrimOp cfg primop =
   (VecAndOp  _ n w) -> opTranslate (MO_V_And n w)
   (VecOrOp   _ n w) -> opTranslate (MO_V_Or  n w)
   (VecXorOp  _ n w) -> opTranslate (MO_V_Xor n w)
+  (VecPopCntOp cat n w) -> vectorBits cat n w MO_V_PopCnt
+  (VecSrlOp    cat n w) -> vectorBits cat n w MO_VU_Shr
+  (VecSllOp    cat n w) -> vectorBits cat n w MO_V_Shl
 
   -- Vector FMA instructions
   VecFMAdd  _ n w -> fmaOp FMAdd  n w
@@ -1884,6 +1887,13 @@ emitPrimOp cfg primop =
   opTranslate mop args = inlinePrimop $ \[res] -> do
     let stmt = mkAssign (CmmLocal res) (CmmMachOp mop args)
     emit stmt
+
+  -- | Check even functions that receive vectors without a load or pack.
+  vectorBits :: PrimOpVecCat -> Length -> Width -> (Length -> Width -> MachOp)
+             -> [CmmExpr] -> PrimopCmmEmit
+  vectorBits cat n w op args = inlinePrimop $ \[res] -> do
+    checkVecCompatibility cfg cat n w
+    emit (mkAssign (CmmLocal res) (CmmMachOp (op n w) args))
 
   opTranslate64
     :: MachOp

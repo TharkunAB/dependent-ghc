@@ -996,6 +996,7 @@ getRegister' config plat expr
           -- The NEG here will be printed as FNEG
           where fmt = VecFormat l (floatScalarFormat sw)
                 vw = formatToWidth fmt
+        MO_V_PopCnt {} -> sorry "AArch64 does not support 512-bit vector population counts."
         MO_VS_Abs l sw -> return $ Any fmt (\dst -> code `snocOL` ABS fmt (OpReg vw dst) (OpReg vw reg))
           where fmt = VecFormat l (intScalarFormat sw)
                 vw = formatToWidth fmt
@@ -1045,6 +1046,8 @@ getRegister' config plat expr
         MO_V_Sub {} -> notUnary
         MO_V_Mul {} -> notUnary
         MO_V_And {} -> notUnary
+        MO_VU_Shr {} -> notUnary
+        MO_V_Shl {} -> notUnary
         MO_V_Or {} -> notUnary
         MO_V_Xor {} -> notUnary
         MO_V_Shuffle {} -> notUnary
@@ -1592,6 +1595,8 @@ getRegister' config plat expr
               , INS (VecFormat 2 FmtInt64) (OpVecLane W64 dst 1) (OpReg W64 x_hi)
               ]
         MO_V_Mul l w      -> intVecOp l w (\fmt d x y -> unitOL $ MUL fmt d x y)
+        MO_VU_Shr {}      -> sorry "AArch64 does not support 512-bit vector shifts."
+        MO_V_Shl {}       -> sorry "AArch64 does not support 512-bit vector shifts."
         MO_V_And l w      -> intVecOp l w (\_ d x y -> unitOL $ AND (VecFormat 16 FmtInt8) d x y)
         MO_V_Or l w       -> intVecOp l w (\_ d x y -> unitOL $ ORR (VecFormat 16 FmtInt8) d x y)
         MO_V_Xor l w      -> intVecOp l w (\_ d x y -> unitOL $ EOR (VecFormat 16 FmtInt8) d x y)
@@ -1643,6 +1648,7 @@ getRegister' config plat expr
         MO_VF_Neg {} -> notDyadic
         MO_VF_Abs {} -> notDyadic
         MO_VS_Abs {} -> notDyadic
+        MO_V_PopCnt {} -> notDyadic
         MO_VF_Sqrt {} -> notDyadic
         MO_FMA {} -> notDyadic
         MO_Not {} -> notDyadic
