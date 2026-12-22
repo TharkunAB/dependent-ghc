@@ -2791,6 +2791,11 @@ checkVecCompatibility cfg vcat l w =
       | otherwise
       = case stgToCmmCpuFeatures cfg of
           X86CpuFeatures feats
+            -- See Note [Preserving wide vector registers] in GHC.CmmToAsm.X86.Instr.
+            | floatElems, vecWidth == W256
+            , not (stgToCmmAllowAvxFloat256 cfg)
+            , x86AvxEnabled feats, not (x86Avx2Enabled feats)
+            -> Just "256-bit floating-point vectors with AVX but without AVX2 require the x86-64 native code generator."
             | x86SseAvx feats `sseAvxVersionIncludes` required
             -> Nothing
             | otherwise
