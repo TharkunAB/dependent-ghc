@@ -141,6 +141,10 @@ is the same as in the last compilation:
 A name that GHC does not know costs a reuse and not a proof: if a function, or
 something that it reaches, mentions a name of the module that no declaration binds,
 then it has no hash. The table `T:f` or `U:f` stands for the function `f`.
+Before storage, 'untrackedUses' in GHC.Tc.Reuse.Group checks the uses that
+the type checker recorded and the free names of the Core. If either shows a
+local function outside the source hash, omit the definition and its callers.
+The source check must also cover changes that introduce a new use.
 
 4. What the check sees of the module ('cd_visible'). GHC checks the functions of a
    module in rounds, and between the rounds it adds tables and certified instance

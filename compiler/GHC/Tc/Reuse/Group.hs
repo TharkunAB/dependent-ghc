@@ -3,7 +3,7 @@
 -- | Check one definition and find what belongs to it.
 module GHC.Tc.Reuse.Group
   ( recordSource, visibleState, checkAlone, reuseDefinition
-  , dumpDefinitionReuse, whyNotStored
+  , dumpDefinitionReuse, whyNotStored, untrackedUses, reachesUntrackedUse
   ) where
 
 import GHC.Prelude
@@ -17,16 +17,17 @@ import GHC.Driver.Flags (DumpFlag(Opt_D_dump_reused_definitions), GeneralFlag(Op
 import GHC.Hs (GhcPs, GhcRn, HsGroup(hs_ruleds), LIE)
 import GHC.Iface.Decl (tyThingToIfaceDecl)
 import GHC.Iface.Recomp.Binary (computeFingerprint, putNameLiterally)
+import GHC.Iface.Syntax (freeNamesIfExpr)
 import GHC.Tc.Reuse.GroupHash (hashSource, sourceFunctionOcc)
 import GHC.Tc.Reuse.State
 import GHC.Tc.Types
 import GHC.Tc.Utils.Monad
 import GHC.Types.Error (getErrorMessages, getMessages)
 import GHC.Types.Id (idDetails, idName)
-import GHC.Types.Name.Env (elemNameEnv, emptyNameEnv, extendNameEnv, lookupNameEnv, mkNameEnv, nonDetNameEnvElts)
+import GHC.Types.Name.Env (NameEnv, elemNameEnv, emptyNameEnv, extendNameEnv, lookupNameEnv, mkNameEnv, nonDetNameEnvElts)
 import GHC.Unit.Module (Module)
-import GHC.Types.Name (Name, getName, isExternalName, nameIsLocalOrFrom, nameOccName)
-import GHC.Types.Name.Reader (globalRdrEnvElts, gre_lcl, greOccName, lookupGRE_Name)
+import GHC.Types.Name (Name, OccName, getName, isExternalName, nameIsLocalOrFrom, nameOccName)
+import GHC.Types.Name.Reader (globalRdrEnvElts, gre_lcl, greName, greOccName, lookupGRE_Name)
 import GHC.Types.Name.Set (emptyNameSet, extendNameSetList, mkNameSet, nameSetElemsStable, unionNameSet)
 import GHC.Types.SrcLoc (SrcSpan)
 import GHC.Types.TyThing (TyThing(..))
@@ -154,9 +155,9 @@ dumpDefinitionReuse logger name_ppr_ctx env = do
     reused_now <- maybe (pure emptyNameEnv) reusedDefinitions (tcg_reuse env)
     let found = mkNameEnv [ (cd_name def, def) | def <- checked ]
         result def = lookupNameEnv found (ds_name def)
-        report defs = vcat (map line defs ++ concatMap escapes defs ++ [summary])
+        missing = untrackedUses (tcg_semantic_mod env) (maybe [] sh_definitions source) found forms
+        report defs = vcat (map line defs ++ escapes ++ [summary])
           where
-            occs  = Set.fromList (map (nameOccName . ds_name) defs)
             count = length defs
             -- After an edit of one function, GHC reuses each function that does not reach it.
             reused = sum [ count - Set.size (ds_reaches def) | def <- defs, isNothing (reason def (result def)) ]
@@ -164,10 +165,9 @@ dumpDefinitionReuse logger name_ppr_ctx env = do
               <+> speakNOf count (text "function") <+> text "can be stored."
               <+> text "Reused after an edit of one function:"
               <+> int reused <+> text "of" <+> int (count * count)
-            escapes def =
-              [ text "ERROR:" <+> ppr (ds_name def) <+> text "used" <+> ppr occ <+> text "but does not reach it"
-              | Just used <- [local_uses (tcg_semantic_mod env) . cd_uses <$> result def]
-              , occ <- Set.toList ((used `Set.intersection` occs) `Set.difference` ds_reaches def) ]
+            escapes =
+              [ text "ERROR:" <+> ppr name <+> text "used" <+> ppr occ <+> text "but does not reach it"
+              | (name, occ) <- missing ]
         line def = ppr (ds_name def) <> colon <+> case reason def (result def) of
           Just why -> text "not stored:" <+> text why
           Nothing  -> text (if ds_name def `elemNameEnv` reused_now then "reused," else "can be stored,")
@@ -177,18 +177,39 @@ dumpDefinitionReuse logger name_ppr_ctx env = do
                            Just (_ : _ : _) -> text ", has several forms of Core"
                            _                -> empty
         reason def mb_checked
+          | reachesUntrackedUse missing def = Just "its source hash misses a dependency"
           | ds_name def `elemNameEnv` reused_now = Nothing
           | otherwise = whyNotStored (tcg_semantic_mod env) def mb_checked (lookupNameEnv forms (ds_name def))
     putDumpFileMaybe' logger name_ppr_ctx Opt_D_dump_reused_definitions "Reuse of definitions" FormatText $ case source of
       Just hashes | Nothing <- sh_rest hashes -> text "No reuse: a declaration has no hash"
                   | otherwise                 -> report (sh_definitions hashes)
       Nothing -> text "No reuse in this module"
+
+-- | Find local functions used by a check or its Core but absent from
+-- the source hash. See Note [When GHC can reuse a definition] in GHC.Tc.Reuse.State.
+untrackedUses :: Module -> [DefinitionSource] -> NameEnv CheckedDefinition
+              -> NameEnv [Either String CoreForm] -> [(Name, OccName)]
+untrackedUses this_mod defs found forms =
+    [ (name, occ)
+    | def <- defs, let name = ds_name def
+    , let used = Set.fromList [ sourceFunctionOcc (nameOccName n)
+                              | n <- check_names name ++ core_names name
+                              , isExternalName n, nameIsLocalOrFrom this_mod n ]
+    , occ <- Set.toList ((used `Set.intersection` occs) `Set.difference` ds_reaches def) ]
   where
-    local_uses this_mod uses = Set.fromList
-      [ sourceFunctionOcc (nameOccName name)
-      | name <- concatMap nameSetElemsStable
-                  [so_tables uses, so_evaluated uses, so_bodies uses, so_type_heads uses, so_local_bodies uses]
-      , isExternalName name, nameIsLocalOrFrom this_mod name ]
+    occs = Set.fromList (map (nameOccName . ds_name) defs)
+    check_names name = case lookupNameEnv found name of
+      Nothing -> []
+      Just c  -> let uses = cd_uses c
+                 in map greName (so_imports uses) ++ concatMap nameSetElemsStable
+                      [ so_tables uses, so_evaluated uses, so_bodies uses
+                      , so_type_heads uses, so_local_bodies uses, so_keep uses ]
+    core_names name = [ n | Just shapes <- [lookupNameEnv forms name]
+                          , Right form <- shapes, n <- nameSetElemsStable (freeNamesIfExpr (cf_core form)) ]
+
+-- | Exclude both the function with an untracked dependency and its callers.
+reachesUntrackedUse :: [(Name, OccName)] -> DefinitionSource -> Bool
+reachesUntrackedUse missing def = any (\(n, _) -> nameOccName n `Set.member` ds_reaches def) missing
 
 -- | Why GHC cannot store the result of a function, from its source, its check, and the
 -- forms of its Core.

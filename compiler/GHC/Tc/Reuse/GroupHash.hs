@@ -14,7 +14,7 @@ import GHC.Hs
 import GHC.Iface.Recomp.Binary (fingerprintWriter, putNameLiterally)
 import GHC.Tc.Gen.Sig (isCompleteHsSig)
 import GHC.Tc.Reuse.State (DefinitionSource(..), SourceHashes(..))
-import GHC.Tc.Types.ErrCtxt (HsCtxt)
+import GHC.Tc.Types.ErrCtxt (HsCtxt(ExprCtxt))
 import GHC.Types.Name
 import GHC.Types.Name.Env
 import GHC.Types.Name.Set (elemNameSet, mkNameSet)
@@ -59,6 +59,12 @@ the syntax with "Data.Data":
 * The renamer arranges operators by their fixity, so the hash covers fixities.
 * The renamer keeps a declaration mode in the parsed syntax of the signature.
   Include 'RdrName' in the walk to distinguish %L from %P.
+* Record dot syntax can select a function after renaming. For example, the
+  renamer expands x.first to a call of getField. The type checker can then
+  select the local function first. The expansion does not mention its name.
+  Do not hash the definition or its callers. Inspect the original expression
+  in 'HsCtxt' before ignoring the context. See Note [Dependent OverloadedRecordDot resolution]
+  in GHC.Tc.Gen.App.
 
 The walk must not leave out a part that it does not know. So there is no hash if a
 type is not in 'ignored' and has no representation in "Data.Data". Then GHC checks
@@ -263,6 +269,10 @@ walk w x
         RealSrcSpan real _ -> put_position real
         _                  -> put_ bh False
     | w_positions w, Just at <- cast x = put_position at
+    | Just ctxt <- cast x = case ctxt of
+        ExprCtxt HsGetField{}   -> writeIORef (w_known w) False
+        ExprCtxt HsProjection{} -> writeIORef (w_known w) False
+        _                       -> pure ()
     | typeRepTyCon (typeOf x) `Set.member` ignored = pure ()
     | not (w_positions w), typeRepTyCon (typeOf x) `Set.member` positional = pure ()
     | otherwise = case dataTypeRep (dataTypeOf x) of
@@ -310,8 +320,7 @@ ignored = Set.fromList
     [ con (Proxy :: Proxy SourceText)
     , con (Proxy :: Proxy EpAnnComments)
     , con (Proxy :: Proxy UniqSet), con (Proxy :: Proxy UniqDSet), con (Proxy :: Proxy (UniqFM Name))
-    , con (Proxy :: Proxy HsAppTypeSource)  -- the type argument as the user wrote it
-    , con (Proxy :: Proxy HsCtxt) ]         -- the expression before its expansion, for messages
+    , con (Proxy :: Proxy HsAppTypeSource) ]  -- the type argument as the user wrote it
 
 con :: Typeable t => Proxy t -> TyCon
 con = typeRepTyCon . typeRep

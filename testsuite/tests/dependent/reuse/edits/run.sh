@@ -123,6 +123,35 @@ EOF
   grep -qF 'caller: not stored:' mono.log
   grep -qF 'kept: reused,' mono.log
 
+  # The type checker selects first after the renamer expands x.first.
+  cat > Dot.hs <<'EOF'
+{-# LANGUAGE DataKinds, DependentTypes, KindSignatures, OverloadedRecordDot #-}
+module GHC.Sigma where
+data Sigma = S
+data Out (x :: Sigma) = MkOut
+first :: foreach (x :: Sigma) -> Out x
+first _ = MkOut
+b :: foreach (x :: Sigma) -> Out x
+b x = x.first
+caller :: foreach (x :: Sigma) -> Out x
+caller x = b x
+kept :: Bool -> Bool
+kept x = x
+EOF
+  dot() {
+    ghc -c Dot.hs -freuse-definitions -ddump-reused-definitions -fno-force-recomp > dot.log 2>&1
+  }
+  dot
+  echo '-- edit' >> Dot.hs
+  dot
+  grep -qF 'b: not stored: its source has no hash' dot.log
+  grep -qF 'caller: not stored: its source has no hash' dot.log
+  grep -qF 'kept: reused,' dot.log
+  sed -e '/^first ::/s/-> Out x$/-> Maybe (Out x)/' -e 's/^first _ = MkOut$/first _ = Nothing/' Dot.hs > edited.hs
+  mv edited.hs Dot.hs
+  if dot; then exit 1; fi
+  grep -qF 'GHC-83865' dot.log
+
   # Switch back in one-shot mode before checking damaged caches.
   ghc -c M.hs -fno-reuse-definitions
   check_field 0

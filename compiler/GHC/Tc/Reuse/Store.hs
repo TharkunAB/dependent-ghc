@@ -15,7 +15,7 @@ import GHC.Iface.Syntax (freeNamesIfExpr)
 import GHC.Tc.Gen.SourceTable (nominalBindPrecheck, readEmbSpec)
 import GHC.Tc.Gen.Totality.Scan
 import GHC.Tc.Reuse.File (definitionHash)
-import GHC.Tc.Reuse.Group (whyNotStored)
+import GHC.Tc.Reuse.Group (whyNotStored, untrackedUses, reachesUntrackedUse)
 import GHC.Tc.Reuse.State
 import GHC.Tc.Types (TcGblEnv(..))
 import GHC.Tc.Types.Evidence (TcEvBinds(..))
@@ -59,7 +59,9 @@ collectDefinitions hsc_env env messages = for_ (tcg_reuse env) $ \st -> do
         silent at = not (any (`isSubspanOf` at) reported)
         facts     = sourceFacts (tcg_semantic_mod env) (enablePmcFlags (hsc_dflags hsc_env))
                                 (completeMatchNames (tcg_complete_match_env env ++ eps_complete_matches eps))
+        missing   = untrackedUses (tcg_semantic_mod env) (maybe [] sh_definitions source) found forms
         store def
+          | reachesUntrackedUse missing def = Nothing
           | Just old <- lookupNameEnv reused (ds_name def), not compare_only = Just old
           | Nothing <- whyNotStored (tcg_semantic_mod env) def checked_def shapes
           , Just c <- checked_def, Just hash <- ds_hash def, Just visible <- cd_visible c
