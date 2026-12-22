@@ -3394,6 +3394,7 @@ getRegister' platform is32Bit (CmmLit lit)
 
 getRegister' platform is32Bit (CmmLit lit) = do
   avx <- x86Feature x86AvxEnabled
+  bw <- x86Feature x86Avx512BWEnabled
 
   when (isVecFormat fmt && not float_or_floatvec && formatToWidth fmt == W512)
     checkAvx512
@@ -3434,9 +3435,11 @@ getRegister' platform is32Bit (CmmLit lit) = do
                else unitOL (PXOR fmt (OpReg dst) dst)
        in return $ Any fmt code
 
-    -- Constant vector: use broadcast.
+    -- A folded pack can contain identical bytes or words. Without
+    -- AVX-512BW, load the 512-bit constant from memory with VMOVDQU32.
     | VecFormat l sFmt <- fmt
     , CmmVec (f:fs) <- lit
+    , formatToWidth fmt /= W512 || scalarWidth sFmt >= W32 || bw
     , all (== f) fs
     -> do let w = scalarWidth sFmt
               broadcast = if isFloatScalarFormat sFmt
