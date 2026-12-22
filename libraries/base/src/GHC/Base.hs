@@ -279,6 +279,13 @@ import GHC.Internal.Prim hiding
   , minWord8X16#
   , minWord8X32#
   , minWord8X64#
+#if __GLASGOW_HASKELL__ >= 1001
+  -- Keep experimental vector operations out of base.
+  , gatherWord32X16Array#
+  , popCntWord64X8#
+  , srlWord32X16#
+  , sllWord32X16#
+#endif
 #if __GLASGOW_HASKELL__ >= 1000
   -- Don't re-export vector logical primops
   , andDoubleX2#

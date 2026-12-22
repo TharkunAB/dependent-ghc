@@ -6421,6 +6421,7 @@ module GHC.PrimOps where
   forkOn# :: forall {q :: RuntimeRep} (a :: TYPE q). Int# -> (State# RealWorld -> (# State# RealWorld, a #)) -> State# RealWorld -> (# State# RealWorld, ThreadId# #)
   freezeArray# :: forall {l :: Levity} d (a :: TYPE (BoxedRep l)). MutableArray# d a -> Int# -> Int# -> State# d -> (# State# d, Array# a #)
   freezeSmallArray# :: forall {l :: Levity} d (a :: TYPE (BoxedRep l)). SmallMutableArray# d a -> Int# -> Int# -> State# d -> (# State# d, SmallArray# a #)
+  gatherWord32X16Array# :: ByteArray# -> Word32X16# -> Word32X16#
   geAddr# :: Addr# -> Addr# -> Int#
   geChar# :: Char# -> Char# -> Int#
   geFloat# :: Float# -> Float# -> Int#
@@ -7032,6 +7033,7 @@ module GHC.PrimOps where
   popCnt32# :: Word# -> Word#
   popCnt64# :: Word64# -> Word#
   popCnt8# :: Word# -> Word#
+  popCntWord64X8# :: Word64X8# -> Word64X8#
   powerFloat# :: Float# -> Float# -> Float#
   prefetchAddr0# :: forall d. Addr# -> Int# -> State# d -> State# d
   prefetchAddr1# :: forall d. Addr# -> Int# -> State# d -> State# d
@@ -7402,6 +7404,7 @@ module GHC.PrimOps where
   sizeofMutableByteArray# :: forall d. MutableByteArray# d -> Int#
   sizeofSmallArray# :: forall {l :: Levity} (a :: TYPE (BoxedRep l)). SmallArray# a -> Int#
   sizeofSmallMutableArray# :: forall {l :: Levity} d (a :: TYPE (BoxedRep l)). SmallMutableArray# d a -> Int#
+  sllWord32X16# :: Word32X16# -> Word32X16# -> Word32X16#
   sortWith :: forall b a. GHC.Internal.Classes.Ord b => (a -> b) -> [a] -> [a]
   spark# :: forall a d. a -> State# d -> (# State# d, a #)
   sqrtDouble# :: Double# -> Double#
@@ -7412,6 +7415,7 @@ module GHC.PrimOps where
   sqrtFloatX16# :: FloatX16# -> FloatX16#
   sqrtFloatX4# :: FloatX4# -> FloatX4#
   sqrtFloatX8# :: FloatX8# -> FloatX8#
+  srlWord32X16# :: Word32X16# -> Word32X16# -> Word32X16#
   stableNameToInt# :: forall {l :: Levity} (a :: TYPE (BoxedRep l)). StableName# a -> Int#
   subInt16# :: Int16# -> Int16# -> Int16#
   subInt32# :: Int32# -> Int32# -> Int32#
