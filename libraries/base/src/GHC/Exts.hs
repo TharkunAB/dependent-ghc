@@ -182,8 +182,6 @@ import GHC.Internal.Prim hiding
   , shuffleWord8X16#
   , shuffleWord8X32#
   , shuffleWord8X64#
-  -- Don't re-export SIMD gather primops
-  , gatherWord32X16Array#
   -- Don't re-export min/max primops
   , maxDouble#
   , maxDoubleX2#
@@ -250,7 +248,8 @@ import GHC.Internal.Prim hiding
   , minWord8X32#
   , minWord8X64#
 #if __GLASGOW_HASKELL__ >= 1001
-  -- Keep the vector bit count and shifts in GHC.Prim.
+  -- Keep experimental vector operations out of base.
+  , gatherWord32X16Array#
   , popCntWord64X8#
   , srlWord32X16#
   , sllWord32X16#
