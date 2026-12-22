@@ -59,6 +59,14 @@ test('T25659', [], compile_and_run, [''])
 # we re-use the logic for which architectures to run the test on.
 test('T26550', [], compile_and_run, ['-O1 -fno-worker-wrapper'])
 
+# Use just the required AVX-512 subsets, even on CPUs that also have VL.
+test('avx512_int_arith',
+     [ unless(arch('x86_64'), skip)
+     , extra_hc_opts('-fasm -mavx512f -mavx512bw -mavx512dq')
+     ],
+     compile_and_run if all(have_cpu_feature(f) for f in ['avx512f', 'avx512bw', 'avx512dq']) else compile,
+     [''])
+
 # Ensure we set the CPU features we have available.
 #
 # This is especially important with the LLVM backend, as LLVM can otherwise
