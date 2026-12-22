@@ -308,11 +308,12 @@ data Instr
         -- NOTE: Instructions follow the AT&T syntax
         -- Constructors and deconstructors
         | VBROADCAST  Format Operand Reg
+        | VSPLAT      Format Reg Reg -- Register broadcast with AVX
         | VPBROADCAST Format Format Operand Reg -- scalar format, vector format, source, destination
         | VEXTRACT    Format Imm Reg Operand
         | INSERTPS    Format Imm Operand Reg
         | VINSERTPS   Format Imm Operand Reg Reg
-        | VINSERTFP   Format Int Reg Reg Reg -- Quarter format, element index, scalar, quarter, result
+        | VINSERTFP   Format Int Reg Reg Reg -- XMM format, element index, scalar, XMM, result
         | PINSR       Format Format Imm Operand Reg -- scalar format, vector format, offset, scalar src, vector
         | PEXTR       Format Format Imm Reg Operand -- scalar format, vector format, offset, vector src, scalar dst
         | VPINSR      Format Format Imm Reg Reg Reg
@@ -594,6 +595,9 @@ regUsageOfInstr platform instr
     VBROADCAST fmt@(VecFormat _ sFmt) src dst
       -> readOp (scalarFormatFormat sFmt) src <.> writeReg fmt dst
     VBROADCAST {} -> panic "VBROADCAST: expected vector format"
+    VSPLAT fmt@(VecFormat _ sFmt) src dst
+      -> readReg (scalarFormatFormat sFmt) src <.> writeReg fmt dst
+    VSPLAT {} -> panic "VSPLAT: expected vector format"
     VPBROADCAST sFmt vFmt src dst  -> readOp sFmt src <.> writeReg vFmt dst
     VEXTRACT     fmt _off src dst  -> readReg fmt src <.> writeOp fmt dst
     INSERTPS     fmt (ImmInt off) src dst
@@ -942,6 +946,7 @@ patchRegsOfInstr platform instr env
 
     -- vector instructions
     VBROADCAST   fmt src dst   -> VBROADCAST fmt (patchOp src) (env dst)
+    VSPLAT       fmt src dst   -> VSPLAT fmt (env src) (env dst)
     VPBROADCAST  fmt1 fmt2 src dst
       -> VPBROADCAST fmt1 fmt2 (patchOp src) (env dst)
     VEXTRACT     fmt off src dst
@@ -1219,10 +1224,12 @@ movInstr config fmt =
           if avx512f
           then avx_move sFmt
           else sorry "512-bit wide vectors require -mavx512f"
-        W256 ->
-          if avx2
-          then avx_move sFmt
-          else sorry "256-bit wide vectors require -mavx2"
+        W256
+          | isFloatScalarFormat sFmt ->
+              if avx then avx_move sFmt
+              else sorry "256-bit floating-point vectors require -mavx"
+          | avx2 -> avx_move sFmt
+          | otherwise -> sorry "256-bit integer vectors require -mavx2"
         W128 ->
           if avx
             -- Prefer AVX instructions over SSE when available

@@ -700,7 +700,7 @@ pprInstr platform i = case i of
    AND format src dst
       -> pprFormatOpOp (text "and") format src dst
 
-   -- See Note [AVX-512 floating-point lanes] in GHC.CmmToAsm.X86.CodeGen.
+   -- See Note [Wide floating-point lanes] in GHC.CmmToAsm.X86.CodeGen.
    VAND format src1 src2 dst | formatToWidth format == W512
       -> pprIntLogic (text "vpand") format src1 src2 dst
    VAND format src1 src2 dst
@@ -1004,6 +1004,14 @@ pprInstr platform i = case i of
      -> pprBroadcast (text "vbroadcast") (scalarFormatFormat sFmt) format from to
    VBROADCAST format _ _
      -> pprPanic "VBROADCAST: expected vector format" (ppr format)
+   -- See Note [Wide floating-point lanes] in GHC.CmmToAsm.X86.CodeGen.
+   VSPLAT fmt@(VecFormat _ elemFmt) src dst
+     -> let xmm = VecFormat (128 `quot` widthInBits (scalarWidth elemFmt)) elemFmt
+            fill = pprInstr platform (VSHUF xmm (ImmInt 0) (OpReg src) src dst)
+        in if formatToWidth fmt == W256
+           then fill $$ pprInstr platform (VINSERTI32X4 xmm fmt (ImmInt 1) dst dst dst)
+           else fill
+   VSPLAT fmt _ _ -> pprPanic "VSPLAT: expected vector format" (ppr fmt)
    VPBROADCAST scalarFormat format from to
      -> pprBroadcast (text "vpbroadcast") scalarFormat format from to
    VMOVU format from to
@@ -1053,7 +1061,7 @@ pprInstr platform i = case i of
      -> pprInsert (text "insertps") format offset addr dst
    VINSERTPS format offset src2 src1 dst
      -> pprImmOpRegReg (text "vinsertps") format format offset src2 src1 dst
-   -- See Note [AVX-512 floating-point lanes] in GHC.CmmToAsm.X86.CodeGen.
+   -- See Note [Wide floating-point lanes] in GHC.CmmToAsm.X86.CodeGen.
    VINSERTFP fmt@(VecFormat 4 FmtFloat) j val part dst
      -> pprInstr platform (VINSERTPS fmt (ImmInt (j * 16)) (OpReg val) part dst)
    VINSERTFP fmt@(VecFormat 2 FmtDouble) 0 val part dst
@@ -1071,10 +1079,14 @@ pprInstr platform i = case i of
      -> pprImmRegOp (text "vpextr" <> pprFormat vFmt) sFmt vFmt offset src (OpReg dst)
    VINSERTI32X4 xFmt wide offset part src dst
      -> pprImmOpRegReg name xFmt wide offset (OpReg part) src dst
-     where name = text (if formatToWidth wide == W256 then "vinserti128" else "vinserti32x4")
+     where name | formatToWidth wide == W512 = text "vinserti32x4"
+                | isFloatOrFloatVecFormat wide = text "vinsertf128"
+                | otherwise = text "vinserti128"
    VEXTRACTI32X4 xFmt wide offset src dst
      -> pprImmRegOp name xFmt wide offset src (OpReg dst)
-     where name = text (if formatToWidth wide == W256 then "vextracti128" else "vextracti32x4")
+     where name | formatToWidth wide == W512 = text "vextracti32x4"
+                | isFloatOrFloatVecFormat wide = text "vextractf128"
+                | otherwise = text "vextracti128"
 
    SHUF format offset src dst
      -> pprShuf (text "shuf" <> pprFormat format) format offset src dst
