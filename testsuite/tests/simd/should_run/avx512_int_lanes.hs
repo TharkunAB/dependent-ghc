@@ -108,14 +108,18 @@ opsInt16X32 a b = case unpackInt16X32# y of
 opsInt32X16 :: ByteArray# -> ByteArray# -> Results Int32
 opsInt32X16 a b = case unpackInt32X16# y of
   (# z0, z1, z2, z3, z4, z5, z6, z7, z8, z9, z10, z11, z12, z13, z14, z15 #) ->
-    ( unpack x
+    -- Keep the quotient live across the remainder calls. Reconstruct
+    -- the dividend so that a lost upper lane also fails the first check.
+    case quotInt32X16# x y of { q ->
+    case remInt32X16# x y of { r ->
+    ( unpack (plusInt32X16# (timesInt32X16# q y) r)
     , unpack (packInt32X16#
         (# z15, z14, z13, z12, z11, z10, z9, z8, z7, z6, z5, z4, z3, z2, z1, z0 #))
     , unpack (insertInt32X16# x z15 8#)
     , unpack (shuffleInt32X16# x y
         (# 0#, 13#, 26#, 7#, 21#, 2#, 15#, 28#, 10#, 23#, 4#, 17#, 31#, 12#, 25#, 6# #))
-    , unpack (quotInt32X16# x y)
-    , unpack (remInt32X16# x y) )
+    , unpack q
+    , unpack r ) } }
   where
     x = indexInt32ArrayAsInt32X16# a 0#
     y = indexInt32ArrayAsInt32X16# b 0#
