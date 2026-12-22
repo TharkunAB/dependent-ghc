@@ -1200,6 +1200,19 @@ genPrim prof bound ty op = case op of
   VecSqrtOp _ _ _                   -> unhandledPrimop op
   VecIndexByteArrayOp _ _ _         -> unhandledPrimop op
   VecGatherByteArrayOp {}           -> unhandledPrimop op
+  VecGatherQdOp                     -> unhandledPrimop op
+  VecGatherDqOp                     -> unhandledPrimop op
+  VecGatherQqOp                     -> unhandledPrimop op
+  VecScatterDdOp                    -> unhandledPrimop op
+  VecScatterQdOp                    -> unhandledPrimop op
+  VecScatterDqOp                    -> unhandledPrimop op
+  VecScatterQqOp                    -> unhandledPrimop op
+  VecGatherDpsOp                    -> unhandledPrimop op
+  VecGatherDpdOp                    -> unhandledPrimop op
+  VecGatherQpsOp                    -> unhandledPrimop op
+  VecGatherQpdOp                    -> unhandledPrimop op
+  VecScatterDpsOp                   -> unhandledPrimop op
+  VecScatterDpdOp                   -> unhandledPrimop op
   VecReadByteArrayOp _ _ _          -> unhandledPrimop op
   VecWriteByteArrayOp _ _ _         -> unhandledPrimop op
   VecIndexOffAddrOp _ _ _           -> unhandledPrimop op

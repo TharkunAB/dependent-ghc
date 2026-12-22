@@ -314,8 +314,8 @@ data Instr
         | PEXTR       Format Format Imm Reg Operand -- scalar format, vector format, offset, vector src, scalar dst
         | VPINSR      Format Format Imm Reg Reg Reg
         | VPEXTR      Format Format Imm Reg Reg
-        | VINSERTI32X4  Format Format Imm Reg Reg Reg -- XMM format, ZMM format, quarter, XMM, ZMM, ZMM
-        | VEXTRACTI32X4 Format Format Imm Reg Reg     -- XMM format, ZMM format, quarter, ZMM, XMM
+        | VINSERTI32X4  Format Format Imm Reg Reg Reg -- XMM format, YMM/ZMM format, part, XMM, src, dst
+        | VEXTRACTI32X4 Format Format Imm Reg Reg     -- XMM format, YMM/ZMM format, part, src, XMM
 
         -- move operations
 
@@ -371,7 +371,7 @@ data Instr
         | SHUF       Format Imm Operand Reg
         | VSHUF      Format Imm Operand Reg Reg
         | VPERMI2    Format Reg Reg Reg -- second table, first table, indices and result
-        | VPGATHERDD Reg Reg Reg        -- base, indices, result
+        | VECMEM VecMemOp Reg Reg Reg   -- base, indices, values
         | VPRORV     Format Operand Reg Reg
         | PSHUFB     Format Operand Reg
         | PSHUFLW    Format Imm Operand Reg
@@ -667,9 +667,12 @@ regUsageOfInstr platform instr
     VPERMI2 fmt src2 src1 dst
       -> readReg fmt src2 <.> readReg fmt src1 <.> modifyReg fmt dst
     -- See Note [AVX-512 gather registers] in GHC.CmmToAsm.X86.CodeGen.
-    VPGATHERDD base idx dst
-      -> readReg II64 base <.> readReg fmt idx <.> modifyReg fmt dst
-      where fmt = VecFormat 16 FmtInt32
+    VECMEM op base idx val
+      -> readReg II64 base <.> readReg (cmmTypeFormat ixTy) idx
+                           <.> useValue (cmmTypeFormat valTy) val
+      where
+        (ixTy, valTy) = vecMemTypes op
+        useValue = if isVecScatter op then readReg else modifyReg
     VPRORV fmt counts src dst
       -> readOp fmt counts <.> readReg fmt src <.> writeReg fmt dst
     PSHUFB fmt mask dst
@@ -984,8 +987,8 @@ patchRegsOfInstr platform instr env
       -> VSHUF fmt off (patchOp src1) (env src2) (env dst)
     VPERMI2 fmt src2 src1 dst
       -> VPERMI2 fmt (env src2) (env src1) (env dst)
-    VPGATHERDD base idx dst
-      -> VPGATHERDD (env base) (env idx) (env dst)
+    VECMEM op base idx val
+      -> VECMEM op (env base) (env idx) (env val)
     VPRORV fmt counts src dst
       -> VPRORV fmt (patchOp counts) (env src) (env dst)
     PSHUFB       fmt mask dst

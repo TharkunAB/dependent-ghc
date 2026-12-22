@@ -282,6 +282,19 @@ import GHC.Internal.Prim hiding
 #if __GLASGOW_HASKELL__ >= 1001
   -- Keep experimental vector operations out of base.
   , gatherWord32X16Array#
+  , vpgatherqd#
+  , vpgatherdq#
+  , vpgatherqq#
+  , vpscatterdd#
+  , vpscatterqd#
+  , vpscatterdq#
+  , vpscatterqq#
+  , vgatherdps#
+  , vgatherdpd#
+  , vgatherqps#
+  , vgatherqpd#
+  , vscatterdps#
+  , vscatterdpd#
   , popCntWord64X8#
   , srlWord32X16#
   , sllWord32X16#

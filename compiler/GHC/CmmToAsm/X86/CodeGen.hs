@@ -1553,7 +1553,7 @@ getRegister' platform is32Bit (CmmMachOp mop [x, y]) = do -- dyadic MachOps
                          | otherwise -> vector_int32x4_extract_sse2 x y
       MO_V_Extract 2 W64 | sse4_1 -> vector_int_extract_pextr 2 W64 x y
                          | otherwise -> vector_int64x2_extract_sse2 x y
-      MO_V_Extract l w | l * widthInBits w == 512 -> vectorIntElement512 l w x y Nothing
+      MO_V_Extract l w | l * widthInBits w `elem` [256, 512] -> vectorIntElementWide l w x y Nothing
       MO_V_Extract {} -> needLlvm mop
 
       MO_VF_Add l w         | avx       -> vector_float_op_avx VADD l w x y
@@ -3130,7 +3130,7 @@ getRegister' platform _is32Bit (CmmMachOp mop [x, y, z]) = do -- ternary MachOps
                         | otherwise -> vector_int32x4_insert_sse2 x y z
       MO_V_Insert 2 W64 | sse4_1 -> vector_int_insert_pinsr 2 W64 x y z
                         | otherwise -> vector_int64x2_insert_sse2 x y z
-      MO_V_Insert l w | l * widthInBits w == 512 -> vectorIntElement512 l w x z (Just y)
+      MO_V_Insert l w | l * widthInBits w `elem` [256, 512] -> vectorIntElementWide l w x z (Just y)
       MO_V_Insert _ _ -> sorry "Unsupported integer vector insert operation; please use -fllvm"
 
       _other -> pprPanic "getRegister(x86) - ternary CmmMachOp (1)"
@@ -3223,10 +3223,6 @@ getRegister' platform _is32Bit (CmmMachOp mop [x, y, z]) = do -- ternary MachOps
       sorry "Unsupported floating-point vector insert operation; please use -fllvm"
     -- For DoubleX4: use VSHUFPD.
     -- For DoubleX8: use something like vinsertf64x2 followed by vpblendd?
-
-    -- SIMD NCG TODO:
-    --
-    --   - add support for 256-bit integer inserts.
 
     -- PINSRW is an SSE2 instruction, whereas PINSR{B,D,Q} require SSE4.1.
     vector_int_insert_pinsr :: HasCallStack => Length
@@ -3508,11 +3504,17 @@ getRegister' platform _ slot@(CmmStackSlot {}) =
 
 -- | Extract one element or replace it with the supplied scalar.
 -- See Note [128-bit quarters of integer vectors].
-vectorIntElement512 :: Length -> Width -> CmmExpr -> CmmExpr -> Maybe CmmExpr -> NatM Register
-vectorIntElement512 len w vector (CmmLit (CmmInt i _)) replacement
+vectorIntElementWide :: Length -> Width -> CmmExpr -> CmmExpr -> Maybe CmmExpr -> NatM Register
+vectorIntElementWide len w vector (CmmLit (CmmInt i _)) replacement
   | 0 <= i, i < toInteger len = do
-      checkAvx512
-      let n = len `quot` 4
+      if len * widthInBits w == 512
+        then checkAvx512
+        else do
+          is32Bit <- is32BitPlatform
+          avx2 <- x86Feature x86Avx2Enabled
+          when (is32Bit || not avx2) $
+            sorry "256-bit integer insert and extract require x86-64 and -mavx2."
+      let n = 128 `quot` widthInBits w
           (q, j) = fromInteger i `quotRem` n
           zFmt = VecFormat len (intScalarFormat w)
           xFmt = VecFormat n (intScalarFormat w)
@@ -3530,15 +3532,17 @@ vectorIntElement512 len w vector (CmmLit (CmmInt i _)) replacement
               [ extract
               , VPINSR sFmt xFmt (ImmInt j) val part part
               , VINSERTI32X4 xFmt zFmt (ImmInt q) part src dst ]
-vectorIntElement512 len _ _ _ _ =
+vectorIntElementWide len _ _ _ _ =
   pgmError $ "Vector index must be a compile-time constant in the range 0 to " ++ show (len - 1)
 
 {- Note [128-bit quarters of integer vectors]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-VPEXTR and VPINSR operate on XMM registers. Use the high two index bits
-to select a 128-bit quarter, then use the low bits to select its element.
-VEXTRACTI32X4 and VINSERTI32X4 move all 128 bits, regardless of the
-element width. Their ZMM forms only require AVX-512F.
+VPEXTR and VPINSR operate on XMM registers. Use the high index bits
+to select a 128-bit part, then use the low bits to select its element.
+VEXTRACTI32X4 and VINSERTI32X4 move 128 bits to or from a ZMM register.
+Gather and scatter bounds checks can also use eight 32-bit indices in a
+YMM register. Use the AVX2 forms VEXTRACTI128 and VINSERTI128 for YMM
+registers to avoid a dependency on AVX-512VL.
 
 Keep the original vector live until the final insert. A VEX-encoded write
 to an XMM register clears the upper bits of the same ZMM register.
@@ -4704,36 +4708,44 @@ genPrim = \cases
   MO_I64X2_Max         [dst]   [x,y]          -> genPrimCCall (fsLit "hs_maxInt64X2") [dst] [x,y]
   MO_W64X2_Min         [dst]   [x,y]          -> genPrimCCall (fsLit "hs_minWord64X2") [dst] [x,y]
   MO_W64X2_Max         [dst]   [x,y]          -> genPrimCCall (fsLit "hs_maxWord64X2") [dst] [x,y]
-  MO_GatherWord32X16   [dst]   [base,indices] -> genGatherWord32X16 dst base indices
+  MO_VecMem op [dst] [base,indices] | not (isVecScatter op) ->
+    genGather op dst base indices
+  MO_VecMem op [] [base,indices,values] | isVecScatter op -> do
+    checkAvx512
+    (addr, addrCode) <- getNonClobberedReg base
+    (idx, idxCode) <- getNonClobberedReg indices
+    (src, srcCode) <- getSomeReg values
+    return $ addrCode `appOL` idxCode `appOL` srcCode `snocOL` VECMEM op addr idx src
   op                   dst     args           -> do
     platform <- ncgPlatform <$> getConfig
     pprPanic "genPrim: unhandled primop" (ppr (pprCallishMachOp op, dst, fmap (pdoc platform) args))
 
 {- Note [AVX-512 gather registers]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-VPGATHERDD requires distinct registers for the indices and the result.
+Gather instructions require distinct registers for the indices and the result.
 Clear a fresh destination before the gather and mark it as read and
 written by the gather. The index vector stays live across the clear.
 Thus both allocators must keep the two vectors in different registers,
 even on the last use of the indices.
 
-The instruction clears the mask bits for the lanes it reads. The NCG
-does not allocate mask registers. Set all 16 bits of k1 immediately
-before each gather in the printer, within the same instruction.
+Both gather and scatter clear the mask bits for the lanes they access.
+The NCG does not allocate mask registers. Set all 16 bits of k1 in
+the printer immediately before each access. Operations on eight lanes
+use only the low eight bits.
 -}
 
--- | Load sixteen words by index. See Note [AVX-512 gather registers].
-genGatherWord32X16 :: CmmFormal -> CmmExpr -> CmmExpr -> NatM InstrBlock
-genGatherWord32X16 dst base indices = do
+-- | Load a vector by index. See Note [AVX-512 gather registers].
+genGather :: VecMemOp -> CmmFormal -> CmmExpr -> CmmExpr -> NatM InstrBlock
+genGather op dst base indices = do
   checkAvx512
   config <- getConfig
   (addr, addrCode) <- getNonClobberedReg base
   (idx, idxCode) <- getSomeReg indices
-  let fmt = VecFormat 16 FmtInt32
+  let fmt = cmmTypeFormat (localRegType dst)
   r <- getNewRegNat fmt
   return $ addrCode `appOL` idxCode `appOL` toOL
     [ VPXOR fmt (OpReg r) r r
-    , VPGATHERDD addr idx r
+    , VECMEM op addr idx r
     , mkRegRegMoveInstr config fmt r (getLocalRegReg dst) ]
 
 -- | Use the existing 128-bit RTS routines for integer division.
