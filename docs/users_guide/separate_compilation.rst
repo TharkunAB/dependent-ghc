@@ -732,8 +732,10 @@ The recompilation checker
     signature such as ``f, g :: Bool`` is ineligible. GHC also checks a
     function again if it reaches a top-level value in the same module
     without a complete signature. Another binding can change the inferred
-    type of that value under the monomorphism restriction. The following inputs
-    must match those of the previous compilation.
+    type of that value under the monomorphism restriction. If an inferred
+    top-level type still has free variables when GHC finishes its binding
+    group, GHC checks all later groups normally. The following inputs must
+    match those of the previous compilation.
 
     - The flags and dependencies that the recompilation checker records.
     - The imports, exports, types, classes, instances, rules and functions

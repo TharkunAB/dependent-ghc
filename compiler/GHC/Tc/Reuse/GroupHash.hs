@@ -134,24 +134,34 @@ that type without changing x or b. Reusing the Core of b would give an
 Int binding an Integer RHS.
 
 Withhold the hash of a function that mentions a value with an inferred
-type. 'reached_hash' propagates this restriction to its callers. A shared
-signature or a SPECIALISE pragma can prevent storage of a function even
-when its signature fixes its type. Keep those cases separate.
+type. 'reached_hash' propagates this restriction to its callers. Include
+the selectors of pattern synonyms. For example, with
+
+    pattern Pick {pick} <- (const x -> pick)
+    b = pick ()
+
+the selector has the result type of x. The renamer records the name
+of the selector separately from the name of the pattern synonym.
+
+Generated code can also use an inferred type without naming the value
+in the source. If an inferred top-level type still has free variables
+when its group finishes, check the remaining groups normally. Remember
+this decision in 'addTopIds' before the next group can fix the type.
+Keep the results of earlier independent checks.
 -}
 
 -- | Top-level values without a complete signature.
 -- See Note [Reuse and inferred siblings].
 inferredValues :: HsGroup GhcRn -> Set.Set OccName
-inferredValues group =
-    Set.fromList (map nameOccName (collectHsValBinders CollNoDictBinders vals))
-      `Set.difference` signed
-  where
-    vals = hs_valds group
-    signed = case vals of
-      XValBindsLR (HsVBG _ sigs) -> Set.fromList
-        [ nameOccName name | L _ (TypeSig _ _ names ty) <- sigs
-                           , isCompleteHsSig ty, L _ name <- names ]
-      ValBinds{} -> Set.empty
+inferredValues group = case hs_valds group of
+    vals@(XValBindsLR (HsVBG _ sigs)) ->
+      let selectors = map (unLoc . foLabel) (hsPatSynSelectors vals)
+          values = collectHsValBinders CollNoDictBinders vals ++ selectors
+          signed = Set.fromList
+            [ nameOccName name | L _ (TypeSig _ _ names ty) <- sigs
+                               , isCompleteHsSig ty, L _ name <- names ]
+      in Set.fromList (map nameOccName values) `Set.difference` signed
+    ValBinds{} -> Set.empty
 
 -- | Hash the renamed declarations of a module, and what is written before them: the
 -- header with the exports, and the imports. The set has all names that the module

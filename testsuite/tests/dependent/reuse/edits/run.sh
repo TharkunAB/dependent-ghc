@@ -79,11 +79,27 @@ EOF
   mono() {
     ghc -c Mono.hs -freuse-definitions -ddump-reused-definitions -fno-force-recomp > mono.log 2>&1
   }
-  mono
-  sed 's/^a :: Int$/a :: Integer/' Mono.hs > edited.hs
-  mv edited.hs Mono.hs
-  if mono; then exit 1; fi
-  grep -qF 'GHC-83865' mono.log
+  change_type() {
+    mono
+    sed 's/^a :: Int$/a :: Integer/' Mono.hs > edited.hs
+    mv edited.hs Mono.hs
+    if mono; then exit 1; fi
+    grep -qF 'GHC-83865' mono.log
+  }
+  change_type
+
+  # A generated selector can also expose the inferred type of x.
+  cat > Mono.hs <<'EOF'
+{-# LANGUAGE MonomorphismRestriction, PatternSynonyms, ViewPatterns #-}
+module Mono where
+x = 1
+a :: Int
+a = x
+pattern Pick {pick} <- (const x -> pick)
+b :: Int
+b = pick ()
+EOF
+  change_type
 
   # A signed caller reaches an inferred function through a signed helper.
   # A separate function can still use a shared signature.

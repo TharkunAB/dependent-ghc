@@ -6,7 +6,7 @@ module GHC.Tc.Reuse.State
   , SourceHashes(..), DefinitionSource(..), setSourceHashes, sourceHashes
   , isReusableSource, isCheckedAlone, isStorableCheck, CoreForm(..), addCoreForm, coreForms
   , StoredDefinition(..), StoredUses(..), setStoredDefinitions, storedDefinition, setReused, reusedDefinitions
-  , addTopIds, topIds
+  , addTopIds, topIds, topIdsClosed
   , setNewDefinitions, newDefinitions
   , rs_thing_hashes
   , SourceUses(..), CheckedDefinition(..), addCheckedDefinition, checkedDefinitions, whyCheckNotStored
@@ -76,9 +76,10 @@ data ReuseState = ReuseState
     -- functions again and compares the results.
   , rs_new         :: !(IORef [StoredDefinition])
     -- ^ The results of this compilation that GHC can store.
-  , rs_top_ids     :: !(IORef (NameEnv Id))
+  , rs_top_ids     :: !(IORef (Bool, NameEnv Id))
     -- ^ The functions of the module that GHC checked or reused. In an early round, the
-    -- type environment does not have them yet.
+    -- type environment does not have them yet. The flag records whether all
+    -- inferred types were closed when their groups finished.
   , rs_thing_hashes :: !(IORef (NameEnv (TyThing, Fingerprint)))
     -- ^ The hash of each entry of the type environment that 'visibleState' hashed last.
   , rs_core_forms  :: !(IORef (NameEnv [Either String CoreForm]))
@@ -93,7 +94,7 @@ data ReuseState = ReuseState
 newReuseState :: DynFlags -> Bool -> HscSource -> Module -> IO (Maybe ReuseState)
 newReuseState dflags has_plugins hsc_src this_mod
   | not (gopt Opt_ReuseDefinitions dflags) = pure Nothing
-  | allowed   = Just <$> (ReuseState <$> newIORef emptyModuleSet <*> newIORef (-1, emptyFamInstEnv) <*> newIORef emptyBag <*> newIORef Nothing <*> newIORef emptyNameSet <*> newIORef emptyNameEnv <*> newIORef emptyNameEnv <*> newIORef [] <*> newIORef emptyNameEnv <*> newIORef emptyNameEnv <*> newIORef emptyNameEnv <*> newIORef [])
+  | allowed   = Just <$> (ReuseState <$> newIORef emptyModuleSet <*> newIORef (-1, emptyFamInstEnv) <*> newIORef emptyBag <*> newIORef Nothing <*> newIORef emptyNameSet <*> newIORef emptyNameEnv <*> newIORef emptyNameEnv <*> newIORef [] <*> newIORef (True, emptyNameEnv) <*> newIORef emptyNameEnv <*> newIORef emptyNameEnv <*> newIORef [])
   | otherwise = pure Nothing
   where
     allowed = hsc_src == HsSrcFile
@@ -292,12 +293,20 @@ reusedDefinitions :: ReuseState -> IO (NameEnv StoredDefinition)
 reusedDefinitions st = readIORef (rs_reused st)
 
 -- | Record functions of the module that GHC checked or reused.
-addTopIds :: Maybe ReuseState -> [Id] -> IO ()
-addTopIds Nothing   _   = pure ()
-addTopIds (Just st) ids = modifyIORef' (rs_top_ids st) (\env -> extendNameEnvList env [ (idName v, v) | v <- ids ])
+-- See Note [Reuse and inferred siblings] in GHC.Tc.Reuse.GroupHash.
+addTopIds :: Maybe ReuseState -> Bool -> [Id] -> IO ()
+addTopIds Nothing   _      _   = pure ()
+addTopIds (Just st) closed ids = modifyIORef' (rs_top_ids st) $ \(prior, env) ->
+    let !all_closed = prior && closed
+        !env' = extendNameEnvList env [ (idName v, v) | v <- ids ]
+    in (all_closed, env')
+
+-- | Were all inferred top-level types closed when their groups finished?
+topIdsClosed :: ReuseState -> IO Bool
+topIdsClosed st = fst <$> readIORef (rs_top_ids st)
 
 topIds :: ReuseState -> IO [Id]
-topIds st = nonDetNameEnvElts <$> readIORef (rs_top_ids st)   -- the order does not matter: it becomes an environment
+topIds st = nonDetNameEnvElts . snd <$> readIORef (rs_top_ids st)   -- the order does not matter: it becomes an environment
 
 -- | Can the source of this definition be the same as in an earlier compilation?
 --

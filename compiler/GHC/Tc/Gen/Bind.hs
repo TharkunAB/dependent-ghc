@@ -41,7 +41,7 @@ import GHC.Tc.Types.ErrCtxt( ReportRedundantConstraints(..) )
 import GHC.Tc.Utils.Env
 import GHC.Tc.Utils.Unify
 import GHC.Tc.Reuse.Group (checkAlone, reuseDefinition, visibleState)
-import GHC.Tc.Reuse.State (CheckedDefinition(..), StoredDefinition(..), addCheckedDefinition, addGroupEvidence, addTopIds, isReusableSource, takeGroupEvidence)
+import GHC.Tc.Reuse.State (CheckedDefinition(..), StoredDefinition(..), addCheckedDefinition, addGroupEvidence, addTopIds, isReusableSource, takeGroupEvidence, topIdsClosed)
 import GHC.Tc.Solver
 import GHC.Tc.Types.Evidence
 import GHC.Tc.Types.Constraint
@@ -681,7 +681,13 @@ tcPolyBinds top_lvl sig_fn prag_fn rec_group rec_tc closed bind_list
     ; let poly_ids = map scaledThing scaled_poly_ids
     ; when (isTopLevel top_lvl) $ do
         reuse <- tcg_reuse <$> getGblEnv
-        liftIO (addTopIds reuse poly_ids)
+        -- 'mkExport' has zonked the inferred Ids. At top level NoGen
+        -- has no binders and CheckGen has a complete signature.
+        -- See Note [Reuse and inferred siblings] in GHC.Tc.Reuse.GroupHash.
+        let types_closed = case plan of
+              InferGen -> all (noFreeVarsOfType . idType) poly_ids
+              _        -> True
+        liftIO (addTopIds reuse types_closed poly_ids)
 
     ; mapM_ (\ poly_id ->
         hasFixedRuntimeRep_syntactic (FRRBinder $ idName poly_id) (idType poly_id))
@@ -730,10 +736,13 @@ The cost is that two functions do not share a dictionary.
 reuseOrCheck :: TcPragEnv -> TcCompleteSig -> LHsBind GhcRn -> TcM (LHsBinds GhcTc, [Scaled TcId])
 reuseOrCheck prag_fn sig bind = do
     reuse  <- tcg_reuse <$> getGblEnv
+    closed <- maybe (pure False) (liftIO . topIdsClosed) reuse
     stored <- case (reuse, unLoc bind) of
-      (Just state, FunBind { fun_id = L _ name }) | name == idName (sig_bndr sig) -> reuseDefinition state (locA (getLoc bind)) name
+      (Just state, FunBind { fun_id = L _ name })
+        | closed, name == idName (sig_bndr sig) -> reuseDefinition state (locA (getLoc bind)) name
       _ -> pure Nothing
     case stored of
+      Nothing | not closed -> tcPolyCheck prag_fn sig bind
       Nothing  -> solveWithGroup bind (tcPolyCheck prag_fn sig bind)
       Just def -> do
         poly_id <- addInlinePrags (sig_bndr sig) (lookupPragEnv prag_fn (st_name def))
