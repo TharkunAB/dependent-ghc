@@ -118,6 +118,41 @@ withoutGroups groups group = case hs_valds group of
     is_group (L _ FunBind{ fun_id = L _ name }) = is_name name
     is_group _                                  = False
 
+{- Note [Reuse and inferred siblings]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+With the monomorphism restriction, consider these bindings:
+
+    x = 1
+    a :: Int
+    a = x
+    b :: Int
+    b = x
+
+Checking a can fix the type of x before GHC checks b. At that point x
+has a closed type. But changing the signature of a to Integer changes
+that type without changing x or b. Reusing the Core of b would give an
+Int binding an Integer RHS.
+
+Withhold the hash of a function that mentions a value with an inferred
+type. 'reached_hash' propagates this restriction to its callers. A shared
+signature or a SPECIALISE pragma can prevent storage of a function even
+when its signature fixes its type. Keep those cases separate.
+-}
+
+-- | Top-level values without a complete signature.
+-- See Note [Reuse and inferred siblings].
+inferredValues :: HsGroup GhcRn -> Set.Set OccName
+inferredValues group =
+    Set.fromList (map nameOccName (collectHsValBinders CollNoDictBinders vals))
+      `Set.difference` signed
+  where
+    vals = hs_valds group
+    signed = case vals of
+      XValBindsLR (HsVBG _ sigs) -> Set.fromList
+        [ nameOccName name | L _ (TypeSig _ _ names ty) <- sigs
+                           , isCompleteHsSig ty, L _ name <- names ]
+      ValBinds{} -> Set.empty
+
 -- | Hash the renamed declarations of a module, and what is written before them: the
 -- header with the exports, and the imports. The set has all names that the module
 -- binds at the top level.
@@ -151,7 +186,10 @@ hashSource this_mod bound has_header exports imports group = do
       , sh_definitions = map definition (zip groups layouts) }
   where
     groups = sourceGroups group
-    hash_group = hash_with False
+    inferred = inferredValues group
+    hash_group g = do
+      (hash, mentions) <- hash_with False g
+      pure (if Set.disjoint inferred mentions then hash else Nothing, mentions)
     layout g   = fst <$> hash_with True g
     hash_with positions g =
       hashSyntax positions this_mod bound (\part -> part (sg_name g) >> part (sg_bind g) >> part (sg_sigs g))

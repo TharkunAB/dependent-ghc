@@ -65,6 +65,48 @@ EOF
   grep -qF 'added: can be stored,' edit.log
   if grep -Fq 'Compiling NoRows' edit.log; then cat edit.log; exit 1; fi
 
+  # See Note [Reuse and inferred siblings] in GHC.Tc.Reuse.GroupHash.
+  # Changing a fixes a different type for x. The old RHS of b is invalid.
+  cat > Mono.hs <<'EOF'
+{-# LANGUAGE MonomorphismRestriction #-}
+module Mono where
+x = 1
+a :: Int
+a = x
+b :: Int
+b = x
+EOF
+  mono() {
+    ghc -c Mono.hs -freuse-definitions -ddump-reused-definitions -fno-force-recomp > mono.log 2>&1
+  }
+  mono
+  sed 's/^a :: Int$/a :: Integer/' Mono.hs > edited.hs
+  mv edited.hs Mono.hs
+  if mono; then exit 1; fi
+  grep -qF 'GHC-83865' mono.log
+
+  # A signed caller reaches an inferred function through a signed helper.
+  # A separate function can still use a shared signature.
+  cat > Mono.hs <<'EOF'
+module Mono where
+inferred u = u
+helper :: Bool -> Bool
+helper u = inferred u
+caller :: Bool -> Bool
+caller u = helper u
+yes, no :: Bool
+yes = True
+no = False
+kept :: Bool -> Bool
+kept u = if u then yes else no
+EOF
+  mono
+  echo '-- edit' >> Mono.hs
+  mono
+  grep -qF 'helper: not stored:' mono.log
+  grep -qF 'caller: not stored:' mono.log
+  grep -qF 'kept: reused,' mono.log
+
   # Switch back in one-shot mode before checking damaged caches.
   ghc -c M.hs -fno-reuse-definitions
   check_field 0

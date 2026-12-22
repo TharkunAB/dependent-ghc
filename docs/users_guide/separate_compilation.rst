@@ -728,7 +728,10 @@ The recompilation checker
 
     GHC can reuse the result of a top-level function with a complete type
     signature of its own and without a ``SPECIALISE`` pragma. A shared
-    signature such as ``f, g :: Bool`` is ineligible. The following inputs
+    signature such as ``f, g :: Bool`` is ineligible. GHC also checks a
+    function again if it reaches a top-level value in the same module
+    without a complete signature. Another binding can change the inferred
+    type of that value under the monomorphism restriction. The following inputs
     must match those of the previous compilation.
 
     - The flags and dependencies that the recompilation checker records.
