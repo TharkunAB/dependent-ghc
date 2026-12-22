@@ -1099,19 +1099,18 @@ Checking for consistency
     :shortdesc: Check each result that :ghc-flag:`-freuse-definitions` reuses
     :type: dynamic
 
-    With :ghc-flag:`-freuse-definitions`, check each definition again as
-    without the flag, and stop with an error if the stored result differs.
+    With :ghc-flag:`-freuse-definitions`, check each candidate again in
+    the same mode. Report an error if the result differs from the one
+    GHC would have reused.
 
 .. ghc-flag:: -ddump-reused-definitions
     :shortdesc: Say which functions :ghc-flag:`-freuse-definitions` can reuse
     :type: dynamic
 
-    With :ghc-flag:`-freuse-definitions`, print a line for each top-level
-    function with a complete type signature. The line says if GHC reused its
-    result, if GHC can store the result for the next compilation, or why not. The
-    last line says how many functions GHC can reuse after an edit of one function.
-    If the coverage checker finds a missing case or gives up, GHC skips
-    the affected definition.
+    With :ghc-flag:`-freuse-definitions`, report whether GHC reused
+    each candidate or why a check prevented reuse. The summary estimates
+    the number of reusable results across all single-function edits.
+    A candidate can still fail a later check before GHC stores it.
 
 .. ghc-flag:: -dlinear-core-lint
     :shortdesc: Turn on internal sanity checking
