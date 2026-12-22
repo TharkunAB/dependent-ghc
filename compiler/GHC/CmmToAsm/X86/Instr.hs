@@ -1110,7 +1110,7 @@ mkSpillInstr config (RegWithFormat reg fmt) delta slot =
       = scalarMoveFormat platform fmt
       -- Spill the platform word size, at a minimum
     platform = ncgPlatform config
-    off = spillSlotToOffset platform slot - delta
+    off = spillSlotToOffset config slot - delta
 
 -- | Make a spill reload instruction.
 mkLoadInstr
@@ -1131,7 +1131,7 @@ mkLoadInstr config (RegWithFormat reg fmt) delta slot =
       = scalarMoveFormat platform fmt
         -- Load the platform word size, at a minimum
     platform = ncgPlatform config
-    off = spillSlotToOffset platform slot - delta
+    off = spillSlotToOffset config slot - delta
 
 -- | A move instruction for moving the entire contents of an operand
 -- at the given 'Format'.
@@ -1197,14 +1197,19 @@ movInstr config fmt =
     -- (Ben Gamari told me that using MOVA instead of MOVU does not make a
     -- difference in practice when moving between registers.)
 
-spillSlotSize :: Platform -> Int
-spillSlotSize platform
-   | target32Bit platform = 12
-   | otherwise            = 8
+-- | The linear allocator reserves consecutive slots for wide values.
+-- The graph allocator assigns one slot per register. On an AVX-512 target
+-- that slot must hold a ZMM register, including for a spill across a call.
+spillSlotSize :: NCGConfig -> Int
+spillSlotSize config
+   | target32Bit (ncgPlatform config) = 12
+   | ncgRegsGraph config || ncgRegsIterative config
+   , x86Avx512FEnabled (ncgX86Features config) = 64
+   | otherwise = 8
 
 maxSpillSlots :: NCGConfig -> Int
 maxSpillSlots config
-    = ((ncgSpillPreallocSize config - 64) `div` spillSlotSize (ncgPlatform config)) - 1
+    = ((ncgSpillPreallocSize config - 64) `div` spillSlotSize config) - 1
 --  = 0 -- useful for testing allocMoreStack
 
 -- number of bytes that the stack pointer should be aligned to
@@ -1214,9 +1219,9 @@ stackAlign = 16
 -- convert a spill slot number to a *byte* offset, with no sign:
 -- decide on a per arch basis whether you are spilling above or below
 -- the C stack pointer.
-spillSlotToOffset :: Platform -> Int -> Int
-spillSlotToOffset platform slot
-   = 64 + spillSlotSize platform * slot
+spillSlotToOffset :: NCGConfig -> Int -> Int
+spillSlotToOffset config slot
+   = 64 + spillSlotSize config * slot
 
 --------------------------------------------------------------------------------
 
@@ -1472,20 +1477,21 @@ mkStackDeallocInstr platform amount
 -- the CFG in the same way (see addPreentryBlock in GHC.CmmToAsm.CFG).
 --
 allocMoreStack
-  :: Platform
+  :: NCGConfig
   -> Int
   -> NatCmmDecl statics GHC.CmmToAsm.X86.Instr.Instr
   -> UniqDSM (NatCmmDecl statics GHC.CmmToAsm.X86.Instr.Instr, [(BlockId,BlockId)])
 
 allocMoreStack _ _ top@(CmmData _ _) = return (top,[])
-allocMoreStack platform slots proc@(CmmProc info lbl live (ListGraph code)) = do
+allocMoreStack config slots proc@(CmmProc info lbl live (ListGraph code)) = do
     let entries = entryBlocks proc
+        platform = ncgPlatform config
 
     retargetList <- mapM (\e -> (e,) <$> newBlockId) entries
 
     let
       delta = ((x + stackAlign - 1) `quot` stackAlign) * stackAlign -- round up
-        where x = slots * spillSlotSize platform -- sp delta
+        where x = slots * spillSlotSize config -- sp delta
 
       alloc   = mkStackAllocInstr   platform delta
       dealloc = mkStackDeallocInstr platform delta
