@@ -355,6 +355,7 @@ Library
         GHC.Cmm.Reducibility
         GHC.Cmm.Type
         GHC.Cmm.Utils
+        GHC.Cmm.Vectorise
         GHC.Core
         GHC.Core.CharCase
         GHC.Core.Class

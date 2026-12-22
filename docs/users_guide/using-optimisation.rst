@@ -255,6 +255,23 @@ as such you shouldn't need to set any of them explicitly. A flag
     to their usage sites. It also inlines simple expressions like
     literals or registers.
 
+.. ghc-flag:: -fcmm-vectorise
+    :shortdesc: Vectorise counted Cmm loops. Implied by :ghc-flag:`-O2`.
+    :type: dynamic
+    :reverse: -fno-cmm-vectorise
+    :category:
+
+    :default: off but enabled by :ghc-flag:`-O2`.
+
+    On x86-64, the native code generator can use AVX-512F to sum
+    consecutive 32-bit integers in a byte array. Both the array elements
+    and the accumulator must be 32-bit integers. The loop must increment
+    the index by one and have no other effects. GHC keeps a scalar loop
+    for short inputs and the remaining elements.
+
+    This optimisation requires :ghc-flag:`-mavx512f` or a target feature
+    that implies it. GHC does not check the CPU at run time.
+
 .. ghc-flag:: -fcmm-static-pred
     :shortdesc: Enable static control flow prediction. Implied by :ghc-flag:`-O`.
     :type: dynamic
