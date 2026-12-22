@@ -1062,6 +1062,14 @@ pprInstr platform i = case i of
      -> pprVShuf (text "vshuf" <> pprFormat format) format offset src1 src2 dst
    VPERMI2 format src2 src1 dst
      -> pprFormatOpRegReg (text "vpermi2") format (OpReg src2) src1 dst
+   -- See Note [AVX-512 gather registers] in GHC.CmmToAsm.X86.CodeGen.
+   VPGATHERDD base idx dst
+     -> line (text "\tkxnorw\t%k1,%k1,%k1")
+        $$ line (hcat [pprMnemonic_ (text "vpgatherdd"),
+                       char '(', pprReg platform II64 base, comma,
+                       pprReg platform fmt idx, text ",4),",
+                       pprReg platform fmt dst, text "{%k1}"])
+     where fmt = VecFormat 16 FmtInt32
    VPRORV format counts src dst
      -> pprFormatOpRegReg (text "vprorv") format counts src dst
    PSHUFB format mask dst

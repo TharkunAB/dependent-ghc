@@ -4704,9 +4704,37 @@ genPrim = \cases
   MO_I64X2_Max         [dst]   [x,y]          -> genPrimCCall (fsLit "hs_maxInt64X2") [dst] [x,y]
   MO_W64X2_Min         [dst]   [x,y]          -> genPrimCCall (fsLit "hs_minWord64X2") [dst] [x,y]
   MO_W64X2_Max         [dst]   [x,y]          -> genPrimCCall (fsLit "hs_maxWord64X2") [dst] [x,y]
+  MO_GatherWord32X16   [dst]   [base,indices] -> genGatherWord32X16 dst base indices
   op                   dst     args           -> do
     platform <- ncgPlatform <$> getConfig
     pprPanic "genPrim: unhandled primop" (ppr (pprCallishMachOp op, dst, fmap (pdoc platform) args))
+
+{- Note [AVX-512 gather registers]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+VPGATHERDD requires distinct registers for the indices and the result.
+Clear a fresh destination before the gather and mark it as read and
+written by the gather. The index vector stays live across the clear.
+Thus both allocators must keep the two vectors in different registers,
+even on the last use of the indices.
+
+The instruction clears the mask bits for the lanes it reads. The NCG
+does not allocate mask registers. Set all 16 bits of k1 immediately
+before each gather in the printer, within the same instruction.
+-}
+
+-- | Load sixteen words by index. See Note [AVX-512 gather registers].
+genGatherWord32X16 :: CmmFormal -> CmmExpr -> CmmExpr -> NatM InstrBlock
+genGatherWord32X16 dst base indices = do
+  checkAvx512
+  config <- getConfig
+  (addr, addrCode) <- getNonClobberedReg base
+  (idx, idxCode) <- getSomeReg indices
+  let fmt = VecFormat 16 FmtInt32
+  r <- getNewRegNat fmt
+  return $ addrCode `appOL` idxCode `appOL` toOL
+    [ VPXOR fmt (OpReg r) r r
+    , VPGATHERDD addr idx r
+    , mkRegRegMoveInstr config fmt r (getLocalRegReg dst) ]
 
 -- | Use the existing 128-bit RTS routines for integer division.
 -- See Note [128-bit quarters of integer vectors].

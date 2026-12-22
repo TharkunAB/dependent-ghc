@@ -2180,6 +2180,7 @@ genCCall' config gcp target dest_regs args
                     MO_I64X2_Max     -> unsupported
                     MO_W64X2_Min     -> unsupported
                     MO_W64X2_Max     -> unsupported
+                    MO_GatherWord32X16 -> unsupported
                     MO_AcquireFence  -> unsupported
                     MO_ReleaseFence  -> unsupported
                     MO_SeqCstFence   -> unsupported

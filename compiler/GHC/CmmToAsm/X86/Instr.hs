@@ -370,6 +370,7 @@ data Instr
         | SHUF       Format Imm Operand Reg
         | VSHUF      Format Imm Operand Reg Reg
         | VPERMI2    Format Reg Reg Reg -- second table, first table, indices and result
+        | VPGATHERDD Reg Reg Reg        -- base, indices, result
         | VPRORV     Format Operand Reg Reg
         | PSHUFB     Format Operand Reg
         | PSHUFLW    Format Imm Operand Reg
@@ -664,6 +665,10 @@ regUsageOfInstr platform instr
       -> readOp fmt src1 <.> readReg fmt src2 <.> writeReg fmt dst
     VPERMI2 fmt src2 src1 dst
       -> readReg fmt src2 <.> readReg fmt src1 <.> modifyReg fmt dst
+    -- See Note [AVX-512 gather registers] in GHC.CmmToAsm.X86.CodeGen.
+    VPGATHERDD base idx dst
+      -> readReg II64 base <.> readReg fmt idx <.> modifyReg fmt dst
+      where fmt = VecFormat 16 FmtInt32
     VPRORV fmt counts src dst
       -> readOp fmt counts <.> readReg fmt src <.> writeReg fmt dst
     PSHUFB fmt mask dst
@@ -978,6 +983,8 @@ patchRegsOfInstr platform instr env
       -> VSHUF fmt off (patchOp src1) (env src2) (env dst)
     VPERMI2 fmt src2 src1 dst
       -> VPERMI2 fmt (env src2) (env src1) (env dst)
+    VPGATHERDD base idx dst
+      -> VPGATHERDD (env base) (env idx) (env dst)
     VPRORV fmt counts src dst
       -> VPRORV fmt (patchOp counts) (env src) (env dst)
     PSHUFB       fmt mask dst

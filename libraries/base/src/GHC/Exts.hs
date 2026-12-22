@@ -182,6 +182,8 @@ import GHC.Internal.Prim hiding
   , shuffleWord8X16#
   , shuffleWord8X32#
   , shuffleWord8X64#
+  -- Don't re-export SIMD gather primops
+  , gatherWord32X16Array#
   -- Don't re-export min/max primops
   , maxDouble#
   , maxDoubleX2#

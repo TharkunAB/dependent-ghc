@@ -1042,6 +1042,20 @@ emitPrimOp cfg primop =
     ty :: CmmType
     ty = vecCmmType vcat n w
 
+  VecGatherByteArrayOp {} -> \[arr, indices] -> inlinePrimop $ \[res] -> do
+    unless (stgToCmmAllowGatherWord32X16 cfg) $
+      sorry "gatherWord32X16Array# requires the x86-64 native code generator."
+    checkVecCompatibility cfg WordVec 16 W32
+    -- VPGATHERDD sign-extends each index. The unsigned bounds comparison
+    -- then rejects a negative index even for arrays larger than 8 GiB.
+    let checkLane i = doByteArrayBoundsCheck idx arr b32 b32
+          where
+            lane = CmmMachOp (MO_V_Extract 16 W32) [indices, CmmLit (CmmInt i W32)]
+            idx = CmmMachOp (mo_s_32ToWord platform) [lane]
+    whenCheckBounds $ mapM_ checkLane [0..15]
+    let payload = cmmOffsetB platform arr (arrWordsHdrSize profile)
+    emitPrimCall [res] MO_GatherWord32X16 [payload, indices]
+
   (VecIndexByteArrayOp vcat n w) -> \args -> inlinePrimop $ \res0 -> do
     checkVecCompatibility cfg vcat n w
     doIndexByteArrayOp Nothing ty res0 args

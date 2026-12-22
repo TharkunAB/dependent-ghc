@@ -2734,6 +2734,7 @@ genCCall target dest_regs arg_regs = do
         MO_I64X2_Max -> unsupported mop
         MO_W64X2_Min -> unsupported mop
         MO_W64X2_Max -> unsupported mop
+        MO_GatherWord32X16 -> unsupported mop
 
         -- Memory Ordering
         -- Set flags according to their C pendants (stdatomic.h):
