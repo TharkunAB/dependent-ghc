@@ -620,6 +620,8 @@ pprInstr platform i = case i of
 
    MOVD format1 format2 src dst
      -> pprMovdOpOp (text "mov") format1 format2 src dst
+   VMOVD format1 format2 src dst
+     -> pprMovdOpOp (text "vmov") format1 format2 (OpReg src) (OpReg dst)
 
    MOVZxL II32 src dst
       -> pprFormatOpOp (text "mov") II32 src dst

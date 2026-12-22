@@ -3704,7 +3704,7 @@ genSimdOp op imm args = do
       let xmm = VecFormat 2 FmtInt64
       count <- getNewRegNat xmm
       return $ Any result $ \dst ->
-        code `snocOL` MOVD II64 xmm (OpReg n) (OpReg count)
+        code `snocOL` VMOVD II64 xmm n count
              `snocOL` instr [v, RegWithFormat count xmm] dst
     [RegWithFormat x fmt@VecFormat{}, y, z] -> do
       config <- getConfig
@@ -3752,7 +3752,7 @@ reduceVector combine fmt result src code = do
     else do
       let xmm = if dwords then VecFormat 4 FmtInt32 else VecFormat 2 FmtInt64
       return $ Any result $ \dst ->
-        block `snocOL` MOVD xmm result (OpReg final) (OpReg dst)
+        block `snocOL` VMOVD xmm result final dst
 
 {- Note [AVX-512 reduction order]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~

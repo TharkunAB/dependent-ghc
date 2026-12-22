@@ -141,6 +141,7 @@ data Instr
            -- neither format fully determines the other, as either might be
            -- a vector format, and we need to know the exact format in order to
            -- correctly spill/unspill. See #25659.
+        | VMOVD Format Format Reg Reg -- VEX-encoded MOVD or MOVQ between registers
         | CMOV   Cond Format Operand Reg
         | MOVZxL      Format Operand Operand
               -- ^ The format argument is the size of operand 1 (the number of bits we keep)
@@ -480,6 +481,7 @@ regUsageOfInstr platform instr
       -- NB: MOVD and MOVQ always zero any remaining upper part of destination,
       -- so the destination is "written" not "modified".
       readOp fmt1 src <.> writeOp fmt2 dst
+    VMOVD fmt1 fmt2 src dst        -> readReg fmt1 src <.> writeReg fmt2 dst
     CMOV _ fmt src dst             -> readOp fmt src <.> modifyReg fmt dst
     MOVZxL fmt src dst             -> readOp fmt src <.> writeOp fmt dst
     MOVSxL fmt src dst             -> readOp fmt src <.> writeOp fmt dst
@@ -848,6 +850,7 @@ patchRegsOfInstr platform instr env
   = case instr of
     MOV fmt src dst      -> MOV fmt (patchOp src) (patchOp dst)
     MOVD fmt1 fmt2 src dst -> patch2 (MOVD fmt1 fmt2) src dst
+    VMOVD fmt1 fmt2 src dst -> VMOVD fmt1 fmt2 (env src) (env dst)
     CMOV cc fmt src dst  -> CMOV cc fmt (patchOp src) (env dst)
     MOVZxL fmt src dst   -> patch2 (MOVZxL fmt) src dst
     MOVSxL fmt src dst   -> patch2 (MOVSxL fmt) src dst
