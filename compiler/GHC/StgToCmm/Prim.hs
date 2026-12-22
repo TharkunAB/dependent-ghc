@@ -47,6 +47,7 @@ import GHC.Runtime.Heap.Layout
 import GHC.Data.FastString
 import GHC.Utils.Misc
 import GHC.Utils.Panic
+import qualified Data.List as List
 import Data.List.NonEmpty (NonEmpty (..))
 import Data.Maybe
 
@@ -1672,7 +1673,7 @@ emitPrimOp cfg primop =
                ppr primop <+> text "requires a final Int# literal"
                <+> case values of
                      [0,1,16,17] -> text "in {0, 1, 16, 17}."
-                     _ -> text "between 0 and" <+> ppr (maximum values)
+                     _ -> text "between 0 and" <+> ppr (List.maximum values)
 
   -- Vector FMA instructions
   VecFMAdd  _ n w -> fmaOp FMAdd  n w
