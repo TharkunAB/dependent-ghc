@@ -44,6 +44,7 @@ import GHC.Types.Unique ( pprUniqueAlways )
 import GHC.Utils.Outputable
 import GHC.Utils.Panic
 
+import Data.Char (toLower)
 import Data.List ( intersperse )
 import Data.Word
 import GHC.Float (castDoubleToWord64, castFloatToWord32)
@@ -1051,10 +1052,12 @@ pprInstr platform i = case i of
      -> pprImmOpRegReg (text "vpinsr" <> pprFormat vFmt) sFmt vFmt offset (OpReg val) src dst
    VPEXTR sFmt vFmt offset src dst
      -> pprImmRegOp (text "vpextr" <> pprFormat vFmt) sFmt vFmt offset src (OpReg dst)
-   VINSERTI32X4 xFmt zFmt offset part src dst
-     -> pprImmOpRegReg (text "vinserti32x4") xFmt zFmt offset (OpReg part) src dst
-   VEXTRACTI32X4 xFmt zFmt offset src dst
-     -> pprImmRegOp (text "vextracti32x4") xFmt zFmt offset src (OpReg dst)
+   VINSERTI32X4 xFmt wide offset part src dst
+     -> pprImmOpRegReg name xFmt wide offset (OpReg part) src dst
+     where name = text (if formatToWidth wide == W256 then "vinserti128" else "vinserti32x4")
+   VEXTRACTI32X4 xFmt wide offset src dst
+     -> pprImmRegOp name xFmt wide offset src (OpReg dst)
+     where name = text (if formatToWidth wide == W256 then "vextracti128" else "vextracti32x4")
 
    SHUF format offset src dst
      -> pprShuf (text "shuf" <> pprFormat format) format offset src dst
@@ -1063,13 +1066,17 @@ pprInstr platform i = case i of
    VPERMI2 format src2 src1 dst
      -> pprFormatOpRegReg (text "vpermi2") format (OpReg src2) src1 dst
    -- See Note [AVX-512 gather registers] in GHC.CmmToAsm.X86.CodeGen.
-   VPGATHERDD base idx dst
+   VECMEM op base idx val
      -> line (text "\tkxnorw\t%k1,%k1,%k1")
-        $$ line (hcat [pprMnemonic_ (text "vpgatherdd"),
-                       char '(', pprReg platform II64 base, comma,
-                       pprReg platform fmt idx, text ",4),",
-                       pprReg platform fmt dst, text "{%k1}"])
-     where fmt = VecFormat 16 FmtInt32
+        $$ line (pprMnemonic_ (text (map toLower (show op))) <> operands <> text "{%k1}")
+     where
+       (ixTy, valTy) = vecMemTypes op
+       scale = widthInBytes (typeWidth (vecElemType valTy))
+       mem = parens (pprReg platform II64 base <> comma <>
+                     pprReg platform (cmmTypeFormat ixTy) idx <> comma <> int scale)
+       reg = pprReg platform (cmmTypeFormat valTy) val
+       operands | isVecScatter op = reg <> comma <> mem
+                | otherwise       = mem <> comma <> reg
    VPRORV format counts src dst
      -> pprFormatOpRegReg (text "vprorv") format counts src dst
    PSHUFB format mask dst

@@ -18,6 +18,7 @@ module GHC.Cmm.MachOp
 
     -- CallishMachOp
     , CallishMachOp(..), callishMachOpHints
+    , VecMemOp(..), vecMemTypes, isVecScatter
     , pprCallishMachOp
     , machOpMemcpyishAlign
     , callishMachOpArgTys
@@ -800,8 +801,8 @@ data CallishMachOp
   | MO_W64X2_Min
   | MO_W64X2_Max
 
-  -- Keep the load visible to Cmm as a memory access. A MachOp is pure.
-  | MO_GatherWord32X16
+  -- Keep indexed vector loads and stores visible as memory accesses.
+  | MO_VecMem VecMemOp
 
   | MO_Touch         -- Keep variables live (when using interior pointers)
 
@@ -855,6 +856,37 @@ data CallishMachOp
   | MO_SuspendThread
   | MO_ResumeThread
   deriving (Eq, Show)
+
+-- | Access one array element per index. The vector widths can differ.
+data VecMemOp
+  = VPGATHERDD  | VPGATHERQD  | VPGATHERDQ  | VPGATHERQQ
+  | VPSCATTERDD | VPSCATTERQD | VPSCATTERDQ | VPSCATTERQQ
+  | VGATHERDPS  | VGATHERDPD  | VGATHERQPS  | VGATHERQPD
+  | VSCATTERDPS | VSCATTERDPD
+  deriving (Eq, Show)
+
+-- | Types of the index vector and the data vector, respectively.
+vecMemTypes :: VecMemOp -> (CmmType, CmmType)
+vecMemTypes = \case
+  VPGATHERDD  -> (cmmVec 16 b32, cmmVec 16 b32)
+  VPGATHERQD  -> (cmmVec 8 b64, cmmVec 8 b32)
+  VPGATHERDQ  -> (cmmVec 8 b32, cmmVec 8 b64)
+  VPGATHERQQ  -> (cmmVec 8 b64, cmmVec 8 b64)
+  VPSCATTERDD -> (cmmVec 16 b32, cmmVec 16 b32)
+  VPSCATTERQD -> (cmmVec 8 b64, cmmVec 8 b32)
+  VPSCATTERDQ -> (cmmVec 8 b32, cmmVec 8 b64)
+  VPSCATTERQQ -> (cmmVec 8 b64, cmmVec 8 b64)
+  VGATHERDPS  -> (cmmVec 16 b32, cmmVec 16 f32)
+  VGATHERDPD  -> (cmmVec 8 b32, cmmVec 8 f64)
+  VGATHERQPS  -> (cmmVec 8 b64, cmmVec 8 f32)
+  VGATHERQPD  -> (cmmVec 8 b64, cmmVec 8 f64)
+  VSCATTERDPS -> (cmmVec 16 b32, cmmVec 16 f32)
+  VSCATTERDPD -> (cmmVec 8 b32, cmmVec 8 f64)
+
+-- | A scatter takes the data as its third argument and returns no value.
+isVecScatter :: VecMemOp -> Bool
+isVecScatter op = op `elem`
+  [ VPSCATTERDD, VPSCATTERQD, VPSCATTERDQ, VPSCATTERQQ, VSCATTERDPS, VSCATTERDPD ]
 
 -- | C11 memory ordering semantics.
 data MemoryOrdering
@@ -989,7 +1021,8 @@ callishMachOpArgTys platform = \case
   MO_I64X2_Max -> [cmmVec 2 (cmmBits W64), cmmVec 2 (cmmBits W64)]
   MO_W64X2_Min -> [cmmVec 2 (cmmBits W64), cmmVec 2 (cmmBits W64)]
   MO_W64X2_Max -> [cmmVec 2 (cmmBits W64), cmmVec 2 (cmmBits W64)]
-  MO_GatherWord32X16 -> [addr, cmmVec 16 b32]
+  MO_VecMem op -> let (ix, val) = vecMemTypes op
+                  in addr : ix : [val | isVecScatter op]
   MO_Touch -> [gcWord platform]
   MO_Prefetch_Data _n -> [addr]
   MO_Memcpy _align -> [addr, addr, bWord platform]
