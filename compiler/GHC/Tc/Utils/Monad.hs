@@ -187,6 +187,7 @@ import GHC.Builtin.WiredIn.Types( unusedTypeTyCon )
 
 import GHC.Tc.Errors.Types
 import GHC.Tc.Errors.Hole.Plugin ( HoleFitPlugin, HoleFitPluginR (..) )
+import GHC.Tc.Reuse.Key (pluginsPreventReuse)
 import GHC.Tc.Reuse.State (newReuseState)
 import GHC.Tc.Types     -- Re-export all
 import GHC.Tc.Types.Constraint
@@ -224,7 +225,7 @@ import GHC.Core.TyCon ( TyCon )
 
 import GHC.Driver.Env
 import GHC.Driver.Env.KnotVars
-import GHC.Driver.Plugins ( Plugin(..), Plugins(..), mapPlugins )
+import GHC.Driver.Plugins ( Plugin(..), mapPlugins )
 import GHC.Driver.Session
 import GHC.Driver.Config.Diagnostic
 
@@ -399,9 +400,7 @@ initTcGblEnv hsc_env hsc_src keep_rn_syntax mod loc =
      ; th_coreplugins_var   <- newIORef []
      ; th_state_var         <- newIORef Map.empty
      ; synth_type_state_var <- newIORef emptySynthTypeState
-     ; let plugins = hsc_plugins hsc_env
-           has_plugins = not (null (loadedPlugins plugins) && null (staticPlugins plugins))
-     ; reuse_state <- newReuseState (hsc_dflags hsc_env) has_plugins hsc_src mod
+     ; reuse_state <- newReuseState (hsc_dflags hsc_env) (pluginsPreventReuse hsc_env) hsc_src mod
      ; th_remote_state_var  <- newIORef Nothing
      ; th_docs_var          <- newIORef Map.empty
      ; th_needed_deps_var   <- newIORef ([], emptyUDFM)

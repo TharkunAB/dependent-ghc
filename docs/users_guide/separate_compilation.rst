@@ -782,6 +782,9 @@ The recompilation checker
     functions again. Turning the flag off also omits the field from the new
     interface. Turning it back on starts a fresh cache. An unchanged build
     in the same mode still uses the normal recompilation checks.
+    With reuse enabled, adding the first plugin or removing the last
+    recompiles the module even if the plugin is pure. This also applies
+    to plugins loaded with :ghc-flag:`-fplugin-library`.
 
 In the olden days, GHC compared the newly-generated ``.hi`` file with
 the previous version; if they were identical, it left the old one alone
