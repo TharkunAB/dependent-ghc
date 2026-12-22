@@ -311,6 +311,10 @@ data Instr
         | VINSERTPS   Format Imm Operand Reg Reg
         | PINSR       Format Format Imm Operand Reg -- scalar format, vector format, offset, scalar src, vector
         | PEXTR       Format Format Imm Reg Operand -- scalar format, vector format, offset, vector src, scalar dst
+        | VPINSR      Format Format Imm Reg Reg Reg
+        | VPEXTR      Format Format Imm Reg Reg
+        | VINSERTI32X4  Format Format Imm Reg Reg Reg -- XMM format, ZMM format, quarter, XMM, ZMM, ZMM
+        | VEXTRACTI32X4 Format Format Imm Reg Reg     -- XMM format, ZMM format, quarter, ZMM, XMM
 
         -- move operations
 
@@ -592,6 +596,14 @@ regUsageOfInstr platform instr
       -> readOp sFmt src <.> modifyReg vFmt dst
     PEXTR sFmt vFmt _off src dst
       -> readReg vFmt src <.> writeOp sFmt dst
+    VPINSR sFmt vFmt _off val src dst
+      -> readReg sFmt val <.> readReg vFmt src <.> writeReg vFmt dst
+    VPEXTR sFmt vFmt _off src dst
+      -> readReg vFmt src <.> writeReg sFmt dst
+    VINSERTI32X4 xFmt zFmt _off part src dst
+      -> readReg xFmt part <.> readReg zFmt src <.> writeReg zFmt dst
+    VEXTRACTI32X4 xFmt zFmt _off src dst
+      -> readReg zFmt src <.> writeReg xFmt dst
 
     VMOVU        fmt src dst       -> readOp fmt src <.> writeOp fmt dst
     MOVU         fmt src dst       -> readOp fmt src <.> writeOp fmt dst
@@ -903,6 +915,14 @@ patchRegsOfInstr platform instr env
       -> PINSR fmt1 fmt2 off (patchOp src) (env dst)
     PEXTR       fmt1 fmt2 off src dst
       -> PEXTR fmt1 fmt2 off (env src) (patchOp dst)
+    VPINSR fmt1 fmt2 off val src dst
+      -> VPINSR fmt1 fmt2 off (env val) (env src) (env dst)
+    VPEXTR fmt1 fmt2 off src dst
+      -> VPEXTR fmt1 fmt2 off (env src) (env dst)
+    VINSERTI32X4 fmt1 fmt2 off part src dst
+      -> VINSERTI32X4 fmt1 fmt2 off (env part) (env src) (env dst)
+    VEXTRACTI32X4 fmt1 fmt2 off src dst
+      -> VEXTRACTI32X4 fmt1 fmt2 off (env src) (env dst)
 
     VMOVU      fmt src dst   -> VMOVU fmt (patchOp src) (patchOp dst)
     MOVU       fmt src dst   -> MOVU  fmt (patchOp src) (patchOp dst)

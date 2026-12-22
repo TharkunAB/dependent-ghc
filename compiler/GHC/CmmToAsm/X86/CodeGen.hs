@@ -1542,7 +1542,7 @@ getRegister' platform is32Bit (CmmMachOp mop [x, y]) = do -- dyadic MachOps
                          | otherwise -> vector_int32x4_extract_sse2 x y
       MO_V_Extract 2 W64 | sse4_1 -> vector_int_extract_pextr 2 W64 x y
                          | otherwise -> vector_int64x2_extract_sse2 x y
-      -- SIMD NCG TODO: 256/512-bit vector
+      MO_V_Extract l w | l * widthInBits w == 512 -> vectorIntElement512 l w x y Nothing
       MO_V_Extract {} -> needLlvm mop
 
       MO_VF_Add l w         | avx       -> vector_float_op_avx VADD l w x y
@@ -3113,6 +3113,7 @@ getRegister' platform _is32Bit (CmmMachOp mop [x, y, z]) = do -- ternary MachOps
                         | otherwise -> vector_int32x4_insert_sse2 x y z
       MO_V_Insert 2 W64 | sse4_1 -> vector_int_insert_pinsr 2 W64 x y z
                         | otherwise -> vector_int64x2_insert_sse2 x y z
+      MO_V_Insert l w | l * widthInBits w == 512 -> vectorIntElement512 l w x z (Just y)
       MO_V_Insert _ _ -> sorry "Unsupported integer vector insert operation; please use -fllvm"
 
       _other -> pprPanic "getRegister(x86) - ternary CmmMachOp (1)"
@@ -3208,8 +3209,7 @@ getRegister' platform _is32Bit (CmmMachOp mop [x, y, z]) = do -- ternary MachOps
 
     -- SIMD NCG TODO:
     --
-    --   - only supports 128-bit vector types (Int64X2, Int32X4, Int16X8, Int8X16),
-    --     add support for 256-bit and 512-bit vector types.
+    --   - add support for 256-bit integer inserts.
 
     -- PINSRW is an SSE2 instruction, whereas PINSR{B,D,Q} require SSE4.1.
     vector_int_insert_pinsr :: HasCallStack => Length
@@ -3485,6 +3485,44 @@ getRegister' platform is32Bit (CmmLit lit) = do
 
 getRegister' platform _ slot@(CmmStackSlot {}) =
   pprPanic "getRegister(x86) CmmStackSlot" (pdoc platform slot)
+
+-- | Extract one element or replace it with the supplied scalar.
+-- See Note [128-bit quarters of integer vectors].
+vectorIntElement512 :: Length -> Width -> CmmExpr -> CmmExpr -> Maybe CmmExpr -> NatM Register
+vectorIntElement512 len w vector (CmmLit (CmmInt i _)) replacement
+  | 0 <= i, i < toInteger len = do
+      checkAvx512
+      let n = len `quot` 4
+          (q, j) = fromInteger i `quotRem` n
+          zFmt = VecFormat len (intScalarFormat w)
+          xFmt = VecFormat n (intScalarFormat w)
+          sFmt = if w == W64 then II64 else II32
+      (src, code) <- getSomeReg vector
+      part <- getNewRegNat xFmt
+      let extract = VEXTRACTI32X4 xFmt zFmt (ImmInt q) src part
+      case replacement of
+        Nothing -> return $ Any sFmt $ \dst ->
+          code `snocOL` extract `snocOL` VPEXTR sFmt xFmt (ImmInt j) part dst
+        Just scalar -> do
+          (val, valCode) <- getSomeReg scalar
+          return $ Any zFmt $ \dst ->
+            code `appOL` valCode `appOL` toOL
+              [ extract
+              , VPINSR sFmt xFmt (ImmInt j) val part part
+              , VINSERTI32X4 xFmt zFmt (ImmInt q) part src dst ]
+vectorIntElement512 len _ _ _ _ =
+  pgmError $ "Vector index must be a compile-time constant in the range 0 to " ++ show (len - 1)
+
+{- Note [128-bit quarters of integer vectors]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+VPEXTR and VPINSR operate on XMM registers. Use the high two index bits
+to select a 128-bit quarter, then use the low bits to select its element.
+VEXTRACTI32X4 and VINSERTI32X4 move all 128 bits, regardless of the
+element width. Their ZMM forms only require AVX-512F.
+
+Keep the original vector live until the final insert. A VEX-encoded write
+to an XMM register clears the upper bits of the same ZMM register.
+-}
 
 intLoadCode :: (Operand -> Operand -> Instr) -> CmmExpr
    -> NatM (Reg -> InstrBlock)
