@@ -1054,6 +1054,10 @@ pprInstr platform i = case i of
      -> pprShuf (text "shuf" <> pprFormat format) format offset src dst
    VSHUF format offset src1 src2 dst
      -> pprVShuf (text "vshuf" <> pprFormat format) format offset src1 src2 dst
+   VPERMI2 format src2 src1 dst
+     -> pprFormatOpRegReg (text "vpermi2") format (OpReg src2) src1 dst
+   VPRORV format counts src dst
+     -> pprFormatOpRegReg (text "vprorv") format counts src dst
    PSHUFB format mask dst
      -> pprOpReg (text "pshufb") format mask dst
    PSHUFLW format offset src dst
