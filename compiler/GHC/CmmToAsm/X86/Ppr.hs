@@ -867,10 +867,10 @@ pprInstr platform i = case i of
    JMP_TBL op _ _ _ _
       -> pprInstr platform (JMP op [])
 
-   CALL (Left imm) _
+   CALL (Left imm) _ _
       -> line $ text "\tcall " <> pprImm platform imm
 
-   CALL (Right reg) _
+   CALL (Right reg) _ _
       -> line $ text "\tcall *" <> pprReg platform (archWordFormat (target32Bit platform)) reg
 
    IDIV fmt op
@@ -1295,7 +1295,7 @@ pprInstr platform i = case i of
            pprReg platform (archWordFormat (target32Bit platform)) reg
        ]
 
-   -- | EVEX has only D and Q forms. With no mask, both operate on all bits.
+   -- EVEX has only D and Q forms. With no mask, both operate on all bits.
    pprIntLogic :: Line doc -> Format -> Operand -> Reg -> Reg -> doc
    pprIntLogic name format s1 s2 dst =
       line $ hcat [

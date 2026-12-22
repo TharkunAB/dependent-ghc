@@ -1903,7 +1903,7 @@ getRegister' platform is32Bit (CmmMachOp mop [x, y]) = do -- dyadic MachOps
 
     -----------------------
     -- Vector operations---
-    -- | Select a full-width arithmetic instruction without AVX-512VL.
+    -- Select a full-width arithmetic instruction without AVX-512VL.
     vector_int_op_512 :: (Format -> Operand -> Reg -> Reg -> Instr)
                       -> Length -> Width -> NatM Register
     vector_int_op_512 instr l w = do
@@ -2140,7 +2140,7 @@ getRegister' platform is32Bit (CmmMachOp mop [x, y]) = do -- dyadic MachOps
     vector_int64x2_extract_sse2 _ offset
       = pprPanic "Unsupported offset" (pdoc platform offset)
 
-    -- | Multiply adjacent byte pairs as words. The low byte of each word
+    -- Multiply adjacent byte pairs as words. The low byte of each word
     -- contains the even product modulo 256. Shift both inputs right to
     -- multiply the odd bytes, then combine the two sets of low bytes.
     vector_int8x64_mul :: CmmExpr -> CmmExpr -> NatM Register
@@ -4982,12 +4982,12 @@ genCCall32 addr _conv dest_regs args = do
         callinsns <-
           case addr of
             CmmLit (CmmLabel lbl)
-               -> return $ unitOL (CALL (Left fn_imm) [])
+               -> return $ unitOL (CALL (Left fn_imm) [] False)
                where fn_imm = ImmCLbl lbl
             _
                -> do { (dyn_r, dyn_c) <- getSomeReg addr
                      ; massert (isWord32 (cmmExprType platform addr))
-                     ; return $ dyn_c `snocOL` CALL (Right dyn_r) [] }
+                     ; return $ dyn_c `snocOL` CALL (Right dyn_r) [] False }
         let push_code
                 | arg_pad_size /= 0
                 = toOL [SUB II32 (OpImm (ImmInt arg_pad_size)) (OpReg esp),
@@ -5140,14 +5140,15 @@ genCCall64 addr conv dest_regs args = do
 
         -- Live registers we are annotating the call instruction with
         arg_regs = [RegWithFormat eax wordFmt] ++ arg_regs_used
+        wide = x86Avx2Enabled (ncgX86Features config)
 
     -- deal with static vs dynamic call targets
     (callinsns,_cconv) <- case addr of
       CmmLit (CmmLabel lbl) ->
-        return (unitOL (CALL (Left (ImmCLbl lbl)) arg_regs), conv)
+        return (unitOL (CALL (Left (ImmCLbl lbl)) arg_regs wide), conv)
       _ -> do
         (dyn_r, dyn_c) <- getSomeReg addr
-        return (dyn_c `snocOL` CALL (Right dyn_r) arg_regs, conv)
+        return (dyn_c `snocOL` CALL (Right dyn_r) arg_regs wide, conv)
 
     let call = callinsns `appOL`
                toOL (
