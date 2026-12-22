@@ -5360,7 +5360,8 @@ genCCall64 addr conv dest_regs args = do
 
         -- Live registers we are annotating the call instruction with
         arg_regs = [RegWithFormat eax wordFmt] ++ arg_regs_used
-        wide = x86Avx2Enabled (ncgX86Features config)
+        -- See Note [Preserving wide vector registers] in GHC.CmmToAsm.X86.Instr.
+        wide = x86AvxEnabled (ncgX86Features config)
 
     -- deal with static vs dynamic call targets
     (callinsns,_cconv) <- case addr of

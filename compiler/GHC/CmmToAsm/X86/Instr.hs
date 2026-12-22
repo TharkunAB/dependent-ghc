@@ -1280,14 +1280,26 @@ movInstr config fmt =
     -- (Ben Gamari told me that using MOVA instead of MOVU does not make a
     -- difference in practice when moving between registers.)
 
--- | The linear allocator reserves consecutive slots for wide values.
--- The graph allocator assigns one slot per register. That slot must hold
--- the widest register that a call can force us to spill.
+{- Note [Preserving wide vector registers]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+AVX permits 256-bit floating-point moves; it does not require AVX2.
+The graph and iterative allocators assign one spill slot per register.
+Reserve 32 bytes for AVX targets and 64 bytes for AVX-512 targets so
+that a spill cannot overwrite the next slot. The linear allocator
+reserves consecutive slots for a wide value instead.
+
+Win64 preserves only the low 128 bits of XMM6 through XMM15. A C call
+can overwrite their upper bits even with AVX alone. genCCall64 must
+therefore mark calls as clobbering the wide registers whenever AVX
+is enabled. See callClobberedRegs in GHC.CmmToAsm.X86.Regs.
+-}
+
+-- | Size of one spill slot. See Note [Preserving wide vector registers].
 spillSlotSize :: NCGConfig -> Int
 spillSlotSize config
    | target32Bit (ncgPlatform config) = 12
    | graph, x86Avx512FEnabled feats = 64
-   | graph, x86Avx2Enabled feats = 32
+   | graph, x86AvxEnabled feats = 32
    | otherwise = 8
    where
      graph = ncgRegsGraph config || ncgRegsIterative config
