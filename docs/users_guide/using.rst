@@ -1744,6 +1744,25 @@ Some flags only make sense for particular target platforms.
     :ghc-flag:`-mavx512vl`. Run the resulting code only on CPUs that
     support the enabled instruction sets.
 
+    The x86-64 native code generator supports these operations from
+    ``GHC.Prim`` with :ghc-flag:`-mavx512f`.
+
+    * ``srlWord32X16#`` and ``sllWord32X16#`` shift each 32-bit lane right
+      and left, respectively. The first ``Word32X16#`` holds the values.
+      The second holds the unsigned shift count for each lane.
+      Both operations shift in zeros. Counts of 32 or more give zero.
+    * ``gatherWord32X16Array# :: ByteArray# -> Word32X16# -> Word32X16#``
+      reads 16 words from an immutable byte array. Each lane supplies
+      a zero-based index in units of four bytes. Indices may repeat.
+      Each index must be less than ``2^31`` and must select a
+      complete 32-bit word within the array. Use
+      :ghc-flag:`-fcheck-prim-bounds` to check indices during debugging.
+
+    To read packed 16-bit entries on x86-64, shift each index right by
+    one before the gather. Shift each result right by 16 for an odd
+    index or by zero for an even index. Mask off the upper 16 bits.
+    Pad an odd-length table to a whole number of 32-bit words.
+
 .. ghc-flag:: -mavx512pf
     :shortdesc: (x86 only, deprecated) Enable support for AVX-512PF SIMD extensions
     :type: dynamic
@@ -1766,6 +1785,20 @@ Some flags only make sense for particular target platforms.
 
     (x86 only) This flag allows the code generator (whether the :ref:`native code generator <native-code-gen>`
     or the :ref:`LLVM backend <llvm-code-gen>`) to emit x86 AVX-512VL instructions.
+
+.. ghc-flag:: -mavx512vpopcntdq
+    :shortdesc: Enable AVX-512 vector population counts on x86-64.
+    :type: dynamic
+    :category: platform-options
+
+    :since: 10.2
+    :implies: :ghc-flag:`-mavx512f`
+
+    The x86-64 :ref:`native code generator <native-code-gen>` emits
+    ``vpopcntq`` for ``popCntWord64X8# :: Word64X8# -> Word64X8#``
+    from ``GHC.Prim``. Each result lane holds the number of set bits in
+    the corresponding input lane. Sum the eight counts separately
+    if you need the total. The target CPU must support AVX-512VPOPCNTDQ.
 
 .. ghc-flag:: -msse
     :shortdesc: (x86 only) Use SSE for floating-point operations
