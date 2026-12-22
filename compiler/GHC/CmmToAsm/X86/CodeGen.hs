@@ -4619,22 +4619,22 @@ genPrim = \cases
   (MO_VS_Quot 8 W16)   [dst]   [x,y]          -> genPrimCCall (fsLit "hs_quotInt16X8") [dst] [x,y]
   (MO_VS_Quot 4 W32)   [dst]   [x,y]          -> genPrimCCall (fsLit "hs_quotInt32X4") [dst] [x,y]
   (MO_VS_Quot 2 W64)   [dst]   [x,y]          -> genPrimCCall (fsLit "hs_quotInt64X2") [dst] [x,y]
-  op@(MO_VS_Quot {})   _       _              -> pprPanic "Unsupported vector instruction for the native code generator:" (pprCallishMachOp op)
+  (MO_VS_Quot l w)     [dst]   [x,y]          -> genVecQuotRem512 MO_VS_Quot l w dst x y
   (MO_VS_Rem 16 W8)    [dst]   [x,y]          -> genPrimCCall (fsLit "hs_remInt8X16") [dst] [x,y]
   (MO_VS_Rem 8 W16)    [dst]   [x,y]          -> genPrimCCall (fsLit "hs_remInt16X8") [dst] [x,y]
   (MO_VS_Rem 4 W32)    [dst]   [x,y]          -> genPrimCCall (fsLit "hs_remInt32X4") [dst] [x,y]
   (MO_VS_Rem 2 W64)    [dst]   [x,y]          -> genPrimCCall (fsLit "hs_remInt64X2") [dst] [x,y]
-  op@(MO_VS_Rem {})    _       _              -> pprPanic "Unsupported vector instruction for the native code generator:" (pprCallishMachOp op)
+  (MO_VS_Rem l w)      [dst]   [x,y]          -> genVecQuotRem512 MO_VS_Rem l w dst x y
   (MO_VU_Quot 16 W8)   [dst]   [x,y]          -> genPrimCCall (fsLit "hs_quotWord8X16") [dst] [x,y]
   (MO_VU_Quot 8 W16)   [dst]   [x,y]          -> genPrimCCall (fsLit "hs_quotWord16X8") [dst] [x,y]
   (MO_VU_Quot 4 W32)   [dst]   [x,y]          -> genPrimCCall (fsLit "hs_quotWord32X4") [dst] [x,y]
   (MO_VU_Quot 2 W64)   [dst]   [x,y]          -> genPrimCCall (fsLit "hs_quotWord64X2") [dst] [x,y]
-  op@(MO_VU_Quot {})   _       _              -> pprPanic "Unsupported vector instruction for the native code generator:" (pprCallishMachOp op)
+  (MO_VU_Quot l w)     [dst]   [x,y]          -> genVecQuotRem512 MO_VU_Quot l w dst x y
   (MO_VU_Rem 16 W8)    [dst]   [x,y]          -> genPrimCCall (fsLit "hs_remWord8X16") [dst] [x,y]
   (MO_VU_Rem 8 W16)    [dst]   [x,y]          -> genPrimCCall (fsLit "hs_remWord16X8") [dst] [x,y]
   (MO_VU_Rem 4 W32)    [dst]   [x,y]          -> genPrimCCall (fsLit "hs_remWord32X4") [dst] [x,y]
   (MO_VU_Rem 2 W64)    [dst]   [x,y]          -> genPrimCCall (fsLit "hs_remWord64X2") [dst] [x,y]
-  op@(MO_VU_Rem {})    _       _              -> pprPanic "Unsupported vector instruction for the native code generator:" (pprCallishMachOp op)
+  (MO_VU_Rem l w)      [dst]   [x,y]          -> genVecQuotRem512 MO_VU_Rem l w dst x y
   MO_I64X2_Min         [dst]   [x,y]          -> genPrimCCall (fsLit "hs_minInt64X2") [dst] [x,y]
   MO_I64X2_Max         [dst]   [x,y]          -> genPrimCCall (fsLit "hs_maxInt64X2") [dst] [x,y]
   MO_W64X2_Min         [dst]   [x,y]          -> genPrimCCall (fsLit "hs_minWord64X2") [dst] [x,y]
@@ -4642,6 +4642,37 @@ genPrim = \cases
   op                   dst     args           -> do
     platform <- ncgPlatform <$> getConfig
     pprPanic "genPrim: unhandled primop" (ppr (pprCallishMachOp op, dst, fmap (pdoc platform) args))
+
+-- | Use the existing 128-bit RTS routines for integer division.
+-- See Note [128-bit quarters of integer vectors].
+genVecQuotRem512 :: (Length -> Width -> CallishMachOp) -> Length -> Width
+                 -> CmmFormal -> CmmExpr -> CmmExpr -> NatM InstrBlock
+genVecQuotRem512 op len w res x y
+  | len * widthInBits w /= 512 =
+      sorryDoc "Unsupported integer vector division. Please use -fllvm." (pprCallishMachOp (op len w))
+  | otherwise = do
+      checkAvx512
+      (rx, cx) <- getSomeReg x
+      (ry, cy) <- getSomeReg y
+      let n = len `quot` 4
+          xTy = cmmVec n (cmmBits w)
+          xFmt = cmmTypeFormat xTy
+          zFmt = VecFormat len (intScalarFormat w)
+          dst = getLocalRegReg res
+          newPart = LocalReg <$> getUniqueM <*> pure xTy
+      -- Extract both inputs before the first call. A call may overwrite
+      -- the high bits even of a callee-saved XMM register.
+      parts <- forM [0..3] $ \q -> do
+        a <- newPart
+        b <- newPart
+        c <- newPart
+        let extract r t = VEXTRACTI32X4 xFmt zFmt (ImmInt q) r (getLocalRegReg t)
+            insert = VINSERTI32X4 xFmt zFmt (ImmInt q) (getLocalRegReg c) dst dst
+        call <- genPrim (op n w) [c] [CmmReg (CmmLocal a), CmmReg (CmmLocal b)]
+        return (toOL [extract rx a, extract ry b], call, insert)
+      let (inputs, calls, outputs) = unzip3 parts
+      return $ cx `appOL` cy `appOL` concatOL inputs `appOL` concatOL calls
+             `snocOL` VPXOR zFmt (OpReg dst) dst dst `appOL` toOL outputs
 
 {- Note [Evaluate C-call arguments before placing in destination registers]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
