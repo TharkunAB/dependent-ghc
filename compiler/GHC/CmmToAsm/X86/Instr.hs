@@ -345,13 +345,15 @@ data Instr
         | VDIV       Format Operand Reg Reg
         | PADD       Format Operand Reg
         | PSUB       Format Operand Reg
+        | VPADD      Format Operand Reg Reg
+        | VPSUB      Format Operand Reg Reg
         | PMULL      Format Operand Reg
         | VPMULL     Format Operand Reg Reg
         | PMULUDQ    Format Operand Reg
 
         -- Absolute value and square root
         | PABS       Format Operand Reg -- SSE2
-        | VPABS      Format Operand Reg -- AVX512F Int64
+        | VPABS      Format Operand Reg
         | VSQRT      Format Operand Reg -- AVX
 
         -- SIMD compare
@@ -393,6 +395,8 @@ data Instr
         | PACKUSWB   Format Operand Reg
 
         -- Shift
+        | VPSLL      Format Imm Reg Reg
+        | VPSRL      Format Imm Reg Reg
         | PSLL       Format Operand Reg
         | PSLLDQ     Format Imm Reg
         | PSRA       Format Operand Reg
@@ -621,6 +625,8 @@ regUsageOfInstr platform instr
     VSUB         fmt s1 s2 dst     -> readOp fmt s1 <.> readReg fmt s2 <.> writeReg fmt dst
     VMUL         fmt s1 s2 dst     -> readOp fmt s1 <.> readReg fmt s2 <.> writeReg fmt dst
     VDIV         fmt s1 s2 dst     -> readOp fmt s1 <.> readReg fmt s2 <.> writeReg fmt dst
+    VPADD        fmt s1 s2 dst     -> readOp fmt s1 <.> readReg fmt s2 <.> writeReg fmt dst
+    VPSUB        fmt s1 s2 dst     -> readOp fmt s1 <.> readReg fmt s2 <.> writeReg fmt dst
     PADD         fmt src dst       -> readOp fmt src <.> modifyReg fmt dst
     PSUB         fmt src dst       -> readOp fmt src <.> modifyReg fmt dst
     PMULL        fmt src dst       -> readOp fmt src <.> modifyReg fmt dst
@@ -653,6 +659,8 @@ regUsageOfInstr platform instr
     PBLENDW fmt _mask src dst
       -> readOp fmt src <.> modifyReg fmt dst
 
+    VPSLL  fmt _off src dst        -> readReg fmt src <.> writeReg fmt dst
+    VPSRL  fmt _off src dst        -> readReg fmt src <.> writeReg fmt dst
     PSLL   fmt off dst             -> readOp fmt off <.> modifyReg fmt dst
     PSLLDQ fmt _off dst            -> modifyReg fmt dst
     PSRL   fmt off dst             -> readOp fmt off <.> modifyReg fmt dst
@@ -916,6 +924,8 @@ patchRegsOfInstr platform instr env
     VSUB       fmt s1 s2 dst -> VSUB fmt (patchOp s1) (env s2) (env dst)
     VMUL       fmt s1 s2 dst -> VMUL fmt (patchOp s1) (env s2) (env dst)
     VDIV       fmt s1 s2 dst -> VDIV fmt (patchOp s1) (env s2) (env dst)
+    VPADD      fmt s1 s2 dst -> patch3 (VPADD fmt) s1 s2 dst
+    VPSUB      fmt s1 s2 dst -> patch3 (VPSUB fmt) s1 s2 dst
     PADD       fmt src dst   -> PADD fmt (patchOp src) (env dst)
     PSUB       fmt src dst   -> PSUB fmt (patchOp src) (env dst)
     PMULL      fmt src dst   -> PMULL fmt (patchOp src) (env dst)
@@ -948,6 +958,8 @@ patchRegsOfInstr platform instr env
     PBLENDW      fmt mask src dst
       -> PBLENDW fmt mask (patchOp src) (env dst)
 
+    VPSLL        fmt off src dst -> VPSLL fmt off (env src) (env dst)
+    VPSRL        fmt off src dst -> VPSRL fmt off (env src) (env dst)
     PSLL         fmt off dst
       -> PSLL    fmt (patchOp off) (env dst)
     PSRA         fmt off dst
