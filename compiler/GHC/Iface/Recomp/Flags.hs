@@ -12,6 +12,8 @@ import GHC.Prelude
 
 import GHC.Driver.Session
 import GHC.Driver.Env
+import GHC.Platform.CpuFeatures (CpuFeatures(..), X86Features(..),
+                                 x86Avx512FEnabled, sseAvxVersionFlags)
 
 import GHC.Utils.Binary
 import GHC.Unit.Module
@@ -136,10 +138,20 @@ fingerprintDynFlags hsc_env this_mod nameio =
                     computeFingerprint nameio (f, "write-source-equations-v1" :: String)
                 | otherwise = computeFingerprint nameio (f, "ordinary-pair-equations-v1" :: String)
 
+        -- GFNI and VPCLMULQDQ change CPP even without AVX-512F.
+        -- Recheck these and the AVX-512 flags even with -fignore-optim-changes.
+        cpu_fp = case targetCpuFeatures dflags of
+                   X86CpuFeatures feats
+                     | x86Avx512FEnabled feats || x86Gfni feats || x86Vpclmulqdq feats ->
+                       computeFingerprint nameio (base_fp, sseAvxVersionFlags (x86SseAvx feats)
+                         ++ [ "-mgfni" | x86Gfni feats ]
+                         ++ [ "-mvpclmulqdq" | x86Vpclmulqdq feats ])
+                   _ -> base_fp
+
         -- See Note [Fingerprinting UnsaturatedTypeFamilies].
         unsat_fp | xopt LangExt.UnsaturatedTypeFamilies dflags =
-                     computeFingerprint nameio (base_fp, "unsaturated-type-families-v1" :: String)
-                 | otherwise = base_fp
+                     computeFingerprint nameio (cpu_fp, "unsaturated-type-families-v1" :: String)
+                 | otherwise = cpu_fp
 
         -- The flag changes the interface, so it changes the hash. The hash
         -- without it stays the same.

@@ -1682,6 +1682,29 @@ Some flags only make sense for particular target platforms.
     (x86 only) This flag allows the code generator (whether the :ref:`native code generator <native-code-gen>`
     or the :ref:`LLVM backend <llvm-code-gen>`) to emit x86 AVX2 instructions.
 
+.. ghc-flag:: -mavx512bf16
+    :shortdesc: Enable AVX-512 BF16 conversions and dot products on x86-64.
+    :type: dynamic
+    :category: platform-options
+
+    :since: 10.2
+    :implies: :ghc-flag:`-mavx512f`
+
+    Use BF16 conversion and dot product instructions with the
+    :ref:`native code generator <native-code-gen>`.
+    See :ref:`avx512-conversions`.
+
+.. ghc-flag:: -mavx512bitalg
+    :shortdesc: Enable AVX-512 population counts for bytes and words on x86-64.
+    :type: dynamic
+    :category: platform-options
+
+    :since: 10.2
+    :implies: :ghc-flag:`-mavx512f`
+
+    Use ``vpopcntb#`` and ``vpopcntw#`` to count the set bits in each
+    8-bit or 16-bit lane. For wider lanes, use :ghc-flag:`-mavx512vpopcntdq`.
+
 .. ghc-flag:: -mavx512bw
     :shortdesc: (x86 only) Enable support for AVX-512BW SIMD extensions
     :type: dynamic
@@ -1781,6 +1804,95 @@ Some flags only make sense for particular target platforms.
     other x86-64 targets. For automatic vectorisation of scalar sums,
     see :ghc-flag:`-fcmm-vectorise`.
 
+    See :ref:`avx512-primops` for more operations, types and required flags.
+
+    The x86-64 native code generator supports these operations from
+    ``GHC.Prim`` with :ghc-flag:`-mavx512f`.
+
+    * ``srlWord32X16#`` and ``sllWord32X16#`` shift each 32-bit lane right
+      and left, respectively. The first ``Word32X16#`` holds the values.
+      The second holds the unsigned shift count for each lane.
+      Both operations shift in zeros. Counts of 32 or more give zero.
+    * ``gatherWord32X16Array# :: ByteArray# -> Word32X16# -> Word32X16#``
+      reads 16 words from an immutable byte array. Each lane supplies
+      a zero-based index in units of four bytes. Indices may repeat.
+      Each index must be less than ``2^31`` and must select a
+      complete 32-bit word within the array. Use
+      :ghc-flag:`-fcheck-prim-bounds` to check indices during debugging.
+
+    To read packed 16-bit entries on x86-64, shift each index right by
+    one before the gather. Shift each result right by 16 for an odd
+    index or by zero for an even index. Mask off the upper 16 bits.
+    Pad an odd-length table to a whole number of 32-bit words.
+
+    The other gather and scatter operations use the instruction names
+    in lower case with a final ``#``. All operations in this table require
+    only :ghc-flag:`-mavx512f` on the x86-64 native code generator.
+
+    .. list-table:: Indexed array access in GHC.Prim
+        :header-rows: 1
+
+        * - Indices
+          - Values
+          - Gather
+          - Scatter
+        * - ``Word32X16#``
+          - ``Word32X16#``
+          - ``gatherWord32X16Array#``
+          - ``vpscatterdd#``
+        * - ``Word64X8#``
+          - ``Word32X8#``
+          - ``vpgatherqd#``
+          - ``vpscatterqd#``
+        * - ``Word32X8#``
+          - ``Word64X8#``
+          - ``vpgatherdq#``
+          - ``vpscatterdq#``
+        * - ``Word64X8#``
+          - ``Word64X8#``
+          - ``vpgatherqq#``
+          - ``vpscatterqq#``
+        * - ``Word32X16#``
+          - ``FloatX16#``
+          - ``vgatherdps#``
+          - ``vscatterdps#``
+        * - ``Word64X8#``
+          - ``FloatX8#``
+          - ``vgatherqps#``
+          -
+        * - ``Word32X8#``
+          - ``DoubleX8#``
+          - ``vgatherdpd#``
+          - ``vscatterdpd#``
+        * - ``Word64X8#``
+          - ``DoubleX8#``
+          - ``vgatherqpd#``
+          -
+
+    A gather takes a ``ByteArray#`` and the index vector. It returns
+    the value vector. A scatter takes a ``MutableByteArray# s``, the
+    index vector, the value vector and a ``State# s``. It returns the
+    new ``State# s``. If several lanes write the same index, the lane
+    with the highest number supplies the final value. A scatter is
+    not atomic.
+
+    Indices count elements from zero. The value type selects the element
+    size, four or eight bytes. The high bit of each index must be zero
+    because the CPU interprets indices as signed integers. Each index
+    must select a complete element. With :ghc-flag:`-fcheck-prim-bounds`,
+    GHC checks all indices before the first load or store.
+
+.. ghc-flag:: -mavx512ifma
+    :shortdesc: Enable AVX-512 integer fused multiply-add on x86-64.
+    :type: dynamic
+    :category: platform-options
+
+    :since: 10.2
+    :implies: :ghc-flag:`-mavx512f`
+
+    Use ``vpmadd52luq#`` and ``vpmadd52huq#`` to accumulate the low and high
+    halves of a 52-bit by 52-bit product. See :ref:`avx512-integer`.
+
 .. ghc-flag:: -mavx512pf
     :shortdesc: (x86 only, deprecated) Enable support for AVX-512PF SIMD extensions
     :type: dynamic
@@ -1793,6 +1905,28 @@ Some flags only make sense for particular target platforms.
 
     The AVX-512PF extension is deprecated and not supported by newer LLVM versions.
 
+.. ghc-flag:: -mavx512vbmi
+    :shortdesc: Enable AVX-512 byte permutations on x86-64.
+    :type: dynamic
+    :category: platform-options
+
+    :since: 10.2
+    :implies: :ghc-flag:`-mavx512f`
+
+    Use ``vpermb#`` or ``vpermi2b#`` to select bytes from one or two vectors.
+    See :ref:`avx512-permutations`.
+
+.. ghc-flag:: -mavx512vnni
+    :shortdesc: Enable AVX-512 integer dot products on x86-64.
+    :type: dynamic
+    :category: platform-options
+
+    :since: 10.2
+    :implies: :ghc-flag:`-mavx512f`
+
+    Accumulate products of bytes or 16-bit integers in 32-bit lanes.
+    See :ref:`avx512-integer`.
+
 .. ghc-flag:: -mavx512vl
     :shortdesc: (x86 only) Enable support for AVX-512VL SIMD extensions
     :type: dynamic
@@ -1803,6 +1937,22 @@ Some flags only make sense for particular target platforms.
 
     (x86 only) This flag allows the code generator (whether the :ref:`native code generator <native-code-gen>`
     or the :ref:`LLVM backend <llvm-code-gen>`) to emit x86 AVX-512VL instructions.
+
+.. ghc-flag:: -mavx512vpopcntdq
+    :shortdesc: Enable AVX-512 vector population counts on x86-64.
+    :type: dynamic
+    :category: platform-options
+
+    :since: 10.2
+    :implies: :ghc-flag:`-mavx512f`
+
+    The x86-64 :ref:`native code generator <native-code-gen>` emits
+    ``vpopcntq`` for ``popCntWord64X8# :: Word64X8# -> Word64X8#``
+    and ``vpopcntd`` for ``vpopcntd# :: Word32X16# -> Word32X16#``
+    from ``GHC.Prim``. Each result lane holds the number of set bits in
+    the corresponding input lane. Sum the eight counts separately
+    if you need the total. The target CPU must support AVX-512VPOPCNTDQ.
+    See :ref:`avx512-primops` for an example.
 
 .. ghc-flag:: -msse
     :shortdesc: (x86 only) Use SSE for floating-point operations
@@ -1941,6 +2091,20 @@ Some flags only make sense for particular target platforms.
 
     (x86 only) This flag allows the code generator (whether the :ref:`native code generator <native-code-gen>`
     or the :ref:`LLVM backend <llvm-code-gen>`) to emit x86 GFNI instructions.
+
+    To use the 512-bit ``vgf2p8affineqb#`` operation, also enable
+    :ghc-flag:`-mavx512f` and use the x86-64 native code generator.
+
+.. ghc-flag:: -mvpclmulqdq
+    :shortdesc: Enable vector carry-less multiplication on x86-64.
+    :type: dynamic
+    :category: platform-options
+
+    :since: 10.2
+
+    To use the 512-bit ``vpclmulqdq#`` operation, also enable
+    :ghc-flag:`-mavx512f` and use the x86-64 native code generator.
+    See :ref:`avx512-integer` for the operand order.
 
 .. ghc-flag:: -mla664
     :shortdesc: (LoongArch only) Used for new instructions for la664 uarch
