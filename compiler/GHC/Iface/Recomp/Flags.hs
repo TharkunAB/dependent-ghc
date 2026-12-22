@@ -20,6 +20,7 @@ import GHC.Types.SafeHaskell
 import GHC.Utils.Fingerprint
 import GHC.Iface.Recomp.Binary
 import GHC.Iface.Flags
+import GHC.Tc.Reuse.Key (pluginsPreventReuse)
 import qualified GHC.LanguageExtensions as LangExt
 
 import GHC.Data.EnumSet as EnumSet
@@ -155,7 +156,10 @@ fingerprintDynFlags hsc_env this_mod nameio =
         -- Reuse changes constraint solving even if the cache is empty.
         -- Keep the new GeneralFlag tag out of IfaceDynFlags for older readers.
         -- See Note [Solving the constraints of a group with the group] in GHC.Tc.Gen.Bind.
+        -- See Note [Plugins and definition reuse] in GHC.Tc.Reuse.Key.
         reuse_fp
+          | gopt Opt_ReuseDefinitions dflags, pluginsPreventReuse hsc_env =
+              computeFingerprint nameio (scope_fp, "reuse-definitions-disabled-by-plugins-v1" :: String)
           | gopt Opt_ReuseDefinitions dflags =
               computeFingerprint nameio (scope_fp, "reuse-definitions-v1" :: String)
           | otherwise = scope_fp
