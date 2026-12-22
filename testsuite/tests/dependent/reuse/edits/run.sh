@@ -113,8 +113,10 @@ caller u = helper u
 yes, no :: Bool
 yes = True
 no = False
-kept :: Bool -> Bool
-kept u = if u then yes else no
+kept :: Bool -> (Bool, Bool)
+kept _ = (yes, no)
+branched :: Bool -> Bool
+branched u = if u then yes else no
 EOF
   mono
   echo '-- edit' >> Mono.hs
@@ -122,6 +124,7 @@ EOF
   grep -qF 'helper: not stored:' mono.log
   grep -qF 'caller: not stored:' mono.log
   grep -qF 'kept: reused,' mono.log
+  grep -qF 'branched: not stored: its Core has a linear case or let' mono.log
 
   # The type checker selects first after the renamer expands x.first.
   cat > Dot.hs <<'EOF'
@@ -181,15 +184,16 @@ EOF
   cat > Modes.in <<'EOF'
 {-# LANGUAGE DataKinds, DependentTypes, GADTs, LogicalTypes, MagicHash, TypeOperators #-}
 module Modes where
-import Data.Type.Equality
 import GHC.Exts (requires#)
+data IsTrue (b :: Bool) where
+  IsTrue :: IsTrue True
 changed :: %MODE Bool
 changed = True
 kept :: Bool -> Bool
 kept x = x
-forgotten :: forall (b :: Bool). (b :~: True) %L -> Bool
+forgotten :: forall (b :: Bool). IsTrue b %L -> Bool
 forgotten _p = True
-marked :: forall (b :: Bool). (b :~: True) %L -> Bool
+marked :: forall (b :: Bool). IsTrue b %L -> Bool
 marked p = requires# p True
 EOF
   for mode in %P %L ''; do
