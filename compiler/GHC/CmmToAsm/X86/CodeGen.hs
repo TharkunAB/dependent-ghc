@@ -1018,6 +1018,15 @@ getRegister' platform is32Bit (CmmMachOp mop [x]) = do -- unary MachOps
       MO_WF_Bitcast {}  -> incorrectOperands
       MO_FW_Bitcast {}  -> incorrectOperands
 
+      -- All 512-bit vector formats use the same registers. Keep the
+      -- original bits and give subsequent operations the new lane format.
+      MO_V_Bitcast l w | l * widthInBits w == 512 ->
+        checkAvx512 >> conversionNop (VecFormat l (intScalarFormat w)) x
+      MO_VF_Bitcast l w | l * widthInBits w == 512 ->
+        checkAvx512 >> conversionNop (VecFormat l (floatScalarFormat w)) x
+      MO_V_Bitcast {}  -> incorrectOperands
+      MO_VF_Bitcast {} -> incorrectOperands
+
       -- widenings
       MO_UU_Conv W8  W32 -> integerExtend W8  W32 MOVZxL x
       MO_UU_Conv W16 W32 -> integerExtend W16 W32 MOVZxL x
@@ -1730,6 +1739,8 @@ getRegister' platform is32Bit (CmmMachOp mop [x, y]) = do -- dyadic MachOps
       MO_UU_Conv {} -> incorrectOperands
       MO_WF_Bitcast {} -> incorrectOperands
       MO_FW_Bitcast  {} -> incorrectOperands
+      MO_V_Bitcast {} -> incorrectOperands
+      MO_VF_Bitcast {} -> incorrectOperands
       MO_RelaxedRead {} -> incorrectOperands
       MO_AlignmentCheck {} -> incorrectOperands
       MO_VS_Neg {} -> incorrectOperands
