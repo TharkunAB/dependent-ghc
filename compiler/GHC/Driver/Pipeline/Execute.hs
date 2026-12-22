@@ -1005,7 +1005,8 @@ llvmOptions llvm_config llvm_version dflags =
             ++ ( case avx512 of
                    Nothing -> []
                    Just (Avx512Exts { avx512bw = bw, avx512cd = cd, avx512dq = dq
-                                    , avx512er = er, avx512pf = pf, avx512vl = vl }) ->
+                                    , avx512er = er, avx512pf = pf, avx512vl = vl
+                                    , avx512vpopcntdq = pop }) ->
                         [ "+avx512f" ]
                      ++ [ "+evex512" | maybe False (>= LlvmVersion (18 NE.:| [])) llvm_version ]
                           -- +evex512 is recognized by LLVM 18 or newer and needed on macOS (#26410).
@@ -1015,7 +1016,8 @@ llvmOptions llvm_config llvm_version dflags =
                      ++ [ "+avx512dq" | dq ]
                      ++ [ "+avx512er" | er ]
                      ++ [ "+avx512pf" | pf ]
-                     ++ [ "+avx512vl" | vl ] )
+                     ++ [ "+avx512vl" | vl ]
+                     ++ [ "+avx512vpopcntdq" | pop ] )
             ++ [ "+bmi"     | bmi >= Just BMI1 ]
             ++ [ "+bmi2"    | bmi >= Just BMI2 ]
             ++ [ "+gfni"    | gfni ]
