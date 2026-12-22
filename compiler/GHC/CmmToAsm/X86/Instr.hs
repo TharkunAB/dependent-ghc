@@ -269,6 +269,7 @@ data Instr
         -- | X86 call instruction
         | CALL        (Either Imm Reg) -- ^ Jump target
                       [RegWithFormat]  -- ^ Arguments (required for register allocation)
+                      !Bool            -- ^ Can YMM or ZMM registers be live?
 
         -- Other things.
         | CLTD Format            -- sign extend %eax into %edx:%eax
@@ -546,8 +547,8 @@ regUsageOfInstr platform instr
     JXX_GBL _ _                    -> mempty
     JMP     op regs                -> atAddrFmt (\fmt -> readOp fmt op) <.> readRegs regs
     JMP_TBL op _ _ _ _             -> atAddrFmt (\fmt -> readOp fmt op)
-    CALL (Left _)  params          -> readRegs params <.> clobbered
-    CALL (Right reg) params        -> atAddrFmt (\fmt -> readReg fmt reg) <.> readRegs params <.> clobbered
+    CALL (Left _)  params wide     -> readRegs params <.> clobbered wide
+    CALL (Right reg) params wide   -> atAddrFmt (\fmt -> readReg fmt reg) <.> readRegs params <.> clobbered wide
     CLTD   fmt                     -> readReg fmt eax <.> writeReg fmt edx
     NOP                            -> mempty
 
@@ -835,9 +836,9 @@ readModifyModify fmt src (OpAddr ea) reg = readAddr ea <.> readOp fmt src <.> mo
 readModifyModify fmt src dst         reg = readOp fmt src <.> modifyOp fmt dst <.> modifyOp fmt reg
 
 -- | Registers clobbered by a call.
-clobbered :: Usage
-clobbered = withPlatform $ \platform ->
-  writeRegs [ RegWithFormat r (fmtOfReg platform r) | r <- callClobberedRegs platform ]
+clobbered :: Bool -> Usage
+clobbered wide = withPlatform $ \platform ->
+  writeRegs [ RegWithFormat r (fmtOfReg platform r) | r <- callClobberedRegs platform wide ]
 {-# NOINLINE clobbered #-}
 
 -- | Format of a real register whose use has no format of its own.
@@ -910,8 +911,8 @@ patchRegsOfInstr platform instr env
     FDIV fmt src dst     -> FDIV fmt (patchOp src) (env dst)
     SQRT fmt src dst    -> SQRT fmt (patchOp src) (env dst)
 
-    CALL (Left _)  _    -> instr
-    CALL (Right reg) p  -> CALL (Right (env reg)) p
+    CALL (Left _)  _ _      -> instr
+    CALL (Right reg) p wide -> CALL (Right (env reg)) p wide
 
     FETCHGOT reg        -> FETCHGOT (env reg)
     FETCHPC  reg        -> FETCHPC  (env reg)
@@ -1280,14 +1281,17 @@ movInstr config fmt =
     -- difference in practice when moving between registers.)
 
 -- | The linear allocator reserves consecutive slots for wide values.
--- The graph allocator assigns one slot per register. On an AVX-512 target
--- that slot must hold a ZMM register, including for a spill across a call.
+-- The graph allocator assigns one slot per register. That slot must hold
+-- the widest register that a call can force us to spill.
 spillSlotSize :: NCGConfig -> Int
 spillSlotSize config
    | target32Bit (ncgPlatform config) = 12
-   | ncgRegsGraph config || ncgRegsIterative config
-   , x86Avx512FEnabled (ncgX86Features config) = 64
+   | graph, x86Avx512FEnabled feats = 64
+   | graph, x86Avx2Enabled feats = 32
    | otherwise = 8
+   where
+     graph = ncgRegsGraph config || ncgRegsIterative config
+     feats = ncgX86Features config
 
 maxSpillSlots :: NCGConfig -> Int
 maxSpillSlots config
@@ -1491,7 +1495,7 @@ mkStackAllocInstr platform amount
         case platformArch platform of
             ArchX86_64 | needs_probe_call platform amount ->
                            [ MOV II64 (OpImm (ImmInt amount)) (OpReg rax)
-                           , CALL (Left $ strImmLit (fsLit "___chkstk_ms")) [RegWithFormat rax II64]
+                           , CALL (Left $ strImmLit (fsLit "___chkstk_ms")) [RegWithFormat rax II64] True
                            , SUB II64 (OpReg rax) (OpReg rsp)
                            ]
                        | otherwise ->
