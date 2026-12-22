@@ -1226,6 +1226,8 @@ movInstr config fmt =
           then avx_move sFmt
           else sorry "512-bit wide vectors require -mavx512f"
         W256
+          | isFloatScalarFormat sFmt, target32Bit plat, avx, not avx2 ->
+              sorry "256-bit floating-point vectors with AVX but without AVX2 require the x86-64 native code generator."
           | isFloatScalarFormat sFmt ->
               if avx then avx_move sFmt
               else sorry "256-bit floating-point vectors require -mavx"
@@ -1287,6 +1289,11 @@ The graph and iterative allocators assign one spill slot per register.
 Reserve 32 bytes for AVX targets and 64 bytes for AVX-512 targets so
 that a spill cannot overwrite the next slot. The linear allocator
 reserves consecutive slots for a wide value instead.
+
+The new AVX-only 256-bit floating-point path is limited to x86-64.
+The i386 spill layout has not been extended. Refuse this path in
+checkVecCompatibility and movInstr. Leave the existing AVX2 and
+128-bit paths unchanged, as well as LLVM support.
 
 Win64 preserves only the low 128 bits of XMM6 through XMM15. A C call
 can overwrite their upper bits even with AVX alone. genCCall64 must

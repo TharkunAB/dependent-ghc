@@ -27,7 +27,7 @@ import qualified GHC.CmmToAsm.X86.CodeGen as X86.CodeGen
 import qualified GHC.CmmToAsm.X86.Regs as X86.Regs
 import GHC.CmmToAsm.Monad (initNat, mkNatM_State)
 import GHC.CmmToAsm.CFG (getCfg)
-import GHC.CmmToAsm.Format (Format(..), ScalarFormat(..), RegWithFormat(..))
+import GHC.CmmToAsm.Format (Format(..), ScalarFormat(..), RegWithFormat(..), formatToWidth)
 import GHC.CmmToAsm.RegUsage (RegUsage(..), interesting)
 import GHC.Cmm.BlockId (blockLbl)
 import GHC.Cmm.CLabel (mkForeignLabel, ForeignLabelSource(..))
@@ -41,6 +41,9 @@ import GHC.Platform.CpuFeatures
 import GHC.Types.ForeignCall (CCallConv(..))
 import GHC.Driver.Config.Cmm.Parser
 import GHC.Driver.Config.CmmToAsm
+import GHC.Driver.Config.StgToCmm (initStgToCmmConfig)
+import GHC.StgToCmm.Config (stgToCmmAllowAvxFloat256)
+import GHC.Driver.Backend (ncgBackend, llvmBackend)
 import GHC.Driver.Config.Cmm
 import GHC.Driver.Main
 import GHC.Driver.Env
@@ -80,7 +83,7 @@ import Data.Typeable
 import Data.Maybe
 import Control.Monad
 import Control.Applicative
-import Control.Exception (Exception, throwIO)
+import Control.Exception (Exception, throwIO, try, evaluate)
 import System.Environment
 import System.IO
 
@@ -199,6 +202,7 @@ noSpillsCmmFile = "no_spills.cmm"
 runTests :: Logger -> HomeUnit -> DynFlags -> UniqSupply -> IO ()
 runTests logger home_unit dflags us = do
   testWideVectorPreservation home_unit dflags
+  testAvxFloat256Platform home_unit dflags
   res <- testGraphNoSpills logger home_unit dflags noSpillsCmmFile us
   if res then putStrLn "All tests passed."
          else hPutStr stderr "testGraphNoSpills failed!"
@@ -248,6 +252,34 @@ testWideVectorPreservation home_unit dflags =
             [X86.Instr.VMOVU _ _ (X86.Instr.OpAddr (X86.Regs.AddrBaseIndex _ _ (X86.Regs.ImmInt n)))] -> n
             _ -> error "expected a floating-point vector spill"
       void $ assertIO "overlapping vector spill slots" $ offset 1 - offset 0 == bytes
+
+-- | Refuse only the new AVX-only path on i386, without a cross compiler.
+testAvxFloat256Platform :: HomeUnit -> DynFlags -> IO ()
+testAvxFloat256Platform home_unit dflags =
+  forM_ [(ArchX86, PW4), (ArchX86_64, PW8)] $ \(arch, wordSize) -> do
+    let platform = (targetPlatform dflags)
+          { platformArchOS = ArchOS arch OSLinux, platformWordSize = wordSize }
+        thisModule = mkHomeModule home_unit (mkModuleName "VectorPlatform")
+        flags = dflags { targetPlatform = platform }
+    forM_ [(ncgBackend, arch == ArchX86_64), (llvmBackend, True)] $ \(codegen, allowed) -> do
+      let config = initStgToCmmConfig (flags { backend = codegen }) thisModule
+      void $ assertIO "wrong AVX floating-point backend capability" $
+        stgToCmmAllowAvxFloat256 config == allowed
+    forM_ [(Feat_AVX, 8, FmtFloat), (Feat_AVX, 4, FmtDouble)
+          ,(Feat_AVX2, 8, FmtFloat), (Feat_AVX2, 4, FmtDouble)
+          ,(Feat_AVX, 4, FmtFloat), (Feat_AVX, 2, FmtDouble)] $ \(feature, lanes, scalar) -> do
+      let config = (initNCGConfig flags thisModule)
+            { ncgCpuFeatures = initCpuFeatures arch (EnumSet.fromList [feature]) }
+          format = VecFormat lanes scalar
+          reject = arch == ArchX86 && feature == Feat_AVX && formatToWidth format == W256
+          move = X86.Instr.movInstr config format
+            (X86.Instr.OpReg X86.Regs.xmm0) (X86.Instr.OpReg X86.Regs.xmm1)
+      outcome <- try (evaluate move) :: IO (Either GhcException X86.Instr.Instr)
+      case outcome of
+        Left (Sorry message) -> void $ assertIO message $
+          reject && message == "256-bit floating-point vectors with AVX but without AVX2 require the x86-64 native code generator."
+        Left err -> throwIO err
+        Right _ -> void $ assertIO "i386 accepted AVX-only YMM move" (not reject)
 
 
 -- | To map an unlimited number of abstract variables to a limited number of
