@@ -308,8 +308,8 @@ one() { # MODULE-EDIT
   if [ "$(cat "$case/new/log.exit")" = 0 ]; then cmp -s <(interface "$case/again" "$mod") <(interface "$case/new" "$mod") || same="NO: interface"; fi
   local reused="no dump" file
   for file in "$case/again/out/$mod".*dump-reused-definitions; do
-    [ ! -e "$file" ] || reused=$(sed -nE 's/^ *([^ :]+): reused,.*/\1/p' "$file" | tr '\n' ' '); done
-  printf '%s: exit %s, as a new build: %s, reused: %s\n' "$case" "$(cat "$case/again/log.exit")" "$same" "$reused" > "$case/result"
+    [ ! -e "$file" ] || reused=$(sed -nE 's/^ *([^ :]+): reused,.*/\1/p' "$file" | paste -sd ' ' -); done
+  printf '%s: exit %s, as a new build: %s, reused:%s\n' "$case" "$(cat "$case/again/log.exit")" "$same" "${reused:+ $reused}" > "$case/result"
 }
 export -f one
 cases="M-NOTHING M-EDIT M-ADDED M-MOVED M-METHOD M-SYNONYM M-LOOP M-EXPORTS P-EDIT P-MOVED B-FALSE B-TRUE C-FALSE C-MOVED"
