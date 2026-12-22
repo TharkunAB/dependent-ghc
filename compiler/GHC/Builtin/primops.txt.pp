@@ -4697,6 +4697,17 @@ section "RuntimeRep polymorphism in continuation-style primops"
   See #21868.
   }
 
+section "SIMD gather"
+
+primop VecGatherByteArrayOp "gatherArray#" GenPrimOp
+   ByteArray# -> VECTOR -> VECTOR
+   {Read sixteen 32-bit words from an immutable byte array. Each lane
+    gives a zero-based index in units of four bytes. Each index must
+    be less than @2^31@ and must address a complete word in the array.
+    Requires the x86-64 native code generator and @-mavx512f@.}
+   with effect = CanFail
+        vector = [<Word32,Word32#,16>]
+
 ------------------------------------------------------------------------
 ---                                                                  ---
 ------------------------------------------------------------------------

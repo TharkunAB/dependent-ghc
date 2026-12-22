@@ -1100,6 +1100,7 @@ pprCallishMachOp_for_C mop
         MO_I64X2_Max     -> unsupported
         MO_W64X2_Min     -> unsupported
         MO_W64X2_Max     -> unsupported
+        MO_GatherWord32X16 -> unsupported
         MO_Touch         -> unsupported
         -- we could support prefetch via "__builtin_prefetch"
         -- Not adding it for now
