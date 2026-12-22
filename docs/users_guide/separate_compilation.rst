@@ -734,8 +734,10 @@ The recompilation checker
     without a complete signature. Another binding can change the inferred
     type of that value under the monomorphism restriction. If an inferred
     top-level type still has free variables when GHC finishes its binding
-    group, GHC checks all later groups normally. The following inputs must
-    match those of the previous compilation.
+    group, GHC checks all later groups normally. GHC also checks functions
+    that use record dot syntax and their callers again because it can select
+    a function after renaming. The following inputs must match those of the
+    previous compilation.
 
     - The flags and dependencies that the recompilation checker records.
     - The imports, exports, types, classes, instances, rules and functions
