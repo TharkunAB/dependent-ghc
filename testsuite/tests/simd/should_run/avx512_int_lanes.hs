@@ -25,7 +25,7 @@ check name n ops = do
         error (name ++ " " ++ label ++ " expected " ++ show want ++ ", got " ++ show got)
   expect "unpack" xs v
   expect "pack" (reverse ys) p
-  expect "insert" (take at xs ++ [last ys] ++ drop (at + 1) xs) i
+  expect "insert" (take at xs ++ drop (n - 1) ys ++ drop (at + 1) xs) i
   expect "shuffle" (map ((xs ++ ys) !!) indices) s
   expect "quot" (zipWith quot xs ys) q
   expect "rem" (zipWith rem xs ys) r
