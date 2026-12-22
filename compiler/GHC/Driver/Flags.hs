@@ -930,6 +930,7 @@ data GeneralFlag
    | Opt_EraseTotalProofs
    | Opt_CheckedNativeNatTransport
    | Opt_LogicalTotalityScope
+   | Opt_CmmVectorise
    deriving (Eq, Show, Enum)
 
 -- | The set of flags which affect optimisation for the purposes of
@@ -972,6 +973,7 @@ optimisationFlags = EnumSet.fromList
    , Opt_RegsIterative
    , Opt_IrrefutableTuples
    , Opt_CmmSink
+   , Opt_CmmVectorise
    , Opt_CmmElimCommonBlocks
    , Opt_AsmShortcutting
    , Opt_InterModuleFarJumps
