@@ -1763,6 +1763,63 @@ Some flags only make sense for particular target platforms.
     index or by zero for an even index. Mask off the upper 16 bits.
     Pad an odd-length table to a whole number of 32-bit words.
 
+    The other gather and scatter operations use the instruction names
+    in lower case with a final ``#``. All operations in this table require
+    only :ghc-flag:`-mavx512f` on the x86-64 native code generator.
+
+    .. list-table:: Indexed array access in GHC.Prim
+        :header-rows: 1
+
+        * - Indices
+          - Values
+          - Gather
+          - Scatter
+        * - ``Word32X16#``
+          - ``Word32X16#``
+          - ``gatherWord32X16Array#``
+          - ``vpscatterdd#``
+        * - ``Word64X8#``
+          - ``Word32X8#``
+          - ``vpgatherqd#``
+          - ``vpscatterqd#``
+        * - ``Word32X8#``
+          - ``Word64X8#``
+          - ``vpgatherdq#``
+          - ``vpscatterdq#``
+        * - ``Word64X8#``
+          - ``Word64X8#``
+          - ``vpgatherqq#``
+          - ``vpscatterqq#``
+        * - ``Word32X16#``
+          - ``FloatX16#``
+          - ``vgatherdps#``
+          - ``vscatterdps#``
+        * - ``Word64X8#``
+          - ``FloatX8#``
+          - ``vgatherqps#``
+          -
+        * - ``Word32X8#``
+          - ``DoubleX8#``
+          - ``vgatherdpd#``
+          - ``vscatterdpd#``
+        * - ``Word64X8#``
+          - ``DoubleX8#``
+          - ``vgatherqpd#``
+          -
+
+    A gather takes a ``ByteArray#`` and the index vector. It returns
+    the value vector. A scatter takes a ``MutableByteArray# s``, the
+    index vector, the value vector and a ``State# s``. It returns the
+    new ``State# s``. If several lanes write the same index, the lane
+    with the highest number supplies the final value. A scatter is
+    not atomic.
+
+    Indices count elements from zero. The value type selects the element
+    size, four or eight bytes. The high bit of each index must be zero
+    because the CPU interprets indices as signed integers. Each index
+    must select a complete element. With :ghc-flag:`-fcheck-prim-bounds`,
+    GHC checks all indices before the first load or store.
+
 .. ghc-flag:: -mavx512pf
     :shortdesc: (x86 only, deprecated) Enable support for AVX-512PF SIMD extensions
     :type: dynamic
