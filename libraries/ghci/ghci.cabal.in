@@ -100,6 +100,7 @@ library
         stm              >= 2.4 && < 2.6
 
     if flag(bootstrap)
+      cpp-options: -DBOOTSTRAP_GHCI
       build-depends:
             ghc-boot-th-next  == @ProjectVersionMunged@
     else
