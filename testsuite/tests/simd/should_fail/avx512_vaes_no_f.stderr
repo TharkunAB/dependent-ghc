@@ -1,0 +1,1 @@
+512-bit wide integer SIMD vector instructions require at least -mavx512f.

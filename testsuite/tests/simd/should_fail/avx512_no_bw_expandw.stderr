@@ -1,0 +1,1 @@
+vpexpandw# requires -mavx512bw.
