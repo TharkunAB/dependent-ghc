@@ -661,6 +661,17 @@ T13604a:
 	# SHOULD output "compilation is NOT required"
 	"$(TEST_HC)" $(TEST_HC_OPTS) -v1 -O0 -c -fignore-hpc-changes T13604a.hs
 
+# Change one option at a time. Only adding AVX-512F to VBMI2 should
+# reuse the previous interface, since VBMI2 already implies AVX-512F.
+.PHONY: RecompCpuFeatures
+RecompCpuFeatures:
+	$(RM) $@.o $@.hi
+	set -e; for flags in '' '-mvaes' '-mvaes -mavx512f' '-mavx512f' '' \
+	    '-mavx512vbmi2' '-mavx512vbmi2 -mavx512f' '-mavx512f'; do \
+	  "$(TEST_HC)" $(TEST_HC_OPTS) -v1 -c -fasm -fignore-optim-changes $$flags $@.hs; \
+	  "$(TEST_HC)" --show-iface $@.hi | grep 'data Features ='; \
+	done
+
 .PHONY: T12955
 T12955:
 	! "$(TEST_HC)" $(TEST_HC_OPTS) --make T12955
