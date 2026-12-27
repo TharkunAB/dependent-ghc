@@ -40,6 +40,7 @@ import GHC.Unit         ( rtsUnit )
 import GHC.Core.Type    ( Type, tyConAppTyCon_maybe )
 import GHC.Core.TyCon
 import GHC.Cmm.CLabel
+import qualified GHC.Cmm.MachOp as SIMD
 import GHC.Cmm.Info     ( closureInfoPtr )
 import GHC.Cmm.Utils
 import GHC.Builtin.PrimOps
@@ -1663,6 +1664,10 @@ emitPrimOp cfg primop =
 
   SimdOp simd -> \args -> inlinePrimop $ \[res] -> do
     checkSimdFeature (simdOpFeature simd)
+    -- KMOVD and KMOVQ need AVX-512BW in addition to BITALG or VBMI2.
+    when (simd `elem` [ SIMD.VPSHUFBITQMB, SIMD.VPCOMPRESSB, SIMD.VPEXPANDB
+                      , SIMD.VPCOMPRESSW, SIMD.VPEXPANDW ]) $
+      checkSimdFeature Feat_AVX512BW
     let lower imm = emitAssign (CmmLocal res) . CmmMachOp (MO_Simd simd imm)
     case simdOpImmediate simd of
       Nothing -> lower Nothing args
@@ -1933,7 +1938,7 @@ emitPrimOp cfg primop =
     emit (mkAssign (CmmLocal res) (CmmMachOp (op n w) args))
 
   -- | Check every operation, including those that consume a register
-  -- argument directly. GFNI and VPCLMULQDQ also need the foundation flag.
+  -- argument directly. GFNI, VPCLMULQDQ and VAES also need the foundation flag.
   checkSimdFeature :: CpuFeature -> FCode ()
   checkSimdFeature feature = do
     unless (stgToCmmX86_64Ncg cfg) $
@@ -1944,6 +1949,7 @@ emitPrimOp cfg primop =
             Feat_AVX512F   -> True
             Feat_GFNI      -> x86Gfni feats
             Feat_VPCLMULQDQ -> x86Vpclmulqdq feats
+            Feat_VAES      -> x86Vaes feats
             _ -> feature `elem` maybe [] avx512Features (x86Avx512Exts (x86SseAvx feats))
           _ -> False
     unless enabled $

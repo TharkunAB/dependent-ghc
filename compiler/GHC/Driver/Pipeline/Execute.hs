@@ -1011,6 +1011,7 @@ llvmOptions llvm_config llvm_version dflags =
                           -- It may become deprecated in a future LLVM version, though.
                      ++ [ "+" ++ fst (cpuFeatureFlag f) | f <- avx512Features exts ] )
             ++ [ "+vpclmulqdq" | x86Vpclmulqdq feats ]
+            ++ [ "+vaes"    | x86Vaes feats ]
             ++ [ "+bmi"     | bmi >= Just BMI1 ]
             ++ [ "+bmi2"    | bmi >= Just BMI2 ]
             ++ [ "+gfni"    | gfni ]

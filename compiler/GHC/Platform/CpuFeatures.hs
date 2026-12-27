@@ -64,7 +64,7 @@ others:
   2. BMI2 -> BMI1
   3. FMA -> AVX    (on X86)
   4. Each AVX-512 extension implies AVX512F -> AVX2 + FMA.
-     GFNI and VPCLMULQDQ are independent of AVX512F.
+     GFNI, VPCLMULQDQ and VAES are independent of AVX512F.
 
 We keep two representations:
 
@@ -109,6 +109,8 @@ data CpuFeature
   | Feat_AVX512IFMA
   | Feat_AVX512BF16
   | Feat_VPCLMULQDQ
+  | Feat_AVX512VBMI2
+  | Feat_VAES
   deriving (Eq, Show, Enum, Bounded)
 
 -- | The name of the @-m\<feature\>@ flag for a 'CpuFeature' (without the
@@ -135,10 +137,12 @@ cpuFeatureFlag = \case
   Feat_AVX512VPOPCNTDQ -> ("avx512vpopcntdq", Nothing)
   Feat_AVX512BITALG -> ("avx512bitalg", Nothing)
   Feat_AVX512VBMI -> ("avx512vbmi", Nothing)
+  Feat_AVX512VBMI2 -> ("avx512vbmi2", Nothing)
   Feat_AVX512VNNI -> ("avx512vnni", Nothing)
   Feat_AVX512IFMA -> ("avx512ifma", Nothing)
   Feat_AVX512BF16 -> ("avx512bf16", Nothing)
   Feat_VPCLMULQDQ -> ("vpclmulqdq", Nothing)
+  Feat_VAES     -> ("vaes"     , Nothing)
   Feat_FMA      -> ("fma"      , Nothing)
   Feat_BMI      -> ("bmi"      , Nothing)
   Feat_BMI2     -> ("bmi2"     , Nothing)
@@ -188,6 +192,7 @@ data X86Features = X86Features
   , x86Bmi    :: !(Maybe BmiVersion)
   , x86Gfni   :: !Bool
   , x86Vpclmulqdq :: !Bool
+  , x86Vaes   :: !Bool
   }
   deriving (Eq, Show)
 
@@ -237,6 +242,7 @@ data Avx512Exts = Avx512Exts
   , avx512vnni   :: !Bool -- ^ integer dot products
   , avx512ifma   :: !Bool -- ^ integer fused multiply-add
   , avx512bf16   :: !Bool -- ^ bfloat16 conversion and dot products
+  , avx512vbmi2  :: !Bool -- ^ byte and word compression and expansion, funnel shifts
   }
   deriving (Eq, Show)
 
@@ -257,11 +263,12 @@ avx512Features exts =
       , (Feat_AVX512VNNI, avx512vnni)
       , (Feat_AVX512IFMA, avx512ifma)
       , (Feat_AVX512BF16, avx512bf16)
+      , (Feat_AVX512VBMI2, avx512vbmi2)
       ]
   , enabled exts ]
 
 noAvx512Exts :: Avx512Exts
-noAvx512Exts = Avx512Exts False False False False False False False False False False False False
+noAvx512Exts = Avx512Exts False False False False False False False False False False False False False
 
 -- | x86 BMI (bit manipulation) instruction sets (BMI2 including BMI1).
 data BmiVersion
@@ -290,6 +297,7 @@ initX86Features feats = X86Features
   , x86Bmi    = bmi
   , x86Gfni   = has Feat_GFNI
   , x86Vpclmulqdq = has Feat_VPCLMULQDQ
+  , x86Vaes   = has Feat_VAES
   }
   where
     has = (`EnumSet.member` feats)
@@ -307,6 +315,7 @@ initX86Features feats = X86Features
       , avx512vnni = has Feat_AVX512VNNI
       , avx512ifma = has Feat_AVX512IFMA
       , avx512bf16 = has Feat_AVX512BF16
+      , avx512vbmi2 = has Feat_AVX512VBMI2
       }
     sseAvx
       | has Feat_AVX512F || avx512 /= noAvx512Exts = Avx (Avx512 avx512)
@@ -451,6 +460,7 @@ unionSseAvxVersion v1 v2 = case (v1, v2) of
       , avx512vnni = combine avx512vnni
       , avx512ifma = combine avx512ifma
       , avx512bf16 = combine avx512bf16
+      , avx512vbmi2 = combine avx512vbmi2
       }
       where combine enabled = enabled a || enabled b
 
