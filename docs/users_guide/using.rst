@@ -1695,7 +1695,7 @@ Some flags only make sense for particular target platforms.
     See :ref:`avx512-conversions`.
 
 .. ghc-flag:: -mavx512bitalg
-    :shortdesc: Enable AVX-512 population counts for bytes and words on x86-64.
+    :shortdesc: Enable AVX-512 byte and word population counts and bit shuffles on x86-64.
     :type: dynamic
     :category: platform-options
 
@@ -1704,6 +1704,8 @@ Some flags only make sense for particular target platforms.
 
     Use ``vpopcntb#`` and ``vpopcntw#`` to count the set bits in each
     8-bit or 16-bit lane. For wider lanes, use :ghc-flag:`-mavx512vpopcntdq`.
+    To select bits with ``vpshufbitqmb#``, also enable :ghc-flag:`-mavx512bw`
+    for the 64-bit mask.
 
 .. ghc-flag:: -mavx512bw
     :shortdesc: (x86 only) Enable support for AVX-512BW SIMD extensions
@@ -1913,7 +1915,20 @@ Some flags only make sense for particular target platforms.
     :since: 10.2
     :implies: :ghc-flag:`-mavx512f`
 
-    Use ``vpermb#`` or ``vpermi2b#`` to select bytes from one or two vectors.
+    Use ``vpermb#`` to select bytes from one vector and ``vpermi2b#`` or
+    ``vpermt2b#`` to select bytes from two vectors. See :ref:`avx512-permutations`.
+
+.. ghc-flag:: -mavx512vbmi2
+    :shortdesc: Enable AVX-512 funnel shifts and byte and word compression and expansion on x86-64.
+    :type: dynamic
+    :category: platform-options
+
+    :since: 10.2
+    :implies: :ghc-flag:`-mavx512f`
+
+    Use the x86-64 native code generator for the 32-bit and 64-bit funnel
+    shifts in :ref:`avx512-integer`. To compress or expand bytes or 16-bit
+    integers, also enable :ghc-flag:`-mavx512bw` for the masks.
     See :ref:`avx512-permutations`.
 
 .. ghc-flag:: -mavx512vnni
@@ -1947,7 +1962,7 @@ Some flags only make sense for particular target platforms.
     :implies: :ghc-flag:`-mavx512f`
 
     The x86-64 :ref:`native code generator <native-code-gen>` emits
-    ``vpopcntq`` for ``popCntWord64X8# :: Word64X8# -> Word64X8#``
+    ``vpopcntq`` for ``vpopcntq#`` and ``popCntWord64X8#`` on ``Word64X8#``
     and ``vpopcntd`` for ``vpopcntd# :: Word32X16# -> Word32X16#``
     from ``GHC.Prim``. Each result lane holds the number of set bits in
     the corresponding input lane. Sum the eight counts separately
@@ -2092,8 +2107,20 @@ Some flags only make sense for particular target platforms.
     (x86 only) This flag allows the code generator (whether the :ref:`native code generator <native-code-gen>`
     or the :ref:`LLVM backend <llvm-code-gen>`) to emit x86 GFNI instructions.
 
-    To use the 512-bit ``vgf2p8affineqb#`` operation, also enable
-    :ghc-flag:`-mavx512f` and use the x86-64 native code generator.
+    To use the 512-bit operations ``vgf2p8affineqb#``, ``vgf2p8affineinvqb#``
+    and ``vgf2p8mulb#``, also enable :ghc-flag:`-mavx512f` and use the
+    x86-64 native code generator. See :ref:`avx512-integer`.
+
+.. ghc-flag:: -mvaes
+    :shortdesc: Enable vector AES round instructions on x86-64.
+    :type: dynamic
+    :category: platform-options
+
+    :since: 10.2
+
+    To use the 512-bit AES round operations, also enable :ghc-flag:`-mavx512f`
+    and use the x86-64 native code generator. See :ref:`avx512-integer`
+    for the operand order.
 
 .. ghc-flag:: -mvpclmulqdq
     :shortdesc: Enable vector carry-less multiplication on x86-64.
