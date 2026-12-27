@@ -31,6 +31,7 @@ import GHC.CmmToAsm.Utils
 import GHC.CmmToAsm.Ppr
 
 import GHC.Cmm              hiding (topInfoTable)
+import qualified GHC.Cmm.MachOp as M
 import GHC.Cmm.Dataflow.Label
 import GHC.Cmm.BlockId
 import GHC.Cmm.CLabel
@@ -1185,22 +1186,35 @@ pprInstr platform i = case i of
    VSHUFI32X4 fmt imm src dst
      -> pprVShuf (text "vshufi32x4") fmt imm (OpReg src) src dst
    AVX512 op imm srcs dst
-     -> pprSimd (text (map toLower (show op))) imm srcs dst
+     -> pprSimd op imm srcs dst
 
   where
    -- See Note [AVX-512 register operands] in GHC.CmmToAsm.X86.CodeGen.
-   pprSimd :: Line doc -> Maybe Word8 -> [RegWithFormat] -> RegWithFormat -> doc
-   pprSimd name imm srcs dst = case (srcs, dst) of
+   pprSimd :: M.SimdOp -> Maybe Word8 -> [RegWithFormat] -> RegWithFormat -> doc
+   pprSimd op imm srcs dst = case (srcs, dst) of
      (RegWithFormat _ (VecFormat n _) : _, RegWithFormat r II64)
-       -> insn srcs (text "%k1") $$ moveMask n r False
+       -> insn srcs (text "%k1") $$ moveMask bits r False
+       where bits = if op == M.VPSHUFBITQMB then 64 else n
      (RegWithFormat r II64 : args, RegWithFormat _ (VecFormat n _))
        -> moveMask n r True $$ insn args (reg dst <> text "{%k1}" <> zero)
        where zero = case args of
-               [_] -> text "{z}"  -- compress or expand
-               _   -> empty       -- blend takes two explicit alternatives
+               [_] -> text "{z}"  -- compress, expand or count
+               _   -> empty       -- blend or merging min/max
      ([_, x, y], _) -> insn [x,y] (reg dst)  -- first source is tied to dst
      _              -> insn srcs (reg dst)
      where
+       -- The k and z suffixes select masking modes in the primop name.
+       name :: Line doc
+       name = case op of
+         M.VPMINSDK  -> text "vpminsd"
+         M.VPMAXSDK  -> text "vpmaxsd"
+         M.VPMINSWK  -> text "vpminsw"
+         M.VPMAXSWK  -> text "vpmaxsw"
+         M.VPOPCNTQZ -> text "vpopcntq"
+         M.VPLZCNTDZ -> text "vplzcntd"
+         M.VPLZCNTQZ -> text "vplzcntq"
+         _           -> text (map toLower (show op))
+
        reg :: RegWithFormat -> Line doc
        reg (RegWithFormat r fmt) = pprReg platform fmt r
 

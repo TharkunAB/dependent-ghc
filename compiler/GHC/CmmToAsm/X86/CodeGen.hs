@@ -3672,7 +3672,12 @@ reads a ZMM register but writes an XMM register.
 * A scalar first argument or a scalar result is a mask. The allocator
   keeps masks in general-purpose registers. The printer moves the mask
   to or from k1 as part of the same instruction. No mask register is
-  live across instructions. Compress and expand zero inactive lanes.
+  live across instructions. VPSHUFBITQMB produces one mask bit per
+  index byte, even though its first input has only eight lanes.
+* Masked operations with one vector zero the unused output lanes.
+  A blend reads two vectors and writes every lane. Masked min and max
+  also read two vectors, but keep the old destination in inactive lanes.
+  Tie the first vector to the destination to preserve those lanes.
 -}
 
 -- | Select a register operation. See Note [AVX-512 register operands].
@@ -3685,6 +3690,12 @@ genSimdOp op imm args = do
   (regs, blocks) <- unzip <$> mapM getNonClobberedReg args
   let code = concatOL blocks
       operands = zipWith RegWithFormat regs (map cmmTypeFormat argTypes)
+      tied x fmt inputs = do
+        config <- getConfig
+        tmp <- getNewRegNat result
+        return $ Fixed result tmp $
+          code `snocOL` mkRegRegMoveInstr config fmt x tmp
+               `snocOL` instr (inputs (RegWithFormat tmp fmt)) tmp
   case operands of
     [RegWithFormat r fmt] | Just combine <- reductionOp op ->
       reduceVector combine fmt result r code
@@ -3694,12 +3705,11 @@ genSimdOp op imm args = do
       return $ Any result $ \dst ->
         code `snocOL` VMOVD II64 xmm n count
              `snocOL` instr [v, RegWithFormat count xmm] dst
-    [RegWithFormat x fmt@VecFormat{}, y, z] -> do
-      config <- getConfig
-      tmp <- getNewRegNat result
-      return $ Fixed result tmp $
-        code `snocOL` mkRegRegMoveInstr config fmt x tmp
-             `snocOL` instr [RegWithFormat tmp fmt, y, z] tmp
+    [RegWithFormat x fmt@VecFormat{}, y, z] ->
+      tied x fmt $ \dst -> [dst, y, z]
+    [m@(RegWithFormat _ II64), RegWithFormat x fmt@VecFormat{}, y]
+      | op `elem` [M.VPMINSDK, M.VPMAXSDK, M.VPMINSWK, M.VPMAXSWK] ->
+        tied x fmt $ \dst -> [m, dst, y]
     _ -> return $ Any result $ \dst -> code `snocOL` instr operands dst
 
 -- | Select the operation that combines the lower and upper halves.
