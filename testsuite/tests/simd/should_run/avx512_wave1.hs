@@ -1,7 +1,7 @@
 {-# LANGUAGE MagicHash #-}
 
 import Control.Monad (unless)
-import Data.Array.Base (UArray(..), listArray)
+import Data.Array.Base (UArray (..), listArray)
 import Data.Bits (bit)
 import GHC.Prim
 import GHC.Word
@@ -29,8 +29,9 @@ logic = do
         da = bitcastWord8X64ToWord32X16# a
         db = bitcastWord8X64ToWord32X16# b
         dc = bitcastWord8X64ToWord32X16# c
-        check n v = unless (W# (vpcmpub# v (fill n) 0#) == maxBound) $
-                        fail ("ternary logic " ++ show (W# n))
+        check n v =
+            unless (W# (vpcmpub# v (fill n) 0#) == maxBound) $
+                fail ("ternary logic " ++ show (W# n))
     check 0xf8## (bitcastWord64X8ToWord8X64# (vpternlogq# qa qb qc 0xf8#))
     check 0x80## (bitcastWord64X8ToWord8X64# (vpternlogq# qa qb qc 0x80#))
     check 0x96## (bitcastWord64X8ToWord8X64# (vpternlogq# qa qb qc 0x96#))
@@ -41,8 +42,8 @@ logic = do
 -- | Set a bit for each earlier lane with the same value.
 conflicts :: IO ()
 conflicts = do
-    let xs = [7,7,1,7,1,2,7,1,0,1,7,2,2,7,1,7] :: [Word32]
-        masks = [sum [bit j | (j,y) <- zip [0..] (take i xs), y == x] | (i,x) <- zip [0..] xs]
+    let xs = [7, 7, 1, 7, 1, 2, 7, 1, 0, 1, 7, 2, 2, 7, 1, 7] :: [Word32]
+        masks = [sum [bit j | (j, y) <- zip [0 ..] (take i xs), y == x] | (i, x) <- zip [0 ..] xs]
         d :: [Word32] -> Word32X16#
         d ys = case listArray (0 :: Int, 15) ys of
             UArray _ _ _ a -> indexWord32ArrayAsWord32X16# a 0#
@@ -57,18 +58,18 @@ conflicts = do
 -- | Keep the indices and both tables live across the first permute.
 permutes :: IO ()
 permutes = do
-    let i = bytes (cycle [0,63,64,127,128,191,192,255])
-        x = bytes [1..64]
-        y = bytes [65..128]
-        a = bytes (cycle [1,64,65,128])
-        b = bytes (cycle [65,128,1,64])
+    let i = bytes (cycle [0, 63, 64, 127, 128, 191, 192, 255])
+        x = bytes [1 .. 64]
+        y = bytes [65 .. 128]
+        a = bytes (cycle [1, 64, 65, 128])
+        b = bytes (cycle [65, 128, 1, 64])
     unless (W# (vpcmpub# (vpermt2b# x i y) a 0#) == maxBound) (fail "permt2b")
     unless (W# (vpcmpub# (vpermt2b# y i x) b 0#) == maxBound) (fail "permt2b reuse")
-    let j = words16 (cycle [0,31,32,63,64,95,96,65535])
-        u = words16 [1001..1032]
-        v = words16 [1033..1064]
-        c = words16 (cycle [1001,1032,1033,1064])
-        d = words16 (cycle [1033,1064,1001,1032])
+    let j = words16 (cycle [0, 31, 32, 63, 64, 95, 96, 65535])
+        u = words16 [1001 .. 1032]
+        v = words16 [1033 .. 1064]
+        c = words16 (cycle [1001, 1032, 1033, 1064])
+        d = words16 (cycle [1033, 1064, 1001, 1032])
     unless (W# (vpcmpuw# (vpermt2w# u j v) c 0#) == 0xffffffff) (fail "permt2w")
     unless (W# (vpcmpuw# (vpermt2w# v j u) d 0#) == 0xffffffff) (fail "permt2w reuse")
 
@@ -84,7 +85,7 @@ main = do
     let x = bytes (repeat 0x57)
         y = bytes (repeat 0x83)
         product = vgf2p8mulb# x y
-        rows = bytes (cycle [0xf8,0x7c,0x3e,0x1f,0x8f,0xc7,0xe3,0xf1])
-        sbox = vgf2p8affineinvqb# (bytes (cycle [0,1,0x53])) rows 0x63#
+        rows = bytes (cycle [0xf8, 0x7c, 0x3e, 0x1f, 0x8f, 0xc7, 0xe3, 0xf1])
+        sbox = vgf2p8affineinvqb# (bytes (cycle [0, 1, 0x53])) rows 0x63#
     unless (W# (vpcmpub# product (bytes (repeat 0xc1)) 0#) == maxBound) (fail "gf2p8mulb")
-    unless (W# (vpcmpub# sbox (bytes (cycle [0x63,0x7c,0xed])) 0#) == maxBound) (fail "gf2p8affineinvqb")
+    unless (W# (vpcmpub# sbox (bytes (cycle [0x63, 0x7c, 0xed])) 0#) == maxBound) (fail "gf2p8affineinvqb")
