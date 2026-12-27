@@ -1,3 +1,23 @@
+# Linux and the CPUID fallback use different names for these features.
+vpopcntdq = have_cpu_feature('avx512_vpopcntdq') or have_cpu_feature('avx512vpopcntdq')
+bitalg = have_cpu_feature('avx512_bitalg') or have_cpu_feature('avx512bitalg')
+vbmi2 = have_cpu_feature('avx512_vbmi2') or have_cpu_feature('avx512vbmi2')
+
+# Compile even if CPU detection is unavailable, e.g. for a cross compiler.
+wide = have_cpu_feature('avx512f') and have_cpu_feature('avx512bw')
+for name, flags, supported in [
+    ('avx512_wave1', '-mavx512f -mavx512cd -mavx512bitalg -mavx512vbmi -mavx512vpopcntdq -mgfni',
+     bitalg and vpopcntdq and all(have_cpu_feature(f) for f in ['avx512cd', 'avx512vbmi', 'gfni'])),
+    ('avx512_wave2', '-mavx512vbmi2 -mvaes', vbmi2 and have_cpu_feature('vaes')),
+    ('avx512_wave3', '-mavx512cd -mavx512vpopcntdq', vpopcntdq and have_cpu_feature('avx512cd')),
+]:
+    test(name,
+         [ unless(arch('x86_64') and have_ncg(), skip)
+         , only_ways(['normal', 'optasm'])
+         ],
+         compile_and_run if wide and supported else compile,
+         ['-O2 -fasm -mavx512bw ' + flags])
+
 setTestOpts(
   # Currently, the only GHC backends to support SIMD are:
   #   - the X86 NCG
@@ -126,8 +146,6 @@ test('avx512_memory',
      compile_and_run if have_cpu_feature('avx512f') else compile,
      [''])
 
-# Linux and the CPUID fallback use different names for this feature.
-vpopcntdq = have_cpu_feature('avx512_vpopcntdq') or have_cpu_feature('avx512vpopcntdq')
 test('avx512_popcnt',
      [ unless(arch('x86_64'), skip)
      , only_ways(['normal', 'optasm'])
