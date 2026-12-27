@@ -368,6 +368,13 @@ import GHC.Internal.Prim hiding
   , bitcastDoubleX8ToWord16X32#, bitcastDoubleX8ToInt32X16#
   , bitcastDoubleX8ToWord32X16#, bitcastDoubleX8ToInt64X8#
   , bitcastDoubleX8ToWord64X8#, bitcastDoubleX8ToFloatX16#
+  , vpternlogd#, vpternlogq#, vpconflictd#, vpconflictq#, vpshufbitqmb#
+  , vgf2p8mulb#, vgf2p8affineinvqb#, vpermt2b#, vpermt2w#, vpopcntq#
+  , vpcompressb#, vpexpandb#, vpcompressw#, vpexpandw#
+  , vpshldvq#, vpshrdvq#, vpshldvd#, vpshrdvd#
+  , vaesenc#, vaesenclast#, vaesdec#, vaesdeclast#
+  , vpminsdk#, vpmaxsdk#, vpminswk#, vpmaxswk#
+  , vpopcntqz#, vplzcntdz#, vplzcntqz#
 #endif
 #if __GLASGOW_HASKELL__ >= 1000
   -- Don't re-export vector logical primops

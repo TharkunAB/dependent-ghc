@@ -172,6 +172,7 @@ doCpp logger tmpfs dflags unit_env opts input_fn output_fn = do
                  [ "-D__" ++ map toUpper (fst (cpuFeatureFlag f)) ++ "__"
                  | f <- maybe [] avx512Features avx512 ] ++
                  [ "-D__VPCLMULQDQ__" | x86Vpclmulqdq feats ] ++
+                 [ "-D__VAES__"     | x86Vaes feats ] ++
                  [ "-D__GFNI__"     | gfni ]
             GenericCpuFeatures {} -> []
 

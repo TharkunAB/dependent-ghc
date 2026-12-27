@@ -15,6 +15,8 @@ GHC.Prim, the operand widths in Cmm and the required CPU features.
 Append these entries after the primops in primops.txt.pp. Each entry has
 its own tag. The generated PrimOp constructors share the operation code
 with Cmm. A bitcast only changes the type and needs no instruction.
+The Binary instance for PrimOp writes the tag. Add new operations at
+the end of the list so that the bitcasts also keep their tags.
 
 The last Int# of an immediate operation selects an instruction variant.
 STG lowering checks the literal and stores it in the MachOp, so it does
@@ -30,11 +32,12 @@ data Shape = V Lane | Half Lane | Quarter Lane | Scalar Lane | Mask | Count
 
 -- | F is the base requirement. The other features are additional.
 data Feature = F | BW | CD | DQ | VBMI | VNNI | IFMA | BITALG | VPOPCNTDQ
-             | BF16 | GFNI | VPCLMULQDQ
+             | BF16 | GFNI | VPCLMULQDQ | VBMI2 | VAES
   deriving (Eq, Show)
 
 -- | The public operation, its operand types and any immediate.
 data Op = Op String Feature [Shape] Shape (Maybe [Int])
+        | Bitcast String Shape Shape
 
 -- | The size of one lane in bits.
 width :: Lane -> Int
@@ -171,6 +174,26 @@ operations = concat
     , op "VDPBF16PS" BF16 [V F32, V U16, V U16] (V F32) ]
   , [ op ("Reduce" ++ act ++ hsType (V t)) F [V t] (Scalar t)
     | act <- ["Sum","Min","Max"], t <- [I32,I64,F32,F64] ]
+  , bitcasts
+  , [ imm "VPTERNLOGD" F [V U32, V U32, V U32] (V U32) [0..255]
+    , imm "VPTERNLOGQ" F [V U64, V U64, V U64] (V U64) [0..255]
+    , unary "VPCONFLICTD" CD U32, unary "VPCONFLICTQ" CD U64
+    , op "VPSHUFBITQMB" BITALG [V U64, V U8] Mask
+    , binary "VGF2P8MULB" GFNI U8
+    , imm "VGF2P8AFFINEINVQB" GFNI [V U8, V U8] (V U8) [0..255]
+    , ternary "VPERMT2B" VBMI U8, ternary "VPERMT2W" BW U16
+    , unary "VPOPCNTQ" VPOPCNTDQ U64 ]
+  , [ op (instr ++ s) VBMI2 [Mask, V t] (V t)
+    | (s,t) <- [("B",U8),("W",U16)], instr <- ["VPCOMPRESS","VPEXPAND"] ]
+  , [ ternary "VPSHLDVQ" VBMI2 U64, ternary "VPSHRDVQ" VBMI2 U64
+    , ternary "VPSHLDVD" VBMI2 U32, ternary "VPSHRDVD" VBMI2 U32
+    , binary "VAESENC" VAES U64, binary "VAESENCLAST" VAES U64
+    , binary "VAESDEC" VAES U64, binary "VAESDECLAST" VAES U64 ]
+  , [ op (instr ++ s) feat [Mask, V t, V t] (V t)
+    | (s,t,feat) <- [("DK",I32,F),("WK",I16,BW)], instr <- ["VPMINS","VPMAXS"] ]
+  , [ op "VPOPCNTQZ" VPOPCNTDQ [Mask, V U64] (V U64)
+    , op "VPLZCNTDZ" CD [Mask, V U32] (V U32)
+    , op "VPLZCNTQZ" CD [Mask, V U64] (V U64) ]
   ]
   where
     ints = [("B",I8,U8,BW), ("W",I16,U16,BW), ("D",I32,U32,F), ("Q",I64,U64,F)]
@@ -182,14 +205,14 @@ operations = concat
     ternary n f a = op n f [V a,V a,V a] (V a)
 
 -- | The register representation does not change in a bitcast.
-bitcasts :: [(String, Shape, Shape)]
-bitcasts = [ (hsType (V a) ++ "To" ++ hsType (V b), V a, V b)
+bitcasts :: [Op]
+bitcasts = [ Bitcast (hsType (V a) ++ "To" ++ hsType (V b)) (V a) (V b)
            | a <- [minBound..maxBound], b <- [minBound..maxBound], a /= b ]
 
 -- | Append typed entries for the ordinary primop generators.
 primops :: [Entry]
 primops = Section "Wide SIMD operations" "The arguments are in source order."
-        : map simd operations ++ map bitcast bitcasts
+        : map simd operations
   where
     prim n c args res doc =
       PrimOpSpec c (n ++ "#") (foldr TyF (toTy res) (map toTy args)) GenPrimOp doc []
@@ -201,8 +224,8 @@ primops = Section "Wide SIMD operations" "The arguments are in source order."
       in prim nameOf ("(SimdOp SIMD." ++ n ++ ")")
               (args ++ maybe [] (const [Count]) imm) res
               ("Use the x86-64 native code generator for @" ++ n ++ "@.")
-    bitcast (n, src, dst) = prim ("bitcast" ++ n) ("(VecBitcastOp Cast" ++ n ++ ")")
-                                 [src] dst "Preserve all bits of the vector."
+    simd (Bitcast n src dst) = prim ("bitcast" ++ n) ("(VecBitcastOp Cast" ++ n ++ ")")
+                                    [src] dst "Preserve all bits of the vector."
 
 -- | Generate only the valid bitcast pairs.
 primopConstructors :: String
@@ -210,7 +233,7 @@ primopConstructors = unlines
   [ "   | SimdOp SIMD.SimdOp"
   , "   | VecBitcastOp VecBitcast"
   , ""
-  , "data VecBitcast = " ++ intercalate " | " [ "Cast" ++ n | (n,_,_) <- bitcasts ] ]
+  , "data VecBitcast = " ++ intercalate " | " [ "Cast" ++ n | Bitcast n _ _ <- bitcasts ] ]
 
 -- | Generate the Cmm type and feature information from the public signatures.
 machOps :: String
@@ -233,6 +256,7 @@ machOps = unlines $
   where
     cpu GFNI = "GFNI"
     cpu VPCLMULQDQ = "VPCLMULQDQ"
+    cpu VAES = "VAES"
     cpu f = "AVX512" ++ show f
     render [0,1,16,17] = "[0,1,16,17]"
     render is = "[0.." ++ show (last is) ++ "]"

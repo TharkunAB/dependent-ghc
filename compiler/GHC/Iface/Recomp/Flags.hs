@@ -138,14 +138,16 @@ fingerprintDynFlags hsc_env this_mod nameio =
                     computeFingerprint nameio (f, "write-source-equations-v1" :: String)
                 | otherwise = computeFingerprint nameio (f, "ordinary-pair-equations-v1" :: String)
 
-        -- GFNI and VPCLMULQDQ change CPP even without AVX-512F.
+        -- GFNI, VPCLMULQDQ and VAES change CPP even without AVX-512F.
         -- Recheck these and the AVX-512 flags even with -fignore-optim-changes.
         cpu_fp = case targetCpuFeatures dflags of
                    X86CpuFeatures feats
-                     | x86Avx512FEnabled feats || x86Gfni feats || x86Vpclmulqdq feats ->
+                     | x86Avx512FEnabled feats || x86Gfni feats
+                     || x86Vpclmulqdq feats || x86Vaes feats ->
                        computeFingerprint nameio (base_fp, sseAvxVersionFlags (x86SseAvx feats)
                          ++ [ "-mgfni" | x86Gfni feats ]
-                         ++ [ "-mvpclmulqdq" | x86Vpclmulqdq feats ])
+                         ++ [ "-mvpclmulqdq" | x86Vpclmulqdq feats ]
+                         ++ [ "-mvaes" | x86Vaes feats ])
                    _ -> base_fp
 
         -- See Note [Fingerprinting UnsaturatedTypeFamilies].
