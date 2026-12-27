@@ -2882,6 +2882,10 @@ module GHC.Prim where
   unsafeThawArray# :: forall {l :: GHC.Internal.Types.Levity} (a :: TYPE (GHC.Internal.Types.BoxedRep l)) d. Array# a -> State# d -> (# State# d, MutableArray# d a #)
   unsafeThawByteArray# :: forall d. ByteArray# -> State# d -> (# State# d, MutableByteArray# d #)
   unsafeThawSmallArray# :: forall {l :: GHC.Internal.Types.Levity} (a :: TYPE (GHC.Internal.Types.BoxedRep l)) d. SmallArray# a -> State# d -> (# State# d, SmallMutableArray# d a #)
+  vaesdec# :: Word64X8# -> Word64X8# -> Word64X8#
+  vaesdeclast# :: Word64X8# -> Word64X8# -> Word64X8#
+  vaesenc# :: Word64X8# -> Word64X8# -> Word64X8#
+  vaesenclast# :: Word64X8# -> Word64X8# -> Word64X8#
   vblendmpd# :: Word# -> DoubleX8# -> DoubleX8# -> DoubleX8#
   vblendmps# :: Word# -> FloatX16# -> FloatX16# -> FloatX16#
   vcmppd# :: DoubleX8# -> DoubleX8# -> Int# -> Word#
@@ -2914,7 +2918,9 @@ module GHC.Prim where
   vgetexpps# :: FloatX16# -> FloatX16#
   vgetmantpd# :: DoubleX8# -> Int# -> DoubleX8#
   vgetmantps# :: FloatX16# -> Int# -> FloatX16#
+  vgf2p8affineinvqb# :: Word8X64# -> Word8X64# -> Int# -> Word8X64#
   vgf2p8affineqb# :: Word8X64# -> Word8X64# -> Int# -> Word8X64#
+  vgf2p8mulb# :: Word8X64# -> Word8X64# -> Word8X64#
   void# :: (# #)
   vpaddsb# :: Int8X64# -> Int8X64# -> Int8X64#
   vpaddsw# :: Int16X32# -> Int16X32# -> Int16X32#
@@ -2943,8 +2949,12 @@ module GHC.Prim where
   vpcmpuq# :: Word64X8# -> Word64X8# -> Int# -> Word#
   vpcmpuw# :: Word16X32# -> Word16X32# -> Int# -> Word#
   vpcmpw# :: Int16X32# -> Int16X32# -> Int# -> Word#
+  vpcompressb# :: Word# -> Word8X64# -> Word8X64#
   vpcompressd# :: Word# -> Word32X16# -> Word32X16#
   vpcompressq# :: Word# -> Word64X8# -> Word64X8#
+  vpcompressw# :: Word# -> Word16X32# -> Word16X32#
+  vpconflictd# :: Word32X16# -> Word32X16#
+  vpconflictq# :: Word64X8# -> Word64X8#
   vpdpbusd# :: Int32X16# -> Word8X64# -> Int8X64# -> Int32X16#
   vpdpbusds# :: Int32X16# -> Word8X64# -> Int8X64# -> Int32X16#
   vpdpwssd# :: Int32X16# -> Int16X32# -> Int16X32# -> Int32X16#
@@ -2960,18 +2970,28 @@ module GHC.Prim where
   vpermpd# :: Word64X8# -> DoubleX8# -> DoubleX8#
   vpermps# :: Word32X16# -> FloatX16# -> FloatX16#
   vpermq# :: Word64X8# -> Word64X8# -> Word64X8#
+  vpermt2b# :: Word8X64# -> Word8X64# -> Word8X64# -> Word8X64#
+  vpermt2w# :: Word16X32# -> Word16X32# -> Word16X32# -> Word16X32#
   vpermw# :: Word16X32# -> Word16X32# -> Word16X32#
+  vpexpandb# :: Word# -> Word8X64# -> Word8X64#
   vpexpandd# :: Word# -> Word32X16# -> Word32X16#
   vpexpandq# :: Word# -> Word64X8# -> Word64X8#
+  vpexpandw# :: Word# -> Word16X32# -> Word16X32#
   vpgatherdq# :: ByteArray# -> Word32X8# -> Word64X8#
   vpgatherqd# :: ByteArray# -> Word64X8# -> Word32X8#
   vpgatherqq# :: ByteArray# -> Word64X8# -> Word64X8#
   vplzcntd# :: Word32X16# -> Word32X16#
+  vplzcntdz# :: Word# -> Word32X16# -> Word32X16#
   vplzcntq# :: Word64X8# -> Word64X8#
+  vplzcntqz# :: Word# -> Word64X8# -> Word64X8#
   vpmadd52huq# :: Word64X8# -> Word64X8# -> Word64X8# -> Word64X8#
   vpmadd52luq# :: Word64X8# -> Word64X8# -> Word64X8# -> Word64X8#
   vpmaddubsw# :: Word8X64# -> Int8X64# -> Int16X32#
   vpmaddwd# :: Int16X32# -> Int16X32# -> Int32X16#
+  vpmaxsdk# :: Word# -> Int32X16# -> Int32X16# -> Int32X16#
+  vpmaxswk# :: Word# -> Int16X32# -> Int16X32# -> Int16X32#
+  vpminsdk# :: Word# -> Int32X16# -> Int32X16# -> Int32X16#
+  vpminswk# :: Word# -> Int16X32# -> Int16X32# -> Int16X32#
   vpmovb2m# :: Word8X64# -> Word#
   vpmovd2m# :: Word32X16# -> Word#
   vpmovdb# :: Word32X16# -> Word8X16#
@@ -2997,11 +3017,18 @@ module GHC.Prim where
   vpmuludq# :: Word32X16# -> Word32X16# -> Word64X8#
   vpopcntb# :: Word8X64# -> Word8X64#
   vpopcntd# :: Word32X16# -> Word32X16#
+  vpopcntq# :: Word64X8# -> Word64X8#
+  vpopcntqz# :: Word# -> Word64X8# -> Word64X8#
   vpopcntw# :: Word16X32# -> Word16X32#
   vpscatterdd# :: forall d. MutableByteArray# d -> Word32X16# -> Word32X16# -> State# d -> State# d
   vpscatterdq# :: forall d. MutableByteArray# d -> Word32X8# -> Word64X8# -> State# d -> State# d
   vpscatterqd# :: forall d. MutableByteArray# d -> Word64X8# -> Word32X8# -> State# d -> State# d
   vpscatterqq# :: forall d. MutableByteArray# d -> Word64X8# -> Word64X8# -> State# d -> State# d
+  vpshldvd# :: Word32X16# -> Word32X16# -> Word32X16# -> Word32X16#
+  vpshldvq# :: Word64X8# -> Word64X8# -> Word64X8# -> Word64X8#
+  vpshrdvd# :: Word32X16# -> Word32X16# -> Word32X16# -> Word32X16#
+  vpshrdvq# :: Word64X8# -> Word64X8# -> Word64X8# -> Word64X8#
+  vpshufbitqmb# :: Word64X8# -> Word8X64# -> Word#
   vpslld# :: Word32X16# -> Int# -> Word32X16#
   vpsllq# :: Word64X8# -> Int# -> Word64X8#
   vpsllvq# :: Word64X8# -> Word64X8# -> Word64X8#
@@ -3022,6 +3049,8 @@ module GHC.Prim where
   vpsubsw# :: Int16X32# -> Int16X32# -> Int16X32#
   vpsubusb# :: Word8X64# -> Word8X64# -> Word8X64#
   vpsubusw# :: Word16X32# -> Word16X32# -> Word16X32#
+  vpternlogd# :: Word32X16# -> Word32X16# -> Word32X16# -> Int# -> Word32X16#
+  vpternlogq# :: Word64X8# -> Word64X8# -> Word64X8# -> Int# -> Word64X8#
   vrcp14pd# :: DoubleX8# -> DoubleX8#
   vrcp14ps# :: FloatX16# -> FloatX16#
   vrndscalepd# :: DoubleX8# -> Int# -> DoubleX8#
