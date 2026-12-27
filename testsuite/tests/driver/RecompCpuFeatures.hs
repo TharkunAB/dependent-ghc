@@ -1,4 +1,5 @@
 {-# LANGUAGE CPP #-}
+
 module RecompCpuFeatures where
 
 data Features = Baseline
