@@ -47,6 +47,7 @@
    (EpVirtualBraces
     (EpaSpan { DumpSemis.hs:4:1 }))
    (Nothing)
+   (Nothing)
    (Nothing))
   (Just
    (L
@@ -163,12 +164,14 @@
     (SigD
      (NoExtField)
      (TypeSig
-      (AnnSig
-       (EpUniTok
-        (EpaSpan { DumpSemis.hs:9:5-6 })
-        (NormalSyntax))
-       (Nothing)
-       (Nothing))
+      ((,)
+       (AnnSig
+        (EpUniTok
+         (EpaSpan { DumpSemis.hs:9:5-6 })
+         (NormalSyntax))
+        (Nothing)
+        (Nothing))
+       [])
       []
       [(L
         (EpAnn
@@ -293,7 +296,8 @@
              (EpTok
               (EpaSpan { <no location info> }))
              []
-             []))
+             []
+             (Nothing)))
            (L
             (EpAnn
              (EpaSpan { <no location info> })
@@ -456,12 +460,14 @@
     (SigD
      (NoExtField)
      (TypeSig
-      (AnnSig
-       (EpUniTok
-        (EpaSpan { DumpSemis.hs:14:5-6 })
-        (NormalSyntax))
-       (Nothing)
-       (Nothing))
+      ((,)
+       (AnnSig
+        (EpUniTok
+         (EpaSpan { DumpSemis.hs:14:5-6 })
+         (NormalSyntax))
+        (Nothing)
+        (Nothing))
+       [])
       []
       [(L
         (EpAnn
@@ -589,7 +595,8 @@
              (EpTok
               (EpaSpan { <no location info> }))
              []
-             []))
+             []
+             (Nothing)))
            (L
             (EpAnn
              (EpaSpan { <no location info> })
@@ -721,12 +728,14 @@
     (SigD
      (NoExtField)
      (TypeSig
-      (AnnSig
-       (EpUniTok
-        (EpaSpan { DumpSemis.hs:21:5-6 })
-        (NormalSyntax))
-       (Nothing)
-       (Nothing))
+      ((,)
+       (AnnSig
+        (EpUniTok
+         (EpaSpan { DumpSemis.hs:21:5-6 })
+         (NormalSyntax))
+        (Nothing)
+        (Nothing))
+       [])
       []
       [(L
         (EpAnn
@@ -845,7 +854,8 @@
              (EpTok
               (EpaSpan { <no location info> }))
              []
-             []))
+             []
+             (Nothing)))
            (L
             (EpAnn
              (EpaSpan { <no location info> })
@@ -1057,7 +1067,8 @@
              (EpTok
               (EpaSpan { <no location info> }))
              []
-             []))
+             []
+             (Nothing)))
            (L
             (EpAnn
              (EpaSpan { <no location info> })
@@ -1167,7 +1178,8 @@
              (EpTok
               (EpaSpan { <no location info> }))
              []
-             []))
+             []
+             (Nothing)))
            (L
             (EpAnn
              (EpaSpan { <no location info> })
@@ -1279,7 +1291,8 @@
              (EpTok
               (EpaSpan { <no location info> }))
              []
-             []))
+             []
+             (Nothing)))
            (L
             (EpAnn
              (EpaSpan { <no location info> })
@@ -1436,11 +1449,13 @@
         (SigD
          (NoExtField)
          (ClassOpSig
-          (AnnSig
-           (EpUniTok
-            (EpaSpan { DumpSemis.hs:29:9-10 })
-            (NormalSyntax))
-           (Nothing)
+          (ClassOpSigAnn
+           (AnnSig
+            (EpUniTok
+             (EpaSpan { DumpSemis.hs:29:9-10 })
+             (NormalSyntax))
+            (Nothing)
+            (Nothing))
            (Nothing))
           (False)
           [(L
@@ -1525,12 +1540,14 @@
     (SigD
      (NoExtField)
      (TypeSig
-      (AnnSig
-       (EpUniTok
-        (EpaSpan { DumpSemis.hs:31:3-4 })
-        (NormalSyntax))
-       (Nothing)
-       (Nothing))
+      ((,)
+       (AnnSig
+        (EpUniTok
+         (EpaSpan { DumpSemis.hs:31:3-4 })
+         (NormalSyntax))
+        (Nothing)
+        (Nothing))
+       [])
       []
       [(L
         (EpAnn
@@ -1787,7 +1804,8 @@
              (EpTok
               (EpaSpan { <no location info> }))
              []
-             []))
+             []
+             (Nothing)))
            (L
             (EpAnn
              (EpaSpan { DumpSemis.hs:32:3 })
@@ -1918,7 +1936,8 @@
              (EpTok
               (EpaSpan { <no location info> }))
              []
-             []))
+             []
+             (Nothing)))
            (L
             (EpAnn
              (EpaSpan { <no location info> })
@@ -2044,7 +2063,8 @@
                                (EpTok
                                 (EpaSpan { <no location info> }))
                                []
-                               []))
+                               []
+                               (Nothing)))
                              (L
                               (EpAnn
                                (EpaSpan { <no location info> })
@@ -2162,7 +2182,8 @@
                                (EpTok
                                 (EpaSpan { <no location info> }))
                                []
-                               []))
+                               []
+                               (Nothing)))
                              (L
                               (EpAnn
                                (EpaSpan { <no location info> })
@@ -2298,7 +2319,8 @@
              (EpTok
               (EpaSpan { <no location info> }))
              []
-             []))
+             []
+             (Nothing)))
            (L
             (EpAnn
              (EpaSpan { DumpSemis.hs:36:5 })
@@ -2798,7 +2820,8 @@
              (EpTok
               (EpaSpan { <no location info> }))
              []
-             []))
+             []
+             (Nothing)))
            (L
             (EpAnn
              (EpaSpan { DumpSemis.hs:46:5 })

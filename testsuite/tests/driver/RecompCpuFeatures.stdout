@@ -1,0 +1,9 @@
+  data Features = Baseline
+  data Features = Baseline | VAES
+  data Features = Baseline | VAES | AVX512F
+  data Features = Baseline | AVX512F
+  data Features = Baseline
+  data Features = Baseline | AVX512F | AVX512VBMI2
+compilation IS NOT required
+  data Features = Baseline | AVX512F | AVX512VBMI2
+  data Features = Baseline | AVX512F

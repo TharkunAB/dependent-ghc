@@ -281,6 +281,7 @@ test('T13604', [], makefile_test, [])
 test('T13604a',
   [ js_broken(22261) # require HPC support
   ], makefile_test, [])
+test('RecompCpuFeatures', unless(arch('x86_64') and have_ncg(), skip), makefile_test, [])
 # omitting hpc and profasm because they affect the
 # inlining and unfoldings
 test('inline-check', [omit_ways(['hpc', 'profasm'])]

@@ -83,6 +83,7 @@ compilerDependencies = do
                   [ "primop-code-size.hs-incl"
                   , "primop-commutable.hs-incl"
                   , "primop-data-decl.hs-incl"
+                  , "primop-simd.hs-incl"
                   , "primop-fixity.hs-incl"
                   , "primop-effects.hs-incl"
                   , "primop-list.hs-incl"

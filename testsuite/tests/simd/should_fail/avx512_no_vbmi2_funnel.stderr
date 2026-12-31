@@ -1,0 +1,1 @@
+vpshldvq# requires -mavx512vbmi2.
