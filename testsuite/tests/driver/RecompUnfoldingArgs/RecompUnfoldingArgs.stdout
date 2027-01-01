@@ -1,0 +1,11 @@
+[1 of 3] Compiling Provider
+[2 of 3] Compiling Main
+[3 of 3] Linking Main
+((3,5,13),[(7,11)])
+[1 of 3] Compiling Provider [Source file changed]
+[3 of 3] Linking Main [Objects changed]
+((3,5,13),[(7,11)])
+[1 of 3] Compiling Provider [Source file changed]
+[2 of 3] Compiling Main [Provider changed]
+[3 of 3] Linking Main [Objects changed]
+((5,3,13),[(7,11)])
