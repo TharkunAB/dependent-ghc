@@ -61,7 +61,7 @@ import GHC.Core.Tidy
 import GHC.Core.Seq         ( seqBinds )
 import GHC.Core.Opt.Arity   ( exprArity, typeArity, exprBotStrictness_maybe )
 import GHC.Core.InstEnv
-import GHC.Core.Predicate ( isCoVarType )
+import GHC.Core.Predicate ( isCoVarType, isEvId )
 import GHC.Core.Type
 import GHC.Core.TyCo.Compare ( eqType )
 import GHC.Core.TyCo.Rep ( Type(DepDictTy, DepFunTy, ForAllTy, FunTy, TyConApp), coercionSize )
@@ -84,7 +84,7 @@ import GHC.Types.Var.Set
 import GHC.Types.Var
 import GHC.Types.Id
 import GHC.Types.Id.Info
-import GHC.Types.InlinePragma ( ActivationX (AlwaysActive), inlinePragmaActivation, isNeverActive, isOpaquePragma )
+import GHC.Types.InlinePragma ( ActivationX (AlwaysActive), inlinePragmaActivation, isInlinePragma, isNeverActive, isOpaquePragma )
 import GHC.Types.Demand  ( isDeadEndAppSig, isNopSig, nopSig, isDeadEndSig )
 import GHC.Types.Basic
 import GHC.Types.TyThing( implicitTyConThings )
@@ -463,7 +463,8 @@ tidyProgram opts (ModGuts { mg_module           = mod
         = const False
       syn_dfun_rules = synthesizeDependentDFunRules opts mod binds mentions_marked
       all_imp_rules  = imp_rules ++ syn_dfun_rules
-  (unfold_env, tidy_occ_env) <- chooseExternalIds opts mod tcs binds all_imp_rules mentions_marked
+  (unfold_env, tidy_occ_env, external_occs) <-
+    chooseExternalIds opts mod tcs binds all_imp_rules mentions_marked
   let (trimmed_binds, trimmed_rules) =
         findExternalRules opts mod binds imp_rules syn_dfun_rules unfold_env mentions_marked
 
@@ -516,7 +517,15 @@ tidyProgram opts (ModGuts { mg_module           = mod
                    Rec prs      -> Rec [(mark_lr b, rhs) | (b, rhs) <- prs]
                | bind <- local_index_binds
                ]
-  (tidy_env, tidy_binds) <- tidyTopBinds (opt_keep_internal_prags opts) unfold_env boot_exports tidy_occ_env certified_binds
+  let template_scope
+        | ExposeSome <- opt_expose_unfoldings opts
+        , not (has_dep_constructs || has_logical_constructs
+               || opt_has_retained_core opts || opt_has_scoped_dict_core opts
+               || opt_keep_internal_prags opts)
+        = Just external_occs
+        | otherwise = Nothing
+      prags = TopPrags (opt_keep_internal_prags opts) template_scope
+  (tidy_env, tidy_binds) <- tidyTopBinds prags unfold_env boot_exports tidy_occ_env certified_binds
 
   -- See Note [Grand plan for static forms] in GHC.Iface.Tidy.StaticPtrTable.
   (spt_entries, mcstub, tidy_binds') <- case opt_static_ptr_opts opts of
@@ -754,13 +763,14 @@ chooseExternalIds :: TidyOpts
                   -> [CoreBind]
                   -> [CoreRule]
                   -> (CoreExpr -> Bool) -- Refers to a retained user unfolding
-                  -> IO (UnfoldEnv, TidyOccEnv)
+                  -> IO (UnfoldEnv, TidyOccEnv, TidyOccEnv)
                   -- Step 1 from the notes above
 
 chooseExternalIds opts mod tcs binds imp_id_rules mentions_marked
   = do { (unfold_env1,occ_env1) <- search init_work_list emptyVarEnv init_occ_env
        ; let internal_ids = filter (not . (`elemVarEnv` unfold_env1)) binders
-       ; tidy_internal internal_ids unfold_env1 occ_env1 }
+       ; (unfold_env, occ_env) <- tidy_internal internal_ids unfold_env1 occ_env1
+       ; return (unfold_env, occ_env, occ_env1) } -- See Note [Names in exposed templates]
  where
   name_cache = opt_name_cache opts
 
@@ -1894,48 +1904,51 @@ GHC Proposal #378 (§4.6).
 --
 --   * subst_env: A Var->Var mapping that substitutes the new Var for the old
 
-tidyTopBinds :: Bool
+-- | Keep internal pragmas and optionally use the external scope in templates.
+data TopPrags = TopPrags Bool (Maybe TidyOccEnv)
+
+tidyTopBinds :: TopPrags
              -> UnfoldEnv
              -> NameSet
              -> TidyOccEnv
              -> CoreProgram
              -> IO (TidyEnv, CoreProgram)
 
-tidyTopBinds keep_int_prags unfold_env boot_exports init_occ_env binds
+tidyTopBinds prags unfold_env boot_exports init_occ_env binds
   = do let result = tidy init_env binds
        seqBinds (snd result) `seq` return result
        -- This seqBinds avoids a spike in space usage (see #13564)
   where
     init_env = (init_occ_env, emptyVarEnv)
 
-    tidy = mapAccumL (tidyTopBind keep_int_prags unfold_env boot_exports)
+    tidy = mapAccumL (tidyTopBind prags unfold_env boot_exports)
 
 ------------------------
-tidyTopBind  :: Bool
+tidyTopBind  :: TopPrags
              -> UnfoldEnv
              -> NameSet
              -> TidyEnv
              -> CoreBind
              -> (TidyEnv, CoreBind)
 
-tidyTopBind keep_int_prags unfold_env boot_exports
+tidyTopBind prags unfold_env boot_exports
             (occ_env,subst1) (NonRec bndr rhs)
   = (tidy_env2,  NonRec bndr' rhs')
   where
-    (bndr', rhs') = tidyTopPair keep_int_prags unfold_env boot_exports tidy_env2 (bndr, rhs)
+    (bndr', rhs') = tidyTopPair prags unfold_env boot_exports tidy_env2 (bndr, rhs)
     subst2        = extendVarEnv subst1 bndr bndr'
     tidy_env2     = (occ_env, subst2)
 
-tidyTopBind keep_int_prags unfold_env boot_exports (occ_env, subst1) (Rec prs)
+tidyTopBind prags unfold_env boot_exports (occ_env, subst1) (Rec prs)
   = (tidy_env2, Rec prs')
   where
-    prs'      = map (tidyTopPair keep_int_prags unfold_env boot_exports tidy_env2) prs
+    prs'      = map (tidyTopPair prags unfold_env boot_exports tidy_env2) prs
     subst2    = extendVarEnvList subst1 (map fst prs `zip` map fst prs')
     tidy_env2 = (occ_env, subst2)
     -- This is where we "tie the knot": tidy_env2 is fed into tidyTopPair
 
 -----------------------------------------------------------
-tidyTopPair :: Bool
+tidyTopPair :: TopPrags
             -> UnfoldEnv
             -> NameSet
             -> TidyEnv  -- The TidyEnv is used to tidy the IdInfo
@@ -1948,7 +1961,7 @@ tidyTopPair :: Bool
         -- group, a variable late in the group might be mentioned
         -- in the IdInfo of one early in the group
 
-tidyTopPair keep_int_prags unfold_env boot_exports rhs_tidy_env (bndr, rhs)
+tidyTopPair prags unfold_env boot_exports rhs_tidy_env (bndr, rhs)
   = -- pprTrace "tidyTop" (ppr name' <+> ppr details <+> ppr rhs) $
     (bndr1, rhs1)
 
@@ -1961,7 +1974,7 @@ tidyTopPair keep_int_prags unfold_env boot_exports rhs_tidy_env (bndr, rhs)
     details  = idDetails cbv_bndr -- Preserve the IdDetails
     ty'      = tidyTopType (idType cbv_bndr)
     rhs1     = tidyExpr rhs_tidy_env rhs
-    idinfo'  = tidyTopIdInfo keep_int_prags rhs_tidy_env name' ty'
+    idinfo'  = tidyTopIdInfo prags rhs_tidy_env name' ty'
                              rhs rhs1 (idInfo cbv_bndr) show_unfold
 
 -- tidyTopIdInfo creates the final IdInfo for top-level
@@ -1971,9 +1984,9 @@ tidyTopPair keep_int_prags unfold_env boot_exports rhs_tidy_env (bndr, rhs)
 --      Indeed, CorePrep must eta expand where necessary to make
 --      the manifest arity equal to the claimed arity.
 --
-tidyTopIdInfo :: Bool -> TidyEnv -> Name -> Type
+tidyTopIdInfo :: TopPrags -> TidyEnv -> Name -> Type
               -> CoreExpr -> CoreExpr -> IdInfo -> Bool -> IdInfo
-tidyTopIdInfo keep_int_prags rhs_tidy_env name rhs_ty orig_rhs tidy_rhs idinfo show_unfold
+tidyTopIdInfo (TopPrags keep_int_prags scope) rhs_tidy_env name rhs_ty orig_rhs tidy_rhs idinfo show_unfold
   | not is_external     -- For internal Ids (not externally visible)
   = keep_internal_prag $
     vanillaIdInfo       -- we only need enough info for code generation
@@ -2050,8 +2063,11 @@ tidyTopIdInfo keep_int_prags rhs_tidy_env name rhs_ty orig_rhs tidy_rhs idinfo s
     unf_info = realUnfoldingInfo idinfo
     !minimal_unfold_info = trimUnfolding unf_info
 
+    template_scope
+      | isStableUnfolding unf_info, not (isInlinePragma (inlinePragInfo idinfo)) = Nothing
+      | otherwise = scope
     !unfold_info | isCompulsoryUnfolding unf_info || show_unfold
-                 = tidyTopUnfolding rhs_tidy_env orig_rhs tidy_rhs unf_info
+                 = tidyTopUnfolding template_scope rhs_tidy_env orig_rhs tidy_rhs unf_info
                  | otherwise
                  = minimal_unfold_info
      -- NB: use `orig_rhs` not `tidy_rhs` in this call to mkFinalUnfolding
@@ -2073,27 +2089,63 @@ tidyTopIdInfo keep_int_prags rhs_tidy_env name rhs_ty orig_rhs tidy_rhs idinfo s
             --            in GHC.Core.Opt.Arity
 
 ------------ Unfolding  --------------
-tidyTopUnfolding :: TidyEnv -> CoreExpr -> CoreExpr -> Unfolding -> Unfolding
-tidyTopUnfolding _ _ _ NoUnfolding   = NoUnfolding
-tidyTopUnfolding _ _ _ BootUnfolding = BootUnfolding
-tidyTopUnfolding _ _ _ (OtherCon {}) = evaldUnfolding
+tidyTopUnfolding :: Maybe TidyOccEnv -> TidyEnv -> CoreExpr -> CoreExpr -> Unfolding -> Unfolding
+tidyTopUnfolding _ _ _ _ NoUnfolding   = NoUnfolding
+tidyTopUnfolding _ _ _ _ BootUnfolding = BootUnfolding
+tidyTopUnfolding _ _ _ _ (OtherCon {}) = evaldUnfolding
 
-tidyTopUnfolding tidy_env _ _ df@(DFunUnfolding { df_bndrs = bndrs, df_args = args })
+tidyTopUnfolding _ tidy_env _ _ df@(DFunUnfolding { df_bndrs = bndrs, df_args = args })
   = df { df_bndrs = bndrs', df_args = map (tidyExpr tidy_env') args }
   where
     (tidy_env', bndrs') = tidyBndrs tidy_env bndrs
 
-tidyTopUnfolding tidy_env orig_rhs tidy_rhs
+tidyTopUnfolding scope tidy_env orig_rhs tidy_rhs
      unf@(CoreUnfolding { uf_tmpl = unf_rhs, uf_src = src  })
   = -- See Note [tidyTopUnfolding: avoiding black holes]
     unf { uf_tmpl = tidy_unf_rhs }
   where
-    tidy_unf_rhs | isStableSource src
+    -- See Note [Names in exposed templates].
+    template occs = tidyExpr (occs, snd tidy_env) . seedTemplateArgs
+    tidy_unf_rhs | StableUserSrc <- src, Just occs <- scope
+                 , not (hasNativeDependentUnfolding unf_rhs)
+                 = template occs unf_rhs
+                 | isStableSource src
                  = tidyExpr tidy_env unf_rhs    -- Preserves OccInfo in unf_rhs
                  | hasNativeDependentUnfolding orig_rhs
                  = tidy_rhs  -- See Note [Native dependent unfolding templates] in GHC.Core.Unfold.Make.
+                 | VanillaSrc <- src, Just occs <- scope
+                 = occurAnalyseExpr (template occs orig_rhs)
                  | otherwise
                  = occurAnalyseExpr tidy_rhs    -- Do occ-anal
+
+-- | Set the initial occurrence of ordinary leading value binders only.
+seedTemplateArgs :: CoreExpr -> CoreExpr
+seedTemplateArgs (Cast e co) = Cast (seedTemplateArgs e) co
+seedTemplateArgs (Lam b e) = Lam b' (seedTemplateArgs e)
+  where
+    b' | isNonCoVarId b, isLocalId b, not (isEvId b)
+       , not (isSystemName (idName b) || isDerivedOccName (getOccName b))
+       = setIdName b (tidyNameOcc (idName b) (mkVarOcc "arg"))
+       | otherwise = b
+seedTemplateArgs e = e
+
+{- Note [Names in exposed templates]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+A new internal top-level helper can change the suffix of a local binder
+in an unrelated unfolding. The interface records that name. This changes
+the declaration fingerprint and can force clients to recompile.
+
+For ordinary vanilla unfoldings and user INLINE templates, reserve the
+names from chooseExternalIds before it names the internal bindings.
+This includes every top-level Id that the template can refer to.
+Keep the same substitution by Unique. Start ordinary arguments at arg
+so that a source rename alone need not change the template. The normal
+tidier assigns distinct names in scope, including under a newtype cast.
+
+Tidy the vanilla template from the original RHS. Keep the full scope
+for executable code and rules. Do not inspect the knot-tied Ids.
+See Note [tidyTopUnfolding: avoiding black holes].
+-}
 
 {- Note [tidyTopUnfolding: avoiding black holes]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
