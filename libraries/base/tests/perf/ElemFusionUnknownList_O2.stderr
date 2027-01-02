@@ -1,7 +1,7 @@
 fusionNotElemFilter
   = \ x eta ->
       joinrec {
-        go1 ds
+        go ds
           = case ds of {
               [] -> True;
               : y ys ->
@@ -12,7 +12,7 @@ fusionNotElemFilter
                     case ==# x1 ipv of {
                       __DEFAULT ->
                         joinrec {
-                          go2 ds1
+                          go1 ds1
                             = case ds1 of {
                                 [] -> True;
                                 : y1 ys1 ->
@@ -20,27 +20,27 @@ fusionNotElemFilter
                                   case remInt# ipv1 2# of {
                                     __DEFAULT ->
                                       case ==# x1 ipv1 of {
-                                        __DEFAULT -> jump go2 ys1;
+                                        __DEFAULT -> jump go1 ys1;
                                         1# -> False
                                       };
-                                    0# -> jump go2 ys1
+                                    0# -> jump go1 ys1
                                   }
                                   }
                               }; } in
-                        jump go2 ys;
+                        jump go1 ys;
                       1# -> False
                     }
                     };
-                  0# -> jump go1 ys
+                  0# -> jump go ys
                 }
                 }
             }; } in
-      jump go1 eta
+      jump go eta
 
 fusionElemFilter
   = \ x eta ->
       joinrec {
-        go1 ds
+        go ds
           = case ds of {
               [] -> False;
               : y ys ->
@@ -51,7 +51,7 @@ fusionElemFilter
                     case ==# x1 ipv of {
                       __DEFAULT ->
                         joinrec {
-                          go2 ds1
+                          go1 ds1
                             = case ds1 of {
                                 [] -> False;
                                 : y1 ys1 ->
@@ -59,22 +59,22 @@ fusionElemFilter
                                   case remInt# ipv1 2# of {
                                     __DEFAULT ->
                                       case ==# x1 ipv1 of {
-                                        __DEFAULT -> jump go2 ys1;
+                                        __DEFAULT -> jump go1 ys1;
                                         1# -> True
                                       };
-                                    0# -> jump go2 ys1
+                                    0# -> jump go1 ys1
                                   }
                                   }
                               }; } in
-                        jump go2 ys;
+                        jump go1 ys;
                       1# -> True
                     }
                     };
-                  0# -> jump go1 ys
+                  0# -> jump go ys
                 }
                 }
             }; } in
-      jump go1 eta
+      jump go eta
 
 fusionNotElemConcatMap
   = \ x eta ->
@@ -88,7 +88,7 @@ fusionNotElemConcatMap
               case ==# x2 (+# x1 2#) of {
                 __DEFAULT ->
                   joinrec {
-                    go1 ds
+                    go ds
                       = case ds of {
                           [] -> True;
                           : y1 ys1 ->
@@ -96,14 +96,14 @@ fusionNotElemConcatMap
                             case ==# x2 (+# x3 1#) of {
                               __DEFAULT ->
                                 case ==# x2 (+# x3 2#) of {
-                                  __DEFAULT -> jump go1 ys1;
+                                  __DEFAULT -> jump go ys1;
                                   1# -> False
                                 };
                               1# -> False
                             }
                             }
                         }; } in
-                  jump go1 ys;
+                  jump go ys;
                 1# -> False
               };
             1# -> False
@@ -124,7 +124,7 @@ fusionElemConcatMap
               case ==# x2 (+# x1 2#) of {
                 __DEFAULT ->
                   joinrec {
-                    go1 ds
+                    go ds
                       = case ds of {
                           [] -> False;
                           : y1 ys1 ->
@@ -132,14 +132,14 @@ fusionElemConcatMap
                             case ==# x2 (+# x3 1#) of {
                               __DEFAULT ->
                                 case ==# x2 (+# x3 2#) of {
-                                  __DEFAULT -> jump go1 ys1;
+                                  __DEFAULT -> jump go ys1;
                                   1# -> True
                                 };
                               1# -> True
                             }
                             }
                         }; } in
-                  jump go1 ys;
+                  jump go ys;
                 1# -> True
               };
             1# -> True
@@ -158,18 +158,18 @@ fusionNotElemMap
           case ==# x1 (+# x2 1#) of {
             __DEFAULT ->
               joinrec {
-                go1 ds
+                go ds
                   = case ds of {
                       [] -> True;
                       : y1 ys1 ->
                         case y1 of { I# x3 ->
                         case ==# x1 (+# x3 1#) of {
-                          __DEFAULT -> jump go1 ys1;
+                          __DEFAULT -> jump go ys1;
                           1# -> False
                         }
                         }
                     }; } in
-              jump go1 ys;
+              jump go ys;
             1# -> False
           }
           }
@@ -186,18 +186,18 @@ fusionElemMap
           case ==# x1 (+# x2 1#) of {
             __DEFAULT ->
               joinrec {
-                go1 ds
+                go ds
                   = case ds of {
                       [] -> False;
                       : y1 ys1 ->
                         case y1 of { I# x3 ->
                         case ==# x1 (+# x3 1#) of {
-                          __DEFAULT -> jump go1 ys1;
+                          __DEFAULT -> jump go ys1;
                           1# -> True
                         }
                         }
                     }; } in
-              jump go1 ys;
+              jump go ys;
             1# -> True
           }
           }
