@@ -1,25 +1,25 @@
 noFusionElemSort
-  = \ x x1 ->
-      case actualSort gtInt x1 of {
+  = \ x arg2 ->
+      case actualSort gtInt arg2 of {
         [] -> False;
         : y ys ->
-          case x of { I# x2 ->
+          case x of { I# x1 ->
           case y of { I# y1 ->
-          case ==# x2 y1 of {
+          case ==# x1 y1 of {
             __DEFAULT ->
               joinrec {
-                go1 ds
+                go ds
                   = case ds of {
                       [] -> False;
                       : y2 ys1 ->
                         case y2 of { I# y3 ->
-                        case ==# x2 y3 of {
-                          __DEFAULT -> jump go1 ys1;
+                        case ==# x1 y3 of {
+                          __DEFAULT -> jump go ys1;
                           1# -> True
                         }
                         }
                     }; } in
-              jump go1 ys;
+              jump go ys;
             1# -> True
           }
           }
@@ -27,25 +27,25 @@ noFusionElemSort
       }
 
 noFusionElemNonEmptyToList
-  = \ x x1 ->
-      case x1 of { :| a1 as ->
-      case x of { I# x2 ->
+  = \ x arg2 ->
+      case arg2 of { :| a1 as ->
+      case x of { I# x1 ->
       case a1 of { I# y ->
-      case ==# x2 y of {
+      case ==# x1 y of {
         __DEFAULT ->
           joinrec {
-            go1 ds
+            go ds
               = case ds of {
                   [] -> False;
                   : y1 ys ->
                     case y1 of { I# y2 ->
-                    case ==# x2 y2 of {
-                      __DEFAULT -> jump go1 ys;
+                    case ==# x1 y2 of {
+                      __DEFAULT -> jump go ys;
                       1# -> True
                     }
                     }
                 }; } in
-          jump go1 as;
+          jump go as;
         1# -> True
       }
       }
