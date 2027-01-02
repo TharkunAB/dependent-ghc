@@ -6,7 +6,7 @@ Result size of Tidy Core
 natural_to_word
   = \ eta ->
       case eta of {
-        NS x2 -> Just (W# x2);
+        NS x1 -> Just (W# x1);
         NB ds -> Nothing
       }
 

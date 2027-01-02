@@ -1,6 +1,6 @@
-f = \ x ->
+f = \ arg2 ->
       I64#
-        (case x of { D# ds1 ->
+        (case arg2 of { D# ds1 ->
          case {__ffi_static_ccall_unsafe ghc-internal:rintDouble :: Double#
                                                       -> State# RealWorld
                                                       -> (# State# RealWorld, Double# #)}
@@ -11,9 +11,9 @@ f = \ x ->
          }
          })
 
-g = \ x ->
+g = \ arg2 ->
       I64#
-        (case x of { D# ds1 ->
+        (case arg2 of { D# ds1 ->
          case {__ffi_static_ccall_unsafe ghc-internal:rintDouble :: Double#
                                                       -> State# RealWorld
                                                       -> (# State# RealWorld, Double# #)}
